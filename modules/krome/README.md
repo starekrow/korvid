@@ -345,6 +345,7 @@ Header `korvid/krome/krome.h`:
 | `krome_press(e, screen, id)` | function | a node's binding and event, as a press would fire them |
 | `krome_theme(e, name)`, `krome_current_theme(e, screen)` | functions | every screen in a theme; the one a screen is in |
 | `krome_provide(e, path, data, size)` | function | a file's bytes from memory, in place of reading it; given again, a reload |
+| `krome_provided(e, path, &size)` | function | what was given for a path, Krome's copy, or null: for a check made outside Krome that must see what it would load (`krome_dir`) |
 | `krome_errors(e)`, `krome_clear_errors(e)` | functions | the latest mistakes, with files and lines |
 | `krome_settled(e)` | function | nothing loading, fonts in, every change painted, no strip mid-play (but one that plays for ever) |
 | `krome_viewport(e, w, h, scale)` | function | the view's size without a window |

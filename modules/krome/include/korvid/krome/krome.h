@@ -75,6 +75,9 @@ Name krome_open(Engine& e, const char* file, const char* screen, i32 layer = KRO
 // Bytes for an asset path that Krome takes instead of reading it: a .kimb, a prelude, a
 // script. Copied. For tests, and for a game that compiles its own markup (the kim module).
 void krome_provide(Engine& e, const char* path, const void* data, usize size);
+// What was given for a path (krome_provide's latest), Krome's copy: null when nothing was. For a
+// check made outside Krome that must see the documents it would (krome_dir's).
+const void* krome_provided(Engine& e, const char* path, usize* size);
 // Every screen in this theme, from the next frame: its looks resolved again from the
 // documents Krome keeps, nothing read again. Null: each screen's first theme.
 void krome_theme(Engine& e, const char* theme);

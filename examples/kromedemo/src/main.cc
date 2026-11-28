@@ -19,6 +19,9 @@
 // and hides and shows it (slice 13). --hover moves the pointer onto the Save button and off it
 // every tick for ten seconds, then quits: the cost of a frame where one button changes (run it with
 // KV_CPU_STATS=1 under --renderer cpu for the backend's side).
+// --skin DIR opens a skin from a directory instead (Krome slice 9, KR38: skin/ is one, made
+// of the gallery's pieces): mounted held at /assets/skins/demo and compiled as it runs, its
+// saves taken again. With --shots, its picture, then quit.
 #include "korvid/kromedemo/module.h"
 #include "korvid/core/engine.h"
 #include "korvid/core/format.h"
@@ -27,6 +30,7 @@
 #include "korvid/core/time.h"
 #include "korvid/frameloop/frameloop.h"
 #include "korvid/krome/krome.h"
+#include "korvid/krome_dir/krome_dir.h"
 #include "korvid/platform_hid/host_window.h"
 #include "korvid/platform_hid/module.h"
 #include "korvid/render/renderer.h"
@@ -571,6 +575,15 @@ bool kromedemo_startup(Engine& e, ModuleInstance& self) {
     else if (frameloop_flag(e, "--type")) { d->form = krome_open(e, "kromedemo/type.kimb", "type"); d->type = true; }
     else if (frameloop_flag(e, "--player")) { d->form = krome_open(e, "kromedemo/player.kimb", "player"); d->type = !d->demo; d->one = "player"; }
     else if (frameloop_flag(e, "--lua")) { d->form = krome_open(e, "kromedemo/form_lua.lua"); d->lua = true; }
+    else if (const char* dir = frameloop_option(e, "--skin")) {
+        // A skin from a directory (Krome slice 9, KR38): mounted held at /assets/skins/demo,
+        // compiled here, taken again when saved. One that does not open is said, and quits.
+        KimErrors errs;
+        if (!krome_dir_open(e, {.dir = dir, .name = "demo"}, &errs).id) return false;
+        d->form = krome_open(e, "/assets/skins/demo/main.kimb", "skin");
+        d->type = true; // with --shots, its picture, then quit
+        d->one = "skin";
+    }
     else d->form = krome_open(e, "kromedemo/form.kimb", "form");
     if (const char* theme = frameloop_option(e, "--theme")) krome_theme(e, theme);
     self.set_state(d);
@@ -602,7 +615,7 @@ KV_MODULE_DEFINE(kromedemo_module) = {
 
 namespace {
 constinit const char* const k_flags[] = {"--demo", "--bench", "--work", "--lua", "--type", "--player", "--hover", "--two", "--two-check"};
-constinit const char* const k_options[] = {"--shots", "--theme"};
+constinit const char* const k_options[] = {"--shots", "--theme", "--skin"};
 constinit const kv::FrameLoopConfig k_config = {
     .title          = "korvid krome demo",
     .width          = 1000,

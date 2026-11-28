@@ -35,10 +35,10 @@ const char* doc_of(const char* src, u32 flags = 0) {
 }
 
 // The document compiled as `file` names it: compact JSON, or the first error's text.
-const char* doc_as(const char* src, const char* file) {
+const char* doc_as(const char* src, const char* file, const char* within = nullptr) {
     JsonDoc doc;
     KimErrors e;
-    if (!kim_parse(src, strlen(src), file, mem_scratch(), doc, e, KV_KIM_NO_LINES)) {
+    if (!kim_parse(src, strlen(src), file, mem_scratch(), doc, e, KV_KIM_NO_LINES, within)) {
         static char first[300];
         if (e.count) e.format_one(0, first, sizeof first); else first[0] = 0;
         return first;
@@ -193,6 +193,16 @@ void test_kim(kv::TestCtx& c) {
     KV_CHECK(c, same(doc_as("screen s { text \"img/a.png\" }", "/assets/g/f.kim"), R"({"kim":1,"file":"/assets/g/f.kim","screens":{"s":{"w":"text","t":"img/a.png"}}})")); // a text is not a path
     KV_CHECK(c, same(doc_as("screen s { image \"..\\\\stylepacks\\\\b.png\" }", "/assets/g/f.kim"), R"({"kim":1,"file":"/assets/g/f.kim","screens":{"s":{"w":"image","t":"/assets/stylepacks/b.png"}}})"));
     KV_CHECK(c, strstr(doc_as("screen s { image \"../../../x.png\" }", "/assets/g/f.kim"), "above the root") != nullptr); // a mistake, at its line
+    // A held document (KR38): its paths in its place, whatever their case; one out, or made
+    // from a parameter, a mistake at its line; a use and a binding are not held.
+    const char* in = "/assets/skins/blue";
+    KV_CHECK(c, same(doc_as("use \"krome/std\"\nscript \"s.lua\"\nscreen s { image \"img/a.png\" mask=\"@m\" font=\"../BLUE/f.ttf\" }", "/assets/skins/blue/f.kim", in),
+                     R"({"kim":1,"file":"/assets/skins/blue/f.kim","uses":["krome/std"],"scripts":["/assets/skins/blue/s.lua"],"screens":{"s":{"w":"image","p":{"font":"/assets/skins/BLUE/f.ttf","mask":"@m"},"t":"/assets/skins/blue/img/a.png"}}})"));
+    const char* out = doc_as("screen s {\n  image \"../../mygame/save.json\"\n}", "/assets/skins/blue/f.kim", in);
+    KV_CHECK(c, strstr(out, "f.kim:2:") && strstr(out, "is /assets/mygame/save.json, outside /assets/skins/blue"));
+    KV_CHECK(c, strstr(doc_as("script \"/assets/mygame/x.lua\"", "/assets/skins/blue/f.kim", in), "outside") != nullptr);
+    KV_CHECK(c, strstr(doc_as("screen s { image image=\"{icon}\" }", "/assets/skins/blue/f.kim", in), "not made from a parameter") != nullptr);
+    KV_CHECK(c, strstr(doc_as("screen s { image \"../bluer/a.png\" }", "/assets/skins/blue/f.kim", in), "outside") != nullptr);
 }
 
 void test_kim_errors(kv::TestCtx& c) {

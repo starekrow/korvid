@@ -1,0 +1,45 @@
+// A skin from a directory (Krome slice 9, KR38): `kromedemo --skin examples/kromedemo/skin`.
+// Not cooked: kromedemo mounts this directory, held, at /assets/skins/demo and compiles it
+// as it runs (krome_dir). Its pictures are its own, in img/; its uses are modules the
+// program has. Save this file, or a picture, while it runs and the screen takes it again.
+
+use "krome/std"
+use "kromedemo/skinkit"
+script "main.lua"
+
+theme dark { skin-hue=0 }
+theme light { skin-hue=190 }
+
+screen skin {
+    box dir=stack w=fill h=fill pixel {
+        image "img/skin.png" region=60,24,8,8 fit=tile w=fill h=fill
+        col pad=24 gap=16 {
+            row gap=16 middle {
+                image "img/skin.png" region=60,0,24,24 slice=8 w=320 h=56 hue=skin-hue
+                text "{title}" id=title color=ink
+            }
+            row gap=8 middle {
+                image "img/skin.png" id=skin_play region=0,0,20,20 w=40 h=40 -> skin {
+                    hover { region=20,0,20,20 }
+                    pressed { region=40,0,20,20 }
+                }
+                image "img/skin.png" id=skin_stop region=0,20,20,20 w=40 h=40 -> skin {
+                    hover { region=20,20,20,20 }
+                    pressed { region=40,20,20,20 }
+                }
+                text "{pressed}" color=muted
+            }
+            row gap=16 middle {
+                image "img/knob.png" id=knob frames=64 frame-at=@dial w=48 h=48 hue=skin-hue
+                slider id=dial @dial 0..1 step=0.02 w=160
+            }
+            row gap=16 middle {
+                dial id=turn @turn 0..100 step=1 {
+                    image "img/dial.png" part=face frames=32 w=48 h=48
+                }
+                pathslider id=along @along 0..100 step=1
+                text "{turn} / {along}" id=dials
+            }
+        }
+    }
+}

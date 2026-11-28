@@ -31,6 +31,14 @@ the root is the file's error, at its line. A value that is a parameter or a bind
 module's name, not a path: `use "krome/std"` is `/assets/krome/std.kimb` from any file. A file
 written before slice 15 is rewritten by `tools/kvpaths/kvpaths.lua migrate`.
 
+**A held document** (`within`, the last argument of `kim_parse` and `kim_compile`; Krome slice
+9, KR38): one a program was handed rather than made, a skin from a directory (`krome_dir`).
+Every path it writes must resolve inside its place (`path_within`: without regard to case),
+and none may be a parameter (`"{icon}"`, which the build would read from `/assets`); each that
+is not is an error at its line, `'../../mygame/save.json' is /assets/mygame/save.json, outside
+/assets/skins/blue`. A `use` and a binding are not held: a module's name, and the program's
+model.
+
 **Lines** are a sidecar, `"lines"`, the last member, one per entry in a fixed walk (in
 `kim.h`). `KV_KIM_NO_LINES` leaves it out and changes no other byte.
 

@@ -114,4 +114,11 @@ void test_path(kv::TestCtx& c) {
     // path_dir.
     path_dir("/assets/a/b.kim", r); KV_CHECK(c, !strcmp(r.c_str(), "/assets/a"));
     path_dir("/x", r);              KV_CHECK(c, !strcmp(r.c_str(), "/"));
+    // path_within: the directory itself or under it, without regard to case.
+    KV_CHECK(c, path_within("/assets/skins/blue/a.png", "/assets/skins/blue"));
+    KV_CHECK(c, path_within("/assets/Skins/BLUE/img/a.png", "/assets/skins/blue/"));
+    KV_CHECK(c, path_within("/assets/skins/blue", "/assets/skins/blue"));
+    KV_CHECK(c, !path_within("/assets/skins/bluer/a.png", "/assets/skins/blue"));
+    KV_CHECK(c, !path_within("/assets/mygame/save.json", "/assets/skins/blue"));
+    KV_CHECK(c, path_within("/anything", "/"));
 }

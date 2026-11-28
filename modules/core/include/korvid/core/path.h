@@ -101,6 +101,10 @@ PathError path_resolve(const char* base, const char* text, PathBuf& out, u32 fla
 PathError path_resolve(const char* base, const char* text, usize len, PathBuf& out, u32 flags = 0);
 // The directory of an absolute path: "/assets/a/b.kim" is "/assets/a"; "/x" is "/".
 void      path_dir(const char* path, PathBuf& out);
+// Whether an absolute, resolved path is the directory `dir` (absolute, resolved) or under it,
+// without regard to case, as the tree finds files: "/assets/Skins/blue/a.png" is within
+// "/assets/skins/blue"; "/assets/skins/bluer/a.png" is not. "/" holds everything.
+bool      path_within(const char* path, const char* dir);
 
 static_assert(sizeof(PathBuf) == 128, "PathBuf is 128 bytes");
 static_assert(__is_trivially_copyable(PathBuf), "PathBuf is plain data, moved by memcpy");

@@ -586,6 +586,15 @@ void krome_provide(Engine& e, const char* path, const void* data, usize size) {
     s->provided.push(p);
 }
 
+const void* krome_provided(Engine& e, const char* path, usize* size) {
+    KromeModule* s = krome_state(e);
+    if (!s || !path) return nullptr;
+    Name n = krome_path_name(path);
+    for (const KromeModule::Provided& p : s->provided)
+        if (p.path == n) { if (size) *size = p.size; return p.data; }
+    return nullptr;
+}
+
 void krome_theme(Engine& e, const char* theme) {
     KromeModule* s = krome_state(e);
     if (!s) return;

@@ -32,6 +32,7 @@ behaviour written in Lua on what every behaviour has (Krome slice 8, KR36).
     build/linux-dev/bin/kromedemo --bench --pacing continuous --prof-report   # 2,000 nodes laid out and painted every tick
     build/linux-dev/bin/kromedemo --player           # a skin written by hand (assets/player.kim): a classic player from its sheets
     build/linux-dev/bin/kromedemo --player --demo    # presses through it and checks the model: "demo passed"
+    build/linux-dev/bin/kromedemo --skin examples/kromedemo/skin   # a skin from a directory, compiled as it runs (krome_dir): save main.kim and it is taken again
 
 The pictures are taken once Krome has settled (`krome_settled`: fonts in, changes painted),
 with the tick count held at 0, so two runs compare:

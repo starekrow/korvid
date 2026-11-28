@@ -162,6 +162,19 @@ void path_dir(const char* path, PathBuf& out) {
     out.set(path, slash == path ? 1 : (usize)(slash - path));
 }
 
+bool path_within(const char* path, const char* dir) {
+    if (!path || !dir) return false;
+    usize dn = strlen(dir);
+    while (dn > 1 && dir[dn - 1] == '/') --dn;
+    if (dn == 1 && dir[0] == '/') return path[0] == '/';
+    LocalPath fp, fd;
+    utf8_fold(path, strlen(path), fp);
+    utf8_fold(dir, dn, fd);
+    if (fp.len() < fd.len() || memcmp(fp.c_str(), fd.c_str(), fd.len()) != 0) return false;
+    char next = fp.c_str()[fd.len()];
+    return next == 0 || next == '/';
+}
+
 void PathBuf::free() {
     if (cap) free_in(h.alloc, h.heap, cap);
     cap = 0;

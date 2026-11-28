@@ -69,10 +69,16 @@ constexpr u32 KV_KIM_NO_LINES   = 1u << 0;
 // Parses .kim text into the document. Nodes and strings from `alloc` (an arena: nothing
 // here frees). `file` is the asset path the document records. False, and the document a
 // lone null, when there was any error; every error found is in `errors`.
-bool kim_parse(const char* text, usize len, const char* file, Allocator* alloc, JsonDoc& doc, KimErrors& errors, u32 flags = 0);
+//
+// `within`: the place of a document a program was handed rather than made (a skin from a
+// directory, krome_dir): every path it writes must resolve inside it, without regard to case,
+// and none may be made from a parameter ("{icon}", which the build would read from /assets);
+// each that is not is an error at its line. `use` is a module's name, not a path, and is not
+// held. A binding (@cover) is the program's model and is not held either.
+bool kim_parse(const char* text, usize len, const char* file, Allocator* alloc, JsonDoc& doc, KimErrors& errors, u32 flags = 0, const char* within = nullptr);
 
 // kim_parse, then kbor_write: the .kimb's bytes appended to `out`. Its working memory is
 // its own and freed before it returns.
-bool kim_compile(const char* text, usize len, const char* file, Array<u8>& out, KimErrors& errors, u32 flags = 0);
+bool kim_compile(const char* text, usize len, const char* file, Array<u8>& out, KimErrors& errors, u32 flags = 0, const char* within = nullptr);
 
 } // namespace kv

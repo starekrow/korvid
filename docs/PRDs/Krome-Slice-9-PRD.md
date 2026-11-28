@@ -1,6 +1,6 @@
 # Krome Slice 9 — Text whole, scrolls put back, behaviours told more, and skins from a directory
 
-Nov 27, 2026 · @starekrow · building (see Status)
+Nov 27, 2026 · @starekrow · built Nov 28 (see Status)
 
 ## Goal and exit criteria
 
@@ -206,3 +206,41 @@ engine slice 14's `slice-14`). As above, and:
 - **Checked:** `platform_tests` (1,555; `io mount at a prefix` new, under both backends): reads
   under the prefix, nothing outside it, `..` refused, a link out refused and one that stays in
   read, unmounting, and a mount with no prefix refused.
+
+**Milestone 5, `krome_dir` (KR38): built Nov 28, 2026**, on the branch `slice-15`, after engine
+slice 15 (one namespace for paths), whose milestones 3 and 4 it stands on: a skin mounted at a
+place in the tree, its paths read where they are written. As above, and:
+
+- **The place** is `/assets/skins/<name>`, or `at`, a place under `/assets` of the program's
+  own, not the draft's `skin/<name>/` prefix: the mount is engine slice 15's `IoQueue::mount`
+  with `IoMountHeld`, and the program opens a screen by its place,
+  `krome_open(e, "/assets/skins/blue/main.kimb", "main")`. Two skins are open at once.
+- **Inside and nowhere else** is the compiler's, not a resolver of Krome's: `kim_parse` and
+  `kim_compile` take a `within` place, and a path a held document writes that resolves
+  outside it (`path_within`, core, without regard to case), or that is made from a parameter
+  (`"{icon}"`, which the build would read from `/assets`), is a mistake at its file and line.
+  A link out is the held mount's refusal. A `use` names a module, so a skin may use
+  `krome/std` or any prelude the program has; a binding is the program's model (the paths
+  record's Decided 2).
+- **The check** runs in `krome_dir_open`, before Krome sees anything: each `.kimb` against its
+  uses, found among the skin's own, then what Krome was given (`krome_provided`, new), then
+  the mounts. A mistake anywhere and nothing is given, the mount is taken away, and the
+  program has each mistake with its file and line.
+- **Saves**: an `FsWatch` on the directory, polled in the Input phase and stated to the
+  platform by a watched waker, so an idle window takes a save at once. A `.kim` with mistakes
+  is not given (`krome_dir_errors`), and Krome keeps what it had.
+- **Not held**: a skin's Lua, which runs as any screen's script; `scripts = false` refuses a
+  `script` line. **Not done**: a closed skin's assets let go (nothing in `asset` frees one),
+  and a skin from an archive.
+- **`kromedemo --skin DIR`**, and `examples/kromedemo/skin/`, a skin of the gallery's pieces
+  (its frame, buttons, knob strip, the dial and the path slider), its pictures its own.
+- **Checked:** `krome_dir_tests` (34: two skins at once, each read through its place; a
+  save taken with the model kept; a save with a mistake kept back; a path out refused at its
+  line and nothing left mounted; a check's mistake; a script refused; a name of two segments
+  and a place under `/user` refused; closing), `kim_tests` (62: a held document's paths, one
+  out, one through a sibling's name, one from a parameter), `core_tests` (`path_within`), and
+  every suite on linux-debug, linux-dev and linux-ship; core, kim, krome and krome_dir under
+  `--sanitize address,undefined`; `kromedemo --demo` passes; `kromedemo --skin` drawn on the
+  CPU renderer. render-gate was not run: nothing that draws changed. `tools/doccheck.sh`
+  reports nothing new.
+

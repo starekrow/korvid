@@ -89,6 +89,7 @@ struct Parser {
     JsonBuilder b;
     KimErrors&  errors;
     bool        broken = false; // a structural error: stop
+    const char* within = nullptr; // a held document's place: a path it writes must be in it (Krome slice 9, KR38)
 
     Array<Entry> uses{}, scripts{}, props{};
     Array<Named> screens{}, defs{}, styles{}, themes{}, fonts{};
@@ -130,21 +131,34 @@ struct Parser {
     // for another ("{param}", "@binding", empty) is left for the build to fill and read from
     // /assets; one above the root is the document's mistake, at its line.
     JsonRef path_string(const char* s, u32 n, u32 c) {
-        if (!n || s[0] == '{' || s[0] == '@') return b.string(s, n);
+        if (!n || s[0] == '@') return b.string(s, n);
+        if (s[0] == '{') { held_template(s, n, c); return b.string(s, n); }
         if (doc_dir.empty()) find_doc_dir();
         LocalPath out;
         PathError e = path_resolve(doc_dir.c_str(), s, n, out);
         if (e != PathError::None) { err(c, "'%.*s': %s (read from %s)", (int)(n < 160 ? n : 160), s, path_error_name(e), doc_dir.c_str()); return b.string(s, n); }
+        held_inside(s, n, out, c);
         return b.string(out.c_str(), out.len());
+    }
+    // A held document's path, resolved, that is not in its place: the document's mistake.
+    void held_inside(const char* s, u32 n, const PathBuf& out, u32 c) {
+        if (within && !path_within(out.c_str(), within))
+            err(c, "'%.*s' is %.*s, outside %s", (int)(n < 120 ? n : 120), s, (int)(out.len() < 160 ? out.len() : 160), out.c_str(), within);
+    }
+    // One made from a parameter would be read from /assets, wherever the parameter came from.
+    void held_template(const char* s, u32 n, u32 c) {
+        if (within) err(c, "'%.*s': a path in %s is written out, not made from a parameter", (int)(n < 120 ? n : 120), s, within);
     }
     // A path made absolute, as a string of the parser's allocator.
     const char* resolved_copy(const char* s, u32 c) {
         u32 n = (u32)strlen(s);
-        if (!n || s[0] == '{' || s[0] == '@') return s;
+        if (!n || s[0] == '@') return s;
+        if (s[0] == '{') { held_template(s, n, c); return s; }
         if (doc_dir.empty()) find_doc_dir();
         LocalPath out;
         PathError e = path_resolve(doc_dir.c_str(), s, n, out);
         if (e != PathError::None) { err(c, "'%.*s': %s (read from %s)", (int)(n < 160 ? n : 160), s, path_error_name(e), doc_dir.c_str()); return s; }
+        held_inside(s, n, out, c);
         char* copy = (char*)alloc_in(alloc, out.len() + 1, 1);
         if (!copy) return s;
         memcpy(copy, out.c_str(), out.len() + 1);
@@ -1054,9 +1068,10 @@ struct Parser {
 
 } // namespace
 
-bool kim_parse(const char* text, usize len, const char* file, Allocator* alloc, JsonDoc& doc, KimErrors& errors, u32 flags) {
+bool kim_parse(const char* text, usize len, const char* file, Allocator* alloc, JsonDoc& doc, KimErrors& errors, u32 flags, const char* within) {
     u32 before = errors.total;
     Parser p(text, len, file, alloc, errors);
+    p.within = within;
     p.keep_lines = !(flags & KV_KIM_NO_LINES);
     p.parse();
     bool ok = errors.total == before && !p.broken;
@@ -1075,14 +1090,14 @@ bool kim_parse(const char* text, usize len, const char* file, Allocator* alloc, 
     return ok;
 }
 
-bool kim_compile(const char* text, usize len, const char* file, Array<u8>& out, KimErrors& errors, u32 flags) {
+bool kim_compile(const char* text, usize len, const char* file, Array<u8>& out, KimErrors& errors, u32 flags, const char* within) {
     Arena arena;
     if (!arena_create(arena, len * 64 + (1u << 20), "kim", MemTag{})) {
         errors.add(file, 0, 0, "out of memory");
         return false;
     }
     JsonDoc doc;
-    bool ok = kim_parse(text, len, file, &arena.a, doc, errors, flags);
+    bool ok = kim_parse(text, len, file, &arena.a, doc, errors, flags, within);
     if (ok) kbor_write(doc, out);
     arena_destroy(arena);
     return ok;
