@@ -92,15 +92,48 @@ void fail_bitmap(Engine& e, AssetState_& s, Handle h, FontAsset& f, AssetError e
 
 // The description into the record: the image's path (beside `base` when one is given), the
 // cells, the characters decoded.
+// The image a .kbf names, read beside it: the .kbf's directory, then the name's segments,
+// "." dropped, ".." taking one off, repeated separators folded. A ".." past the root is
+// Outside, not a path the queue refuses later. Without a base (a description given in code),
+// the name from the root.
+enum class KbfPath : u8 { Ok, Outside, Long, Empty };
+KbfPath kbf_image_path(const char* base, const char* rel, char* out, usize cap) {
+    usize n = 0;
+    if (base) for (usize i = 0; base[i]; ++i) if (base[i] == '/') n = i; // the directory, without its last '/'
+    if (n >= cap) return KbfPath::Long;
+    if (n) memcpy(out, base, n);
+    for (const char* p = rel; *p;) {
+        while (*p == '/' || *p == '\\') ++p;
+        if (!*p) break;
+        const char* seg = p;
+        while (*p && *p != '/' && *p != '\\') ++p;
+        usize len = (usize)(p - seg);
+        if (len == 1 && seg[0] == '.') continue;
+        if (len == 2 && seg[0] == '.' && seg[1] == '.') {
+            if (!n) return KbfPath::Outside;
+            while (n && out[n - 1] != '/') --n;
+            if (n) --n;
+            continue;
+        }
+        if (n + (n ? 1 : 0) + len >= cap) return KbfPath::Long;
+        if (n) out[n++] = '/';
+        memcpy(out + n, seg, len);
+        n += len;
+    }
+    out[n] = 0;
+    return n ? KbfPath::Ok : KbfPath::Empty;
+}
+
 bool describe(AssetState_& s, FontBitmap& b, const BitmapFontDesc& d, const char* base, const char** why) {
     if (!d.image || !*d.image) { *why = "it names no image"; return false; }
     if (!d.cell_w || !d.cell_h) { *why = "its cell has no size"; return false; }
     if (!d.chars || !*d.chars) { *why = "it names no characters"; return false; }
-    usize dir = 0;
-    if (base) for (usize i = 0; base[i]; ++i) if (base[i] == '/') dir = i + 1;
-    if (dir + strlen(d.image) >= sizeof b.image) { *why = "its image's path is too long"; return false; }
-    if (dir) memcpy(b.image, base, dir);
-    strncpy(b.image + dir, d.image, sizeof b.image - dir - 1);
+    switch (kbf_image_path(base, d.image, b.image, sizeof b.image)) {
+    case KbfPath::Ok: break;
+    case KbfPath::Outside: *why = "its image's path is above the asset root"; return false;
+    case KbfPath::Long: *why = "its image's path is too long"; return false;
+    case KbfPath::Empty: *why = "its image's path names no file"; return false;
+    }
     b.cell_w = d.cell_w;
     b.cell_h = d.cell_h;
     b.advance = d.advance;

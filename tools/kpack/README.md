@@ -10,8 +10,8 @@ its closure is `core`, `platform`, `cli`, `tool`, `pack` and `inflate`.
 ## Using it
 
 ```bash
-kpack pack out.kpak build/linux-dev/bin/assets          # everything under the directory
-kpack pack out.kpak bin/assets @files.rsp               # the files a list names (paths under the root)
+kpack pack out.kpak build/assets/rocks                  # everything under the directory
+kpack pack out.kpak build/assets/rocks @files.rsp       # the files a list names (paths under the root)
 kpack list game.kpak                                    # every entry: size, stored size, method, CRC, offset
 kpack verify game.kpak                                  # read every entry back and check its CRC-32
 kpack extract game.kpak out/                            # every entry as a file
@@ -24,10 +24,10 @@ success, 1 when the job failed (a file that would not read, a bad CRC, a write t
 failed), 2 for a command line the CLI refused.
 
 **In a build.** A game opts in with `tools = { "kpack" }` in its `module.lua`. kpack's
-`pack` rule runs once per such executable over exactly the assets its module closure
-stages under `bin/assets/` (kormake knows the list; Ninja passes it in a response file),
-writing `bin/<exe>.kpak`. The ship config builds it by default; the other configs build
-it by name (`ninja -C build/linux-dev bin/rocks.kpak`). `kormake package
+`pack` rule runs once per such executable, after goldberg has cooked its assets, over the
+output tree goldberg wrote for it (`build/assets/<exe>/`, named by `bin/<exe>.assets`),
+writing `bin/<exe>.kpak`. Every config builds it by name only (`ninja -C build/linux-dev
+bin/rocks.kpak`): goldberg cooks loose, in ship too. `kormake package
 linux-ship <exe>` puts the executable, the pack, the shaders and the licenses in
 `dist/<exe>/`.
 

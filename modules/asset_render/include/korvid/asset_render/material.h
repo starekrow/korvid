@@ -38,7 +38,7 @@ struct MaterialAsset {
     bool         reread = false, again = false; // the module's
 };
 
-// Starts loading <exe dir>/assets/<path> as a material file. Returns the asset handle at
+// Starts loading the asset <path> as a material file. Returns the asset handle at
 // once, or null under the same conditions as asset_load_texture. The same path returns
 // the same handle. The scope takes a reference (the global scope without one); the
 // material takes one on its texture, which therefore lives at least as long.

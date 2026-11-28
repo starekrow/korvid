@@ -8,6 +8,7 @@
 #include "korvid/core/memory.h"
 #include "korvid/core/pool.h"
 #include "korvid/core/profile.h"
+#include "korvid/core/utf8.h"
 #include "korvid/math/fields.h"
 #include "korvid/platform/io.h"
 #include "korvid/scene/parent.h"
@@ -348,7 +349,8 @@ Handle anim_create(Engine& e, const AnimClipDesc& desc) { return anim_create(e, 
 
 Handle anim_find(Engine& e, const char* name) {
     AnimState_* s = state(e);
-    const Handle* h = s && name ? s->by_path.find(name_lookup(name)) : nullptr;
+    char key_[KV_ASSET_PATH_MAX];
+    const Handle* h = s && name ? s->by_path.find(name_lookup(asset_path_key(name, key_))) : nullptr;
     return h && s->clips.valid(*h) ? *h : Handle{};
 }
 
@@ -367,11 +369,13 @@ Handle anim_load(Engine& e, const char* path, Handle scope) {
     IoQueue* io = platform_io(e);
     if (!s || !io || !path) { KV_ERROR("anim", "cannot load '%s': anim and platform must be up", path ? path : "?"); return Handle{}; }
     if (strlen(path) >= KV_ASSET_PATH_MAX) { KV_ERROR("anim", "path too long: '%s'", path); return Handle{}; }
+    char key_[KV_ASSET_PATH_MAX];
+    path = asset_path_key(path, key_);
     Name name = name_intern(path);
     if (const Handle* existing = s->by_path.find(name)) return held(e, scope, *existing);
 
     AnimClip c{};
-    strncpy(c.path, path, sizeof c.path - 1);
+    utf8_copy(c.path, sizeof c.path, path);
     c.state = AssetState::Pending;
     Handle h = s->clips.create(c);
     if (h.is_null()) return Handle{};

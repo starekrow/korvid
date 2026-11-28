@@ -3,9 +3,10 @@
 // checkerboard), so materials can be built from it at once and sprites drawn with it
 // before the file has arrived. The file read is submitted to the platform I/O queue, the
 // decode and upload happen in "asset_render.pump" (phase PreSim, main thread), and completion
-// is an AssetReady or AssetFailed event at the next phase boundary. Paths are relative to
-// <exe dir>/assets/ (kormake copies a module's assets/ there under the module's name).
-// Loading a path twice returns the same handle; the record lives while a scope or another
+// is an AssetReady or AssetFailed event at the next phase boundary. Paths are asset paths,
+// read by the I/O queue from its mounts (korvid/platform/io.h): a module's assets/ is under
+// the module's name, in the tree goldberg cooks for the program or in its pack. Loading a
+// path twice, however it is spelled (asset_path_key), returns the same handle; the record lives while a scope or another
 // asset holds it (korvid/asset/scope.h), and the scope-less load holds it for the run.
 //
 // The kind is asset_render's, registered with the asset module like any other module's
@@ -33,7 +34,7 @@ struct TextureAsset {
     bool       reread = false, again = false; // the module's: a reload's read is out; read once more when it lands
 };
 
-// Starts loading <exe dir>/assets/<path> as a PNG (8-bit samples, any color type, no
+// Starts loading the asset <path> as a PNG (8-bit samples, any color type, no
 // interlace). Returns the asset handle at once, or null if the renderer, the platform or
 // asset_render is not up, the path is too long (127 characters), or the tables are full.
 // The same path returns the same handle; a second call never starts a second read. The

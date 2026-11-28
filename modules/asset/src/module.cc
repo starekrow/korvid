@@ -4,6 +4,7 @@
 #include "korvid/core/engine.h"
 #include "korvid/core/log.h"
 #include "korvid/platform/io.h"
+#include "korvid/pack/zip.h"
 #include "asset_internal.h"
 
 namespace kv {
@@ -80,6 +81,10 @@ KV_MODULE_DEFINE(asset_module) = {
     .shutdown  = asset_shutdown,
     .memory    = {.reserve = 64 * 1024},
 };
+
+const char* asset_path_key(const char* path, char (&out)[KV_ASSET_PATH_MAX]) {
+    return path && pack_normalize(path, out, sizeof out) ? out : path;
+}
 
 const char* asset_error_name(AssetError err) {
     return (u32)err < (u32)AssetError::Count ? k_error_names[(u32)err] : "?";

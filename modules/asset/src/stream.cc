@@ -3,6 +3,7 @@
 #include "korvid/core/arena.h"
 #include "korvid/core/engine.h"
 #include "korvid/core/log.h"
+#include "korvid/core/utf8.h"
 #include "korvid/platform/io.h"
 #include "asset_internal.h"
 // The decoder's declarations only; the implementation is stb_vorbis.cc.
@@ -212,10 +213,12 @@ Handle stream_load(Engine& e, AssetState_& s, const char* path) {
     IoQueue* io = platform_io(e);
     if (!io || !path) { KV_ERROR("asset", "cannot load stream '%s': asset and platform must be up", path ? path : "?"); return Handle{}; }
     if (strlen(path) >= KV_ASSET_PATH_MAX) { KV_ERROR("asset", "path too long: '%s'", path); return Handle{}; }
+    char key_[KV_ASSET_PATH_MAX];
+    path = asset_path_key(path, key_);
     Name name = name_intern(path);
     if (const Handle* existing = s.stream_by_path.find(name)) return *existing;
     StreamAsset st{};
-    strncpy(st.path, path, sizeof st.path - 1);
+    utf8_copy(st.path, sizeof st.path, path);
     Handle h = s.streams.create(st);
     if (h.is_null()) return Handle{};
     s.stream_by_path.set(name, h);

@@ -412,6 +412,8 @@ void spui_docs_pump(Engine& e, SpuiState_& s) {
 Handle spui_load(Engine& e, const char* path, Handle scope) {
     SpuiState_* s = spui_state(e);
     if (!s || !path || strlen(path) >= KV_SPUI_PATH_MAX) { KV_ERROR("sprite_ui", "cannot load '%s'", path ? path : "?"); return Handle{}; }
+    char key_[KV_ASSET_PATH_MAX];
+    path = asset_path_key(path, key_);
     Name name = name_intern(path);
     Handle h;
     if (const Handle* existing = s->doc_by_path.find(name)) h = *existing;

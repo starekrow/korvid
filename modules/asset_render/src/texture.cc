@@ -8,6 +8,7 @@
 #include "korvid/core/engine.h"
 #include "korvid/core/hash.h"
 #include "korvid/core/log.h"
+#include "korvid/core/utf8.h"
 #include "korvid/platform/io.h"
 #include "korvid/render/renderer.h"
 #include "asset_render_internal.h"
@@ -122,6 +123,8 @@ u32 texture_reload(Engine& e, void* user, const char* path) {
             if (s.textures.is_alive(i) && asset_reread(e, s.general, s.textures.handle_at(i), asset_reread_of(s.textures.items[i]))) ++n;
         return n;
     }
+    char key_[KV_ASSET_PATH_MAX];
+    path = asset_path_key(path, key_);
     Name name = name_lookup(path);
     const Handle* h = name.hash ? s.by_path.find(name) : nullptr;
     TextureAsset* t = h ? s.textures.get(*h) : nullptr;
@@ -189,12 +192,14 @@ Handle texture_load(Engine& e, AssetRenderState& st, const char* path) {
     if (!r || !io || !path) { KV_ERROR("asset_render", "cannot load '%s': asset_render, the renderer and the platform must be up", path ? path : "?"); return Handle{}; }
     if (strlen(path) >= sizeof(TextureAsset::path)) { KV_ERROR("asset_render", "path too long: '%s'", path); return Handle{}; }
 
+    char key_[KV_ASSET_PATH_MAX];
+    path = asset_path_key(path, key_);
     // The same path is the same asset.
     Name name = name_intern(path);
     if (const Handle* existing = s->by_path.find(name)) return *existing;
 
     TextureAsset t{};
-    strncpy(t.path, path, sizeof t.path - 1);
+    utf8_copy(t.path, sizeof t.path, path);
     t.state = AssetState::Pending;
     // The slot exists from now on and shows the placeholder; the upload brings the image.
     TextureDesc td;

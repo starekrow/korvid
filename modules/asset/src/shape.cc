@@ -129,6 +129,8 @@ Handle shape_load(Engine& e, AssetState_& s, const char* source) {
     else format(cooked, sizeof cooked, "%s", source);
     const char* path = cooked;
     if (strlen(path) >= KV_ASSET_PATH_MAX) { KV_ERROR("asset", "path too long: '%s'", path); return Handle{}; }
+    char key_[KV_ASSET_PATH_MAX];
+    path = asset_path_key(path, key_);
     Name name = name_intern(path);
     if (const Handle* existing = s.shape_by_path.find(name)) return *existing;
     ShapeAsset b{};

@@ -191,4 +191,23 @@ machine is to hand.
 
 ## Status
 
-Draft. Nothing is built.
+Draft.
+
+**Milestone 1, the fixes that stand alone (P1): built Nov 28, 2026**, on the branch `slice-15`
+(from `krome-slice-9`). As above, and:
+
+- **`asset_path_key(path, out)`** (`korvid/asset/asset.h`) is an asset's identity until P4:
+  `pack_normalize`'s form, or the path as given when it does not normalize (empty, `..`,
+  absolute), so such a path still fails at its read as it did. Every kind's load, find and
+  reload goes through it: blobs, shapes, fonts, sounds, streams, textures, materials, clips,
+  sheets, sprite_ui documents and maps. The record keeps the normalized path; a bitmap font's
+  inline name (`asset_load_bitmap_font`) is a name, not a path, and is not touched.
+- **The `.kbf` join** applies `.` and `..` and folds separators; a `..` above the root is the
+  `.kbf`'s mistake ("its image's path is above the asset root", a Parse failure) rather than
+  a read the queue refuses. Its own function until `path_resolve` (P3) replaces it.
+- **The stale docs:** `texture.h`, `material.h`, `PlatformMounts`, asset_render's README and
+  kpack's README (which also said ship builds the pack by default; no config does).
+- **Checked:** `asset_tests` (126) and `asset_render_tests` (55): a texture, a material and a
+  bitmap font each loaded by three spellings and found once; a `.kbf` image through `..`,
+  and one above the root. linux-debug, linux-dev, linux-ship, and linux-debug under
+  `--sanitize address,undefined`; `tools/doccheck.sh` reports nothing new.

@@ -46,14 +46,16 @@ struct PlatformWaits {
 };
 
 // Where read_asset looks, set before engine_init (the frame loop's --pack and --assets).
-// At startup the platform mounts, in this order, so later ones win: <exe dir>/assets/ if
-// it exists; <exe dir>/<exe name>.kpak if it exists; each of `packs`; `assets_dir`.
+// At startup the platform mounts, in this order, so later ones win: the program's assets
+// directory (platform_assets_dir: the tree goldberg cooked for it, or assets/ beside a
+// packaged executable) if there is one; <exe dir>/<exe name>.kpak if it exists; each of
+// `packs`; `assets_dir`. In an archive (an Android package) the first two are its entries.
 struct PlatformMounts {
     const char* exe_name = nullptr;     // for the default pack's name; null: none looked for
     const char* packs[8] = {};
     u32         pack_count = 0;
     const char* assets_dir = nullptr;
-    bool        none = false;           // mount nothing, not even <exe dir>/assets/ (a tool)
+    bool        none = false;           // mount nothing, not even the assets directory (a tool)
     IoBackend   io_backend = IoBackend::Auto; // the frame loop's --io sync|ring
 };
 void platform_configure_mounts(const PlatformMounts& mounts);

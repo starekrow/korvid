@@ -328,6 +328,8 @@ Handle tilemap_load(Engine& e, const char* path, Handle scope) {
     TilemapState* s = state(e);
     if (!s || !path) { KV_ERROR("tilemap", "cannot load '%s': the module is not up", path ? path : "?"); return Handle{}; }
     if (strlen(path) >= KV_ASSET_PATH_MAX) { KV_ERROR("tilemap", "path too long: '%s'", path); return Handle{}; }
+    char key_[KV_ASSET_PATH_MAX];
+    path = asset_path_key(path, key_);
     Name name = name_intern(path);
     Handle h;
     if (const Handle* existing = s->by_path.find(name)) h = *existing;

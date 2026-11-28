@@ -117,6 +117,9 @@ void test_asset_render(TestCtx& c) {
     KV_CHECK(c, t && t->state == AssetState::Ready && t->width == 2 && t->generation == 0 && t->hash != 0);
     KV_CHECK(c, m && m->state == AssetState::Ready && m->texture_asset == tex);
     Handle renderer_texture = t->texture;
+    // One file however its path is spelled: one asset, loaded once (engine slice 15, P1).
+    KV_CHECK(c, asset_load_texture(e, "./a.png") == tex && asset_load_texture(e, ".\\a.png") == tex);
+    KV_CHECK(c, asset_load_material(e, ".//m.material.json") == mat && asset_material_find(e, "./m.material.json") == mat);
 
     // Nothing loaded from a path: nothing asked.
     KV_CHECK(c, asset_reload(e, "nothing/here.png") == 0);

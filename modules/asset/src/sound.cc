@@ -5,6 +5,7 @@
 #include "korvid/core/engine.h"
 #include "korvid/core/log.h"
 #include "korvid/core/memory.h"
+#include "korvid/core/utf8.h"
 #include "korvid/platform/io.h"
 #include "asset_internal.h"
 #include <string.h>
@@ -229,11 +230,13 @@ Handle sound_load(Engine& e, AssetState_& st, const char* path) {
     IoQueue* io = platform_io(e);
     if (!io || !path) { KV_ERROR("asset", "cannot load sound '%s': asset and platform must be up", path ? path : "?"); return Handle{}; }
     if (strlen(path) >= KV_ASSET_PATH_MAX) { KV_ERROR("asset", "path too long: '%s'", path); return Handle{}; }
+    char key_[KV_ASSET_PATH_MAX];
+    path = asset_path_key(path, key_);
     Name name = name_intern(path);
     if (const Handle* existing = s->sound_by_path.find(name)) return *existing;
 
     SoundAsset snd{};
-    strncpy(snd.path, path, sizeof snd.path - 1);
+    utf8_copy(snd.path, sizeof snd.path, path);
     snd.state = AssetState::Pending;
     Handle h = s->sounds.create(snd);
     if (h.is_null()) return Handle{};

@@ -1,7 +1,9 @@
 // Bitmap fonts (docs/PRDs/Krome-Slice-7-PRD.md, KR32), without a renderer: a .kbf parsed and
 // its mistakes, a font of 3 x 5 cells read from files at twice its size, the character drawn
-// for one it lacks, a font with none, an image too small for its characters, and the same
-// font described in code. The files are written here, into a directory mounted as the root.
+// for one it lacks, a font with none, an image too small for its characters, an image read
+// beside its .kbf through "..", one above the root, one font's path spelled three ways, and
+// the same font described in code. The files are written here, into a directory mounted as
+// the root.
 #include "korvid/asset/font.h"
 #include "korvid/asset/module.h"
 #include "korvid/core/array.h"
@@ -107,6 +109,8 @@ void test_bitmap_font(kv::TestCtx& c) {
     KV_CHECK(c, write_text(dir, "bm/greedy.kbf", "image \"digits.png\"\ncell 3 5\nchars \"0123456789abcdefghij\"\n"));
     KV_CHECK(c, write_text(dir, "bm/lost.kbf", "image \"nowhere.png\"\ncell 3 5\nchars \"01\"\n"));
     KV_CHECK(c, write_text(dir, "bm/bad.kbf", "image \"digits.png\"\ncells 3 5\n"));
+    KV_CHECK(c, write_text(dir, "bm/up.kbf", "image \"../bm/./digits.png\"\ncell 3 5\nchars \"01\"\n"));
+    KV_CHECK(c, write_text(dir, "bm/out.kbf", "image \"../../digits.png\"\ncell 3 5\nchars \"01\"\n"));
     const ModuleDesc* const list[] = {&platform_module, &asset_module};
     Engine e;
     KV_CHECK(c, engine_init(e, list));
@@ -132,6 +136,8 @@ void test_bitmap_font(kv::TestCtx& c) {
     KV_CHECK(c, font_glyph(f, 'x') == nullptr && font_glyph_or_replacement(f, 'x') == space && font_measure(f, "1x1") == 18.0f);
     // The same file at another size is another strike; at the same, the same handle.
     KV_CHECK(c, asset_load_font(e, "bm/digits.kbf", 10.0f) == h);
+    // However its path is spelled (engine slice 15, P1).
+    KV_CHECK(c, asset_load_font(e, "./bm//digits.kbf", 10.0f) == h && asset_load_font(e, "bm\\digits.kbf", 10.0f) == h);
     Handle h26 = asset_load_font(e, "bm/digits.kbf", 26.0f);
     KV_CHECK(c, h26 != h && settle(e, h26) == AssetState::Ready && font_glyph(*asset_font(e, h26), '0')->size.y == 26.0f);
 
@@ -148,6 +154,11 @@ void test_bitmap_font(kv::TestCtx& c) {
     KV_CHECK(c, settle(e, lost) == AssetState::Failed && asset_font(e, lost)->error == AssetError::NotFound);
     Handle bad = asset_load_font(e, "bm/bad.kbf", 5.0f);
     KV_CHECK(c, settle(e, bad) == AssetState::Failed && asset_font(e, bad)->error == AssetError::Parse);
+    // The image is read beside the .kbf, its ".." applied; one above the root is the .kbf's
+    // mistake, not a read the queue refuses.
+    KV_CHECK(c, settle(e, asset_load_font(e, "bm/up.kbf", 5.0f)) == AssetState::Ready);
+    Handle out = asset_load_font(e, "bm/out.kbf", 5.0f);
+    KV_CHECK(c, settle(e, out) == AssetState::Failed && asset_font(e, out)->error == AssetError::Parse);
 
     // Described in code, as an inline font of a .kim is: the same glyphs.
     BitmapFontDesc d;

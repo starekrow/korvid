@@ -286,6 +286,8 @@ Handle anim_sheet_load(Engine& e, const char* path, Handle scope) {
     AnimState_* s = anim_state(e);
     if (!s || !path) { KV_ERROR("anim", "cannot load sheet '%s': anim is not up", path ? path : "?"); return Handle{}; }
     if (strlen(path) >= KV_ASSET_PATH_MAX) { KV_ERROR("anim", "path too long: '%s'", path); return Handle{}; }
+    char key_[KV_ASSET_PATH_MAX];
+    path = asset_path_key(path, key_);
     Name name = name_intern(path);
     Handle h;
     if (const Handle* existing = s->sheet_by_path.find(name)) h = *existing;

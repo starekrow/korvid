@@ -16,6 +16,12 @@ enum class AssetState : u8 { Pending, Ready, Failed };
 
 constexpr u32 KV_ASSET_PATH_MAX = 128; // bytes, NUL included, for asset paths
 
+// An asset's identity: its path as the pack module normalizes it, so "a//b.png", "./a/b.png"
+// and "a\b.png" are "a/b.png" and one asset, loaded once. Returns `out`, or `path` itself when
+// it does not normalize (empty, "..", absolute, too long): such a path is its own identity, and
+// its read fails as it did. Every kind's load and find goes through it.
+const char* asset_path_key(const char* path, char (&out)[KV_ASSET_PATH_MAX]);
+
 // Why a load failed. NotFound and Read come from the I/O queue (Err::NotFound, anything else);
 // Decode is a file's decoder (PNG, TrueType, WAV, Ogg, kshape); Upload the renderer; Parse a
 // text file's parser. A failed asset keeps its handle, so nothing downstream has to care.

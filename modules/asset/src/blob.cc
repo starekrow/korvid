@@ -3,6 +3,7 @@
 #include "korvid/core/engine.h"
 #include "korvid/core/hash.h"
 #include "korvid/core/log.h"
+#include "korvid/core/utf8.h"
 #include "korvid/platform/io.h"
 #include "asset_internal.h"
 #include <string.h>
@@ -109,10 +110,12 @@ Handle blob_load(Engine& e, AssetState_& s, const char* path) {
     IoQueue* io = platform_io(e);
     if (!io || !path) { KV_ERROR("asset", "cannot load '%s': asset and platform must be up", path ? path : "?"); return Handle{}; }
     if (strlen(path) >= KV_ASSET_PATH_MAX) { KV_ERROR("asset", "path too long: '%s'", path); return Handle{}; }
+    char key_[KV_ASSET_PATH_MAX];
+    path = asset_path_key(path, key_);
     Name name = name_intern(path);
     if (const Handle* existing = s.blob_by_path.find(name)) return *existing;
     BlobAsset b{};
-    strncpy(b.path, path, sizeof b.path - 1);
+    utf8_copy(b.path, sizeof b.path, path);
     Handle h = s.blobs.create(b);
     if (h.is_null()) return Handle{};
     s.blob_by_path.set(name, h);

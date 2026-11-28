@@ -139,6 +139,8 @@ u32 material_kind_reload(Engine& e, void* user, const char* path) {
             if (s.materials.is_alive(i) && asset_reread(e, s.general, s.materials.handle_at(i), asset_reread_of(s.materials.items[i]))) ++n;
         return n;
     }
+    char key_[KV_ASSET_PATH_MAX];
+    path = asset_path_key(path, key_);
     Name name = name_lookup(path);
     const Handle* h = name.hash ? s.material_by_path.find(name) : nullptr;
     MaterialAsset* m = h ? s.materials.get(*h) : nullptr;
@@ -261,11 +263,13 @@ Handle material_load(Engine& e, AssetRenderState& st, const char* path) {
     if (!r || !io || !path) { KV_ERROR("asset_render", "cannot load material '%s': asset_render, the renderer and the platform must be up", path ? path : "?"); return Handle{}; }
     if (strlen(path) >= KV_ASSET_PATH_MAX) { KV_ERROR("asset_render", "path too long: '%s'", path); return Handle{}; }
 
+    char key_[KV_ASSET_PATH_MAX];
+    path = asset_path_key(path, key_);
     Name name = name_intern(path);
     if (const Handle* existing = s->material_by_path.find(name)) return *existing;
 
     MaterialAsset m{};
-    strncpy(m.path, path, sizeof m.path - 1);
+    utf8_copy(m.path, sizeof m.path, path);
     m.state    = AssetState::Pending;
     MaterialDesc first = m.desc;
     first.name = path; // the renderer's row is called what the file is
@@ -323,6 +327,8 @@ const MaterialAsset* asset_material(Engine& e, Handle asset) {
 Handle asset_material_find(Engine& e, const char* path) {
     AssetRenderState* s = asset_render_state(e);
     if (!s || !path) return Handle{};
+    char key_[KV_ASSET_PATH_MAX];
+    path = asset_path_key(path, key_);
     Name name = name_lookup(path);
     if (name.is_null()) return Handle{};
     const Handle* h = s->material_by_path.find(name);

@@ -173,6 +173,7 @@ Header `korvid/asset/asset.h` (every kind's header includes it):
 | `AssetFailed{asset, error, reload}` | event | the asset failed. `reload`: a reload's read could not be used, and it keeps what it had |
 | `AssetReloaded{asset}` | event | the asset was made again from its changed file: the same handle, new contents |
 | `asset_error_name(err)` | function | `"not found"`, `"decode error"`, ... |
+| `asset_path_key(path, out)` | function | an asset's identity: its path normalized (`a//b`, `./a/b`, `a\b` are `a/b`), so each spelling of one file is one asset |
 | `KV_ASSET_PATH_MAX` | constant | 128 bytes, NUL included |
 
 Textures and materials (`korvid/asset_render/texture.h`, `material.h`) are asset_render's.

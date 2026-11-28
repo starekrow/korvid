@@ -83,7 +83,7 @@ A sprite then carries `g.rock_material` in its `Sprite::material`. For a texture
 handle to put in a `MaterialDesc` of your own.
 
 **Write the material file.** `assets/rock.material.json` in your module's directory;
-kormake copies it to `bin/assets/<module>/`:
+goldberg cooks it into the program's tree under the module's name, `<module>/rock.material.json`:
 
 ```json
 { "texture": "mygame/rock.png", "blend": "alpha", "tint": [1, 1, 1, 1] }

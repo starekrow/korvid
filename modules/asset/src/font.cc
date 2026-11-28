@@ -528,6 +528,8 @@ Handle font_load(Engine& e, AssetState_& st, const char* path, const FontDesc& d
     f32 px = desc.px;
     if (!io || !path) { KV_ERROR("asset", "cannot load font '%s': asset and platform must be up", path ? path : "?"); return Handle{}; }
     if (strlen(path) >= KV_ASSET_PATH_MAX) { KV_ERROR("asset", "path too long: '%s'", path); return Handle{}; }
+    char key_[KV_ASSET_PATH_MAX];
+    path = asset_path_key(path, key_);
     if (!(px >= 4.0f && px <= 256.0f)) { KV_ERROR("asset", "font '%s': size %g is outside [4, 256]", path, px); return Handle{}; }
     // A bitmap font: its .kbf read, then its image (bitmap_font.cc). Its key is a strike's.
     usize plen = strlen(path);
@@ -572,7 +574,7 @@ Handle font_load(Engine& e, AssetState_& st, const char* path, const FontDesc& d
     if (const Handle* existing = s->font_by_key.find(name)) return *existing;
 
     FontAsset f{};
-    strncpy(f.path, path, sizeof f.path - 1);
+    utf8_copy(f.path, sizeof f.path, path);
     f.px    = px;
     f.state = AssetState::Pending;
     if (m) {

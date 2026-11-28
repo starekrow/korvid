@@ -50,6 +50,8 @@ namespace {
 
 template <class R>
 u32 reread_by_path(Engine& e, AssetState_& s, Pool<R>& pool, Map<Name, Handle>& by_path, const char* path) {
+    char key_[KV_ASSET_PATH_MAX];
+    path = asset_path_key(path, key_);
     Name n = name_lookup(path);
     if (n.hash == 0) return 0;
     const Handle* h = by_path.find(n);
