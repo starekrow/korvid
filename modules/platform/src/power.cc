@@ -4,6 +4,8 @@
 #include "power_internal.h"
 #include "platform_state.h"
 #include "korvid/core/engine.h"
+#include "korvid/core/phase.h"
+#include "wake_watch.h"
 #include "korvid/core/format.h"
 #include "korvid/core/log.h"
 #include "korvid/core/memory.h"
@@ -19,6 +21,7 @@ struct PowerState {
     bool     tried = false;          // os_power_start was asked: null then is "not offered"
     char     not_offered[160] = "";
     bool     want_system = false, want_display = false;
+    bool     sleeping_sent = false;  // a SystemSleeping went out last pump: the next lets the OS sleep
 };
 
 namespace {
@@ -46,13 +49,8 @@ void tell(PowerState& p) {
 AwakeHold platform_keep_awake(Engine& e, KeepAwake what, const char* why) {
     PlatformState* s = power_platform(e);
     if (!s) return {};
-    if (!s->power) s->power = new (mem_alloc(sizeof(PowerState))) PowerState{};
+    if (!s->power) return {};
     PowerState& p = *s->power;
-    if (!p.tried) {
-        p.tried = true;
-        p.os = os_power_start(p.not_offered, sizeof p.not_offered);
-        if (!p.os) KV_INFO("platform", "keep-awake is not offered here: %s", p.not_offered);
-    }
     for (PowerState::Hold& h : p.holds) {
         if (h.id) continue;
         h.id = p.next_id++;
@@ -90,6 +88,38 @@ AwakeState platform_awake_state(Engine& e) {
     if (p.os) os_power_state(p.os, &out);
     else if (p.tried && (out.system_holds || out.display_holds)) format(out.why_not, sizeof out.why_not, "%s", p.not_offered);
     return out;
+}
+
+PowerState* power_startup(PlatformState& s) {
+    PowerState* p = new (mem_alloc(sizeof(PowerState))) PowerState{};
+    p->tried = true;
+    p->os = os_power_start([](void* st) { platform_wake_state(*(PlatformState*)st); }, &s, p->not_offered, sizeof p->not_offered);
+    if (!p->os) KV_INFO("platform", "the machine's power is not heard here: %s", p->not_offered);
+    return p;
+}
+
+void power_pump(TickContext& ctx) {
+    PlatformState& s = ctx.state_as<PlatformState>();
+    PowerState* p = s.power;
+    if (!p || !p->os) return;
+    // The tick after the one that told the program: it has had its moment.
+    if (p->sleeping_sent) {
+        os_power_sleep_ok(p->os);
+        p->sleeping_sent = false;
+    }
+    PowerNote notes[8];
+    u32 n = os_power_take(p->os, notes, 8);
+    for (u32 i = 0; i < n; ++i) {
+        if (notes[i].sleeping) {
+            KV_INFO("platform", "the machine is going to sleep");
+            ctx.emit(SystemSleeping{});
+            p->sleeping_sent = true;
+        } else {
+            KV_INFO("platform", "the machine has woken, after %.1f s asleep", notes[i].asleep);
+            ctx.emit(SystemWoke{notes[i].asleep});
+        }
+    }
+    if (p->sleeping_sent) platform_wake_state(s); // a next pass soon, to say it is done
 }
 
 void power_shutdown(PowerState* p) {

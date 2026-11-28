@@ -22,7 +22,7 @@
 // --report-place logs the window's size and place at ticks 30 and 60, and --resize-to WxH
 // asks for that size at tick 30 (KR44): with the frame loop's --pos X,Y, a window put back.
 // --keep-awake system|display holds the machine or the display for the run and logs how at
-// tick 60 (KR47).
+// tick 60 (KR47). The machine's sleep and wake are logged as they come (KR46).
 #include "korvid/ticker/module.h"
 #include "korvid/core/engine.h"
 #include "korvid/core/log.h"
@@ -100,6 +100,13 @@ void ticker_tick(TickContext& ctx) {
     // On the monotonic clock, to set against when another program asked for it.
     for (const WindowResized& r : ctx.received<WindowResized>())
         KV_INFO("ticker", "tick %llu: resized to %ux%u, seen at monotonic %.6f", (unsigned long long)ctx.tick, r.width, r.height, time_now());
+    // The machine's sleep (KR46): close the lid, or suspend, with the ticker running.
+    for (const SystemSleeping& z : ctx.received<SystemSleeping>()) {
+        KV_UNUSED(z);
+        KV_INFO("ticker", "tick %llu: the machine is going to sleep", (unsigned long long)ctx.tick);
+    }
+    for (const SystemWoke& w : ctx.received<SystemWoke>())
+        KV_INFO("ticker", "tick %llu: the machine woke, after %.1f s asleep", (unsigned long long)ctx.tick, w.asleep);
     for (const ExitRequested& e : ctx.received<ExitRequested>()) {
         KV_UNUSED(e);
         engine_request_quit(*ctx.engine);
@@ -143,7 +150,7 @@ void ticker_shutdown(Engine& e, ModuleInstance& self) {
 
 constinit const SystemDesc k_systems[] = {
     {.name = ".frame", .phase = Phase::Frame, .fn = ticker_frame, .main_thread = true},
-    {.name = ".tick", .phase = Phase::Sim, .fn = ticker_tick, .reads = "ExitRequested, WindowVisibility, WindowResized, KeyDown, platform_hid.window"},
+    {.name = ".tick", .phase = Phase::Sim, .fn = ticker_tick, .reads = "ExitRequested, WindowVisibility, WindowResized, KeyDown, SystemSleeping, SystemWoke, platform_hid.window"},
 };
 
 } // namespace

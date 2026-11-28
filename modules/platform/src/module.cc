@@ -10,6 +10,7 @@
 #include "os_file.h"
 #include "platform_state.h"
 #include "power_internal.h"
+#include "korvid/platform/power.h"
 #include "wake_watch.h"
 #include "platform_parts.h"
 #include "korvid/platform/alert.h"
@@ -45,6 +46,8 @@ bool platform_startup(Engine&, ModuleInstance& self) {
     if (!s->io.init(&self.general, 4096, g_mounts.io_backend)) return false;
     // A task that finishes on the queue's workers ends a loop's wait: nobody polls for it.
     s->io.set_wake([](void* st) { platform_wake_state(*(PlatformState*)st); }, s);
+    // The machine's sleep, heard by every program from the start (KR46), and keep-awake (KR47).
+    s->power = power_startup(*s);
     // A program whose files are inside an archive (an Android app's package): what would
     // be assets/ beside the executable is the archive's entries under <prefix>assets/, and
     // <exe>.kpak a stored entry mounted where it lies. There is no directory to look in.
@@ -104,12 +107,19 @@ void platform_shutdown(Engine& e, ModuleInstance& self) {
 constinit const FieldDesc k_alertable_fields[] = {KV_FIELDS(Alertable, source, alerts)};
 constinit const ComponentDesc k_components[] = {KV_COMPONENT(Alertable, k_alertable_fields, CompCosmetic)};
 constinit const FieldDesc k_alerted_fields[] = {KV_FIELDS(Alerted, entity, source)};
-constinit const EventTypeDesc k_events[] = {KV_EVENT_EX(Alerted, k_alerted_fields, EvStaleOk)}; // a source closed, or an entity gone, since: dropped
+constinit const FieldDesc k_woke_fields[] = {KV_FIELDS(SystemWoke, asleep)};
+constinit const EventTypeDesc k_events[] = {
+    KV_EVENT_EX(Alerted, k_alerted_fields, EvStaleOk), // a source closed, or an entity gone, since: dropped
+    KV_EVENT(SystemSleeping),
+    KV_EVENT_EX(SystemWoke, k_woke_fields, 0),
+};
 constinit const CliMountDesc k_mounts[] = {{.path = "/dev", .list = platform_dev_list, .describe = platform_dev_describe}};
 
 constinit const SystemDesc k_systems[] = {
     {.name = "platform.alerts", .phase = Phase::Input, .fn = platform_alerts, .writes = "*[Alertable].Alertable", .emits = "Alerted",
      .main_thread = true, .runs = RunWhen::Always},
+    {.name = "platform.power", .phase = Phase::Input, .fn = power_pump, .emits = "SystemSleeping, SystemWoke", .main_thread = true,
+     .runs = RunWhen::Always},
     {.name = "platform.io_idle", .phase = Phase::Work, .fn = io_idle, .main_thread = true}, // the full name: nothing to intern
 };
 

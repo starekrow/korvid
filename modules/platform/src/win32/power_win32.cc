@@ -1,12 +1,19 @@
 // Korvid platform, Windows: keep-awake as power requests (power.h). PowerSetRequest answers
 // at once, so the main thread asks; `powercfg /requests` lists what is held, with the reason.
+// The machine's sleep through PowerRegisterSuspendResumeNotification with a callback, which
+// needs no window and no user32 (powrprof, delay-loaded as the toolchain's others are): PBT_APMSUSPEND before, PBT_APMRESUMEAUTOMATIC after, on a thread of the
+// system's. Windows gives no delay to ask for: the note is the program's next tick, if the
+// machine has not slept by then.
 #include "../power_internal.h"
 #include "korvid/core/format.h"
 #include "korvid/core/log.h"
 #include "korvid/core/memory.h"
 #include "wide.h"
 #include <new>
+#include "korvid/core/os_thread.h"
 #include <windows.h>
+#include <powrprof.h>
+#pragma comment(lib, "powrprof.lib")
 
 namespace kv {
 
@@ -14,6 +21,14 @@ struct OsPower {
     HANDLE request[2] = {nullptr, nullptr}; // a request each kind, made with its reason when first wanted
     bool   held[2] = {};
     char   why_not[160] = "";
+    // The sleep's: the notes under the lock, from the system's thread.
+    OsMutex    lock;
+    PowerNote  notes[16];
+    u32        note_count = 0;
+    PowerWakeFn wake = nullptr;
+    void*      wake_user = nullptr;
+    HPOWERNOTIFY notify = nullptr;
+    u64        asleep_from = 0; // 100 ns: the interrupt time less the unbiased one, before sleeping
 };
 
 namespace power_win32 {
@@ -56,10 +71,63 @@ void set(OsPower* p, u32 kind, bool want, const char* reason) {
 
 using power_win32::set;
 
-OsPower* os_power_start(char*, u32) { return new (mem_alloc(sizeof(OsPower))) OsPower{}; }
+namespace power_win32 {
+
+// The time asleep: GetTickCount64 counts a sleep, the unbiased interrupt time does not.
+u64 asleep_offset() {
+    ULONGLONG unbiased = 0;
+    QueryUnbiasedInterruptTime(&unbiased);
+    return GetTickCount64() * 10000ull - unbiased;
+}
+
+ULONG CALLBACK on_power(PVOID ctx, ULONG type, PVOID) {
+    OsPower* p = (OsPower*)ctx;
+    if (type != PBT_APMSUSPEND && type != PBT_APMRESUMEAUTOMATIC) return 0;
+    bool sleeping = type == PBT_APMSUSPEND;
+    os_mutex_lock(&p->lock);
+    f64 asleep = 0.0;
+    if (sleeping) p->asleep_from = asleep_offset();
+    else if (p->asleep_from) asleep = (f64)(asleep_offset() - p->asleep_from) * 1e-7;
+    if (p->note_count < 16) p->notes[p->note_count++] = PowerNote{sleeping, asleep > 0.0 ? asleep : 0.0};
+    os_mutex_unlock(&p->lock);
+    if (p->wake) p->wake(p->wake_user);
+    return 0;
+}
+
+} // namespace power_win32
+
+OsPower* os_power_start(PowerWakeFn wake, void* user, char*, u32) {
+    OsPower* p = new (mem_alloc(sizeof(OsPower))) OsPower{};
+    os_mutex_init(&p->lock);
+    p->wake = wake;
+    p->wake_user = user;
+    DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS params{};
+    params.Callback = power_win32::on_power;
+    params.Context  = p;
+    DWORD r = PowerRegisterSuspendResumeNotification(DEVICE_NOTIFY_CALLBACK, &params, &p->notify);
+    if (r != ERROR_SUCCESS) {
+        p->notify = nullptr;
+        KV_INFO("platform", "the machine's sleep is not heard: PowerRegisterSuspendResumeNotification failed (error %lu)", (unsigned long)r);
+    }
+    return p;
+}
+
+u32 os_power_take(OsPower* p, PowerNote* out, u32 cap) {
+    os_mutex_lock(&p->lock);
+    u32 n = p->note_count < cap ? p->note_count : cap;
+    for (u32 i = 0; i < n; ++i) out[i] = p->notes[i];
+    for (u32 i = n; i < p->note_count; ++i) p->notes[i - n] = p->notes[i];
+    p->note_count -= n;
+    os_mutex_unlock(&p->lock);
+    return n;
+}
+
+void os_power_sleep_ok(OsPower*) {} // nothing was held back
 
 void os_power_stop(OsPower* p) {
     if (!p) return;
+    if (p->notify) PowerUnregisterSuspendResumeNotification(p->notify);
+    os_mutex_destroy(&p->lock);
     set(p, (u32)KeepAwake::System, false, "");
     set(p, (u32)KeepAwake::Display, false, "");
     p->~OsPower();

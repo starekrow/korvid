@@ -17,7 +17,7 @@
 -- nothing reordered, so every platform gets the same bits. Threads
 -- get Linux's 8 MiB stack; the main thread too (/STACK). The system DLLs the platform
 -- modules use for one thing each (shell32 and ole32 for the preference directory, ws2_32
--- for sockets, imm32 for an input method) are delay-loaded, opened on the first call:
+-- for sockets, imm32 for an input method, powrprof for the machine's sleep) are delay-loaded, opened on the first call:
 -- imported outright, shell32 brings user32, gdi32 and the rest of the shell with it, 4 ms
 -- of every process's start, which a tool that starts many (goldberg's converters) pays
 -- thousands of times. LNK4199 is that a program never calls one of them.
@@ -41,7 +41,7 @@ module "toolchain.windows" {
     ship  = { cxxflags = { "/O2", "/DNDEBUG" }, cflags = { "/O2", "/DNDEBUG" } },
   },
   ldflags   = { "/INCREMENTAL:NO", "/STACK:8388608", "delayimp.lib", "/DELAYLOAD:shell32.dll",
-                "/DELAYLOAD:ole32.dll", "/DELAYLOAD:ws2_32.dll", "/DELAYLOAD:imm32.dll", "/IGNORE:4199" },
+                "/DELAYLOAD:ole32.dll", "/DELAYLOAD:ws2_32.dll", "/DELAYLOAD:imm32.dll", "/DELAYLOAD:powrprof.dll", "/IGNORE:4199" },
   rules     = {
     cxx  = { command = '$cxx /nologo /showIncludes $cxxflags $defines $includes /c $in /Fo$out', deps = "msvc" },
     c    = { command = '$cc /nologo /showIncludes $cflags $defines $includes /c $in /Fo$out', deps = "msvc" },

@@ -1,5 +1,10 @@
-// Korvid platform, Linux: keep-awake over the desktop's buses (power.h), on a thread of its
-// own, since a call to a bus may take its two seconds and the main thread is never kept.
+// Korvid platform, Linux: the machine's sleep and keep-awake over the desktop's buses
+// (power.h), on a thread of its own, since a call to a bus may take its two seconds and the
+// main thread is never kept.
+//
+//   Sleep:   logind's PrepareForSleep on the system bus, with a delay inhibitor held so the
+//            program has its tick: let go once the main thread says it has had it
+//            (os_power_sleep_ok), or after kSleepGrace, and taken again on waking.
 //
 //   System:  the desktop portal's Inhibit with "suspend" (GNOME, KDE: the session's own
 //            inhibitor, which its idle suspend honours), else logind's "idle" inhibitor in
@@ -20,6 +25,7 @@
 #include "korvid/platform/os_handle.h"
 #include <new>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 namespace kv {
@@ -30,6 +36,8 @@ constexpr const char* kPortal = "org.freedesktop.portal.Desktop";
 constexpr const char* kLogin  = "org.freedesktop.login1";
 constexpr f64 kRetry = 30.0;
 constexpr f64 kCall  = 2.0;
+constexpr f64 kSleepGrace = 3.0; // logind waits InhibitDelayMaxSec (5 s by default) at most anyway
+constexpr const char* kSleepMatch = "type='signal',sender='org.freedesktop.login1',interface='org.freedesktop.login1.Manager',member='PrepareForSleep'";
 
 enum class How : u8 { None, Portal, Logind, ScreenSaver };
 
@@ -67,12 +75,22 @@ struct OsPower {
     bool  held[2] = {};
     How   how[2] = {};
     char  why_not[160] = "";
+    PowerNote notes[16];
+    u32   note_count = 0;
+    bool  sleep_ok = false;      // the main thread has had its tick since a sleeping note
+    PowerWakeFn wake = nullptr;  // the main thread's loop, woken for a note
+    void* wake_user = nullptr;
     // The thread's own.
     DbusConnection* session = nullptr;
     DbusConnection* system  = nullptr;
     f64   session_retry = 0.0, system_retry = 0.0;
     char  app[64] = "korvid";
     Held  hold[2];
+    Handle delay_fd;             // logind's delay inhibitor, while held
+    bool   sleeping = false;     // PrepareForSleep(true) heard, the delay not yet let go
+    f64    sleep_at = 0.0;
+    f64    asleep_from = 0.0;    // the boot clock less the monotonic one, before sleeping
+    bool   sleep_heard = false;  // the match is in: PrepareForSleep reaches the thread
 };
 
 namespace power_linux {
@@ -247,11 +265,81 @@ void reconcile(OsPower* p, u32 kind) {
     }
 }
 
+// The boot clock (which counts a sleep) less the monotonic one (which does not): grows by the
+// time asleep.
+f64 asleep_offset() {
+    timespec b{}, m{};
+    clock_gettime(CLOCK_BOOTTIME, &b);
+    clock_gettime(CLOCK_MONOTONIC, &m);
+    return (f64)(b.tv_sec - m.tv_sec) + (f64)(b.tv_nsec - m.tv_nsec) * 1e-9;
+}
+
+void note(OsPower* p, bool sleeping, f64 asleep) {
+    os_mutex_lock(&p->lock);
+    if (p->note_count < 16) p->notes[p->note_count++] = PowerNote{sleeping, asleep};
+    if (sleeping) p->sleep_ok = false;
+    os_mutex_unlock(&p->lock);
+    if (p->wake) p->wake(p->wake_user);
+}
+
+void take_delay(OsPower* p) {
+    char why[160] = "";
+    if (os_handle_open(p->delay_fd)) return;
+    if (!logind_take(p, "sleep", "Told the program before the machine sleeps", "delay", &p->delay_fd, why, sizeof why))
+        KV_INFO("platform", "no delay before sleep: %s", why);
+}
+
+void let_sleep(OsPower* p) {
+    if (os_handle_open(p->delay_fd)) { net_close(p->delay_fd); p->delay_fd = Handle{}; }
+}
+
+// The system bus, its match for PrepareForSleep, and the delay: what sleep needs, once.
+void hear_sleep(OsPower* p) {
+    if (p->sleep_heard) return;
+    char why[160] = "";
+    DbusConnection* c = bus(p, true, why, sizeof why);
+    if (!c) {
+        KV_INFO("platform", "the machine's sleep is not heard: %s", why);
+        return;
+    }
+    if (!dbus_add_match(c, kSleepMatch, kCall)) {
+        KV_INFO("platform", "the machine's sleep is not heard: logind's signal could not be matched");
+        return;
+    }
+    dbus_set_notify(c, [](void* user) { os_event_set(&((OsPower*)user)->event); }, p);
+    p->sleep_heard = true;
+    take_delay(p);
+}
+
+void answer_system(OsPower* p, DbusMessage& m) {
+    if (m.kind != DbusKind::Signal || !m.member || strcmp(m.member, "PrepareForSleep") != 0 || !m.interface ||
+        strcmp(m.interface, "org.freedesktop.login1.Manager") != 0)
+        return;
+    bool going = false;
+    DbusReader r = m.reader();
+    if (!r.boolean(&going)) return;
+    if (going) {
+        p->sleeping = true;
+        p->sleep_at = time_now();
+        p->asleep_from = asleep_offset();
+        note(p, true, 0.0);
+    } else {
+        let_sleep(p); // if it was still held: the sleep came before the grace ran out
+        p->sleeping = false;
+        f64 asleep = asleep_offset() - p->asleep_from;
+        note(p, false, asleep > 0.0 ? asleep : 0.0);
+        take_delay(p); // for the next one
+    }
+}
+
 void run(void* arg) {
     OsPower* p = (OsPower*)arg;
+    hear_sleep(p);
     for (;;) {
-        // Asleep until the main thread changes what it wants, or a retry is due.
+        // Asleep until the main thread changes what it wants, the bus speaks, a retry is due,
+        // or a sleep held for the program is to be let go.
         f64 wait = 3600.0;
+        if (p->sleeping && os_handle_open(p->delay_fd)) wait = 0.05;
         f64 now = time_now();
         os_mutex_lock(&p->lock);
         bool stop = p->stop;
@@ -265,10 +353,22 @@ void run(void* arg) {
         stop = p->stop;
         os_mutex_unlock(&p->lock);
         if (stop) break;
+        if (p->system) {
+            DbusMessage m;
+            while (dbus_next(p->system, &m)) { answer_system(p, m); dbus_message_free(&m); }
+        }
+        if (p->sleeping && os_handle_open(p->delay_fd)) {
+            os_mutex_lock(&p->lock);
+            bool ok = p->sleep_ok;
+            os_mutex_unlock(&p->lock);
+            if (ok || time_now() - p->sleep_at > kSleepGrace) let_sleep(p); // the machine may sleep now
+        }
+        if (!p->sleep_heard && time_now() >= p->system_retry) hear_sleep(p);
         reconcile(p, (u32)KeepAwake::System);
         reconcile(p, (u32)KeepAwake::Display);
     }
     for (Held& h : p->hold) release(p, h);
+    let_sleep(p);
     if (p->session) dbus_close(p->session);
     if (p->system) dbus_close(p->system);
     p->session = p->system = nullptr;
@@ -278,8 +378,10 @@ void run(void* arg) {
 
 using power_linux::how_name;
 
-OsPower* os_power_start(char* why, u32 cap) {
+OsPower* os_power_start(PowerWakeFn wake, void* user, char* why, u32 cap) {
     OsPower* p = new (mem_alloc(sizeof(OsPower))) OsPower{};
+    p->wake = wake;
+    p->wake_user = user;
     power_linux::app_name(p->app, sizeof p->app);
     os_mutex_init(&p->lock);
     os_event_init(&p->event);
@@ -325,6 +427,27 @@ void os_power_state(OsPower* p, AwakeState* out) {
     format(out->display_how, sizeof out->display_how, "%s", how_name(p->how[(u32)KeepAwake::Display]));
     if ((out->system_holds && !out->system) || (out->display_holds && !out->display)) format(out->why_not, sizeof out->why_not, "%s", p->why_not);
     os_mutex_unlock(&p->lock);
+}
+
+} // namespace kv
+
+namespace kv {
+
+u32 os_power_take(OsPower* p, PowerNote* out, u32 cap) {
+    os_mutex_lock(&p->lock);
+    u32 n = p->note_count < cap ? p->note_count : cap;
+    for (u32 i = 0; i < n; ++i) out[i] = p->notes[i];
+    for (u32 i = n; i < p->note_count; ++i) p->notes[i - n] = p->notes[i];
+    p->note_count -= n;
+    os_mutex_unlock(&p->lock);
+    return n;
+}
+
+void os_power_sleep_ok(OsPower* p) {
+    os_mutex_lock(&p->lock);
+    p->sleep_ok = true;
+    os_mutex_unlock(&p->lock);
+    os_event_set(&p->event);
 }
 
 } // namespace kv

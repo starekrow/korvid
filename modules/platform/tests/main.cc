@@ -38,6 +38,7 @@ void test_fake_bus(kv::TestCtx&);
 void test_private_bus(kv::TestCtx&);
 void test_session_bus(kv::TestCtx&);
 void test_keep_awake(kv::TestCtx&);
+void test_sleep(kv::TestCtx&);
 int  settings_child(int argc, char** argv);
 #include <string.h>
 
@@ -82,5 +83,6 @@ int main(int argc, char** argv) {
     test_private_bus(c);
     test_session_bus(c);
     test_keep_awake(c);
+    test_sleep(c);
     return kv::test_report(c, "platform_tests");
 }

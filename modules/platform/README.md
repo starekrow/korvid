@@ -72,6 +72,16 @@ bytes that cannot be framed end it (`dbus_lost_why`). `DbusWriter` and `DbusRead
 wire format, checked against the signature as they go. Linux's: on Windows and macOS
 `dbus_open` says so, and the wire format still builds and is tested.
 
+**The machine's sleep** (`power.h`, engine slice 14, KR46). Every program is told, with nothing
+to start: `SystemSleeping` in the Input phase of a tick before the machine sleeps, where the OS
+says so in advance, and `SystemWoke` after, with the seconds asleep where known. On Linux the
+platform's power thread takes a logind delay inhibitor at startup and matches
+`PrepareForSleep` (from `org.freedesktop.login1` only); the sleep waits for the tick after the
+one that told the program, or 3 s, and a new delay is taken on waking. Windows' suspend and
+resume notifications give no delay; macOS's `kIOMessageSystemWillSleep` is allowed after the
+program's tick, on a run loop of the platform's own. The phones are told through their app
+lifecycle instead.
+
 **Keeping awake** (`power.h`, engine slice 14, KR47). `platform_keep_awake(e, KeepAwake::System
 or Display, why)` holds off the machine's idle sleep, or that and the display's, until
 `platform_release_awake`; holds count, and a lid closed or a sleep the user asks for is never
@@ -404,6 +414,7 @@ Header `korvid/platform/power.h`:
 |---|---|---|
 | `platform_keep_awake(engine, what, why)`, `KeepAwake`, `AwakeHold` | function, enum, record | holds `System` (the machine's idle sleep) or `Display` off until released; counted; main thread |
 | `platform_release_awake(engine, hold)` | function | lets a hold go; none or one released already is nothing |
+| `SystemSleeping`, `SystemWoke{asleep}` | events | the machine is about to sleep (this tick is the program's), and has woken; every program, from startup |
 | `platform_awake_state(engine)`, `AwakeState` | function, record | the holds, whether the OS holds each kind and how (`portal`, `logind`, `screensaver`, `power request`, `assertion`), and why not |
 
 Header `korvid/platform/dbus.h`:

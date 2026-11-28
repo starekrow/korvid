@@ -1,6 +1,6 @@
 # Engine Slice 14 — Frames that wait, windows put back, and the machine's sleep
 
-Nov 27, 2026 · @starekrow · draft, reviewed
+Nov 27, 2026 · @starekrow · built on Linux (see Status)
 
 ## Goal and exit criteria
 
@@ -220,7 +220,7 @@ Nov 27, 2026, by @starekrow:
 
 ## Status
 
-Draft, reviewed Nov 27.
+Reviewed Nov 27; built Nov 27 on Linux (below).
 
 **Milestone 1, KR45 measured: built Nov 27, 2026.** As above, and:
 
@@ -366,3 +366,36 @@ Draft, reviewed Nov 27.
   played" with flag 8; `--pacing decoupled` listed nothing of ours, SDL's included.
 - **Checked:** `platform_tests` (1,511, every one passing this time, `fs_watch`'s too, with
   inotify instances to spare), also under `--sanitize address,undefined`; linux-ship builds.
+
+**Milestone 6, sleep and wake (KR46): built Nov 27, 2026.** As above, and:
+
+- **For every program** (decided 4): `platform`'s startup starts the power part, and its
+  `platform.power` system (Input, always) emits `SystemSleeping` and `SystemWoke{asleep}` from
+  the notes the OS's half keeps (`os_power_take`), and tells it the program has had its tick
+  (`os_power_sleep_ok`) on the run after a `SystemSleeping`. A note wakes a waiting loop
+  (`platform_wake_state`).
+- **Linux**: the power thread opens the system bus at once, matches `PrepareForSleep` with
+  `sender='org.freedesktop.login1'` (so no other process can fake one), and takes a delay
+  inhibitor (decided 5); it is let go on the program's word or after 3 s, and taken again on
+  waking. The time asleep is `CLOCK_BOOTTIME` less `CLOCK_MONOTONIC`, before and after.
+  **Windows** (written): `PowerRegisterSuspendResumeNotification` with a callback, no window and
+  no user32 (`powrprof`, delay-loaded); no delay to hold. **macOS** (written): `IORegisterForSystemPower`
+  on a thread with its own run loop, `IOAllowPowerChange` after the tick or 3 s; nothing of the
+  main thread's run loop, so KR48 is not needed for it. **Phones**: not offered; their
+  lifecycle is.
+- **`ticker`** logs each as it comes, for a lid closed by hand.
+- **Tested** (`platform_tests`' "the machine's sleep") against a stand-in logind on a private
+  `dbus-daemon` given as `DBUS_SYSTEM_BUS_ADDRESS`: the delay taken at startup in delay mode,
+  `PrepareForSleep(true)` a `SystemSleeping` at the next tick and the delay let go 10 ms after
+  the signal, `PrepareForSleep(false)` a `SystemWoke` and a new delay, and shutdown letting it go.
+  On the real bus, `systemd-inhibit --list` shows `ticker` holding "Told the program before the
+  machine sleeps" (sleep, delay) while it runs, and nothing after.
+- **Not tried:** a real suspend of this laptop, which needs someone at it: `ticker --want-ticks
+  --run-seconds 60`, then close the lid.
+- **Checked:** every test on linux-dev (26 programs, none failing; the whole run 19 s, every
+  engine now starting the power thread); `platform_tests` (1,523) clean under `--sanitize
+  address,undefined` and `thread`; linux-ship builds.
+
+**The slice, Nov 27:** milestones 1 to 6 built on Linux; Windows and macOS written and not
+built here; the phones' keep-awake and sleep not offered (above). Blackwing's own keep-awake and
+sleep in `media_platform` are still its own, and can move onto `power.h` in Blackwing's tree.

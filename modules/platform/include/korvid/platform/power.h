@@ -1,5 +1,17 @@
-// Korvid platform: the machine's power, as a program sees it (engine slice 14). Keeping the
-// machine or its display awake while something wants them (KR47):
+// Korvid platform: the machine's power, as a program sees it (engine slice 14). The
+// machine's sleep, told to every program (KR46):
+//
+//   void on_sleeping(TickContext& ctx, Span<const SystemSleeping>) { pause_and_save(ctx); }
+//   void on_woke(TickContext& ctx, Span<const SystemWoke> w) { ... w[0].asleep seconds ... }
+//
+// SystemSleeping comes in the Input phase of a tick before the machine sleeps, where the OS
+// says so in advance (Linux holds the sleep back for that tick, a few seconds at most);
+// SystemWoke after it wakes. Linux: logind's PrepareForSleep; Windows: the suspend and resume
+// notifications; macOS: IOKit's system power messages. Not on the phones: their lifecycle
+// (going to the background) is the answer there. Nothing to start: the platform listens
+// from startup.
+//
+// Keeping the machine or its display awake while something wants them (KR47):
 //
 //   AwakeHold h = platform_keep_awake(e, KeepAwake::System, "Playing music");
 //   ... while playing ...
@@ -25,6 +37,12 @@
 namespace kv {
 
 struct Engine;
+
+// The machine is about to sleep: this tick is the program's to pause and save in.
+struct SystemSleeping { u8 unused = 0; };
+// The machine has woken. `asleep`: seconds it slept, where the OS says (Linux, the boot
+// clock against the monotonic one); 0 when not known.
+struct SystemWoke { f64 asleep = 0.0; };
 
 enum class KeepAwake : u8 { System, Display };
 
