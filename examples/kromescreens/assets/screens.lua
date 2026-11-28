@@ -133,7 +133,7 @@ return {
       model.berg_shown = rule
       model.berg_lines = lines
       model.confirming = "berg"
-      open_overlay(kim("kromescreens/screens.kimb", "berg"), { modal = true, dim = "#00000088" })
+      open_overlay(kim("screens.kimb", "berg"), { modal = true, dim = "#00000088" })
     end,
     -- diff review
     accept = function(id)
@@ -152,13 +152,13 @@ return {
       model.confirming = "accept"
       model.confirm_title = "Accept every re-route?"
       model.confirm_text = model.reroutes_left .. " re-routes will be written to the lockfile."
-      open_overlay(kim("kromescreens/screens.kimb", "confirm"), { modal = true, dim = "#00000088" })
+      open_overlay(kim("screens.kimb", "confirm"), { modal = true, dim = "#00000088" })
     end,
     ask_reject_all = function()
       model.confirming = "reject"
       model.confirm_title = "Reject every re-route?"
       model.confirm_text = model.reroutes_left .. " assets keep their old routes."
-      open_overlay(kim("kromescreens/screens.kimb", "confirm"), { modal = true, dim = "#00000088" })
+      open_overlay(kim("screens.kimb", "confirm"), { modal = true, dim = "#00000088" })
     end,
     ok = function()
       local verdict = model.confirming == "accept" and "accepted" or model.confirming == "reject" and "rejected" or nil
@@ -180,7 +180,7 @@ return {
     filtered = function() show() end,
     show_report = function() show() end,
     pick_warning = function(id) model.picked_warning = id end,
-    warning_menu = function(id) model.picked_warning = id; open_overlay(kim("kromescreens/screens.kimb", "warning_menu"), { side = "pointer" }) end,
+    warning_menu = function(id) model.picked_warning = id; open_overlay(kim("screens.kimb", "warning_menu"), { side = "pointer" }) end,
     inspect_warning = function() model.note = "inspect " .. model.picked_warning; close_overlay() end,
     copy_warning = function() model.note = "copied " .. model.picked_warning; close_overlay() end,
     sort = function(id)

@@ -135,7 +135,7 @@ void advance(KromeModule& s, KromeScreen& sc) {
             KromeDoc* d = krome_doc(s, sc.script, true);
             if (d->failed) { fail(sc); return; }
             if (!d->ready) return;
-            if (!krome_lua_run(s, sc, d->source, d->source_len, name_str(sc.name))) { fail(sc); return; }
+            if (!krome_lua_run(s, sc, d->source, d->source_len, name_str(sc.script))) { fail(sc); return; } // chunk named by its place: its paths are read from there
             sc.stage = KromeStage::Uses;
         }
     }

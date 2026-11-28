@@ -82,8 +82,13 @@ bool parse_style(Engine& e, SpuiDoc& d, const JsonDoc& doc, const char** why) {
     for (u32 i = 0; i < 3; ++i) utf8_copy(d.actions[i], sizeof d.actions[i], json_string(actions ? json_get(doc, *actions, names[i]) : nullptr, names[i]));
     const JsonValue* style = json_get(doc, root, "style");
     if (!style || !style->is_object()) { *why = "a document has a style"; return false; }
-    const char* font = json_string(json_get(doc, *style, "font"), KV_DEJAVU_SANS);
-    d.font_path.set(font);
+    // Its paths read where they are written, beside the document (engine slice 15, P8); the
+    // default font, not written, is C++'s, from /assets.
+    LocalPath at;
+    auto here = [&](const char* text) { return asset_path_in(d.path.c_str(), text, at); };
+    const char* font = json_string(json_get(doc, *style, "font"), nullptr);
+    if (font && !here(font)) { *why = "the font's path is above the asset root"; return false; }
+    d.font_path.set(font ? at.c_str() : KV_DEJAVU_SANS);
     d.font_px = (f32)json_number(json_get(doc, *style, "size"), 16.0);
     d.line = (f32)json_number(json_get(doc, *style, "line"), 0.0);
     d.space = (f32)json_number(json_get(doc, *style, "space"), 0.0);
@@ -104,7 +109,8 @@ bool parse_style(Engine& e, SpuiDoc& d, const JsonDoc& doc, const char** why) {
             const char* tex = json_string(json_get(doc, *f, "texture"), nullptr);
             if (!tex) { *why = "a frame has a texture"; return false; }
             if (json_numbers(doc, json_get(doc, *f, "insets"), uf.insets, 4) != 4) { *why = "a frame has insets [left, top, right, bottom]"; return false; }
-            picture(e, tex, &uf.texture, &uf.material);
+            if (!here(tex)) { *why = "a frame's texture is above the asset root"; return false; }
+            picture(e, at.c_str(), &uf.texture, &uf.material);
             d.frames.push(uf);
         }
     if (const JsonValue* images = json_get(doc, *style, "images"))
@@ -118,14 +124,16 @@ bool parse_style(Engine& e, SpuiDoc& d, const JsonDoc& doc, const char** why) {
             ui.frames = (u32)json_number(json_get(doc, *im, "frames"), 1.0);
             ui.scale = (f32)json_number(json_get(doc, *im, "scale"), 1.0);
             if (!ui.frames) ui.frames = 1;
-            picture(e, tex, &ui.texture, &ui.material);
+            if (!here(tex)) { *why = "an image's texture is above the asset root"; return false; }
+            picture(e, at.c_str(), &ui.texture, &ui.material);
             d.images.push(ui);
         }
     if (const JsonValue* sounds = json_get(doc, *style, "sounds"))
         for (const JsonValue* sv = json_first(doc, *sounds); sv; sv = json_next(doc, *sv)) {
             const char* path = json_string(sv, nullptr);
             if (!path) { *why = "a sound is a path"; return false; }
-            SpuiSound us{name_intern(sv->key), asset_load_sound(e, path, Handle{})};
+            if (!here(path)) { *why = "a sound's path is above the asset root"; return false; }
+            SpuiSound us{name_intern(sv->key), asset_load_sound(e, at.c_str(), Handle{})};
             asset_ref(e, us.sound);
             d.sounds.push(us);
         }

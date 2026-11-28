@@ -115,6 +115,13 @@ void AssetPathIndex::remove(const char* key, Handle h) {
         if (const Handle* at = by_hash.find(k + i); at && *at == h) { by_hash.remove(k + i); return; }
 }
 
+const char* asset_path_in(const char* file, const char* text, PathBuf& out) {
+    LocalPath dir;
+    path_dir(file && file[0] == '/' ? file : "/assets/", dir);
+    if (!text || !text[0] || path_resolve(dir.c_str(), text, out) != PathError::None || out.len() <= 1) { out.clear(); return nullptr; }
+    return out.c_str();
+}
+
 const char* asset_error_name(AssetError err) {
     return (u32)err < (u32)AssetError::Count ? k_error_names[(u32)err] : "?";
 }

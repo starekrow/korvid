@@ -1030,12 +1030,12 @@ void test_programs(TestCtx& c) {
     KV_CHECK(c, eventually(w, [&] { return ask(w, cli_port, "status") && has(g_out.data, "  program  testprog (dev)"); }));
     // A save lands, and the program hears it once it is in place.
     t.put("assets/a.png", "a2");
-    KV_CHECK(c, listen("changed g/a.png\n"));
+    KV_CHECK(c, listen("changed /assets/g/a.png\n"));
     KV_CHECK(c, file_is(t, "out/g/a.png", "a2"));
     KV_CHECK(c, !has(heard.data, "g/b.png")); // nothing else was cooked
     // A source gone: its output leaves, and the program hears that.
     io_remove(t.path("assets/b.png"));
-    KV_CHECK(c, listen("removed g/b.png\n"));
+    KV_CHECK(c, listen("removed /assets/g/b.png\n"));
     // The program goes; the watch says so and carries on.
     sock.close();
     sock.out.free();

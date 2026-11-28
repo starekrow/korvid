@@ -18,7 +18,7 @@ return {
   on = {
     report_menu = function(id, x, y)
       model.menu_key = id
-      open_overlay(kim("goldberg/ui/window.kimb", "report_menu"), { side = "pointer" })
+      open_overlay(kim("window.kimb", "report_menu"), { side = "pointer" })
     end,
     menu_inspect = function() close_overlay() end,
     menu_touch = function() close_overlay() end,

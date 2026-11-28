@@ -15,7 +15,10 @@
 --   .kim             script "..", an image's content, image=, mask=, font= naming a file
 --   .material.json   "texture"
 --   .sheet.json      "texture"
---   .spui.json       the style's textures, sounds and font (sprite_ui)
+--   .spui.json       the style's textures, its font, and every sound of its "sounds" (sprite_ui)
+--   .lua             a Krome script's kim("FILE", screen): what a script's nodes name as image=,
+--                    mask= or font= is not rewritten (a model's values, read from /assets,
+--                    look the same); check those by hand
 -- Each change is printed as `FILE:LINE: OLD -> NEW`; --dry prints and writes nothing.
 
 local M = {}
@@ -152,11 +155,49 @@ function M.json(place, text, keys, changes)
     return out
 end
 
+-- A sprite_ui document: "texture" and "font" members, and every value of its "sounds" map
+-- (a sound's name to its path).
+function M.spui(place, text, changes)
+    text = M.json(place, text, { "texture", "font" }, changes)
+    return (text:gsub('("sounds"%s*:%s*)(%b{})', function(head, body)
+        local at = text:find(head, 1, true) or 1
+        local inner = body:gsub('("[^"]*"%s*:%s*)"([^"]*)"', function(k, old)
+            local new = M.rewrite(place, old)
+            if not new or new == old then return nil end
+            local _, nl = text:sub(1, at):gsub("\n", "")
+            changes[#changes + 1] = string.format("%d: %s -> %s", nl + 1, old, new)
+            return k .. '"' .. new .. '"'
+        end)
+        return head .. inner
+    end))
+end
+
+-- A Krome script: the file of each kim("FILE", ...), outside comments.
+function M.lua(place, text, changes)
+    local out, n = {}, 0
+    for line in (text .. "\n"):gmatch("(.-)\n") do
+        n = n + 1
+        local c = line:find("%-%-")
+        local code, rest = line, ""
+        if c then code, rest = line:sub(1, c - 1), line:sub(c) end
+        code = code:gsub('(%f[%w_]kim%(%s*")([^"]*)(")', function(a, old, b)
+            local new = M.rewrite(place, old)
+            if not new or new == old then return nil end
+            changes[#changes + 1] = string.format("%d: %s -> %s", n, old, new)
+            return a .. new .. b
+        end)
+        out[#out + 1] = code .. rest
+    end
+    if out[#out] == "" then out[#out] = nil end
+    return table.concat(out, "\n") .. (text:sub(-1) == "\n" and "\n" or "")
+end
+
 local formats = {
     { suffix = "%.kim$", run = function(place, text, ch) return M.kim(place, text, ch) end },
     { suffix = "%.material%.json$", run = function(place, text, ch) return M.json(place, text, { "texture" }, ch) end },
     { suffix = "%.sheet%.json$", run = function(place, text, ch) return M.json(place, text, { "texture" }, ch) end },
-    { suffix = "%.spui%.json$", run = function(place, text, ch) return M.json(place, text, { "texture", "sound", "font" }, ch) end },
+    { suffix = "%.spui%.json$", run = function(place, text, ch) return M.spui(place, text, ch) end },
+    { suffix = "%.lua$", run = function(place, text, ch) return M.lua(place, text, ch) end },
 }
 
 function M.migrate(args)

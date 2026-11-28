@@ -83,10 +83,12 @@ A sprite then carries `g.rock_material` in its `Sprite::material`. For a texture
 handle to put in a `MaterialDesc` of your own.
 
 **Write the material file.** `assets/rock.material.json` in your module's directory;
-goldberg cooks it into the program's tree under the module's name, `<module>/rock.material.json`:
+goldberg cooks it into the program's tree under the module's name, `<module>/rock.material.json`.
+Its `texture` is read where it is written, beside the file (`../shared/rock.png` and
+`/assets/other/rock.png` reach further):
 
 ```json
-{ "texture": "mygame/rock.png", "blend": "alpha", "tint": [1, 1, 1, 1] }
+{ "texture": "rock.png", "blend": "alpha", "tint": [1, 1, 1, 1] }
 ```
 
 `blend` is `opaque`, `alpha` or `additive`; `filter` is `nearest` (the default: pixel art) or

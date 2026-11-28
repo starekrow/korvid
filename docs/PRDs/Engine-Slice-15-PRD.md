@@ -326,3 +326,49 @@ kbor and kvscript. With it P2 is done: no fixed array holds a path. As above, an
   linux-dev, linux-ship, and linux-debug under `--sanitize address,undefined`; android-dev
   builds; `tools/doccheck.sh` reports nothing new. Render-gate is the PRD's after milestones
   2 and 4, and was not run.
+
+**Milestone 4, the formats (P7 to P11): built Nov 28, 2026**, in two commits, each marked
+breaking: `.kim` first, then the JSON formats with Lua and the reload lines. As above, and:
+
+- **kim resolves as it parses.** The parser knows each property's name and the document's
+  own name, so the path fields are resolved where they are read: an `image` node's content,
+  `image=`, `mask=`, `font=` naming a file (a word with a `.`, `/` or `\`; a bare word is an
+  inline font's name), an inline font's `image=`, a `script` line. A document's name with no
+  leading `/` is from `/assets`, as goldberg's (`module/path.kim`) and kimc's `--as` are. A
+  value that starts with `{` or `@` stands for another and is left for the build, which reads
+  it from `/assets` (Decided 2); a template ("icons/{name}.png") is resolved as written. A
+  definition's parameter is text, not a path: a path given to a definition goes on its use's
+  line as `image=`, `mask=` or `font=`, which go on the body's root, or in a child.
+- **kimb's schema** types `image`, `mask` and `font` as `KimbType::Path`; `prop name path`
+  declares one.
+- **Krome names a document by its place** (`krome_path_name`, from `/assets`), so a script
+  a `.kimb` names absolute, `krome_provide`'s and `krome_open`'s names, a mask's and a
+  reloaded script's are one. A screen keeps the name it was opened by; its script's chunk is
+  named by its place, from which its Lua reads its paths.
+- **Lua** (P9): Krome's prelude reads a node maker's `image=`, `mask=`, `font=` naming a file,
+  an `image`'s content and `kim(file, screen)`'s file against the calling script's directory
+  (its chunk's name). `w:set` writes the model, whose values are from `/assets`.
+- **The JSON formats** (P8): a material's `texture`, a sheet's `texture`, and a sprite_ui
+  document's textures, font and sounds are read against the file's own directory
+  (`asset_path_in`, asset.h); above the root is the file's Parse failure. A level's `map` is
+  C++'s (`LevelDesc`), from `/assets`, unchanged; Tiled's files were already read where they
+  are written. A material's `texture_path` is the resolved path.
+- **goldberg's reload lines** (P11) are absolute: `changed /assets/<module>/<path>`.
+- **`tools/kvpaths/kvpaths.lua migrate`**, run by kvscript (`kormake run tools/kvpaths/kvpaths.lua
+  migrate FILE...`), not a tool module of its own: `.kim`, `.material.json`, `.sheet.json`,
+  `.spui.json`, and a Krome `.lua`'s `kim()` calls; a file's place from the `module.lua` beside
+  its `assets/`, or `--as`; `--dry` prints. It rewrote 8 `.kim`, 18 JSON and 4 Lua files of the
+  tree (`tools/goldberg/tests/window`'s two `.kim` have no paths), and Krome's tests' inline
+  `.kim` and Lua were written to the new rule by hand. It has no test of its own: its dry runs
+  over the tree are what checked it.
+- **Checked:** `kim_tests` (57: each rule), `krome_tests` (821), `asset_render_tests` (57: a
+  material in a subdirectory reading `../c.png`), and every other suite; linux-debug,
+  linux-dev, linux-ship, and linux-debug under `--sanitize address,undefined`; render-gate on
+  Vulkan and the CPU renderer (the gallery and arcfire's replay); `tools/determinism-check.sh`;
+  kromedemo's 20 demo pictures (`--demo`, `--player`, `--type` on the CPU renderer) against
+  those from before the milestone: after the `.kim` commit all 20 byte for byte; after the
+  second, 19, the form's differing by one list row lit as hovered, a different row each run
+  (the window is a real one, under the desktop's pointer). One run of `--demo` stalled at the
+  notes page and passed when run again. A first try of P9 read `kim()`'s file from the
+  prelude's own frame, and the demo caught it; `defs_test` now does (a script at
+  `/assets/t/beside.lua` naming `kim("m.kimb", ...)`, at the top and in a handler).

@@ -80,7 +80,7 @@ stdin, and on a TCP port with `--cli-port N` (loopback; one line in, lines out, 
 A watch also listens for **programs** that run from its output tree (loopback, a port the OS
 picks unless `--listen-port N` says; the port is written to `<out>/.goldberg-port` and removed
 at exit). A dev build that links `asset_live` finds it there, says `hello NAME CONFIG`, and is
-then told `changed PATH` after each output lands in the tree (renamed into place whole) and
+then told `changed PATH` (absolute: `/assets/<module>/<path>`) after each output lands in the tree (renamed into place whole) and
 `removed PATH` after one leaves it; it reloads what it holds (`asset_reload`). `status` lists
 them, one `program` line each.
 

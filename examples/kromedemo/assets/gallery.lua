@@ -74,10 +74,10 @@ return {
       model.rows = rows
     end,
     pick_row = function(id) model.picked_row = id end,
-    row_menu = function(id) model.picked_row = id; open_overlay(kim("kromedemo/gallery.kimb", "row_menu"), { side = "pointer" }) end,
+    row_menu = function(id) model.picked_row = id; open_overlay(kim("gallery.kimb", "row_menu"), { side = "pointer" }) end,
     inspect = function() model.last = "inspect " .. model.picked_row; close_overlay() end,
     copy_path = function() model.last = "copied " .. model.picked_row; close_overlay() end,
-    open_dialog = function() open_overlay(kim("kromedemo/gallery.kimb", "dialog"), { modal = true, dim = "#00000088" }) end,
+    open_dialog = function() open_overlay(kim("gallery.kimb", "dialog"), { modal = true, dim = "#00000088" }) end,
     ok = function() model.renamed = "renamed to " .. model.rename; close_overlay() end,
     cancel = function() close_overlay() end,
     open = function() model.last = "file: open" end,

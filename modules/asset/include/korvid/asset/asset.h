@@ -24,6 +24,11 @@ enum class AssetState : u8 { Pending, Ready, Failed };
 // identity is that path without regard to case (AssetPathIndex): "Rocks/ROCK.png" is the
 // same asset, kept as the case it was first loaded by.
 const char* asset_path_key(const char* path, PathBuf& out);
+// A path written in a file of the tree (a material's "texture", a sheet's, a sprite_ui
+// document's), read where it is written: against the directory of `file`, the record's own
+// path (engine slice 15, P8). `out`, or null when it does not resolve (above the root, not
+// UTF-8): the file's mistake, the caller's to say.
+const char* asset_path_in(const char* file, const char* text, PathBuf& out);
 
 // A table of assets by path (or by any key a kind makes of one), of any length and never
 // interned, without regard to case: keyed by the folded key's 64-bit hash (utf8_fold_hash),

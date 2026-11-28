@@ -12,6 +12,7 @@ that port on 127.0.0.1, says `hello NAME CONFIG` (the tree's name, `dev` or `deb
 reads lines:
 
 - `changed PATH`: an output landed again in the tree (whole: goldberg renames it into place).
+  `PATH` is its place in the tree, absolute: `/assets/<module>/<path>` (engine slice 15).
   The module calls `asset_reload(e, PATH)`, which reads it again and rebinds what was loaded
   from it, if anything was (`korvid/asset/reload.h`); Krome rebuilds the screens it touches.
 - `removed PATH`: an output left the tree. Logged; what was loaded from it stays.

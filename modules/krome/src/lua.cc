@@ -33,6 +33,19 @@ local function words(v)
   for w in tostring(v):gmatch("%S+") do out[#out + 1] = w end
   return out
 end
+-- A path written in a script, read where it is written (engine slice 15, P9): against the
+-- script's own directory, its chunk being named "@" and its place in the tree. One that is
+-- absolute, a "{parameter}" or an "@binding" is as written; a model's value is from /assets.
+-- `level` is the caller's depth from here's caller: 2 when a node maker calls it.
+local function here(p, level)
+  if type(p) ~= "string" or p == "" or p:find("^[/\\{@]") then return p end
+  local info = getinfo(level + 1, "S")
+  local dir = info and info.source and info.source:match("^@(/.*)[/\\][^/\\]*$")
+  return dir and (dir .. "/" .. p) or p
+end
+local function is_path(k, v)
+  return k == "image" or k == "mask" or (k == "font" and type(v) == "string" and v:find("[./\\]") ~= nil)
+end
 local function make(w, dir, defaults)
   return function(t)
     if type(t) ~= "table" then t = { t } end
@@ -46,7 +59,7 @@ local function make(w, dir, defaults)
     end
     for _, v in ipairs(t) do
       if type(v) == "table" then n.c[#n.c + 1] = v
-      elseif n.t == nil then n.t = tostring(v)
+      elseif n.t == nil then n.t = w == "image" and here(tostring(v), 2) or tostring(v) -- an image's content is its path
       else error("a node has one content string", 2) end
     end
     for k, v in pairs(t) do
@@ -63,7 +76,7 @@ local function make(w, dir, defaults)
         elseif k == "event" then n.e = tostring(v)
         elseif states[k] and type(v) == "table" then n.looks = n.looks or {}; n.looks[k] = v
         elseif v == true then n.f[#n.f + 1] = k
-        elseif v ~= false then n.p[k] = v end
+        elseif v ~= false then n.p[k] = is_path(k, v) and here(v, 2) or v end
       end
     end
     return n
@@ -81,7 +94,7 @@ edit   = make("edit")
 -- A screen of a .kimb as a piece of this tree, built in that file's scope.
 function kim(file, screen)
   local info = getinfo(2, "l")
-  return { w = "@kim", file = file, screen = screen, _l = info and info.currentline or 0 }
+  return { w = "@kim", file = here(file, 2), screen = screen, _l = info and info.currentline or 0 }
 end
 )lua";
 

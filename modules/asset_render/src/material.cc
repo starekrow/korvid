@@ -231,7 +231,18 @@ void asset_materials_pump(TickContext& ctx) {
         m->hash = hash;
         // Sets the row. A first load is Ready when its texture is (below); a reload's row is
         // the new look at once, its texture's placeholder until a new path's file lands.
-        bind_texture(e, s, *m, texture_path.c_str());
+        // Read where it is written: beside the material file (engine slice 15, P8).
+        LocalPath texture_at;
+        const char* tex = texture_path.empty() ? "" : asset_path_in(m->path.c_str(), texture_path.c_str(), texture_at);
+        if (!tex) {
+            char detail[200];
+            format(detail, sizeof detail, "texture \"%.120s\" is above the asset root", texture_path.c_str());
+            if (re) asset_reload_failed(e, h, m->path.c_str(), AssetError::Parse, detail);
+            else fail_material(e, s, h, *m, AssetError::Parse, detail);
+            asset_reread_after(e, s.general, h, asset_reread_of(*m));
+            continue;
+        }
+        bind_texture(e, s, *m, tex);
         if (re) asset_reloaded(e, h, m->path.c_str(), m->generation);
         asset_reread_after(e, s.general, h, asset_reread_of(*m));
     }

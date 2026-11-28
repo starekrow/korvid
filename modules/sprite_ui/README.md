@@ -109,15 +109,16 @@ void on_ui(TickContext& ctx, Span<const SpuiEvent> evs) {
 spui_model_set_int(e, "hp", v.hp);
 ```
 
-The document:
+The document, `assets/ui/hud.spui.json` in your module (`/assets/mygame/ui/hud.spui.json`); its
+paths are read where they are written, beside it (`font.ttf` is `/assets/mygame/ui/font.ttf`):
 
 ```json
 { "design": [480, 270], "pixel": true,
-  "style": { "font": "mygame/ui/font.ttf", "size": 8, "line": 11, "space": 3,
+  "style": { "font": "font.ttf", "size": 8, "line": 11, "space": 3,
              "colors": { "text": "#ffffff", "gold": "#ffc840", "focus": "#ffc840" },
-             "frames": { "panel": { "texture": "mygame/ui/panel.png", "insets": [4, 4, 4, 4] } },
-             "images": { "cursor": { "texture": "mygame/ui/arrow.png", "rect": [4, 1, 8, 14], "scale": 0.5 } },
-             "sounds": { "move": "mygame/move.wav", "select": "mygame/ok.wav", "cancel": "mygame/back.wav" } },
+             "frames": { "panel": { "texture": "panel.png", "insets": [4, 4, 4, 4] } },
+             "images": { "cursor": { "texture": "arrow.png", "rect": [4, 1, 8, 14], "scale": 0.5 } },
+             "sounds": { "move": "../move.wav", "select": "../ok.wav", "cancel": "../back.wav" } },
   "screens": {
     "pause": { "type": "panel", "name": "box", "frame": "panel", "padding": 10,
       "children": [ { "type": "list", "name": "items", "gap": 3, "items": ["Resume", "Save", "Quit"] } ] } } }

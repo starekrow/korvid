@@ -95,6 +95,9 @@ void test_asset_render(TestCtx& c) {
     KV_CHECK(c, write_png("a.png", 2, 2, 255, 0, 0));
     KV_CHECK(c, write_png("b.png", 4, 4, 0, 255, 0));
     KV_CHECK(c, write_text("m.material.json", "{ \"texture\": \"a.png\", \"blend\": \"alpha\" }"));
+    LocalPath mats;
+    mats.setf("%s/mats", g_dir.c_str());
+    KV_CHECK(c, io_make_dirs(mats.c_str()) && write_png("c.png", 1, 1, 9, 9, 9) && write_text("mats/up.material.json", "{ \"texture\": \"../c.png\", \"blend\": \"alpha\" }"));
     char from[700], to[700];
     test_source_path(from, sizeof from, "modules/dejavu/assets/DejaVuSans.ttf"); // module.lua's test_files
     format(to, sizeof to, "%s/DejaVuSans.ttf", g_dir.c_str());
@@ -112,7 +115,8 @@ void test_asset_render(TestCtx& c) {
 
     Handle tex = asset_load_texture(e, "a.png");
     Handle mat = asset_load_material(e, "m.material.json");
-    KV_CHECK(c, until(e, [&] { return g_heard.ready >= 2; }));
+    Handle up = asset_load_material(e, "mats/up.material.json"); // its texture read where it is written (P8)
+    KV_CHECK(c, until(e, [&] { return g_heard.ready >= 4; })); // and up's own texture
     const TextureAsset* t = asset_texture(e, tex);
     const MaterialAsset* m = asset_material(e, mat);
     KV_CHECK(c, t && t->state == AssetState::Ready && t->width == 2 && t->generation == 0 && t->hash != 0);
@@ -121,6 +125,7 @@ void test_asset_render(TestCtx& c) {
     // One file however its path is spelled: one asset, loaded once (engine slice 15, P1).
     KV_CHECK(c, asset_load_texture(e, "./a.png") == tex && asset_load_texture(e, ".\\a.png") == tex);
     KV_CHECK(c, asset_load_material(e, ".//m.material.json") == mat && asset_material_find(e, "./m.material.json") == mat);
+    KV_CHECK(c, asset_material(e, up) && asset_material(e, up)->state == AssetState::Ready && !strcmp(asset_material(e, up)->texture_path.c_str(), "/assets/c.png"));
 
     // Nothing loaded from a path: nothing asked.
     KV_CHECK(c, asset_reload(e, "nothing/here.png") == 0);
@@ -158,7 +163,7 @@ void test_asset_render(TestCtx& c) {
     KV_CHECK(c, write_text("m.material.json", "{ \"texture\": \"b.png\", \"blend\": \"additive\" }"));
     KV_CHECK(c, asset_reload(e, "m.material.json") == 1);
     KV_CHECK(c, until(e, [&] { return g_heard.reloaded == 1 && g_heard.ready == 1; })); // the material, then b.png
-    KV_CHECK(c, m->generation == 1 && m->desc.blend == BlendMode::Additive && !strcmp(m->texture_path.c_str(), "b.png"));
+    KV_CHECK(c, m->generation == 1 && m->desc.blend == BlendMode::Additive && !strcmp(m->texture_path.c_str(), "/assets/b.png"));
     const TextureAsset* tb = asset_texture(e, m->texture_asset);
     KV_CHECK(c, tb && tb->state == AssetState::Ready && tb->width == 4 && m->desc.texture == tb->texture);
     // a.png is still held by the global scope (it was loaded on its own): not retired.

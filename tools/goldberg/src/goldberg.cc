@@ -372,8 +372,10 @@ u32         g_demo_failures = 0;
 // Every program that said hello hears the line.
 void tell_programs(GoldbergState& s, const char* verb, const char* output) {
     if (!s.programs.len) return;
-    LocalPath line; // a path of any length: asset_live reads the line whole
-    line.setf("%s %s\n", verb, output);
+    // The output's place in the tree, absolute (engine slice 15, P11): what a program's asset
+    // module keys it by. A path of any length: asset_live reads the line whole.
+    LocalPath line;
+    line.setf("%s /assets/%s\n", verb, output);
     for (GoldbergState::Program* p : s.programs)
         if (p->hello && p->sock.is_open()) { p->sock.write_str(line.c_str()); ++s.told; }
 }

@@ -243,6 +243,17 @@ void test_defs(kv::TestCtx& c) {
     KV_CHECK(c, krome_press(e, lua, "grow"));
     t = krome_tree(e, lua);
     KV_CHECK(c, same(texts_of(*t, krome_find(*t, name_intern("list"))), "q: 1|r: 2"));
+    // A script's kim() file read where the script is (engine slice 15, P9): "m.kimb" beside
+    // /assets/t/beside.lua is /assets/t/m.kimb, at the top and in a handler.
+    Name beside = krome_open_source(e, "/assets/t/beside.lua", R"lua(
+      return { model = { items = { { name = "q", n = 1 } }, who = "Bo", name = "N" },
+               on = { more = function() open_overlay(kim("m.kimb", "s"), { modal = true }) end },
+               root = col { kim("m.kimb", "s"), hit { id = "more", event = "more" } } })lua");
+    frames(e, 2);
+    KV_CHECK(c, krome_ready(e, beside) && krome_find(*krome_tree(e, beside), name_intern("save")) != KROME_NONE);
+    KV_CHECK(c, krome_press(e, beside, "more"));
+    frames(e, 2);
+    KV_CHECK(c, krome_screen(*krome_state(e), beside)->overlays.len == 1);
 
     // Mistakes of shape: a slot outside a definition, children for one with no slot, a
     // definition that uses itself.

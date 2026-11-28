@@ -316,7 +316,7 @@ void test_timers(TestCtx& c) {
     KV_CHECK(c, krome_press(e, scn, "bad"));
     lp.run(1.0);
     KV_CHECK(c, !strcmp(krome_model_text(e, scn, "bad"), "1") && s.timers.len == 0);
-    KV_CHECK(c, has_error(e, "a timer set at t/timers.lua:14 raised, and is cancelled"));
+    KV_CHECK(c, has_error(e, "a timer set at /assets/t/timers.lua:14 raised, and is cancelled"));
 
     // At most 256 a screen: the 257th is refused (the handler raises), the rest stand.
     KV_CHECK(c, krome_press(e, scn, "many"));
@@ -524,18 +524,18 @@ return {
   on = { hit = function(id) model.pressed = id end },
   root = box { dir = "stack",
     box { id = "under", event = "hit", w = 200, h = 200 },
-    box { id = "map", mask = "t/map.png", w = 40, h = 20, dir = "stack",
+    box { id = "map", mask = "map.png", w = 40, h = 20, dir = "stack",
       hit { id = "play", ["mask-color"] = "#ff0000", event = "hit", w = 40, h = 20 },
       hit { id = "stop", ["mask-color"] = "#00ff00", event = "hit", w = 40, h = 20 },
       hit { id = "seek", ["mask-value"] = 200, event = "hit" },
     },
-    box { id = "pal", mask = "t/pal.png", y = 40, w = 50, h = 30, dir = "stack",
+    box { id = "pal", mask = "pal.png", y = 40, w = 50, h = 30, dir = "stack",
       hit { id = "five", ["mask-index"] = 5, event = "hit" },
     },
-    box { id = "again", mask = "t/map.png", y = 100, w = 40, h = 20,
+    box { id = "again", mask = "map.png", y = 100, w = 40, h = 20,
       hit { id = "play2", ["mask-color"] = "#ff0000", event = "hit" },
     },
-    image { id = "round", image = "t/round.png", ["mask-alpha"] = true, event = "hit", x = 100, w = 40, h = 40,
+    image { id = "round", image = "round.png", ["mask-alpha"] = true, event = "hit", x = 100, w = 40, h = 40,
             hover = { gain = 1.2 } },
   },
 }

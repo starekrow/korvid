@@ -69,7 +69,7 @@ its content (`clip:<hash>`); `anim_find(e, name)` finds it, and an `AnimPlayer` 
 clip by that name, so a run continued from a save hashes as the saving run did even when
 the load made the clip again.
 
-**Sheets** (`sheet.h`). A `.sheet.json` names a texture, a cell size (or a grid), and clips
+**Sheets** (`sheet.h`). A `.sheet.json` names a texture (read where it is written, beside the sheet), a cell size (or a grid), and clips
 by column and rows, row and columns, or a list of cells, with an fps, a duration, a loop
 mode and events; `sets` name families of clips by variant (a walk by facing).
 `anim_sheet_load(e, path, scope)` reads it as a blob, loads the texture and its material

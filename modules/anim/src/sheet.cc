@@ -213,7 +213,10 @@ void advance(Engine& e, AnimState_& s, Handle h, AnimSheet& sh) {
         LocalPath texture;
         const char* why = nullptr;
         if (!anim_sheet_parse_header((const char*)b->data, b->size, texture, &why)) { fail_sheet(e, s, h, sh, AssetError::Parse, why); return; }
-        sh.texture = asset_load_texture(e, texture.c_str(), Handle{});
+        LocalPath at; // read where it is written: beside the sheet (engine slice 15, P8)
+        const char* tex = asset_path_in(sh.path.c_str(), texture.c_str(), at);
+        if (!tex) { fail_sheet(e, s, h, sh, AssetError::Parse, "its texture's path is above the asset root"); return; }
+        sh.texture = asset_load_texture(e, tex, Handle{});
         asset_ref(e, sh.texture);
         sh.material_asset = asset_material_for_texture(e, sh.texture, BlendMode::Alpha, TextureFilter::Nearest, Handle{});
         asset_ref(e, sh.material_asset);
