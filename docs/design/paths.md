@@ -191,13 +191,11 @@ Every `.kim`, material, sheet and sprite_ui document in the tree writes paths fr
 root, with no leading `/`. Read by the rule above, `kromedemo/skin.png` written in
 `/assets/kromedemo/gallery.kim` would be `/assets/kromedemo/kromedemo/skin.png`.
 
-The draft's answer: a format version. A file of the version before keeps reading its paths
-from the root; a file that says it is of the new version reads them where they are written.
-Each format's compiler or parser warns, once per file, for a path in an old file that would
-mean something else in a new one, and a tool (`kimc migrate`, and the same for the JSON
-formats) rewrites a file's paths to the new form: relative where the target is in the same
-module, absolute (`/assets/krome/std`) where it is not. The engine's own files are rewritten
-in the slice that builds this; a project's are its own to run the tool on.
+No format version (Decided, 6). Each format changes meaning in the commit that changes it,
+and that commit is marked as breaking. A tool rewrites a file's paths to the new form:
+relative where the target is in the same module, absolute (`/assets/krome/std`) where it is
+not. The engine's own files are rewritten in the slice that builds this; a project's are its
+own to run the tool on.
 
 ## Decided
 
@@ -224,9 +222,13 @@ Nov 27, 2026, by @starekrow:
 5. **`cat` of an object is refused**, naming it as an object, unless its mount gives a
    serialization (`CliMountDesc::read`).
 
+6. **No format version** (Nov 28). Only a couple of projects outside the engine use these
+   formats. Each format's change is marked as breaking in the history instead of being
+   carried by a version and a second way of reading.
+
 Left open:
 
-6. **Hot reload's lines.** goldberg's `changed PATH` become absolute paths; nothing else in the
+7. **Hot reload's lines.** goldberg's `changed PATH` become absolute paths; nothing else in the
    reload changes. Settled by the slice, not here.
 
 ## Not proposed
@@ -239,9 +241,9 @@ Left open:
 
 ## Next
 
-A slice PRD (engine slice 15), whose first milestone is the small fixes above (an asset's
+[Engine slice 15](../PRDs/Engine-Slice-15-PRD.md) (drafted Nov 27), whose first milestone is the small fixes above (an asset's
 identity normalized, the stale comments), which stand whatever is decided here; then every
 path-taking function of any length (Decided, 4), which the rest stands on; then
 `path_resolve`, case folding and the namespace; then the formats, one module at a time, with
-the migration tool; then the CLI. Krome slice 9's milestone 5 waits for the formats' milestone, and is then
+the rewriting tool; then the CLI. Krome slice 9's milestone 5 waits for the formats' milestone, and is then
 a few hundred lines.
