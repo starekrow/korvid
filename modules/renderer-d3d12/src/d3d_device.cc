@@ -179,8 +179,12 @@ void rb_drain_messages(Renderer* r) {
 
 bool rb_wait_fence(Renderer* r, u64 value) {
     if (value == 0 || r->fence->GetCompletedValue() >= value) return true;
-    D3D_CHECK(r->fence->SetEventOnCompletion(value, r->fence_event));
-    WaitForSingleObject(r->fence_event, INFINITE);
+    // Looked at again after each wake: a frame's bounded wait that gave up (rb_frame_wait) may
+    // leave the event signaled for a value this one is not.
+    while (r->fence->GetCompletedValue() < value) {
+        D3D_CHECK(r->fence->SetEventOnCompletion(value, r->fence_event));
+        WaitForSingleObject(r->fence_event, INFINITE);
+    }
     return true;
 }
 

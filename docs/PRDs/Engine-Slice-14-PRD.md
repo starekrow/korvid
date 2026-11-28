@@ -261,3 +261,47 @@ Draft, reviewed Nov 27.
 - **Checked:** `render_tests` (99), linux-ship builds (the stall compiled out), render-gate
   on Vulkan with one failure that is not this slice's: `goldberg watch`, 49 of 329 checks,
   failing the same on `main` without these changes.
+
+**Milestone 2, deadlines (KR45): built Nov 27, 2026.** As above, and:
+
+- **`RenderView::deadline`**, on `time_now()`'s clock; the loop sets it two ticks from the
+  render's start. The core keeps it on `RenderCore` with `not_taken`, and gives the backends
+  `rc_timeout_ns` and `rc_timeout_ms`. A wait that gives up sets `not_taken` and returns
+  true, so a failure is still a lost device. Given up at the fence, the frame changes
+  nothing and the slot is not advanced; at the acquire it runs its uploads with no image, as
+  an out-of-date swapchain does. `RenderTimes::not_taken` says which frames.
+- **Vulkan**: the fence and both acquires (the main window's and the others') take the
+  timeout; `VK_TIMEOUT` and `VK_NOT_READY` are no image. **D3D12** (written, not built): the
+  fence's wait is bounded and looks again after each wake, since a wait that gave up leaves
+  the event set (`rb_wait_fence` loops for the same reason); the latency waitable's result is
+  read, a second at most as before. **Metal** (written, not built): the command buffer's
+  status is looked at to the deadline in place of `waitUntilCompleted`; `nextDrawable` is
+  not bounded (Core Animation's second), a nil one is a frame not taken. **CPU**: nothing
+  waits but the software present.
+- **The loop**: a frame not taken is not counted as drawn and is wanted again 50 ms later
+  (`engine_want_frame_at`); the passes between tick alone. A present that blocks 50 ms or
+  more holds off the next frame three times as long, under any pacing: what was wanted then
+  is wanted at the end of it (`no_frame_before`), and the passes till then are decided as
+  decoupled pacing decides them, ticking as the pacing would.
+- **`--dev-stall`** now models a display: a fence or an acquire is ready its seconds after
+  the last was taken, and gives up at the deadline; a present sleeps, as one cannot be cut.
+- **Measured**, the same `ticker` run as milestone 1 (600 ticks owed):
+
+| run | ticks | frames | not taken / held off |
+|---|---|---|---|
+| Wayland, `--dev-stall acquire:1` | 600 (37 before) | 5 | 60 not taken |
+| Wayland, `--dev-stall fence:1` | 600 (261) | 5 | 60 not taken |
+| Wayland, `--dev-stall present:1`, decoupled / continuous / on demand | 488 / 432 / 428 (37) | 2, 3, 3 | 2 or 3 held off |
+| CPU renderer, `acquire:1` / `present:1` | 600 / 488 | | 36 not taken / 2 held off |
+| X11, continuous, minimized at 120 and restored at 240, eight runs | 599 or 600 in every run (342 and 112 before) | | 145, 113 and 8 not taken in the three runs the stall came |
+| Wayland, continuous, no stall | the clock's rate, 120 fps | | none |
+
+- **What KR45's exit asks** holds for every wait a backend can bound, which is the case
+  Xwayland makes: the ticks run at the clock's rate. For a present that blocks, a quarter of
+  the time is still the frame's. A render thread is the answer if that is ever seen on a real
+  display; nothing has shown it yet.
+- **Checked:** `render_tests` (99); linux-ship builds; render-gate on Vulkan and on the CPU
+  renderer, every check but `kormake test dev`, whose failures are `fs_watch` in
+  `platform_tests` (26) and `goldberg` (23). Both are this machine: 120 of the user's 128
+  inotify instances (`fs.inotify.max_user_instances`) are held by desktop programs, so a
+  test's watcher cannot open one. The same failure is on `main` (milestone 1's note).

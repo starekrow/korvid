@@ -142,7 +142,20 @@ bool rb_frame_wait(Renderer* r, FrameInFlight& f, f64* waited) {
     {
         KV_ZONE_WAIT("frame fence");
         f64 t = time_now();
-        if (!rb_wait_fence(r, f.fence_value)) return false;
+        // Bounded by the frame's deadline: past it the frame is not taken. The event is set
+        // again whenever the fence is short of the value, so a signal left from a wait that
+        // gave up only makes this look again.
+        if (f.fence_value && r->fence->GetCompletedValue() < f.fence_value) {
+            while (r->fence->GetCompletedValue() < f.fence_value) {
+                D3D_CHECK(r->fence->SetEventOnCompletion(f.fence_value, r->fence_event));
+                if (WaitForSingleObject(r->fence_event, rc_timeout_ms(r)) == WAIT_TIMEOUT &&
+                    r->fence->GetCompletedValue() < f.fence_value) {
+                    *waited += time_now() - t;
+                    r->not_taken = true;
+                    return true;
+                }
+            }
+        }
         *waited += time_now() - t;
     }
     rb_gpu_collect(r, f);
@@ -161,9 +174,17 @@ bool rb_frame_acquire(Renderer* r, FrameInFlight& f, f64* waited) {
         // vkAcquireNextImageKHR's wait is on Vulkan.
         KV_ZONE_WAIT("acquire");
         f64 t = time_now();
-        WaitForSingleObjectEx(r->swapchain.waitable, 1000, TRUE);
+        // By the frame's deadline (a second at most, as before): no buffer by then, and the
+        // frame is not taken, since a present into a buffer not yet free would block.
+        u32 ms = rc_timeout_ms(r);
+        DWORD w = WaitForSingleObjectEx(r->swapchain.waitable, ms < 1000u ? ms : 1000u, TRUE);
         *waited += time_now() - t;
-        f.image = r->swapchain.handle->GetCurrentBackBufferIndex();
+        if (w == WAIT_TIMEOUT) {
+            f.have_image = false;
+            r->not_taken = true;
+        } else {
+            f.image = r->swapchain.handle->GetCurrentBackBufferIndex();
+        }
     }
     f.width  = f.have_image ? r->swapchain.width : 0;
     f.height = f.have_image ? r->swapchain.height : 0;

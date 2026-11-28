@@ -70,6 +70,12 @@ struct RenderView {
     // windows whose lists changed are drawn (renderer_surface_add), and the main one is left
     // as it is, not presented; the uploads still go.
     bool  main_surface = true;
+    // When the frame must be begun by, on time_now()'s clock; 0 for no limit. A wait for the
+    // slot's previous frame or for the window's image that would last past it gives up, and
+    // the frame is not taken (RenderTimes::not_taken): nothing drawn or presented, the world
+    // and the lists kept for the next try. A present that blocks is not bounded by it; where
+    // a backend cannot bound a wait its page says so (engine slice 14, KR45).
+    f64   deadline = 0.0;
     // Screen-space sprites are placed in window pixels, center origin, +y up; the renderer
     // knows the window's size and needs nothing more for them.
 };
@@ -165,12 +171,17 @@ f64        renderer_last_wait(const Renderer* r);
 // holds a frame when a display does not take it.
 struct RenderTimes {
     f64 fence = 0.0, acquire = 0.0, present = 0.0, surfaces = 0.0, total = 0.0;
+    // The frame missed RenderView::deadline: the slot's previous frame was not done, or the
+    // window gave no image in time. Nothing of the main window was drawn; try again later.
+    bool not_taken = false;
 };
 RenderTimes renderer_last_times(const Renderer* r);
 
-// Dev builds: every frame from now, one of the calls above takes `seconds` longer, slept
-// inside it, as a display that does not take frames would hold it. 0 or None stops. For
-// the loop's tests and `--dev-stall`; a ship build ignores it.
+// Dev builds: from now, one of the calls above is held as a display that takes a frame only
+// every `seconds` holds it. A fence or an acquire is ready `seconds` after the last one was
+// taken, and gives up at RenderView::deadline as a real one does; a present sleeps the
+// whole time, as a present that blocks cannot be cut short. 0 or None stops. For the loop's
+// tests and `--dev-stall`; a ship build ignores it.
 enum class RenderStall : u8 { None, Fence, Acquire, Present };
 void       renderer_dev_stall(Renderer* r, RenderStall where, f64 seconds);
 

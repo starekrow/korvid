@@ -170,8 +170,13 @@ bool rb_frame_wait(Renderer* r, FrameInFlight& f, f64* waited) {
     {
         KV_ZONE_WAIT("frame fence");
         f64 t = time_now();
-        VK_CHECK(vkWaitForFences(r->device, 1, &f.fence, VK_TRUE, UINT64_MAX));
+        VkResult w = vkWaitForFences(r->device, 1, &f.fence, VK_TRUE, rc_timeout_ns(r));
         *waited += time_now() - t;
+        if (w == VK_TIMEOUT) { r->not_taken = true; return true; } // past the deadline: the frame is not taken
+        if (w != VK_SUCCESS) {
+            KV_ERROR("vulkan", "vkWaitForFences: %s", vk_result_name(w));
+            return false;
+        }
     }
     rb_gpu_collect(r, f);
     return true;
@@ -189,10 +194,15 @@ bool rb_frame_acquire(Renderer* r, FrameInFlight& f, f64* waited) {
     if (f.have_image) {
         KV_ZONE_WAIT("acquire");
         f64 t = time_now();
-        VkResult acq = vkAcquireNextImageKHR(r->device, r->swapchain.handle, UINT64_MAX, f.acquire,
+        VkResult acq = vkAcquireNextImageKHR(r->device, r->swapchain.handle, rc_timeout_ns(r), f.acquire,
                                              VK_NULL_HANDLE, &f.image);
         *waited += time_now() - t;
-        if (acq == VK_ERROR_OUT_OF_DATE_KHR) {
+        if (acq == VK_TIMEOUT || acq == VK_NOT_READY) {
+            // No image by the deadline (a display that is not taking frames): the semaphore
+            // was not signaled; the frame runs its uploads and is not taken.
+            f.have_image = false;
+            r->not_taken = true;
+        } else if (acq == VK_ERROR_OUT_OF_DATE_KHR) {
             r->swapchain_dirty = true; // the semaphore was not signaled; the frame still runs its uploads
             f.have_image = false;
         } else if (acq != VK_SUCCESS && acq != VK_SUBOPTIMAL_KHR) {

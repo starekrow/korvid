@@ -209,6 +209,15 @@ touchpad. A game that depends on frameloop has all of them.
 - **Render rate is the display's with vsync.** The renderer blocks in acquire, and that
   blocked time is next frame's Work budget. Without vsync the loop spins and there is no
   slack.
+- **A display that does not take frames does not stop the ticks** (engine slice 14, KR45).
+  Each render is begun with a deadline two ticks away (`RenderView::deadline`): a fence or an
+  acquire that would wait past it gives up, the frame is not taken (`RenderTimes::not_taken`),
+  is not counted as drawn and is tried again 50 ms later, the passes between ticking alone.
+  Xwayland withholds images this way for a window it has not put back on screen. A present
+  cannot be given a deadline: one that blocks 50 ms or more holds off the next frame three
+  times as long, under any pacing, so ticks keep at least three quarters of the time. Metal's
+  `nextDrawable` and the CPU renderer's software present are not bounded; the end-of-run
+  lines count frames not taken and presents that held off.
 - **The window's size reaches the renderer at render rate**, not tick rate: if a frame is
   presented at a stale size during a live resize, the compositor withholds the next one.
 - **Mouse resizing stalls on GNOME Wayland** for the whole drag, because libdecor repaints

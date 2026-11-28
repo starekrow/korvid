@@ -199,7 +199,19 @@ bool rb_frame_wait(Renderer* r, FrameInFlight& f, f64* waited) {
     {
         KV_ZONE_WAIT("frame completion");
         f64 t = time_now();
-        [f.cb waitUntilCompleted];
+        if (r->deadline <= 0.0) [f.cb waitUntilCompleted];
+        else {
+            // Bounded by the frame's deadline: Metal has no timed wait on a command buffer, so
+            // its status is looked at, half a millisecond apart. Past it the frame is not taken.
+            while (f.cb.status < MTLCommandBufferStatusCompleted) {
+                if (time_now() >= r->deadline) {
+                    *waited += time_now() - t;
+                    r->not_taken = true;
+                    return true;
+                }
+                time_sleep(0.0005);
+            }
+        }
         *waited += time_now() - t;
     }
     if (f.cb.status == MTLCommandBufferStatusError)
@@ -223,9 +235,12 @@ bool rb_frame_acquire(Renderer* r, FrameInFlight& f, f64* waited) {
     if (r->want_width && r->want_height && !r->main_skipped) { // skipped: only other windows draw
         KV_ZONE_WAIT("drawable");
         f64 t = time_now();
+        // Not bounded by the frame's deadline: Core Animation gives up after a second
+        // (allowsNextDrawableTimeout) and offers nothing shorter. A nil drawable is a frame
+        // not taken.
         f.drawable = [r->layer nextDrawable];
         *waited += time_now() - t;
-        if (!f.drawable) KV_WARN("metal", "no drawable this frame");
+        if (!f.drawable) { KV_WARN("metal", "no drawable this frame"); r->not_taken = r->deadline > 0.0; }
     }
     f.have_image = f.drawable != nil;
     f.width  = f.drawable ? (u32)f.drawable.texture.width : 0;

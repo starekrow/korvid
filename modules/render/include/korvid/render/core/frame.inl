@@ -198,12 +198,24 @@ bool acquire_surfaces(Renderer* r, FrameInFlight& f, bool ui_ok, f64* waited) {
 
 namespace rc {
 
-// renderer_dev_stall's sleep, inside the call it names (dev builds; nothing otherwise).
-inline void dev_stall(Renderer* r, RenderStall at) {
+// renderer_dev_stall, inside the call it names (dev builds; nothing otherwise). A fence or
+// an acquire is ready stall_seconds after the last was taken and gives up at the deadline:
+// true when it gave up. A present sleeps the whole time.
+inline bool dev_stall(Renderer* r, RenderStall at) {
 #if KV_DEV
-    if (r->stall == at && r->stall_seconds > 0.0) time_sleep(r->stall_seconds);
+    if (r->stall != at || r->stall_seconds <= 0.0) return false;
+    if (at == RenderStall::Present) { time_sleep(r->stall_seconds); return false; }
+    f64 now = time_now();
+    if (r->stall_ready <= 0.0) r->stall_ready = now + r->stall_seconds;
+    f64 until = r->stall_ready;
+    bool gave_up = r->deadline > 0.0 && r->deadline < until;
+    if (gave_up) until = r->deadline;
+    if (until > now) time_sleep(until - now);
+    if (!gave_up) r->stall_ready = 0.0; // taken: the next waits its seconds again
+    return gave_up;
 #else
     KV_UNUSED(r); KV_UNUSED(at);
+    return false;
 #endif
 }
 
@@ -221,13 +233,21 @@ bool renderer_render(Renderer* r, const RenderView& view) {
     f64 t = t_start;
     auto lap = [&](f64& into) { f64 now = time_now(); into += now - t; t = now; };
     struct Total { RenderTimes& times; f64 start; ~Total() { times.total = time_now() - start; } } total{times, t_start};
+    r->deadline  = view.deadline;
+    r->not_taken = false;
     KV_RB_FRAME_SCOPE {
         // This slot's previous frame: once it is done, what it queued for destruction can go,
-        // its span of the ring is free, and what is its own (its sets) may be rewritten.
-        rc::dev_stall(r, RenderStall::Fence);
-        bool waited_ok = rb_frame_wait(r, f, &waited);
+        // its span of the ring is free, and what is its own (its sets) may be rewritten. Not
+        // done by the deadline: the frame is not taken, and nothing has changed.
+        bool late = rc::dev_stall(r, RenderStall::Fence);
+        bool waited_ok = late || rb_frame_wait(r, f, &waited);
         lap(times.fence);
         if (!waited_ok) return false;
+        if (late || r->not_taken) {
+            times.not_taken = true;
+            r->last_wait = waited;
+            return false;
+        }
         r->last_wait = 0.0;
         rc_ring_release(r, f);
         rc_run_garbage(r, f);
@@ -251,10 +271,12 @@ bool renderer_render(Renderer* r, const RenderView& view) {
 
         r->main_skipped = !view.main_surface;
         t = time_now();
-        rc::dev_stall(r, RenderStall::Acquire);
+        // No image by the deadline: the frame runs its uploads and presents nothing (not taken).
+        if (rc::dev_stall(r, RenderStall::Acquire)) { r->main_skipped = true; r->not_taken = true; }
         bool acquired = rb_frame_acquire(r, f, &waited);
         lap(times.acquire);
         if (!acquired) return false;
+        if (r->not_taken) times.not_taken = true;
         r->main_skipped = false;
         bool others = rc::acquire_surfaces(r, f, ui_ok, &waited);
         lap(times.surfaces);

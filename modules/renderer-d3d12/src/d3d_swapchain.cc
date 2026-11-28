@@ -188,9 +188,11 @@ bool rb_surface_acquire(Renderer* r, FrameInFlight&, Surface& s, f64* waited) {
     if (s.have_image) {
         KV_ZONE_WAIT("acquire surface");
         f64 t = time_now();
-        WaitForSingleObjectEx(s.chain.waitable, 1000, TRUE);
+        u32 ms = rc_timeout_ms(r);
+        DWORD w = WaitForSingleObjectEx(s.chain.waitable, ms < 1000u ? ms : 1000u, TRUE);
         *waited += time_now() - t;
-        s.image = s.chain.handle->GetCurrentBackBufferIndex();
+        if (w == WAIT_TIMEOUT) s.have_image = false; // no buffer by the deadline: drawn at a later frame
+        else s.image = s.chain.handle->GetCurrentBackBufferIndex();
     }
     return true;
 }

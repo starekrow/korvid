@@ -120,12 +120,24 @@ struct FrameLoopState {
     // renderer_last_times' calls over the run, to say what held them.
     u64             held_renders = 0;
     RenderTimes     held_worst{};
+    u64             not_taken    = 0; // renders that missed their deadline (RenderTimes::not_taken)
+    f64             no_frame_before = 0.0; // a present that blocked holds off the next frame till then
+    u64             held_off     = 0;   // presents that blocked and held off the next frame
 };
 
 // A render this long held the loop's ticks (engine slice 14, KR45): said in the log, with
 // where its time went, the first few times and then counted.
 constexpr f64 kHeldRender = 0.050;
 constexpr u64 kHeldLogged = 5;
+// A render is begun with a deadline this many ticks away (RenderView::deadline): a display
+// that is not taking frames costs the ticks at most that (KR45). A frame not taken is tried
+// again after kRetryNotTaken, the passes between ticking alone under decoupled pacing.
+constexpr f64 kDeadlineTicks = 2.0;
+constexpr f64 kRetryNotTaken = 0.050;
+// A present cannot be given a deadline: one that held the loop past kHeldRender holds off the
+// next frame this many times as long, the passes between ticking alone, so the ticks have at
+// least that share of the time. With presents that block for good it is a share, not all.
+constexpr f64 kPresentBackoff = 3.0;
 
 // Whether any window the loop draws is seen: the main one, or another.
 bool any_shown(const FrameLoopState& s) {
@@ -438,8 +450,9 @@ f64 work_slack(FrameLoopState& s) {
 }
 
 // Hand the renderer what the frame's ticks changed, then draw at the clock's
-// interpolation point.
-void render_frame(Engine& engine, FrameLoopState& s) {
+// interpolation point. False when the frame was not taken (its deadline passed first): it is
+// wanted again shortly, and is not counted as drawn.
+bool render_frame(Engine& engine, FrameLoopState& s) {
     // The size reaches the renderer at render rate, not tick rate: a frame presented at a
     // stale size during a live resize makes the compositor withhold the next frame.
     u32 w = s.window->width(), h = s.window->height();
@@ -496,8 +509,17 @@ void render_frame(Engine& engine, FrameLoopState& s) {
         if (view.main_surface) { s.main_ui_version = v; s.main_sprites = sprites; }
         else ++s.main_skipped;
     }
+    view.deadline = time_now() + kDeadlineTicks * engine.clock.tick_dt;
     renderer_render(s.renderer, view);
     RenderTimes rt = renderer_last_times(s.renderer);
+    if (rt.not_taken) {
+        ++s.not_taken;
+        engine_want_frame_at(engine, time_now() + kRetryNotTaken);
+    }
+    if (rt.present >= kHeldRender) {
+        ++s.held_off;
+        s.no_frame_before = time_now() + kPresentBackoff * rt.present;
+    }
     if (rt.total >= kHeldRender) {
         if (++s.held_renders <= kHeldLogged)
             KV_WARN("frameloop", "a render held the loop %.1f ms: fence %.1f, acquire %.1f, present %.1f, other windows %.1f%s",
@@ -519,6 +541,7 @@ void render_frame(Engine& engine, FrameLoopState& s) {
         s.gpu_overdraw += gs.overdraw;
         if (gs.frame_ms > s.gpu_worst) s.gpu_worst = gs.frame_ms;
     }
+    return !rt.not_taken;
 }
 
 // A frame from inside an OS modal loop that holds platform_pump (platform_modal_frame: a
@@ -534,9 +557,8 @@ void modal_frame(void* user) {
     s.prev = now;
     engine_frame(engine, dt);
     engine_frame_cycle(engine, dt);
-    render_frame(engine, s);
     ++s.modal_frames;
-    ++s.frames_drawn;
+    if (render_frame(engine, s)) ++s.frames_drawn;
 }
 
 // Pacing::OnDemand: whether this pass of the loop should tick and draw. The platform is
@@ -626,8 +648,16 @@ bool decoupled_pass(Engine& engine, FrameLoopState& s, bool& slept, bool tick_al
     s.was_hidden = !shown;
     if (s.window && (s.window->width() != s.presented_w || s.window->height() != s.presented_h)) draw = true;
     if (others_want(s)) draw = true;
-    if (engine.frame_due > 0.0 && now >= engine.frame_due) { draw = true; engine.frame_due = 0.0; }
+    bool due = engine.frame_due > 0.0 && now >= engine.frame_due;
+    if (due) draw = true;
     if (engine_wake(engine)) draw = true; // a module's socket had something (engine_add_waker)
+    // A present that blocked holds off the next frame (KR45): what is wanted now is wanted
+    // then, and the passes till then tick alone.
+    if (draw && shown && now < s.no_frame_before) {
+        engine.frame_wanted = false;
+        engine.frame_due    = s.no_frame_before;
+        draw = false;
+    } else if (due) engine.frame_due = 0.0;
     if (draw && shown) {
         s.demand_tail = input ? 1 : s.demand_tail ? s.demand_tail - 1 : 0; // the frame after input's, for what it changed
         engine.frame_wanted = false;
@@ -696,8 +726,11 @@ void run(Engine& engine, FrameLoopState& s) {
         // window hidden: one seen is drawn (the main one hidden is left as it is).
         bool hidden = !any_shown(s);
         if (hidden) ++s.hidden_passes;
-        bool decided = decoupled || hidden;
-        if (decided && !decoupled_pass(engine, s, slept, hidden && s.config.pacing == Pacing::Continuous)) {
+        // A present that blocked holds off the next frame under any pacing: decided as decoupled
+        // pacing decides it till then, ticking as the pacing would.
+        bool held = time_now() < s.no_frame_before;
+        bool decided = decoupled || hidden || held;
+        if (decided && !decoupled_pass(engine, s, slept, (hidden || held) && s.config.pacing == Pacing::Continuous)) {
             run_time_check(s, start);
             continue;
         }
@@ -771,8 +804,7 @@ void run(Engine& engine, FrameLoopState& s) {
             if (g_check_sort && engine.frame_count % 30 == 10) renderer_check_sort(s.renderer);
             engine_frame_cycle(engine, dt); // presentation: once for the frame about to be drawn
             f64 r0 = time_now();
-            render_frame(engine, s);
-            ++s.frames_drawn;
+            if (render_frame(engine, s)) ++s.frames_drawn;
             f64 cpu = time_now() - r0 - renderer_last_wait(s.renderer);
             s.render_cpu = s.render_cpu * 0.9 + (cpu > 0.0 ? cpu : 0.0) * 0.1;
             if (s.last_frame_start > 0.0) {
@@ -844,6 +876,12 @@ void run(Engine& engine, FrameLoopState& s) {
     platform_modal_frame(engine, nullptr, nullptr);
     platform_surface_hook(engine, nullptr, nullptr); // the renderer goes down before the window does
     if (s.modal_frames) KV_INFO("frameloop", "%llu frames ran inside live resizes", (unsigned long long)s.modal_frames);
+    if (s.held_off)
+        KV_INFO("frameloop", "%llu presents blocked %.0f ms or more and held off the next frame %.0f times as long",
+                (unsigned long long)s.held_off, kHeldRender * 1e3, kPresentBackoff);
+    if (s.not_taken)
+        KV_INFO("frameloop", "%llu frames not taken: no image from the display within %.0f ticks, each tried again after %.0f ms",
+                (unsigned long long)s.not_taken, kDeadlineTicks, kRetryNotTaken * 1e3);
     if (s.held_renders) {
         const RenderTimes& w = s.held_worst;
         KV_INFO("frameloop", "%llu renders held the loop %.0f ms or more; the worst: %.1f ms, fence %.1f, acquire %.1f, present %.1f, other windows %.1f",

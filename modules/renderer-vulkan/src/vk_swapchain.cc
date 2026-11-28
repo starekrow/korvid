@@ -226,8 +226,9 @@ bool rb_surface_acquire(Renderer* r, FrameInFlight& f, Surface& s, f64* waited) 
     }
     KV_ZONE_WAIT("acquire surface");
     f64 t = time_now();
-    VkResult acq = vkAcquireNextImageKHR(r->device, s.chain.handle, UINT64_MAX, s.acquire[&f - r->frames], VK_NULL_HANDLE, &s.image);
+    VkResult acq = vkAcquireNextImageKHR(r->device, s.chain.handle, rc_timeout_ns(r), s.acquire[&f - r->frames], VK_NULL_HANDLE, &s.image);
     *waited += time_now() - t;
+    if (acq == VK_TIMEOUT || acq == VK_NOT_READY) return true; // no image by the deadline: drawn at a later frame
     if (acq == VK_ERROR_OUT_OF_DATE_KHR) { s.resized = true; return true; } // rebuilt at its next frame
     if (acq != VK_SUCCESS && acq != VK_SUBOPTIMAL_KHR) {
         KV_ERROR("vulkan", "vkAcquireNextImageKHR (surface %u): %s", r->surface_at, vk_result_name(acq));

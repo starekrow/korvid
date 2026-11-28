@@ -68,6 +68,7 @@
 //
 // Names: rw_ is the linked half's, rc_ this half's, rb_ a backend's.
 #pragma once
+#include "korvid/core/time.h"
 #include "korvid/render/core/layout.h"
 #include "korvid/render/core/api.h"
 #include "korvid/render/world.h"
@@ -286,6 +287,11 @@ struct RenderCore {
     RenderTimes last_times{}; // where the last renderer_render's time went (renderer_last_times)
     RenderStall stall = RenderStall::None; // renderer_dev_stall: dev builds only
     f64         stall_seconds = 0.0;
+    f64         stall_ready = 0.0;   // when the stalled call's next frame is ready; 0: not yet set
+    // This frame's RenderView::deadline (0: none), and whether a wait gave up at it: the
+    // backend's rb_frame_wait or rb_frame_acquire sets not_taken instead of failing.
+    f64  deadline  = 0.0;
+    bool not_taken = false;
 
     // The surfaces (SurfaceCore): what each has presented, 0 the main window's; the one a
     // Surface pass draws into; and whether this frame leaves the main window alone
@@ -294,6 +300,20 @@ struct RenderCore {
     u32  surface_at = 0;
     bool main_skipped = false;
 };
+
+// What is left of the frame's deadline, in nanoseconds, for an API's timeout: UINT64_MAX with
+// no deadline, 0 once it has passed.
+inline u64 rc_timeout_ns(const RenderCore* r) {
+    if (r->deadline <= 0.0) return ~0ull;
+    f64 left = r->deadline - time_now();
+    return left > 0.0 ? (u64)(left * 1e9) : 0ull;
+}
+// The same in whole milliseconds, rounded up, for Win32's waits: INFINITE (~0u) with none.
+inline u32 rc_timeout_ms(const RenderCore* r) {
+    if (r->deadline <= 0.0) return ~0u;
+    f64 left = r->deadline - time_now();
+    return left > 0.0 ? (u32)(left * 1e3) + 1u : 0u;
+}
 
 // ---- the core's functions (core.inl) ---------------------------------------------------------
 
@@ -376,6 +396,8 @@ bool rb_post_set(Renderer* r, i32 layer, Name shader);
 
 // Blocks until this slot's last frame is done on the GPU, and takes that frame's timings.
 // Adds what it waited, in seconds. False: the device is gone.
+// Waits no longer than r->deadline (rc_timeout_ns): a wait that gives up sets r->not_taken
+// and returns true, having changed nothing.
 bool rb_frame_wait(Renderer* r, FrameInFlight& f, f64* waited);
 // One texture slot written into this frame's own set (or table, or argument buffer).
 void rb_frame_slot(Renderer* r, FrameInFlight& f, u32 slot);
@@ -383,6 +405,8 @@ void rb_frame_slot(Renderer* r, FrameInFlight& f, u32 slot);
 // or a new surface asks for first. No image (no surface, no area, a swapchain out of date)
 // is not an error: the frame still sends its uploads. False: give the frame up. With
 // r->main_skipped it takes no image and does the rest.
+// No image by r->deadline: f.have_image false and r->not_taken set, and the frame still runs
+// its uploads, as when the swapchain is out of date.
 bool rb_frame_acquire(Renderer* r, FrameInFlight& f, f64* waited);
 bool rb_frame_submit(Renderer* r, FrameInFlight& f);
 bool rb_frame_present(Renderer* r, FrameInFlight& f, f64* waited); // nothing when there is no image
