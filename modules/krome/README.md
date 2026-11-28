@@ -179,6 +179,14 @@ properties, `true` is a flag, the array part is children and a content string, `
 (or `looks = { hover = {...} }`) its look. `kim("file.kimb", "screen")` is a piece of markup
 in a script's tree, built in that file's scope.
 
+**A scroll from outside** (slice 9, KR44). `krome_scroll(e, screen, id, &v)` reads a scroll box's
+offset, in logical pixels, and `krome_set_scroll(e, screen, id, v)` sets it, held to what there
+is to see at the next layout: a session saves it at close and gives it back once the screen is
+open again (`krome_ready`). `krome_scroll_to(e, screen, id)` moves the boxes a node is in so it
+shows, as focus does (the row that is playing). A screen's Lua has the same as `scroll(id)`,
+which returns x and y (nil for a node that does not scroll), and `scroll(id, x, y)`. Across a
+rebuild or a reload the offset is kept by id, as before; across a close, it is the program's.
+
 **Timers** (slice 8, KR35). `after(seconds, fn)` calls `fn()` once, that long from now;
 `every(seconds, fn)` at that interval until `cancel(handle)`; each returns its handle, and
 cancelling one that has gone does nothing. Every script and behaviour sees them (a
@@ -321,6 +329,7 @@ Header `korvid/krome/krome.h`:
 | `krome_open(e, file, screen, layer, window)` | function | the screen of a `.kimb`, named `"<file>#<screen>"`, in a window (the main one when left out) |
 | `krome_open(e, script, layer, window)`, `krome_open_source(e, name, source, layer)` | functions | a screen from a script; its name |
 | `krome_close`, `krome_ready`, `krome_tree`, `krome_find`, `krome_find_rect` | functions | the screen and its nodes |
+| `krome_scroll(e, screen, id, &v)`, `krome_set_scroll(e, screen, id, v)`, `krome_scroll_to(e, screen, id)` | functions | a scroll box's offset read and set by id; the boxes a node is in moved so it shows (KR44) |
 | `krome_set(e, screen, key, value)`, `krome_set_bool`, `krome_set_doc(e, screen, key, kbor, size)` | functions | a model value from C++, a string of any length; a list or table as KBOR |
 | `krome_model_text(e, screen, key)`, `krome_model_text(e, screen, key, out, cap)` | functions | a model value as text shows it, whole at any length; a dotted path (`sel.key`) as a text reads one. The second copies into a buffer and returns the whole length (KR43) |
 | `krome_press(e, screen, id)` | function | a node's binding and event, as a press would fire them |
@@ -343,7 +352,7 @@ Header `korvid/krome/tree.h` (slice 8's additions; the tree and layout are descr
 | `KromeEdge`, `krome_parse_edge(text, out)` | struct, function | a stack child's edge: a fraction of the parent's inside and a distance; `"10"`, `"33.3%"`, `"100%-40"` |
 | `KromeMaskMatch` | enum | what part of a shared mask a node is: `Color`, `Value`, `Index` |
 
-In Lua: the helpers (and `edit`, with `bind = "key"`), `model`, `emit(name, value)`, `after(s, fn)`, `every(s, fn)`, `cancel(h)`,
+In Lua: the helpers (and `edit`, with `bind = "key"`), `model`, `emit(name, value)`, `after(s, fn)`, `every(s, fn)`, `cancel(h)`, `scroll(id[, x, y])`,
 `open_overlay(tree, opts)`, `close_overlay([id])`, `theme(name)`, `changed(key)`, `kim(file, screen)`.
 
 Properties: layout `w`, `h` (a number, a percentage, `hug`, `fill`, a range), `pad`, `gap`,

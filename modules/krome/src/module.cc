@@ -714,6 +714,63 @@ const KromeTree* krome_tree(Engine& e, Name screen) {
     return sc ? &sc->tree : nullptr;
 }
 
+bool krome_find_any(KromeScreen& sc, Name id, KromeTree** tree, u32* node) {
+    for (u32 k = sc.overlays.len; k > 0; --k) {
+        u32 i = krome_find(sc.overlays[k - 1]->tree, id);
+        if (i != KROME_NONE) { *tree = &sc.overlays[k - 1]->tree; *node = i; return true; }
+    }
+    u32 i = krome_find(sc.tree, id);
+    if (i == KROME_NONE) return false;
+    *tree = &sc.tree;
+    *node = i;
+    return true;
+}
+
+bool krome_scroll_get(KromeScreen& sc, Name id, vec2* out) {
+    KromeTree* t;
+    u32 n;
+    if (!krome_find_any(sc, id, &t, &n)) return false;
+    const KromeNode& nd = t->nodes[n];
+    if (!krome_scrolls_x(nd) && !krome_scrolls_y(nd)) return false;
+    *out = nd.scroll;
+    return true;
+}
+
+bool krome_scroll_set(KromeModule& s, KromeScreen& sc, Name id, vec2 at) {
+    KromeTree* t;
+    u32 n;
+    if (!krome_find_any(sc, id, &t, &n)) return false;
+    KromeNode& nd = t->nodes[n];
+    if (!krome_scrolls_x(nd) && !krome_scrolls_y(nd)) return false;
+    nd.scroll = vec2{at.x > 0.0f ? at.x : 0.0f, at.y > 0.0f ? at.y : 0.0f}; // layout holds it to what there is
+    t->dirty = true;
+    if (s.e) engine_want_frame(*s.e);
+    return true;
+}
+
+bool krome_scroll(Engine& e, Name screen, const char* id, vec2* out) {
+    KromeModule* s = krome_state(e);
+    KromeScreen* sc = s ? krome_screen(*s, screen) : nullptr;
+    return sc && id && out && krome_scroll_get(*sc, name_intern(id), out);
+}
+
+bool krome_set_scroll(Engine& e, Name screen, const char* id, vec2 at) {
+    KromeModule* s = krome_state(e);
+    KromeScreen* sc = s ? krome_screen(*s, screen) : nullptr;
+    return sc && id && krome_scroll_set(*s, *sc, name_intern(id), at);
+}
+
+bool krome_scroll_to(Engine& e, Name screen, const char* id) {
+    KromeModule* s = krome_state(e);
+    KromeScreen* sc = s ? krome_screen(*s, screen) : nullptr;
+    KromeTree* t;
+    u32 n;
+    if (!sc || !id || !krome_find_any(*sc, name_intern(id), &t, &n)) return false;
+    krome_reveal(*t, n);
+    engine_want_frame(e);
+    return true;
+}
+
 bool krome_find_rect(Engine& e, Name screen, const char* id, rect2* out) {
     KromeModule* s = krome_state(e);
     KromeScreen* sc = s ? krome_screen(*s, screen) : nullptr;

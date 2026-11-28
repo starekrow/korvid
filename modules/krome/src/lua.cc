@@ -134,6 +134,24 @@ int set_timer(lua_State* L, bool repeat) {
     lua_pushinteger(L, (lua_Integer)t.id);
     return 1;
 }
+// scroll(id) -> x, y; scroll(id, x, y): a scroll box's offset (KR44). Upvalues as the timers'.
+int script_scroll(lua_State* L) {
+    KromeModule* s = state_of(L, 1);
+    const char* id = luaL_checkstring(L, 1);
+    KromeScreen* sc = krome_screen_by_id(*s, timer_screen(L, s));
+    if (!sc) return luaL_error(L, "scroll: no screen to look in");
+    if (lua_gettop(L) >= 3) {
+        vec2 at{(f32)luaL_checknumber(L, 2), (f32)luaL_checknumber(L, 3)};
+        lua_pushboolean(L, krome_scroll_set(*s, *sc, name_intern(id), at));
+        return 1;
+    }
+    vec2 v;
+    if (!krome_scroll_get(*sc, name_intern(id), &v)) return 0; // nil: not a scroll box
+    lua_pushnumber(L, v.x);
+    lua_pushnumber(L, v.y);
+    return 2;
+}
+
 int script_after(lua_State* L) { return set_timer(L, false); }
 int script_every(lua_State* L) { return set_timer(L, true); }
 
@@ -412,9 +430,9 @@ bool krome_lua_open(KromeModule& s) {
     }
     // The timers as a behaviour sees them: for the screen whose call is running.
     {
-        const lua_CFunction fns[] = {script_after, script_every, script_cancel};
-        const char* const names[] = {"after", "every", "cancel"};
-        for (u32 i = 0; i < 3; ++i) {
+        const lua_CFunction fns[] = {script_after, script_every, script_cancel, script_scroll};
+        const char* const names[] = {"after", "every", "cancel", "scroll"};
+        for (u32 i = 0; i < 4; ++i) {
             lua_pushlightuserdata(L, &s);
             lua_pushinteger(L, 0);
             lua_pushcclosure(L, fns[i], 2);
@@ -480,7 +498,7 @@ void make_env(KromeModule& s, KromeScreen& sc, bool keep = false) {
     lua_pop(L, 1);                       // env
     struct Fn { const char* name; lua_CFunction fn; int ups; };
     const Fn fns[] = {{"emit", script_emit, 2}, {"open_overlay", script_open_overlay, 2}, {"close_overlay", script_close_overlay, 2}, {"theme", script_theme, 1}, {"changed", script_changed, 2},
-                      {"after", script_after, 2}, {"every", script_every, 2}, {"cancel", script_cancel, 2}};
+                      {"after", script_after, 2}, {"every", script_every, 2}, {"cancel", script_cancel, 2}, {"scroll", script_scroll, 2}};
     // A fresh run: the timers the last one set go with its closures.
     krome_drop_timers(s, sc.id);
     for (const Fn& f : fns) {

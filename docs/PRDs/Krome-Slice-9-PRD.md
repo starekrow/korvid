@@ -161,3 +161,16 @@ engine slice 14's `slice-14`). As above, and:
 - **Checked:** `krome_tests` (794): four thousand bytes set and read back whole, and into a
   16-byte buffer that is told 4,000. `ui_dev`'s refusal of a path of 511 bytes can go in
   Blackwing's tree.
+
+**Milestone 2, scrolls (KR44): built Nov 27, 2026.** As above, and:
+
+- **`krome_scroll`, `krome_set_scroll`, `krome_scroll_to`** find the node on the screen or the
+  topmost overlay that has it (`krome_find_any`, which `krome_find_rect` is beside). A place set
+  is clamped below at 0 at once and above by the next layout; a node that does not scroll is
+  refused. `krome_scroll_to(e, screen, id)` takes the node alone (not the draft's box and child):
+  it moves every scroll box the node is in, as focus does (`krome_reveal`, focus's `reveal`).
+- **Lua's `scroll`** is in a screen's environment and a global for behaviours, as the timers
+  are, for the screen whose call is running.
+- **Checked:** `krome_tests` (814; `scroll_test` new): a place set once the screen is built and
+  kept by its layout, held to 900 of 50 rows of 20 in 100 and to 0, a row brought to the bottom
+  (700), the same from Lua, and an offset put back after close and open.

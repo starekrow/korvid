@@ -252,4 +252,7 @@ bool krome_shortcut(KromeModule& s, Key key, u32 mods) {
     return shortcut_in(s, *sc, sc->tree, key, mods) != 0;
 }
 
+// The scroll boxes a node is in moved so it shows (krome_scroll_to; focus does the same).
+void krome_reveal(KromeTree& t, u32 node) { reveal(t, node); }
+
 } // namespace kv

@@ -117,6 +117,17 @@ u32 krome_find(const KromeTree& t, Name id);
 // Where the node with this id is, in logical pixels, on the screen or the topmost of its
 // overlays that has it. False when none does.
 bool krome_find_rect(Engine& e, Name screen, const char* id, rect2* out);
+// A scroll box's offset (KR44), in logical pixels, by its id, on the screen or the topmost of
+// its overlays that has it: a session saves it at close and gives it back after open. A
+// place set is held to what there is to see at the next layout; one set once the screen is
+// built (krome_ready) and before its first layout waits for it. False when the id is no node
+// yet, or a node that does not scroll.
+bool krome_scroll(Engine& e, Name screen, const char* id, vec2* out);
+bool krome_set_scroll(Engine& e, Name screen, const char* id, vec2 at);
+// The scroll boxes the node with this id is in, moved so it shows, as focus moves them (the
+// row that is playing). After a layout: before one, nothing has a place. False when none.
+bool krome_scroll_to(Engine& e, Name screen, const char* id);
+
 // A model value as text, as {key} shows it, whole whatever its length; "" when unset. `key`
 // is a key or a dotted path ("sel.key"). Valid until the next call.
 const char* krome_model_text(Engine& e, Name screen, const char* key);

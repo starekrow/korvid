@@ -570,6 +570,14 @@ const char* krome_model_path_text(KromeModule& s, KromeScreen& sc, const char* p
 // The value at `path` (a key, or a dotted path) as {path} shows it, whole, into `into`
 // (NUL-ended); its length.
 u32 krome_model_text_whole(KromeModule& s, KromeScreen& sc, const char* path, Array<char>& into);
+// The scroll boxes `node` is in, moved so it shows, as focus moves them (focus.cc).
+void krome_reveal(KromeTree& t, u32 node);
+// A node by id on the screen or the topmost of its overlays that has it (as krome_find_rect).
+bool krome_find_any(KromeScreen& sc, Name id, KromeTree** tree, u32* node);
+// A scroll box's offset (KR44): read, and set (clamped at the next layout). False when the id
+// is no node, or a node that does not scroll.
+bool krome_scroll_get(KromeScreen& sc, Name id, vec2* out);
+bool krome_scroll_set(KromeModule& s, KromeScreen& sc, Name id, vec2 at);
 // The model's value at a path as a property takes it: a number, a boolean as 0 or 1, a
 // string parsed as markup's are ("40%", "10..90", "#ff0000"), a list of up to four numbers.
 // A string lands in `buf`. False when there is none (nil, a table that is not numbers).
