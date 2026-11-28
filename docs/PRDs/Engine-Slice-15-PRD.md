@@ -288,8 +288,9 @@ kbor and kvscript. With it P2 is done: no fixed array holds a path. As above, an
 
 **Milestone 3, the tree (P3 to P6): built Nov 28, 2026.** As above, and:
 
-- **`path_resolve(base, text, out, flags)`** (`korvid/core/path.h`) is the one rule: '/' the
-  only separator (a backslash is a name's byte), `.`, `..` and repeated '/' applied, above
+- **`path_resolve(base, text, out, flags)`** (`korvid/core/path.h`) is the one rule: '/' and
+  '\' both separators (decided Nov 28, the record's Decided 7: a path written on Windows reads
+  the same in the macOS and Linux ports), the result written with '/', `.`, `..` and repeated '/' applied, above
   the root `AboveRoot`, a segment not UTF-8 `NotUtf8`, a NUL `Nul`, a relative path without
   an absolute base `NoBase`. `PathClampAtRoot` keeps `..` at "/", and `cli_resolve` is a use
   of it with that flag. `path_dir` is a path's directory.
@@ -301,7 +302,7 @@ kbor and kvscript. With it P2 is done: no fixed array holds a path. As above, an
 - **The namespace in platform.** `IoQueue::mount(dir_or_pack, at, flags)` and `unmount(at)`
   replace `mount_dir_at` and `unmount_dir`; `IoMountHeld` is the hold; a place is under
   `/assets` or `/user`, anything else refused. `read_asset` takes a path of the tree through
-  `io_tree_path`, which writes a backslash as '/' for C++ and resolves from `/assets`: a
+  `io_tree_path`, which resolves from `/assets`: a
   relative `..` that stays in the tree is a path, so `../x/a.txt` from `/assets` is `/x/a.txt`
   (under no mount: `ENOENT`), and only one past "/" is `EINVAL`.
 - **An asset's path is its place in the tree** (`/assets/rocks/rock.png`), and its identity

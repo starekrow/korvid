@@ -325,7 +325,7 @@ bool parse_json(Parse& p, const char* json, usize len, JsonDoc& doc) {
 bool tilemap_resolve(const char* base, const char* rel, PathBuf& out) {
     // The tree's rule (path_resolve) against the base file's directory. A base that is not
     // absolute (a tool's, a test's) is read as from the root and handed back relative.
-    bool relative = !base || base[0] != '/';
+    bool relative = !base || (base[0] != '/' && base[0] != '\\');
     LocalPath dir, rooted;
     if (relative) { rooted.set("/"); if (base) rooted.append(base); base = rooted.c_str(); }
     path_dir(base, dir);

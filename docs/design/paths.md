@@ -93,7 +93,7 @@ as every command line does.
 
 ### Read where it is written
 
-A path in the tree is written with `/` separators, UTF-8.
+A path in the tree is written with `/` separators, UTF-8; a `\` is read as one too (Decided, 7).
 
 - **Absolute** when it starts with `/`: from the root (`/assets/krome/std.kimb`).
 - **Relative** otherwise, against a **base**: the directory of the file it is written in.
@@ -226,9 +226,13 @@ Nov 27, 2026, by @starekrow:
    formats. Each format's change is marked as breaking in the history instead of being
    carried by a version and a second way of reading.
 
+7. **Backslashes are separators** (Nov 28). `\` is read as `/` wherever a path is resolved, so
+   a path a Windows developer writes as Windows writes it works in the macOS and Linux ports
+   without a second thought. A name cannot hold a `\`.
+
 Left open:
 
-7. **Hot reload's lines.** goldberg's `changed PATH` become absolute paths; nothing else in the
+8. **Hot reload's lines.** goldberg's `changed PATH` become absolute paths; nothing else in the
    reload changes. Settled by the slice, not here.
 
 ## Not proposed

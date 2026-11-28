@@ -90,7 +90,8 @@ enum PathResolveFlags : u32 {
 // The one rule for a path in the tree (engine slice 15, P3). `text` starting with '/' is
 // absolute, from the root; otherwise it is read against `base`, an absolute directory (the
 // directory of the file it is written in; "/assets" for C++). Repeated '/' are folded, "."
-// dropped, ".." takes one segment off. '/' is the only separator. `out` is the absolute
+// dropped, ".." takes one segment off. '/' and '\\' are both separators, so a path written
+// on Windows reads on macOS and Linux as it does there; `out` is written with '/'. It is the absolute
 // result ("/" for the root itself), of any length; on an error it is empty.
 //
 //   path_resolve("/assets/mygame", "../stylepacks/brown.kimb", out)  /assets/stylepacks/brown.kimb

@@ -307,8 +307,8 @@ bytes reads from a directory mounted at a long prefix and from a pack.
 **Assets go through mounts, in one tree** ([docs/design/paths.md](../../docs/design/paths.md)).
 `read_asset(IoRequest{path = "rocks/rock.png"})` takes a path of the tree: absolute
 (`/assets/rocks/rock.png`), or relative and read from `/assets`, as C++ writes it.
-`io_tree_path` resolves it (core's `path_resolve`: `a//b`, `./a`, `x/../a` and backslashes as
-`/`; above the root, or not UTF-8, fails with `EINVAL`), and the queue looks it up in its
+`io_tree_path` resolves it (core's `path_resolve`: `a//b`, `./a`, `x/../a`, and `\` a
+separator as `/` is; above the root, or not UTF-8, fails with `EINVAL`), and the queue looks it up in its
 mounts, the last mounted first, each having the paths under its place: a directory
 (`mount_dir`) is a whole-file read of the file under it, a pack
 (`mount_pack`, any zip: see `modules/pack`) is a ranged read on the pack's own descriptor,

@@ -88,7 +88,11 @@ void test_path(kv::TestCtx& c) {
     KV_CHECK(c, is("/assets/", "rocks/", "/assets/rocks"));                                // trailing separators folded
     KV_CHECK(c, is("/assets", "", "/assets") && is("/", ".", "/") && is("/a", "..", "/"));
     KV_CHECK(c, is("/a/./b//c", "d", "/a/b/c/d"));                                         // the base walked too
-    KV_CHECK(c, is("/a", "b\\c.png", "/a/b\\c.png"));                                    // '\' is a name's byte, not a separator
+    // A backslash is a separator as '/' is: a path as Windows writes it reads the same everywhere.
+    KV_CHECK(c, is("/a", "b\\c.png", "/a/b/c.png") && is("/assets", "ui\\..\\rocks\\\\rock.png", "/assets/rocks/rock.png"));
+    KV_CHECK(c, is("/a", "\\x\\y", "/x/y") && is("\\assets\\mygame", "..\\stylepacks/brown.kimb", "/assets/stylepacks/brown.kimb"));
+    path_dir("/a\\b.kim", r);
+    KV_CHECK(c, !strcmp(r.c_str(), "/a"));
     KV_CHECK(c, is("/assets", "\xC3\xA9t\xC3\xA9/caf\xC3\xA9.png", "/assets/\xC3\xA9t\xC3\xA9/caf\xC3\xA9.png"));
     // Above the root: every way there, from a file's path; the CLI's clamp keeps it at "/".
     KV_CHECK(c, path_resolve("/assets", "../../x", r) == PathError::AboveRoot && r.empty());

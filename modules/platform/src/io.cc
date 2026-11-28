@@ -705,9 +705,7 @@ static bool find_folded(IoMount& m, const char* rel, PathBuf& full) {
 }
 
 i32 io_tree_path(const char* text, PathBuf& out) {
-    LocalPath slashed(text ? text : "");
-    for (char* c = slashed.data(); *c; ++c) if (*c == '\\') *c = '/';
-    if (slashed.empty() || path_resolve("/assets", slashed.c_str(), out) != PathError::None || out.len() <= 1) { out.clear(); return EINVAL; }
+    if (!text || !text[0] || path_resolve("/assets", text, out) != PathError::None || out.len() <= 1) { out.clear(); return EINVAL; }
     return 0;
 }
 

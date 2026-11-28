@@ -107,14 +107,17 @@ const char* path_error_name(PathError e) {
 
 namespace {
 
+// A separator: '/', or '\\' as Windows writes one, so a path written on one OS reads on all.
+inline bool sep(char c) { return c == '/' || c == '\\'; }
+
 // Appends `len` bytes of segments onto `out` (absolute, "/" at least), applying "." and "..".
 PathError walk(const char* p, usize len, PathBuf& out, u32 flags) {
     const char* end = p + len;
     while (p < end) {
-        while (p < end && *p == '/') ++p;
+        while (p < end && sep(*p)) ++p;
         if (p == end) break;
         const char* seg = p;
-        while (p < end && *p != '/') ++p;
+        while (p < end && !sep(*p)) ++p;
         usize n = (usize)(p - seg);
         if (n == 1 && seg[0] == '.') continue;
         if (n == 2 && seg[0] == '.' && seg[1] == '.') {
@@ -143,8 +146,8 @@ PathError path_resolve(const char* base, const char* text, usize len, PathBuf& o
     if (memchr(text, 0, len)) return PathError::Nul;
     PathError e = PathError::None;
     out.set("/");
-    if (!len || text[0] != '/') {
-        if (!base || base[0] != '/') { out.clear(); return PathError::NoBase; }
+    if (!len || !sep(text[0])) {
+        if (!base || !sep(base[0])) { out.clear(); return PathError::NoBase; }
         e = walk(base, strlen(base), out, flags);
     }
     if (e == PathError::None) e = walk(text, len, out, flags);
@@ -153,7 +156,8 @@ PathError path_resolve(const char* base, const char* text, usize len, PathBuf& o
 }
 
 void path_dir(const char* path, PathBuf& out) {
-    const char* slash = path ? strrchr(path, '/') : nullptr;
+    const char* slash = nullptr;
+    if (path) for (const char* p = path; *p; ++p) if (sep(*p)) slash = p;
     if (!slash) { out.clear(); return; }
     out.set(path, slash == path ? 1 : (usize)(slash - path));
 }

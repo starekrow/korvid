@@ -420,9 +420,9 @@ struct IoFileWriter {
 // package, ENOENT for no such entry and, each logged with the entry's name, EIO for an
 // archive that ends inside it and EILSEQ for data that does not inflate or fails its CRC-32.
 bool io_read_bundled(const char* name, IoBytes* out, Allocator* alloc = nullptr, i32* err = nullptr);
-// A path of the tree as read_asset and the asset module read it (engine slice 15, P5): '\'
-// written for '/' (C++ on Windows), then path_resolve from /assets, so "rocks/rock.png",
-// "./rocks//rock.png" and "/assets/rocks/rock.png" are one path. 0, or EINVAL (above the
+// A path of the tree as read_asset and the asset module read it (engine slice 15, P5):
+// path_resolve from /assets, so "rocks/rock.png", "./rocks//rock.png", "rocks\rock.png" and
+// "/assets/rocks/rock.png" are one path. 0, or EINVAL (above the
 // root, not UTF-8, empty) with `out` empty.
 i32  io_tree_path(const char* text, PathBuf& out);
 // Where a stored (uncompressed) entry's bytes are inside a zip archive, for mount_pack_at.
