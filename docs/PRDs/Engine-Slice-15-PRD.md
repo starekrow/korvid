@@ -285,3 +285,43 @@ kbor and kvscript. With it P2 is done: no fixed array holds a path. As above, an
   clean), `kimc_tests`, `kbor_tests`; linux-debug, linux-dev, linux-ship, and linux-debug
   under `--sanitize address,undefined`; render-gate on Vulkan and the CPU renderer;
   `tools/doccheck.sh` reports nothing new.
+
+**Milestone 3, the tree (P3 to P6): built Nov 28, 2026.** As above, and:
+
+- **`path_resolve(base, text, out, flags)`** (`korvid/core/path.h`) is the one rule: '/' the
+  only separator (a backslash is a name's byte), `.`, `..` and repeated '/' applied, above
+  the root `AboveRoot`, a segment not UTF-8 `NotUtf8`, a NUL `Nul`, a relative path without
+  an absolute base `NoBase`. `PathClampAtRoot` keeps `..` at "/", and `cli_resolve` is a use
+  of it with that flag. `path_dir` is a path's directory.
+- **Case folding** is `utf8_fold_cp`, `utf8_fold`, `utf8_fold_equal` and `utf8_fold_hash` in
+  `utf8.h`, from `modules/core/data/CaseFolding.txt` (16.0.0, downloaded from unicode.org;
+  NOTICE names it and its license) by `modules/core/data/casefold.lua` into
+  `src/casefold.inl`: 1,484 C and S mappings. `casefold_test` reads the file and checks its
+  version and every mapping. F and T lines are not folding's: ß stays ß, ẞ folds to ß.
+- **The namespace in platform.** `IoQueue::mount(dir_or_pack, at, flags)` and `unmount(at)`
+  replace `mount_dir_at` and `unmount_dir`; `IoMountHeld` is the hold; a place is under
+  `/assets` or `/user`, anything else refused. `read_asset` takes a path of the tree through
+  `io_tree_path`, which writes a backslash as '/' for C++ and resolves from `/assets`: a
+  relative `..` that stays in the tree is a path, so `../x/a.txt` from `/assets` is `/x/a.txt`
+  (under no mount: `ENOENT`), and only one past "/" is `EINVAL`.
+- **An asset's path is its place in the tree** (`/assets/rocks/rock.png`), and its identity
+  that path without regard to case: `AssetPathIndex` keys by `utf8_fold_hash` and compares by
+  `utf8_fold_equal`. A record keeps the case it was first loaded by. A clip made from a
+  descriptor is still found by its own name ("slide") before its name is read as a path.
+  The `.kbf` join and `tilemap_resolve` are uses of `path_resolve` (P1 and P8's resolver
+  halves); a map's tileset image is now an absolute path.
+- **Whatever its case (P6).** A pack's table gets a folded index at mount
+  (`pack_fold_index`, `pack_find_folded`); a directory mount tries the exact path, then on
+  Linux and Android each segment from the directory's listing, made at its first miss and
+  again when the directory's time changes, so a file made after a listing is found. The
+  places of mounts keep their case: `/ASSETS/...` is not `/assets/...`.
+- **Refused at cook and pack:** `kpak_write` refuses two names that differ only in case,
+  naming both; goldberg refuses two sources whose outputs differ only in case
+  (`host.fold`), as it refuses two to one output.
+- **Checked:** `core_tests` (`path_test`'s resolver half, `casefold_test`), `cli_tests`,
+  `platform_tests` (`mount_test`: places under `/assets` and `/user`, the refusals, a held
+  directory, `io mounts, case`), `asset_tests` (a font by four spellings and by a case its
+  files are not), `tilemap_tests`, `goldberg_tests` (337: the case collision). linux-debug,
+  linux-dev, linux-ship, and linux-debug under `--sanitize address,undefined`; android-dev
+  builds; `tools/doccheck.sh` reports nothing new. Render-gate is the PRD's after milestones
+  2 and 4, and was not run.

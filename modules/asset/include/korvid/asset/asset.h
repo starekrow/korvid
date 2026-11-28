@@ -16,14 +16,18 @@ struct Engine;
 // for good.
 enum class AssetState : u8 { Pending, Ready, Failed };
 
-// An asset's identity: its path as the pack module normalizes it, so "a//b.png", "./a/b.png"
-// and "a\b.png" are "a/b.png" and one asset, loaded once. Returns `out`, or `path` itself when
-// it does not normalize (empty, "..", absolute): such a path is its own identity, and
-// its read fails as it did. Every kind's load and find goes through it.
+// An asset's path: resolved in the tree from /assets (io_tree_path, korvid/platform/io.h), so
+// "rocks/rock.png", "./rocks//rock.png", "rocks\rock.png" and "/assets/rocks/rock.png" are
+// "/assets/rocks/rock.png". Returns `out`, or `path` itself when it does not resolve (empty,
+// above the root, not UTF-8): such a path is its own, and its read fails. Every kind's load
+// and find goes through it, and a record keeps what it returns as its `path`. An asset's
+// identity is that path without regard to case (AssetPathIndex): "Rocks/ROCK.png" is the
+// same asset, kept as the case it was first loaded by.
 const char* asset_path_key(const char* path, PathBuf& out);
 
 // A table of assets by path (or by any key a kind makes of one), of any length and never
-// interned: keyed by the key's 64-bit hash, a hit checked against the key the record keeps.
+// interned, without regard to case: keyed by the folded key's 64-bit hash (utf8_fold_hash),
+// a hit checked against the key the record keeps (utf8_fold_equal).
 // Two keys of one hash each take a slot of their own, the next free one of a few, so a find
 // looks at those few however many are in use. `key_of(user, h)` is the key the record for
 // `h` keeps, null when there is none.

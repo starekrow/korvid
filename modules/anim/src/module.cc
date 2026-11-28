@@ -352,7 +352,9 @@ Handle anim_create(Engine& e, const AnimClipDesc& desc) { return anim_create(e, 
 Handle anim_find(Engine& e, const char* name) {
     AnimState_* s = state(e);
     LocalPath key_;
-    Handle h = s && name ? s->by_path.find(asset_path_key(name, key_), clip_path_of, s) : Handle{};
+    // A made clip is called what its descriptor says ("slide"); a loaded one by its path.
+    Handle h = s && name ? s->by_path.find(name, clip_path_of, s) : Handle{};
+    if (s && name && h.is_null()) h = s->by_path.find(asset_path_key(name, key_), clip_path_of, s);
     return s && s->clips.valid(h) ? h : Handle{};
 }
 

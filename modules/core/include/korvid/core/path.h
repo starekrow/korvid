@@ -71,6 +71,36 @@ struct LocalPath : PathBuf {
     ~LocalPath() { free(); }
 };
 
+// ---- resolving (docs/design/paths.md, "Read where it is written") ----------------------
+
+// What a path resolved to, or why it did not.
+enum class PathError : u8 {
+    None,
+    AboveRoot,   // a ".." past "/": a file's path that leaves its tree
+    NotUtf8,     // a segment that is not valid UTF-8
+    Nul,         // a NUL inside the text (the length form)
+    NoBase,      // a relative path with no base, or a base that is not absolute
+};
+const char* path_error_name(PathError e); // "above the root", ...
+
+enum PathResolveFlags : u32 {
+    PathClampAtRoot = 1, // ".." at "/" stays at "/", as a shell's cd does (the CLI); else AboveRoot
+};
+
+// The one rule for a path in the tree (engine slice 15, P3). `text` starting with '/' is
+// absolute, from the root; otherwise it is read against `base`, an absolute directory (the
+// directory of the file it is written in; "/assets" for C++). Repeated '/' are folded, "."
+// dropped, ".." takes one segment off. '/' is the only separator. `out` is the absolute
+// result ("/" for the root itself), of any length; on an error it is empty.
+//
+//   path_resolve("/assets/mygame", "../stylepacks/brown.kimb", out)  /assets/stylepacks/brown.kimb
+//   path_resolve("/assets/mygame", "/assets/krome/std.kimb", out)    /assets/krome/std.kimb
+//   path_resolve("/assets", "../../x", out)                          AboveRoot
+PathError path_resolve(const char* base, const char* text, PathBuf& out, u32 flags = 0);
+PathError path_resolve(const char* base, const char* text, usize len, PathBuf& out, u32 flags = 0);
+// The directory of an absolute path: "/assets/a/b.kim" is "/assets/a"; "/x" is "/".
+void      path_dir(const char* path, PathBuf& out);
+
 static_assert(sizeof(PathBuf) == 128, "PathBuf is 128 bytes");
 static_assert(__is_trivially_copyable(PathBuf), "PathBuf is plain data, moved by memcpy");
 

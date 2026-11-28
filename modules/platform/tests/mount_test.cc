@@ -67,7 +67,9 @@ void with_backend(TestCtx& c, IoBackend backend, const char* dir, const char* pa
     KV_CHECK(c, q.inflated >= 1 && q.header_reads >= 2);
     // Misses and refusals.
     KV_CHECK(c, read_one(q, "x/none", got, &err) == IoStatus::Failed && err == ENOENT);
-    KV_CHECK(c, read_one(q, "../x/a.txt", got, &err) == IoStatus::Failed && err == EINVAL);
+    KV_CHECK(c, read_one(q, "../x/a.txt", got, &err) == IoStatus::Failed && err == ENOENT);    // /x/a.txt: in the tree, under no mount
+    KV_CHECK(c, read_one(q, "../../x/a.txt", got, &err) == IoStatus::Failed && err == EINVAL); // above the root
+    KV_CHECK(c, read_one(q, "/assets/x//./a.txt", got, &err) == IoStatus::Done && got.len == 9); // absolute, one path
     // A loose directory mounted last wins over both packs.
     KV_CHECK(c, q.mount_dir(dir));
     KV_CHECK(c, read_one(q, "x/a.txt", got, &err) == IoStatus::Done && got.len == 10 && memcmp(got.data, "from loose", 10) == 0);
@@ -178,8 +180,10 @@ void test_io_mounts(kv::TestCtx& c) {
     io_remove(pack); io_remove(zip); io_remove(bad); io_remove(dir.c_str());
 }
 
-// A directory at a prefix (Krome slice 9, KR38): served only under it, named without it, held
-// inside it (a link out refused, EACCES; ".." refused for every mount, EINVAL), and taken away.
+// The tree's mounts (engine slice 15, P5): a directory at a place under /assets, served only
+// under it, named without it, by a relative or an absolute path, held inside it (a link out
+// refused, EACCES; a ".." that leaves it is not under it, and above the root is EINVAL),
+// and taken away; a place under /user; a pack at a place; places outside the two refused.
 void test_io_mount_at(kv::TestCtx& c) {
     using namespace kv;
     c.begin("io mount at a prefix");
@@ -207,19 +211,26 @@ void test_io_mount_at(kv::TestCtx& c) {
         KV_CHECK(c, q.init(nullptr, 64, backend));
         i32 err = 0;
         Array<u8> got{};
-        KV_CHECK(c, q.mount_dir_at(skin, "skins/blue", &err));
+        KV_CHECK(c, q.mount(skin, "skins/blue", IoQueue::IoMountHeld, &err));
         KV_CHECK(c, read_one(q, "skins/blue/main.kim", got, &err) == IoStatus::Done && got.len == 6);
         KV_CHECK(c, read_one(q, "skins/blue/img/a.png", got, &err) == IoStatus::Done && got.len == 3);
         KV_CHECK(c, read_one(q, "main.kim", got, &err) == IoStatus::Failed && err == ENOENT);             // not under the prefix
-        KV_CHECK(c, read_one(q, "skins/blue/../secret.txt", got, &err) == IoStatus::Failed && err == EINVAL);
+        KV_CHECK(c, read_one(q, "/assets/skins/blue/main.kim", got, &err) == IoStatus::Done && got.len == 6);  // absolute
+        KV_CHECK(c, read_one(q, "skins/blue/img/../main.kim", got, &err) == IoStatus::Done && got.len == 6);   // ".." inside it
+        KV_CHECK(c, read_one(q, "skins/blue/../secret.txt", got, &err) == IoStatus::Failed && err == ENOENT);  // out of it: not its
+        KV_CHECK(c, read_one(q, "../../secret.txt", got, &err) == IoStatus::Failed && err == EINVAL);          // above the root
 #if !defined(_WIN32)
         KV_CHECK(c, read_one(q, "skins/blue/out.txt", got, &err) == IoStatus::Failed && err == EACCES);   // refused, by name
         KV_CHECK(c, read_one(q, "skins/blue/same.png", got, &err) == IoStatus::Done && got.len == 3);
 #endif
-        KV_CHECK(c, !q.unmount_dir("skins/red") && q.unmount_dir("skins/blue"));
+        KV_CHECK(c, !q.unmount("skins/red") && q.unmount("skins/blue"));
         KV_CHECK(c, read_one(q, "skins/blue/main.kim", got, &err) == IoStatus::Failed && err == ENOENT);
-        KV_CHECK(c, !q.unmount_dir("skins/blue"));
-        KV_CHECK(c, !q.mount_dir_at(skin, "", &err) && !q.mount_dir_at(skin, nullptr, &err));
+        KV_CHECK(c, !q.unmount("skins/blue"));
+        KV_CHECK(c, !q.mount(skin, "", IoQueue::IoMountHeld, &err) && !q.mount(skin, nullptr, IoQueue::IoMountHeld, &err));
+        KV_CHECK(c, !q.mount(skin, "/elsewhere", 0, &err) && err == EINVAL && !q.mount(skin, "../../x", 0, &err) && !q.mount(skin, "/assetsX", 0, &err));
+        // Under /user: the place a program gives its own files.
+        KV_CHECK(c, q.mount(skin, "/user/data", 0, &err) && read_one(q, "/user/data/img/a.png", got, &err) == IoStatus::Done && got.len == 3);
+        KV_CHECK(c, read_one(q, "img/a.png", got, &err) == IoStatus::Failed && err == ENOENT && q.unmount("/user/data")); // not /assets's
         got.free();
         q.free();
     }
@@ -260,10 +271,10 @@ void test_io_mount_long(kv::TestCtx& c) {
         KV_CHECK(c, q.init(nullptr, 64, backend));
         i32 err = 0;
         Array<u8> got{};
-        KV_CHECK(c, q.mount_dir_at(dir.c_str(), prefix.c_str(), &err) && q.mount_pack(pack.c_str()));
+        KV_CHECK(c, q.mount(dir.c_str(), prefix.c_str(), IoQueue::IoMountHeld, &err) && q.mount_pack(pack.c_str()));
         KV_CHECK(c, read_one(q, logical.c_str(), got, &err) == IoStatus::Done && got.len == 3 && !memcmp(got.data, "far", 3));
         KV_CHECK(c, read_one(q, name.c_str(), got, &err) == IoStatus::Done && got.len == 4 && !memcmp(got.data, "deep", 4));
-        KV_CHECK(c, q.unmount_dir(prefix.c_str()));
+        KV_CHECK(c, q.unmount(prefix.c_str()));
         got.free();
         q.free();
     }
@@ -277,5 +288,59 @@ void test_io_mount_long(kv::TestCtx& c) {
     struct Seen { u32 n = 0; usize longest = 0; } seen;
     KV_CHECK(c, io_list_files(dir.c_str(), [](void* u, const char* rel) { Seen& s = *(Seen*)u; ++s.n; usize l = strlen(rel); if (l > s.longest) s.longest = l; return true; }, &seen) >= 3);
     KV_CHECK(c, seen.longest == deep.len() - dir.len() - 1);
+    KV_CHECK(c, io_remove_tree(dir.c_str()));
+}
+
+// A path whatever its case (engine slice 15, P6): a directory's file and a pack's entry read
+// by a path of another case, the exact one first; a file made after a directory was listed
+// for a miss is found too (the listing is made again when the directory changes); a pack
+// with two names that differ only in case is refused when it is written, naming both.
+void test_io_mount_case(kv::TestCtx& c) {
+    using namespace kv;
+    c.begin("io mounts, case");
+    LocalPath dir, sub, file, pack;
+    KV_CHECK(c, io_make_temp_dir("korvid-mountcase", dir));
+    sub.setf("%s/loose/Rocks", dir.c_str());
+    KV_CHECK(c, io_make_dirs(sub.c_str()));
+    file.setf("%s/Rock.png", sub.c_str());
+    KV_CHECK(c, io_write_file(file.c_str(), "rock", 4));
+    PackWriteFile files[] = {{"Ships/Big.png", "big", 3}};
+    pack.setf("%s/case.kpak", dir.c_str());
+    {
+        MemScope scope;
+        IoFileWriter w;
+        const char* why = nullptr;
+        KV_CHECK(c, w.open(pack.c_str()) && kpak_write(Span<const PackWriteFile>{files, 1}, to_file, &w, mem_scratch(), &why) && w.close());
+        PackWriteFile twins[] = {{"a/Hud.json", "1", 1}, {"a/hud.JSON", "2", 1}};
+        IoFileWriter w2;
+        LocalPath bad;
+        bad.setf("%s/twins.kpak", dir.c_str());
+        KV_CHECK(c, w2.open(bad.c_str()) && !kpak_write(Span<const PackWriteFile>{twins, 2}, to_file, &w2, mem_scratch(), &why) && why &&
+                    strstr(why, "a/Hud.json") && strstr(why, "a/hud.JSON") && strstr(why, "only in case"));
+        w2.close();
+    }
+    LocalPath loose;
+    loose.setf("%s/loose", dir.c_str());
+    const IoBackend backends[] = {IoBackend::Sync, IoBackend::Auto};
+    for (IoBackend backend : backends) {
+        IoQueue q;
+        KV_CHECK(c, q.init(nullptr, 64, backend));
+        i32 err = 0;
+        Array<u8> got{};
+        KV_CHECK(c, q.mount_pack(pack.c_str()) && q.mount_dir(loose.c_str()));
+        KV_CHECK(c, read_one(q, "Rocks/Rock.png", got, &err) == IoStatus::Done && got.len == 4);     // exact
+        KV_CHECK(c, read_one(q, "rocks/ROCK.PNG", got, &err) == IoStatus::Done && got.len == 4);     // the directory's, by another case
+        KV_CHECK(c, read_one(q, "/ASSETS/rocks/rock.png", got, &err) == IoStatus::Failed && err == ENOENT); // the tree's own names keep their case
+        KV_CHECK(c, read_one(q, "ships/big.PNG", got, &err) == IoStatus::Done && got.len == 3);      // the pack's, by another case
+        KV_CHECK(c, read_one(q, "rocks/none.png", got, &err) == IoStatus::Failed && err == ENOENT);
+        // Made after the directory was listed for the miss above.
+        LocalPath later;
+        later.setf("%s/Late.png", sub.c_str());
+        KV_CHECK(c, io_write_file(later.c_str(), "late", 4));
+        KV_CHECK(c, read_one(q, "ROCKS/late.png", got, &err) == IoStatus::Done && got.len == 4);
+        io_remove(later.c_str());
+        got.free();
+        q.free();
+    }
     KV_CHECK(c, io_remove_tree(dir.c_str()));
 }

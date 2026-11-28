@@ -49,6 +49,7 @@ function Graph.new(session, state)
         unchecked = 0, running = 0,
         cooked = 0, removed = 0,
         notes = {},       -- lines to print: removals, collisions, undeclared outputs
+        claim_folded = {}, -- an output without regard to case (host.fold) -> the file key that claims it
     }, Graph)
     if state and state.built then
         for _, out in ipairs(json.keys(state.built)) do
@@ -171,6 +172,8 @@ local function drop_step(g, key, why)
     g.todo[key] = nil
     if step.kind == "copy" then
         if g.claim[step.output] == key then g.claim[step.output] = nil end
+        local folded = host.fold(step.output)
+        if g.claim_folded[folded] == key then g.claim_folded[folded] = nil end
         if g.present[step.output] or g.built[step.output] then remove_output(g, step.output, why) end
     else
         unlink_script(g, step)
@@ -221,12 +224,25 @@ function Graph:file_changed(key)
             self.notes[#self.notes + 1] = msg
             return
         end
+        -- Two outputs that differ only in case are one file in a pack and on a folding file
+        -- system (engine slice 15, P6): refused, naming both, as two sources to one output are.
+        local folded = host.fold(out)
+        local fowner = self.claim_folded[folded]
+        local fstep = fowner and fowner ~= key and self.steps[fowner]
+        if fstep and fstep.output ~= out then
+            local msg = string.format("%s and %s cook to %s and %s, which differ only in case", fowner, key, fstep.output, out)
+            fstep.error = msg; set_state(self, fstep, "failed")
+            f.collision = msg
+            self.notes[#self.notes + 1] = msg
+            return
+        end
         f.collision = nil
         if not step then
             step = { kind = "copy", output = out, file = key, root = f.root, source = f.path, state = "clean" }
             step.h = host.ktables.step:spawn{ output = host.path(out), source = host.path(f.path), root = f.root }
             self.steps[key] = step
             self.claim[out] = key
+            self.claim_folded[folded] = key
         end
     else
         if not step then

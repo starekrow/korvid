@@ -628,44 +628,130 @@ IoEntry entry_for(IoQueue& q, const IoRequest& req) {
 
 } // namespace
 
-bool IoQueue::mount_dir(const char* dir, i32* err) {
-    if (!dir || os_path_kind(dir) != OsPathKind::Dir) { KV_WARN("io", "mount: '%s' is not a directory", dir ? dir : "?"); if (err) *err = ENOTDIR; return false; }
+namespace {
+bool archive_open(IoMount& m, Allocator* a, const char* path, u64 base, u64 span, const char* prefix, bool quiet, i32* werr);
+} // namespace
+
+namespace {
+
+// A mount's place: absolute, under /assets or /user, no trailing '/'. Empty when it is not.
+bool mount_place(const char* at, PathBuf& out) {
+    if (!at || !at[0] || path_resolve("/assets", at, out) != PathError::None) { out.clear(); return false; }
+    const char* p = out.c_str();
+    static const char* const tops[] = {"/assets", "/user"};
+    for (const char* top : tops) {
+        usize n = strlen(top);
+        if (!strncmp(p, top, n) && (p[n] == 0 || p[n] == '/')) return true;
+    }
+    out.clear();
+    return false;
+}
+
+// The part of `path` (absolute, resolved) under a mount at `at`; null when it is not under it.
+const char* under(const char* path, const PathBuf& at) {
+    usize n = at.len();
+    if (strncmp(path, at.c_str(), n) != 0 || path[n] != '/') return nullptr;
+    return path + n + 1;
+}
+
+} // namespace
+
+// A file of a directory mount whatever the case of its path (engine slice 15, P6), into
+// `full`: the exact path is tried first (the caller has, with one stat); then, segment by
+// segment, a name whose folded form is the segment's. On macOS and Windows, whose file
+// systems fold already, the exact try is the answer and nothing here runs.
+static bool find_folded(IoMount& m, const char* rel, PathBuf& full) {
+#if defined(_WIN32) || defined(__APPLE__)
+    (void)m; (void)rel; (void)full;
+    return false;
+#else
+    if (!m.folds) { m.folds = (Array<IoMount::DirNames>*)mem_alloc(sizeof(Array<IoMount::DirNames>)); if (!m.folds) return false; *m.folds = Array<IoMount::DirNames>{}; }
+    full.set(m.path.c_str(), m.path.len()); // '/' ended
+    LocalPath seg, dir;
+    for (const char* p = rel; *p;) {
+        const char* end = strchr(p, '/');
+        usize n = end ? (usize)(end - p) : strlen(p);
+        seg.set(p, n);
+        p += n + (end ? 1 : 0);
+        dir.set(full.c_str(), full.len() > 1 ? full.len() - 1 : full.len()); // without its '/'
+        // As written, first: a later segment's case may be all that is wrong.
+        u32 base = full.len();
+        full.append(seg.c_str(), seg.len());
+        OsStat st;
+        if (os_path_stat(full.c_str(), &st)) { if (*p) full.append('/'); continue; }
+        full.truncate(base);
+        if (!os_path_stat(dir.c_str(), &st) || st.kind != OsPathKind::Dir) return false;
+        IoMount::DirNames* d = nullptr;
+        for (IoMount::DirNames& x : *m.folds) if (!strcmp(x.dir.c_str(), dir.c_str())) { d = &x; break; }
+        if (!d) { m.folds->push(IoMount::DirNames{}); d = &m.folds->last(); d->dir.set(dir.c_str()); d->mtime_ns = -1; }
+        if (d->mtime_ns != st.mtime_ns) { // listed once, again when the directory changes
+            d->names.clear();
+            os_dir_each(dir.c_str(), [](void* user, const char* name) {
+                Array<char>& names = *(Array<char>*)user;
+                usize k = strlen(name) + 1;
+                memcpy(names.push_n((u32)k), name, k);
+            }, &d->names);
+            d->mtime_ns = st.mtime_ns;
+        }
+        const char* found = nullptr;
+        for (u32 at = 0; at < d->names.len; at += (u32)strlen(d->names.data + at) + 1)
+            if (utf8_fold_equal(d->names.data + at, seg.c_str())) { found = d->names.data + at; break; }
+        if (!found) return false;
+        full.append(found);
+        if (*p) full.append('/');
+    }
+    return os_path_kind(full.c_str()) == OsPathKind::File;
+#endif
+}
+
+i32 io_tree_path(const char* text, PathBuf& out) {
+    LocalPath slashed(text ? text : "");
+    for (char* c = slashed.data(); *c; ++c) if (*c == '\\') *c = '/';
+    if (slashed.empty() || path_resolve("/assets", slashed.c_str(), out) != PathError::None || out.len() <= 1) { out.clear(); return EINVAL; }
+    return 0;
+}
+
+bool IoQueue::mount(const char* src, const char* at, u32 flags, i32* err) {
     IoMount m{};
-    m.path.set(dir, mounts->allocator());
+    if (!mount_place(at, m.at)) { KV_ERROR("io", "mount: '%s' is not a place under /assets or /user", at ? at : "?"); if (err) *err = EINVAL; m.free_paths(); return false; }
+    OsPathKind k = src ? os_path_kind(src) : OsPathKind::None;
+    if (k == OsPathKind::File) { // a pack
+        m.at.free();
+        IoMount pm{};
+        if (!archive_open(pm, mounts->allocator(), src, 0, 0, nullptr, false, err)) return false;
+        mount_place(at, pm.at);
+        pm.held = (flags & IoMountHeld) != 0; // a pack's entries are all inside it
+        mounts->push(pm);
+        if (pm.at.len() != 7) KV_INFO("io", "  at %s", pm.at.c_str());
+        return true;
+    }
+    if (k != OsPathKind::Dir) { KV_WARN("io", "mount: '%s' is neither a directory nor a pack", src ? src : "?"); if (err) *err = ENOTDIR; m.free_paths(); return false; }
+    m.path.set(src, mounts->allocator());
     if (m.path.len() && m.path.c_str()[m.path.len() - 1] != '/') m.path.append('/');
     m.is_pack = false;
-    mounts->push(m);
-    KV_INFO("io", "mounted directory %s", m.path.c_str());
-    return true;
-}
-
-bool IoQueue::mount_dir_at(const char* dir, const char* at, i32* err) {
-    if (!at || !at[0]) { KV_ERROR("io", "mount: '%s' is not a prefix", at ? at : "?"); if (err) *err = EINVAL; return false; }
-    LocalPath real;
-    if (!os_real_path(dir, real)) {
-        KV_ERROR("io", "mount: '%s' has no real path to hold it to", dir ? dir : "?");
-        if (err) *err = os_path_kind(dir ? dir : "") == OsPathKind::Dir ? ENAMETOOLONG : ENOTDIR;
-        return false;
+    if (flags & IoMountHeld) {
+        LocalPath real;
+        if (!os_real_path(src, real)) { KV_ERROR("io", "mount: '%s' has no real path to hold it to", src); if (err) *err = ENOENT; m.free_paths(); return false; }
+        m.held = true;
+        m.real.set(real.c_str(), mounts->allocator());
+        if (m.real.len() && m.real.c_str()[m.real.len() - 1] != '/') m.real.append('/');
     }
-    if (!mount_dir(dir, err)) return false;
-    IoMount& m = (*mounts)[mounts->len - 1];
-    m.at.set(at, mounts->allocator());
-    if (m.at.c_str()[m.at.len() - 1] != '/') m.at.append('/');
-    m.real.set(real.c_str(), mounts->allocator());
-    if (m.real.len() && m.real.c_str()[m.real.len() - 1] != '/') m.real.append('/');
-    KV_INFO("io", "  at %s, held inside %s", m.at.c_str(), m.real.c_str());
+    mounts->push(m);
+    if (m.held) KV_INFO("io", "mounted directory %s at %s, held inside %s", m.path.c_str(), m.at.c_str(), m.real.c_str());
+    else KV_INFO("io", "mounted directory %s%s%s", m.path.c_str(), m.at.len() != 7 ? " at " : "", m.at.len() != 7 ? m.at.c_str() : "");
     return true;
 }
 
-bool IoQueue::unmount_dir(const char* at) {
-    if (!at || !mounts) return false;
-    usize an = strlen(at);
+bool IoQueue::mount_dir(const char* dir, i32* err) { return mount(dir, "/assets", 0, err); }
+
+bool IoQueue::unmount(const char* at) {
+    LocalPath place;
+    if (!at || !mounts || !mount_place(at, place)) return false;
     for (u32 i = mounts->len; i-- > 0;) {
         IoMount& m = (*mounts)[i];
-        if (m.is_pack || m.at.empty()) continue;
-        usize mn = m.at.len();
-        if (!(mn == an || (mn == an + 1 && m.at.c_str()[an] == '/')) || strncmp(m.at.c_str(), at, an) != 0) continue;
-        KV_INFO("io", "unmounted directory %s (at %s)", m.path.c_str(), m.at.c_str());
+        if (strcmp(m.at.c_str(), place.c_str()) != 0) continue;
+        KV_INFO("io", "unmounted %s %s (at %s)", m.is_pack ? "pack" : "directory", m.path.c_str(), m.at.c_str());
+        if (m.is_pack) { if (os_handle_open(m.fd)) os_file_close(m.fd); pack_table_free(m.table, mounts->allocator()); }
         m.free_paths();
         for (u32 j = i + 1; j < mounts->len; ++j) (*mounts)[j - 1] = (*mounts)[j];
         mounts->pop();
@@ -681,7 +767,7 @@ namespace {
 // mount_pack_at pushes it, io_read_bundled and io_archive_entry use it as it is.
 // *werr (if given) is the errno of a failure: the OS's for a file that cannot be opened or
 // read, EILSEQ for one that is not a usable zip.
-bool archive_open(IoMount& m, Allocator* a, const char* path, u64 base, u64 span, const char* prefix, bool quiet = false, i32* werr = nullptr) {
+bool archive_open(IoMount& m, Allocator* a, const char* path, u64 base, u64 span, const char* prefix, bool quiet, i32* werr) {
     m.base = base;
     if (!path) { KV_ERROR("io", "mount: no pack path"); if (werr) *werr = ENOENT; return false; }
     i32 err = 0;
@@ -753,6 +839,7 @@ bool archive_open(IoMount& m, Allocator* a, const char* path, u64 base, u64 span
     m.path.set(path, a);
     if (prefix) m.prefix.set(prefix, a);
     m.is_pack = true;
+    pack_fold_index(m.table, a); // a path found whatever its case (engine slice 15, P6)
     m.fd = fd;
     const PackTable& t = m.table;
     char names[160] = "";
@@ -782,6 +869,7 @@ bool IoQueue::mount_pack(const char* path, const char* prefix, i32* err) { retur
 bool IoQueue::mount_pack_at(const char* path, u64 base, u64 span, const char* prefix, i32* err) {
     IoMount m{};
     if (!archive_open(m, mounts->allocator(), path, base, span, prefix, false, err)) return false;
+    m.at.set("/assets", mounts->allocator());
     mounts->push(m);
     return true;
 }
@@ -809,7 +897,7 @@ constinit int     g_bundle_state = 0; // 0 not tried, 1 open, -1 failed
 IoMount* bundle_mount() {
     if (g_bundle_state == 0) {
         const char* archive = os_bundle_archive();
-        g_bundle_state = archive && archive_open(g_bundle, mem_general(), archive, 0, 0, kBundlePrefix, true) ? 1 : -1;
+        g_bundle_state = archive && archive_open(g_bundle, mem_general(), archive, 0, 0, kBundlePrefix, true, nullptr) ? 1 : -1;
     }
     return g_bundle_state == 1 ? &g_bundle : nullptr;
 }
@@ -887,29 +975,25 @@ bool io_archive_entry(const char* archive, const char* name, u64* offset, u64* s
 }
 
 Handle IoQueue::read_asset(const IoRequest& req) {
-    LocalPath norm, full, real;
+    LocalPath tree, full, real;
     IoEntry e = entry_for(*this, req);
-    if (!req.path || !pack_normalize(req.path, norm)) {
+    if (io_tree_path(req.path, tree) != 0) {
         entry_set_path(e, req.path ? req.path : "(null)");
         e.fail_errno = EINVAL;
     } else {
-        entry_set_path(e, norm.c_str());
+        entry_set_path(e, tree.c_str());
         e.fail_errno = ENOENT;
         for (u32 i = mounts->len; i-- > 0;) {
             IoMount& m = (*mounts)[i];
+            const char* rel = under(tree.c_str(), m.at);
+            if (!rel) continue; // not under this mount's place
             if (!m.is_pack) {
-                const char* rel = norm.c_str();
-                usize an = m.at.len();
-                if (an) { // at a prefix: only what is under it, named without it
-                    if (strncmp(rel, m.at.c_str(), an) != 0) continue;
-                    rel += an;
-                }
                 full.set(m.path.c_str(), m.path.len());
                 full.append(rel);
-                if (os_path_kind(full.c_str()) != OsPathKind::File) continue;
-                if (an) { // held to its directory: a link out of it is refused
+                if (os_path_kind(full.c_str()) != OsPathKind::File && !find_folded(m, rel, full)) continue;
+                if (m.held) { // held to its directory: a link out of it is refused
                     if (!os_real_path(full.c_str(), real) || strncmp(real.c_str(), m.real.c_str(), m.real.len()) != 0) {
-                        KV_WARN("io", "'%s' is outside its mount %s (%s): refused", norm.c_str(), m.at.c_str(), m.real.c_str());
+                        KV_WARN("io", "'%s' is outside its mount %s (%s): refused", tree.c_str(), m.at.c_str(), m.real.c_str());
                         e.fail_errno = EACCES;
                         break;
                     }
@@ -918,11 +1002,11 @@ Handle IoQueue::read_asset(const IoRequest& req) {
                 e.fail_errno = 0;
                 break;
             }
-            const char* in_archive = norm.c_str();
-            if (!m.prefix.empty()) { full.set(m.prefix.c_str(), m.prefix.len()); full.append(norm.c_str(), norm.len()); in_archive = full.c_str(); }
-            PackEntry* pe = const_cast<PackEntry*>(pack_find(m.table, in_archive));
+            const char* in_archive = rel;
+            if (!m.prefix.empty()) { full.set(m.prefix.c_str(), m.prefix.len()); full.append(rel); in_archive = full.c_str(); }
+            PackEntry* pe = const_cast<PackEntry*>(pack_find_folded(m.table, in_archive)); // whatever its case (P6)
             if (!pe) continue;
-            full.setf("%s:%s", m.path.c_str(), norm.c_str()); // the pack and its entry, for logs
+            full.setf("%s:%s", m.path.c_str(), rel); // the pack and its entry, for logs
             entry_set_path(e, full.c_str());
             if (pe->flags & PackEntryUnsupported) { e.fail_errno = ENOTSUP; break; }
             if (!pe->data_offset) { // a plain zip: the local header says where the data is

@@ -35,8 +35,8 @@ the index first, each entry stored with zipalign's padding extra field (id `0xD9
 putting its data on the boundary, the central directory, Zip64 records only past 4 GiB
 or 65,535 entries, and an end record with the comment `kpak 1`. Every timestamp is the
 zip epoch (1980-01-01), every name is flagged UTF-8, so the same files make the same
-bytes. A name that does not normalize, a name given twice, a name under `.kpak/`, and two
-names that share a path hash are refused.
+bytes. A name that does not normalize, a name given twice, two names that differ only in
+case (named both), a name under `.kpak/`, and two names that share a path hash are refused.
 
 **Paths.** `pack_normalize(in, out)` makes `a//b`, `./a` and `a\b` into `a/b`, of any
 length, into a `PathBuf`, and refuses `..`, absolute paths and empty names. Lookups hash the normalized path with core's fixed
@@ -61,6 +61,7 @@ Header `korvid/pack/zip.h`:
 | `PackEntry`, `PackTable` | records | an entry (hash, offsets, sizes, CRC, method, flags, name); a sorted table and what a mount reports |
 | `ZipTail` | record | where the central directory is; `needs_zip64` and `zip64_end` |
 | `pack_normalize`, `pack_path_hash`, `pack_entry_name`, `pack_find` | functions | paths and lookups |
+| `pack_fold_index(table, alloc)`, `pack_find_folded(table, name)` | functions | an entry whatever its case: the exact name, then the folded one (engine slice 15, P6) |
 | `zip_find_end`, `zip_read_zip64_end`, `zip_read_central`, `kpak_read_index`, `zip_local_data_offset` | functions | the reading steps |
 | `pack_table_free` | function | a table's two allocations |
 | `PackWriteFile`, `kpak_write(files, write, user, scratch, &error)` | record, function | a whole pack, through a write callback |

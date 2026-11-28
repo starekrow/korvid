@@ -304,10 +304,13 @@ OS's error. On Windows a path past `MAX_PATH` is opened under the `\\?\` prefix.
 directory, its prefix and a logical path are of any length too: a logical path of 5,000
 bytes reads from a directory mounted at a long prefix and from a pack.
 
-**Assets go through mounts.** `read_asset(IoRequest{path = "rocks/rock.png"})`
-takes a logical path, normalizes it (`a//b`, `./a` and backslashes are `a/b`; `..` and
-absolute paths fail with `EINVAL`) and looks it up in the queue's mounts, the last mounted
-first: a directory (`mount_dir`) is a whole-file read of the file under it, a pack
+**Assets go through mounts, in one tree** ([docs/design/paths.md](../../docs/design/paths.md)).
+`read_asset(IoRequest{path = "rocks/rock.png"})` takes a path of the tree: absolute
+(`/assets/rocks/rock.png`), or relative and read from `/assets`, as C++ writes it.
+`io_tree_path` resolves it (core's `path_resolve`: `a//b`, `./a`, `x/../a` and backslashes as
+`/`; above the root, or not UTF-8, fails with `EINVAL`), and the queue looks it up in its
+mounts, the last mounted first, each having the paths under its place: a directory
+(`mount_dir`) is a whole-file read of the file under it, a pack
 (`mount_pack`, any zip: see `modules/pack`) is a ranged read on the pack's own descriptor,
 inflated on delivery for a deflated entry and checked against its CRC-32 in debug and dev
 builds. A path no mount has completes `Failed` with `ENOENT`; the completion looks the
@@ -355,7 +358,7 @@ Header `korvid/platform/io.h`:
 | `IoDirEntry` | record | `name`, `st`, `is_link`, `hidden`, `utf8`: one entry of `io_list_dir` |
 | `io_list_dir(dir, flags, fn, user, err)` | function | one directory's entries in name order; flags (`IoListFlags`) `IoListHidden`, `IoListSizes`; false with the errno |
 | `IoCompletion` | record | `request`, `status`, `bytes` (a read's `IoBytes`: `data`, `size`, a NUL after, `free()`), `written`, `user`, `error` (errno), `stat` (a `stat_file`'s answer) |
-| `IoQueue` | record | `init(storage, max, backend)`, `free()`, `read_file(req)`, `stat_file(req)`, `read_asset(req)`, `mount_dir(dir)`, `mount_dir_at(dir, at)`, `unmount_dir(at)`, `mount_pack(path, prefix)`, `mount_pack_at(path, offset, size)`, `mount_count()`, `mount_table(i)`, `capacity()`, `write_file(IoWriteRequest{path, data, size})`, `cancel(h)`, `pump()`, `pump_idle(bytes)`, `idle_bytes_for(seconds)`, `take(h, &c)`, `is_pending(h)`, `completions(owner)`, `completed_count()`, `reap(h)`, `pending()`, `pending(owner)`, `drain(owner)`, `budget`, `backend_name()`, `stat_on_tasks` (a test of the workers' stat); counters `pumps`, `pumps_capped`, `bytes_submitted`, `idle_bytes`, `stats_done`, `stats_failed` |
+| `IoQueue` | record | `init(storage, max, backend)`, `free()`, `read_file(req)`, `stat_file(req)`, `read_asset(req)`, `mount(dir_or_pack, at, flags)`, `unmount(at)`, `mount_dir(dir)`, `mount_pack(path, prefix)`, `mount_pack_at(path, offset, size)`, `mount_count()`, `mount_table(i)`, `capacity()`, `write_file(IoWriteRequest{path, data, size})`, `cancel(h)`, `pump()`, `pump_idle(bytes)`, `idle_bytes_for(seconds)`, `take(h, &c)`, `is_pending(h)`, `completions(owner)`, `completed_count()`, `reap(h)`, `pending()`, `pending(owner)`, `drain(owner)`, `budget`, `backend_name()`, `stat_on_tasks` (a test of the workers' stat); counters `pumps`, `pumps_capped`, `bytes_submitted`, `idle_bytes`, `stats_done`, `stats_failed` |
 | `io_read_file(path, &bytes, alloc, &err)`, `io_write_file`, `io_copy_file`, `io_stat_file`, `io_read_each` | functions | the blocking twins of the queue's requests, for tools, startup and tests |
 | `io_make_dirs`, `io_remove`, `io_remove_tree`, `io_rename`, `io_make_temp_dir`, `io_list_files`, `io_current_dir`, `io_is_file`, `io_is_dir` | functions | directories and names, blocking; each that can fail takes a last `i32* err` |
 | `io_lock_file(path, who, &lock, holder, cap, &err)`, `io_unlock_file(lock)` | functions | a lock between processes by a file's name, asked for without waiting; `EWOULDBLOCK` and the holder's line when another has it |
@@ -505,12 +508,19 @@ Android, inside the installed package, which is a zip the queue reads like any p
 
 - `io_read_bundled(name, &bytes)` reads one such file now, by its name under the program's
   directory (`shaders/sprite.spv`): what must be read before the mounts exist.
-- `mount_dir_at(dir, "skins/blue/")` mounts a directory at a logical prefix (Krome slice 9,
-  KR38): `skins/blue/a.png` is the directory's `a.png`, and the mount serves nothing outside
-  the prefix. It is held to its directory: a file whose real path, links resolved, is not
-  inside it is refused (`EACCES`, with its name in the log), as `..` and absolute paths are for
-  every mount. For what a program is handed rather than made: a skin a user dropped in.
-  `unmount_dir("skins/blue/")` takes it away again.
+- `mount(dir_or_pack, at, flags)` puts a directory or a pack at a place under `/assets` or
+  `/user` (`/assets/skins/blue`, `/user/data`; relative is under `/assets`):
+  `/assets/skins/blue/a.png` is the directory's `a.png`, and the mount serves nothing outside
+  its place. `IoMountHeld` holds a directory to itself: a file whose real path, links
+  resolved, is not inside it is refused (`EACCES`, with its name in the log). For what a
+  program is handed rather than made: a skin a user dropped in. `unmount(at)` takes the
+  newest at that place away. `mount_dir`, `mount_pack` and `mount_pack_at` are mounts at
+  `/assets`.
+- **Whatever its case** (engine slice 15, P6): a pack's entry is found by its exact name, then
+  by its folded one (core `utf8_fold`); a directory's file by its exact path (one stat),
+  then, on Linux and Android, segment by segment from the directory's listing, made at its
+  first miss and again when the directory's time changes. macOS's and Windows' file systems
+  fold already. The places of mounts (`/assets`, `/user/...`) keep their case.
 - `mount_pack(path, "assets/")` mounts only an archive's entries under a prefix, named
   without it. `mount_pack_at(path, offset, size)` mounts an archive stored (uncompressed)
   as an entry of another, in place; `io_archive_entry` finds the offset.

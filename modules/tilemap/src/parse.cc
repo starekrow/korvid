@@ -323,25 +323,15 @@ bool parse_json(Parse& p, const char* json, usize len, JsonDoc& doc) {
 } // namespace
 
 bool tilemap_resolve(const char* base, const char* rel, PathBuf& out) {
-    // The base's directory, then rel's segments onto it: "." dropped, ".." taking one off.
-    const char* slash = base ? strrchr(base, '/') : nullptr;
-    out.set(base, slash ? (usize)(slash - base) : 0);
-    for (const char* p = rel; *(p += strspn(p, "/\\"));) {
-        const char* tok = p;
-        usize len = strcspn(p, "/\\");
-        p += len;
-        if (len == 1 && tok[0] == '.') continue;
-        if (len == 2 && tok[0] == '.' && tok[1] == '.') {
-            u32 k = out.len();
-            if (!k) { out.clear(); return false; }
-            while (k && out.c_str()[k - 1] != '/') --k;
-            out.truncate(k ? k - 1 : 0);
-            continue;
-        }
-        if (out.len()) out.append('/');
-        out.append(tok, len);
-    }
-    return !out.empty();
+    // The tree's rule (path_resolve) against the base file's directory. A base that is not
+    // absolute (a tool's, a test's) is read as from the root and handed back relative.
+    bool relative = !base || base[0] != '/';
+    LocalPath dir, rooted;
+    if (relative) { rooted.set("/"); if (base) rooted.append(base); base = rooted.c_str(); }
+    path_dir(base, dir);
+    if (path_resolve(dir.c_str(), rel ? rel : "", out) != PathError::None || out.len() <= 1) { out.clear(); return false; }
+    if (relative) out.set(out.c_str() + 1, out.len() - 1);
+    return true;
 }
 
 bool tilemap_parse_map(const char* json, usize len, const char* base, Allocator* alloc, TilemapAsset& m, char* error, usize cap) {

@@ -1,4 +1,5 @@
 #include "korvid/pack/zip.h"
+#include "korvid/core/format.h"
 #include "korvid/core/path.h"
 #include "korvid/core/sort.h"
 #include "korvid/core/array.h"
@@ -250,7 +251,48 @@ const PackEntry* pack_find(const PackTable& t, const char* normalized) {
     return nullptr;
 }
 
+bool pack_fold_index(PackTable& t, Allocator* a) {
+    if (t.fold_hash) return true;
+    u32 n = t.count ? t.count : 1;
+    t.fold_hash  = (u64*)alloc_in(a, sizeof(u64) * n);
+    t.fold_entry = (u32*)alloc_in(a, sizeof(u32) * n);
+    if (!t.fold_hash || !t.fold_entry) { free_in(a, t.fold_hash, sizeof(u64) * n); free_in(a, t.fold_entry, sizeof(u32) * n); t.fold_hash = nullptr; t.fold_entry = nullptr; return false; }
+    for (u32 i = 0; i < t.count; ++i) { t.fold_entry[i] = i; t.fold_hash[i] = utf8_fold_hash(t.names + t.entries[i].name_off); }
+    // Sorted by hash, then table order.
+    struct Pair { u64 h; u32 e; };
+    Pair* p = (Pair*)alloc_in(a, sizeof(Pair) * n);
+    if (!p) { // unsorted would answer wrong: none, and lookups are exact
+        free_in(a, t.fold_hash, sizeof(u64) * n); free_in(a, t.fold_entry, sizeof(u32) * n);
+        t.fold_hash = nullptr; t.fold_entry = nullptr;
+        return false;
+    }
+    for (u32 i = 0; i < t.count; ++i) p[i] = Pair{t.fold_hash[i], i};
+    kv::sort(p, t.count, sizeof(Pair), [](const void* x, const void* y) {
+        const Pair& a1 = *(const Pair*)x; const Pair& b1 = *(const Pair*)y;
+        return a1.h < b1.h ? -1 : a1.h > b1.h ? 1 : (a1.e < b1.e ? -1 : a1.e > b1.e ? 1 : 0);
+    });
+    for (u32 i = 0; i < t.count; ++i) { t.fold_hash[i] = p[i].h; t.fold_entry[i] = p[i].e; }
+    free_in(a, p, sizeof(Pair) * n);
+    return true;
+}
+
+const PackEntry* pack_find_folded(const PackTable& t, const char* normalized) {
+    if (const PackEntry* e = pack_find(t, normalized)) return e;
+    if (!t.fold_hash || !normalized) return nullptr;
+    u64 hash = utf8_fold_hash(normalized);
+    u32 lo = 0, hi = t.count;
+    while (lo < hi) { u32 mid = (lo + hi) / 2; if (t.fold_hash[mid] < hash) lo = mid + 1; else hi = mid; }
+    for (u32 i = lo; i < t.count && t.fold_hash[i] == hash; ++i) {
+        const PackEntry& e = t.entries[t.fold_entry[i]];
+        if (utf8_fold_equal(t.names + e.name_off, normalized)) return &e;
+    }
+    return nullptr;
+}
+
 void pack_table_free(PackTable& t, Allocator* a) {
+    u32 n = t.count ? t.count : 1;
+    if (t.fold_hash) free_in(a, t.fold_hash, sizeof(u64) * n);
+    if (t.fold_entry) free_in(a, t.fold_entry, sizeof(u32) * n);
     if (t.entries) free_in(a, t.entries, sizeof(PackEntry) * t.alloc_count);
     if (t.names) free_in(a, t.names, t.names_len);
     t = PackTable{};
@@ -365,6 +407,22 @@ bool kpak_write(Span<const PackWriteFile> files, bool (*write)(void*, const void
     kv::sort(plan + 1, n, sizeof(Planned), compare_planned);
     for (u32 i = 1; i < n; ++i)
         if (strcmp(plan[i].name, plan[i + 1].name) == 0) return fail(error, "a name given twice");
+    // Two names that differ only in case: one asset to a reader, so refused, naming both.
+    {
+        u64* folded = (u64*)alloc_in(scratch, sizeof(u64) * 2 * (n ? n : 1));
+        if (!folded) return fail(error, "out of memory");
+        for (u32 i = 0; i < n; ++i) { folded[2 * i] = utf8_fold_hash(plan[i + 1].name); folded[2 * i + 1] = i + 1; }
+        kv::sort(folded, n, 2 * sizeof(u64), [](const void* x, const void* y) { u64 a1 = *(const u64*)x, b1 = *(const u64*)y; return a1 < b1 ? -1 : a1 > b1 ? 1 : 0; });
+        for (u32 i = 1; i < n; ++i) {
+            if (folded[2 * i] != folded[2 * (i - 1)]) continue;
+            const char* x = plan[folded[2 * (i - 1) + 1]].name;
+            const char* y = plan[folded[2 * i + 1]].name;
+            if (!utf8_fold_equal(x, y)) continue;
+            static char why[512];
+            format(why, sizeof why, "'%.240s' and '%.240s' differ only in case", x, y);
+            return fail(error, why);
+        }
+    }
     // Hash collisions: sort hashes, look for neighbours.
     u64* hashes = (u64*)alloc_in(scratch, sizeof(u64) * (n ? n : 1));
     for (u32 i = 0; i < n; ++i) hashes[i] = plan[i + 1].hash;

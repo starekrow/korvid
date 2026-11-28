@@ -400,6 +400,12 @@ void test_cook(TestCtx& c) {
     KV_CHECK(c, has(g_err.data, "g:a.png and g:b.png both cook to g/a.png") || has(g_err.data, "g:b.png and g:a.png both cook to g/a.png"));
     t.put("assets/goldberg.berg", "{}");
     KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir.c_str(), "--out", out, "--watch", "none") == 0 && strcmp(t.read("out/g/b.png"), "the b") == 0);
+    // Two sources whose outputs differ only in case: one file to a pack, refused, naming both (P6).
+    t.put("assets/B.png", "the other b");
+    KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir.c_str(), "--out", out, "--watch", "none") == 1);
+    KV_CHECK(c, has(g_err.data, "which differ only in case") && has(g_err.data, "g/b.png") && has(g_err.data, "g/B.png"));
+    io_remove(t.path("assets/B.png"));
+    KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir.c_str(), "--out", out, "--watch", "none") == 0);
 
     // The state deleted: always safe. Everything is cooked again, nothing is lost.
     KV_CHECK(c, io_remove(t.path(".goldberg-state/out.json")));

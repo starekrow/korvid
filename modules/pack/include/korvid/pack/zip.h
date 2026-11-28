@@ -55,6 +55,10 @@ struct PackTable {
     usize      names_len = 0;     // the names allocation's size
     u32        alloc_count = 0;   // the entries allocation's size, in entries
     bool       indexed = false;   // from a valid .kpak/index: every data offset is known
+    // Without regard to case (pack_fold_index): each entry's folded name's hash, sorted, and
+    // the entry it is. Null until made; freed with the table.
+    u64*       fold_hash  = nullptr;
+    u32*       fold_entry = nullptr;
     // What a mount reports.
     u32 deflated = 0, unaligned = 0, unsupported = 0, not_utf8 = 0, duplicates = 0, skipped = 0;
 };
@@ -85,10 +89,17 @@ bool kpak_read_index(const u8* data, usize len, const ZipTail& tail, Allocator* 
 // than the header's name and extra need, false with *need set to the bytes required.
 bool zip_local_data_offset(const u8* hdr, usize len, u64 header_offset, u64* data_offset, usize* need);
 const PackEntry* pack_find(const PackTable& t, const char* normalized);
+// A path found whatever its case (engine slice 15, P6): the exact name first, then the one
+// whose folded name (core utf8_fold) is the path's folded. Without pack_fold_index made,
+// the exact name only. Where two entries fold to one (a pack not made by kpak_write), the
+// first in the table's order.
+bool             pack_fold_index(PackTable& t, Allocator* a);
+const PackEntry* pack_find_folded(const PackTable& t, const char* normalized);
 void pack_table_free(PackTable& t, Allocator* a);
 
 // Writing a .kpak. Files are written in name order whatever order they come in; names
-// must normalize, be unique, and hash uniquely. `write` receives the archive in order
+// must normalize, be unique without regard to case (two that differ only in case are
+// refused, naming both), and hash uniquely. `write` receives the archive in order
 // and returns false to stop. Deterministic: the same files make the same bytes.
 struct PackWriteFile { const char* name; const void* data; usize size; };
 bool kpak_write(Span<const PackWriteFile> files, bool (*write)(void* user, const void* bytes, usize n), void* user,

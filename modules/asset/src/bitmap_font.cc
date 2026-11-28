@@ -92,33 +92,19 @@ void fail_bitmap(Engine& e, AssetState_& s, Handle h, FontAsset& f, AssetError e
 
 // The description into the record: the image's path (beside `base` when one is given), the
 // cells, the characters decoded.
-// The image a .kbf names, read beside it: the .kbf's directory, then the name's segments,
-// "." dropped, ".." taking one off, repeated separators folded. A ".." past the root is
-// Outside, not a path the queue refuses later. Without a base (a description given in code),
-// the name from the root.
+// The image a .kbf names, read where it is written (path_resolve against the .kbf's own
+// directory): "." dropped, ".." taking one off, repeated separators folded, and a ".." past
+// the root the .kbf's mistake, not a read the queue refuses. Without a base (a description
+// given in code), the name as C++ writes one, from /assets.
 enum class KbfPath : u8 { Ok, Outside, Empty };
 KbfPath kbf_image_path(const char* base, const char* rel, PathBuf& out) {
-    usize n = 0;
-    if (base) for (usize i = 0; base[i]; ++i) if (base[i] == '/') n = i; // the directory, without its last '/'
-    out.set(base, n);
-    for (const char* p = rel; *p;) {
-        while (*p == '/' || *p == '\\') ++p;
-        if (!*p) break;
-        const char* seg = p;
-        while (*p && *p != '/' && *p != '\\') ++p;
-        usize len = (usize)(p - seg);
-        if (len == 1 && seg[0] == '.') continue;
-        if (len == 2 && seg[0] == '.' && seg[1] == '.') {
-            u32 k = out.len();
-            if (!k) return KbfPath::Outside;
-            while (k && out.c_str()[k - 1] != '/') --k;
-            out.truncate(k ? k - 1 : 0);
-            continue;
-        }
-        if (out.len()) out.append('/');
-        out.append(seg, len);
-    }
-    return out.len() ? KbfPath::Ok : KbfPath::Empty;
+    if (!rel || !rel[0]) return KbfPath::Empty;
+    LocalPath dir;
+    if (base && base[0] == '/') path_dir(base, dir);
+    else dir.set("/assets");
+    PathError e = path_resolve(dir.c_str(), rel, out);
+    if (e == PathError::AboveRoot) return KbfPath::Outside;
+    return e == PathError::None && out.len() > 1 ? KbfPath::Ok : KbfPath::Empty;
 }
 
 bool describe(AssetState_& s, FontBitmap& b, const BitmapFontDesc& d, const char* base, const char** why) {

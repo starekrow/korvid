@@ -48,13 +48,21 @@ struct IoMount {
     Handle    fd;          // the pack's file, open for the queue's life
     u64       base = 0;    // where the archive starts in that file (a pack inside another archive)
     PathBuf   prefix;      // only the archive's entries under this are seen, without it ("assets/")
-    // A directory mounted at a logical prefix (mount_dir_at): only paths under `at` are
-    // looked for in it, named without it, and each is held inside `real`, the directory with
-    // its links resolved ('/' ended).
+    // Where it is in the tree ("/assets", "/assets/skins/blue"): only paths under it are
+    // looked for in it, named without it. A held directory's every file is inside `real`,
+    // the directory with its links resolved ('/' ended).
     PathBuf   at;
+    bool      held = false;
     PathBuf   real;
     PackTable table;
-    void free_paths() { path.free(); prefix.free(); at.free(); real.free(); }
+    // A directory's listings by name, for a path whose case is not the file's (engine slice
+    // 15, P6): made at a directory's first miss, made again when its time changes.
+    struct DirNames { PathBuf dir; i64 mtime_ns; Array<char> names; };
+    Array<DirNames>* folds = nullptr;
+    void free_paths() {
+        path.free(); prefix.free(); at.free(); real.free();
+        if (folds) { for (DirNames& d : *folds) { d.dir.free(); d.names.free(); } folds->free(); mem_free(folds); folds = nullptr; }
+    }
 };
 
 // A request has finished: its completion onto its owner's list (or freed, for one a drain

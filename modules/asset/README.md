@@ -279,11 +279,13 @@ they read the module's tables, which only the pumps write.
   last member settled, so a level that waits for it starts one tick after its last file.
 - **A scope still alive at shutdown is logged** by name with its member count, as the
   leak report does for memory.
-- **A path is its normalized form** (`asset_path_key`): `rocks/rock.png`, `./rocks//rock.png`
-  and `rocks\rock.png` are one asset, loaded once. Case still counts until engine slice 15's
-  milestone 3 folds it.
+- **A path is its place in the tree** (`asset_path_key`, through platform's `io_tree_path`):
+  `rocks/rock.png`, `./rocks//rock.png`, `rocks\rock.png` and `/assets/rocks/rock.png` are
+  `/assets/rocks/rock.png`, one asset, loaded once; a record's `path` is that. **Without
+  regard to case:** `Rocks/ROCK.png` is the same asset, kept as the case it was first loaded
+  by, and read whatever the file's case is.
 - **Paths of any length.** A record's `path` is a `PathBuf`; no path is interned, and the
-  tables by path are keyed by its hash (`AssetPathIndex`).
+  tables by path are keyed by its folded form's hash (`AssetPathIndex`).
 - **Limits.** 16 kinds of other modules.
 
 ## Not in this module

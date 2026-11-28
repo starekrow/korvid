@@ -9,12 +9,16 @@
 // Decoding is total: a malformed sequence (a stray continuation byte, a truncated
 // sequence, an overlong form, a surrogate, anything past U+10FFFF) decodes as U+FFFD and
 // advances exactly one byte, so a loop over bad input always makes progress and never
-// reads past the end. Nothing here allocates. Normalization, case and grapheme clusters
-// are not here: two spellings of one character are two strings.
+// reads past the end. Case folding is here, for paths (utf8_fold: Unicode's simple case
+// folding, so "Rocks/ROCK.png" and "rocks/rock.png" are one asset); it is the one thing that
+// allocates, into a PathBuf. Normalization and grapheme clusters are not here: a name that
+// differs only in normalization (NFC against NFD) is a different name.
 #pragma once
 #include "korvid/core/types.h"
 
 namespace kv {
+
+struct PathBuf;
 
 constexpr u32 KV_UTF8_REPLACEMENT = 0xFFFD; // U+FFFD, what a malformed byte decodes as
 constexpr u32 KV_UTF8_MAX_BYTES   = 4;      // the longest sequence, and utf8_encode's room
@@ -69,5 +73,22 @@ usize utf8_copy(char* dst, usize cap, const char* src);
 //   int n = vformat(t.str, sizeof t.str, fmt, args);
 //   if (n >= (int)sizeof t.str) utf8_trim(t.str);
 void utf8_trim(char* s);
+
+// ---- case folding (engine slice 15, P4) -----------------------------------------------
+// Unicode's simple case folding, the C and S lines of CaseFolding.txt (16.0.0; the table is
+// made by modules/core/data/casefold.lua): one code point for one, so a folded string is a
+// string of the same characters. Bytes that are not UTF-8 are kept as they are.
+
+// A code point folded: itself when it has no folding.
+u32  utf8_fold_cp(u32 cp);
+// `len` bytes of text folded into `out`, of any length.
+void utf8_fold(const char* text, usize len, PathBuf& out);
+// Whether two NUL-ended strings are one when folded; with no allocation.
+bool utf8_fold_equal(const char* a, const char* b);
+// The hash (core's fixed 64-bit hash) of a NUL-ended string's folded form, with no
+// allocation for one of 119 bytes or fewer: what a table keyed without regard to case keys by.
+u64  utf8_fold_hash(const char* s);
+// The Unicode version the table was made from ("16.0.0").
+const char* utf8_fold_version();
 
 } // namespace kv

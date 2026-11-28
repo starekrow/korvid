@@ -111,7 +111,7 @@ void test_bitmap_font(kv::TestCtx& c) {
     KV_CHECK(c, write_text(dir.c_str(), "bm/lost.kbf", "image \"nowhere.png\"\ncell 3 5\nchars \"01\"\n"));
     KV_CHECK(c, write_text(dir.c_str(), "bm/bad.kbf", "image \"digits.png\"\ncells 3 5\n"));
     KV_CHECK(c, write_text(dir.c_str(), "bm/up.kbf", "image \"../bm/./digits.png\"\ncell 3 5\nchars \"01\"\n"));
-    KV_CHECK(c, write_text(dir.c_str(), "bm/out.kbf", "image \"../../digits.png\"\ncell 3 5\nchars \"01\"\n"));
+    KV_CHECK(c, write_text(dir.c_str(), "bm/out.kbf", "image \"../../../digits.png\"\ncell 3 5\nchars \"01\"\n"));
     const ModuleDesc* const list[] = {&platform_module, &asset_module};
     Engine e;
     KV_CHECK(c, engine_init(e, list));
@@ -139,6 +139,11 @@ void test_bitmap_font(kv::TestCtx& c) {
     KV_CHECK(c, asset_load_font(e, "bm/digits.kbf", 10.0f) == h);
     // However its path is spelled (engine slice 15, P1).
     KV_CHECK(c, asset_load_font(e, "./bm//digits.kbf", 10.0f) == h && asset_load_font(e, "bm\\digits.kbf", 10.0f) == h);
+    // And whatever its case (P4), or written from the root: one asset, keeping the case it was first loaded by.
+    KV_CHECK(c, asset_load_font(e, "BM/Digits.KBF", 10.0f) == h && asset_load_font(e, "/assets/bm/digits.kbf", 10.0f) == h);
+    KV_CHECK(c, !strcmp(asset_font(e, h)->path.c_str(), "/assets/bm/digits.kbf"));
+    // Read by a path whose case is not the files' (P6): the .kbf, then its image beside it.
+    KV_CHECK(c, settle(e, asset_load_font(e, "BM/PLAIN.kbf", 7.0f)) == AssetState::Ready);
     Handle h26 = asset_load_font(e, "bm/digits.kbf", 26.0f);
     KV_CHECK(c, h26 != h && settle(e, h26) == AssetState::Ready && font_glyph(*asset_font(e, h26), '0')->size.y == 26.0f);
 

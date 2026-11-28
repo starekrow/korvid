@@ -1,6 +1,7 @@
 // PathBuf (path.h): inline while it fits, on the heap past 119 bytes, whole at 5,000 bytes,
 // relocatable by memcpy in either form, its own bytes taken by set and append, formatted to
-// any length, and nothing left on the heap once freed.
+// any length, and nothing left on the heap once freed. path_resolve: the design record's
+// examples, every way above the root, the CLI's clamp, every refusal, 5,000 bytes.
 #include "korvid/core/path.h"
 #include "korvid/core/array.h"
 #include "korvid/core/test.h"
@@ -72,4 +73,41 @@ void test_path(kv::TestCtx& c) {
     KV_CHECK(c, p.empty() && p.cap == 0 && q.cap == 0 && s.cap == 0 && !strcmp(p.c_str(), ""));
     p.set(nullptr);
     KV_CHECK(c, p.empty());
+
+    // path_resolve: the record's examples (docs/design/paths.md, "Read where it is written").
+    LocalPath r;
+    auto is = [&](const char* base, const char* text, const char* want, u32 flags = 0) {
+        return path_resolve(base, text, r, flags) == PathError::None && !strcmp(r.c_str(), want);
+    };
+    KV_CHECK(c, is("/assets/mygame", "../stylepacks/brown.kimb", "/assets/stylepacks/brown.kimb"));
+    KV_CHECK(c, is("/assets/mygame/ui", "../../stylepacks/brown.kimb", "/assets/stylepacks/brown.kimb"));
+    KV_CHECK(c, is("/assets/mygame", "/assets/krome/std.kimb", "/assets/krome/std.kimb")); // absolute: the base unread
+    KV_CHECK(c, is("/assets", "rocks/rock.png", "/assets/rocks/rock.png"));                 // C++'s base
+    KV_CHECK(c, is("/assets", "./rocks//./rock.png", "/assets/rocks/rock.png"));
+    KV_CHECK(c, is("/assets", "x/../rocks/rock.png", "/assets/rocks/rock.png"));
+    KV_CHECK(c, is("/assets/", "rocks/", "/assets/rocks"));                                // trailing separators folded
+    KV_CHECK(c, is("/assets", "", "/assets") && is("/", ".", "/") && is("/a", "..", "/"));
+    KV_CHECK(c, is("/a/./b//c", "d", "/a/b/c/d"));                                         // the base walked too
+    KV_CHECK(c, is("/a", "b\\c.png", "/a/b\\c.png"));                                    // '\' is a name's byte, not a separator
+    KV_CHECK(c, is("/assets", "\xC3\xA9t\xC3\xA9/caf\xC3\xA9.png", "/assets/\xC3\xA9t\xC3\xA9/caf\xC3\xA9.png"));
+    // Above the root: every way there, from a file's path; the CLI's clamp keeps it at "/".
+    KV_CHECK(c, path_resolve("/assets", "../../x", r) == PathError::AboveRoot && r.empty());
+    KV_CHECK(c, path_resolve("/", "..", r) == PathError::AboveRoot && path_resolve("/a", "../..", r) == PathError::AboveRoot);
+    KV_CHECK(c, path_resolve("/x", "/../y", r) == PathError::AboveRoot && path_resolve("/../x", "y", r) == PathError::AboveRoot);
+    KV_CHECK(c, is("/", "..", "/", PathClampAtRoot) && is("/a", "../../../b", "/b", PathClampAtRoot));
+    // Refused: no base for a relative path, a base that is not absolute, a NUL, bad UTF-8.
+    KV_CHECK(c, path_resolve(nullptr, "a", r) == PathError::NoBase && path_resolve("assets", "a", r) == PathError::NoBase);
+    KV_CHECK(c, path_resolve(nullptr, "/a", r) == PathError::None && !strcmp(r.c_str(), "/a")); // absolute: no base needed
+    KV_CHECK(c, path_resolve("/a", "b\0c", 3, r) == PathError::Nul);
+    KV_CHECK(c, path_resolve("/a", "b/\xFF/c", r) == PathError::NotUtf8 && path_resolve("/a", "\xC3", r) == PathError::NotUtf8);
+    KV_CHECK(c, !strcmp(path_error_name(PathError::AboveRoot), "above the root"));
+    // Any length: 5,000 bytes of segments and as many "..", back to the base.
+    LocalPath deep;
+    for (u32 i = 0; i < 500; ++i) deep.append("seg00000/");
+    for (u32 i = 0; i < 500; ++i) deep.append("../");
+    deep.append("x");
+    KV_CHECK(c, deep.len() > 5000 && is("/assets", deep.c_str(), "/assets/x"));
+    // path_dir.
+    path_dir("/assets/a/b.kim", r); KV_CHECK(c, !strcmp(r.c_str(), "/assets/a"));
+    path_dir("/x", r);              KV_CHECK(c, !strcmp(r.c_str(), "/"));
 }

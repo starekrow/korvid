@@ -2,6 +2,7 @@
 #include "korvid/core/path.h"
 #include "korvid/core/array.h"
 #include "korvid/core/format.h"
+#include "korvid/core/utf8.h"
 #include <string.h>
 
 namespace kv {
@@ -91,6 +92,70 @@ void PathBuf::truncate(u32 len) {
     if (len >= n) return;
     n = len;
     data()[n] = 0;
+}
+
+const char* path_error_name(PathError e) {
+    switch (e) {
+    case PathError::None:      return "none";
+    case PathError::AboveRoot: return "above the root";
+    case PathError::NotUtf8:   return "not UTF-8";
+    case PathError::Nul:       return "a NUL in it";
+    case PathError::NoBase:    return "relative, with no base to read it against";
+    }
+    return "?";
+}
+
+namespace {
+
+// Appends `len` bytes of segments onto `out` (absolute, "/" at least), applying "." and "..".
+PathError walk(const char* p, usize len, PathBuf& out, u32 flags) {
+    const char* end = p + len;
+    while (p < end) {
+        while (p < end && *p == '/') ++p;
+        if (p == end) break;
+        const char* seg = p;
+        while (p < end && *p != '/') ++p;
+        usize n = (usize)(p - seg);
+        if (n == 1 && seg[0] == '.') continue;
+        if (n == 2 && seg[0] == '.' && seg[1] == '.') {
+            u32 k = out.len();
+            if (k <= 1) { if (flags & PathClampAtRoot) continue; return PathError::AboveRoot; }
+            while (k > 1 && out.c_str()[k - 1] != '/') --k;
+            out.truncate(k > 1 ? k - 1 : 1);
+            continue;
+        }
+        if (!utf8_valid(seg, n)) return PathError::NotUtf8;
+        if (out.len() > 1) out.append('/');
+        out.append(seg, n);
+    }
+    return PathError::None;
+}
+
+} // namespace
+
+PathError path_resolve(const char* base, const char* text, PathBuf& out, u32 flags) {
+    return path_resolve(base, text, text ? strlen(text) : 0, out, flags);
+}
+
+PathError path_resolve(const char* base, const char* text, usize len, PathBuf& out, u32 flags) {
+    out.clear();
+    if (!text) text = "";
+    if (memchr(text, 0, len)) return PathError::Nul;
+    PathError e = PathError::None;
+    out.set("/");
+    if (!len || text[0] != '/') {
+        if (!base || base[0] != '/') { out.clear(); return PathError::NoBase; }
+        e = walk(base, strlen(base), out, flags);
+    }
+    if (e == PathError::None) e = walk(text, len, out, flags);
+    if (e != PathError::None) out.clear();
+    return e;
+}
+
+void path_dir(const char* path, PathBuf& out) {
+    const char* slash = path ? strrchr(path, '/') : nullptr;
+    if (!slash) { out.clear(); return; }
+    out.set(path, slash == path ? 1 : (usize)(slash - path));
 }
 
 void PathBuf::free() {

@@ -1,7 +1,76 @@
 #include "korvid/core/utf8.h"
+#include "korvid/core/hash.h"
+#include "korvid/core/path.h"
 #include <string.h>
 
 namespace kv {
+
+namespace {
+#include "casefold.inl"
+
+// The next character of [p, end) folded, as bytes into out (1 to 4); the bytes taken in *took.
+// A byte that is not UTF-8 is itself.
+u32 fold_next(const char* p, const char* end, char out[KV_UTF8_MAX_BYTES], u32* took) {
+    u8 b = (u8)*p;
+    if (b < 0x80) { out[0] = (char)(b >= 'A' && b <= 'Z' ? b + 32 : b); *took = 1; return 1; }
+    u32 step = 0;
+    u32 cp = utf8_decode(p, (usize)(end - p), &step);
+    *took = step;
+    if (cp == KV_UTF8_REPLACEMENT && !(step == 3 && (u8)p[0] == 0xEF && (u8)p[1] == 0xBF && (u8)p[2] == 0xBD)) {
+        out[0] = (char)b; // malformed: the byte as it is
+        return 1;
+    }
+    return utf8_encode(utf8_fold_cp(cp), out);
+}
+
+} // namespace
+
+u32 utf8_fold_cp(u32 cp) {
+    if (cp < 0x80) return cp >= 'A' && cp <= 'Z' ? cp + 32 : cp;
+    u32 lo = 0, hi = k_casefold_count;
+    while (lo < hi) {
+        u32 mid = (lo + hi) / 2;
+        if (k_casefold[mid][0] < cp) lo = mid + 1; else hi = mid;
+    }
+    return lo < k_casefold_count && k_casefold[lo][0] == cp ? k_casefold[lo][1] : cp;
+}
+
+void utf8_fold(const char* text, usize len, PathBuf& out) {
+    out.clear();
+    if (!text) return;
+    out.reserve(len);
+    const char* end = text + len;
+    for (const char* p = text; p < end;) {
+        char b[KV_UTF8_MAX_BYTES];
+        u32 took = 0, n = fold_next(p, end, b, &took);
+        out.append(b, n);
+        p += took;
+    }
+}
+
+bool utf8_fold_equal(const char* a, const char* b) {
+    if (!a || !b) return a == b;
+    const char* ea = a + strlen(a);
+    const char* eb = b + strlen(b);
+    while (a < ea && b < eb) {
+        char fa[KV_UTF8_MAX_BYTES], fb[KV_UTF8_MAX_BYTES];
+        u32 ta = 0, tb = 0;
+        u32 na = fold_next(a, ea, fa, &ta), nb = fold_next(b, eb, fb, &tb);
+        if (na != nb || memcmp(fa, fb, na) != 0) return false;
+        a += ta; b += tb;
+    }
+    return a == ea && b == eb;
+}
+
+u64 utf8_fold_hash(const char* s) {
+    // The folded bytes, a block at a time, through the same hash as hash_str of the folded
+    // string: hash_bytes over a small buffer would differ, so the folded form is made whole.
+    LocalPath folded;
+    utf8_fold(s, s ? strlen(s) : 0, folded);
+    return hash_str(folded.c_str());
+}
+
+const char* utf8_fold_version() { return k_casefold_version; }
 
 u32 utf8_decode(const char* s, usize len, u32* advance) {
     if (len == 0) { *advance = 0; return 0; }

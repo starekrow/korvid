@@ -68,29 +68,10 @@ bool cli_resolve(CliContext& ctx, const char* arg, PathBuf& out) {
         named.setf("/ktables/%s/%u%s", ktable, h.index(), slash ? slash : "");
         arg = named.c_str();
     }
-    const char* base = arg && arg[0] == '/' ? "" : (ctx.cwd && !ctx.cwd->empty() ? ctx.cwd->c_str() : "/");
-    LocalPath joined;
-    joined.setf("%s/%s", base, arg ? arg : "");
-    // Walk the components, applying "." and ".." (clamped at the root, as a shell's are).
-    out.set("/");
-    const char* p = joined.c_str();
-    while (*p) {
-        while (*p == '/') ++p;
-        if (!*p) break;
-        const char* start = p;
-        while (*p && *p != '/') ++p;
-        usize clen = (usize)(p - start);
-        if (clen == 1 && start[0] == '.') continue;
-        if (clen == 2 && start[0] == '.' && start[1] == '.') {
-            u32 len = out.len();
-            while (len > 1 && out.c_str()[len - 1] != '/') --len; // drop the last component
-            if (len > 1) --len;                                    // and its slash
-            out.truncate(len ? len : 1);
-            continue;
-        }
-        if (out.len() > 1) out.append('/');
-        out.append(start, clen);
-    }
+    // The tree's one rule (path_resolve), clamped at "/" as a shell's cd is: a session is not a file.
+    const char* base = ctx.cwd && !ctx.cwd->empty() ? ctx.cwd->c_str() : "/";
+    PathError e = path_resolve(base, arg ? arg : "", out, PathClampAtRoot);
+    if (e != PathError::None) { ctx.fail("%s: %s", arg ? arg : "", path_error_name(e)); return false; }
     return true;
 }
 

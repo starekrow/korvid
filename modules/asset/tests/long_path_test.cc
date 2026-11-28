@@ -29,7 +29,7 @@ void test_long_paths(kv::TestCtx& c) {
     const ModuleDesc* const list[] = {&platform_module, &asset_module};
     Engine e;
     KV_CHECK(c, engine_init(e, list));
-    KV_CHECK(c, platform_io(e)->mount_dir_at(dir.c_str(), prefix.c_str()));
+    KV_CHECK(c, platform_io(e)->mount(dir.c_str(), prefix.c_str(), IoQueue::IoMountHeld));
     Handle h = asset_load_blob(e, path.c_str());
     const BlobAsset* b = nullptr;
     for (u32 i = 0; i < 2000; ++i) {
@@ -40,7 +40,7 @@ void test_long_paths(kv::TestCtx& c) {
         time_sleep(0.001);
     }
     KV_CHECK(c, b && b->state == AssetState::Ready && b->size == 4 && !memcmp(b->data, "long", 4));
-    KV_CHECK(c, b && b->path.len() == 5000 && !strcmp(b->path.c_str(), path.c_str()));
+    KV_CHECK(c, b && b->path.len() == 5008 && !strncmp(b->path.c_str(), "/assets/", 8) && !strcmp(b->path.c_str() + 8, path.c_str())); // its path in the tree
     KV_CHECK(c, asset_load_blob(e, spelled.c_str()) == h);
     KV_CHECK(c, asset_reload(e, spelled.c_str()) == 1);
     engine_shutdown(e);

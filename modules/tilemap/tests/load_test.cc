@@ -85,7 +85,7 @@ void test_tilemap_load(kv::TestCtx& c) {
     auto settle = [&](Handle h) { for (u32 i = 0; i < 2000 && tilemap_get(e, h)->state == AssetState::Pending; ++i) { frames(1); time_sleep(0.001); } };
     settle(map);
     const TilemapAsset* m = tilemap_get(e, map);
-    KV_CHECK(c, m->state == AssetState::Ready && m->tileset_count == 2 && strcmp(m->tilesets[0].image, "tilemap_test/tiles/town.png") == 0);
+    KV_CHECK(c, m->state == AssetState::Ready && m->tileset_count == 2 && strcmp(m->tilesets[0].image, "/assets/tilemap_test/tiles/town.png") == 0);
     KV_CHECK(c, m->tilesets[0].tiles.count == 3 && m->solid_rect_count == 3 && tilemap_solid(*m, 0, 1));
     frames(1);
     KV_CHECK(c, asset_scope_progress(e, scope).pending == 0 && asset_scope_progress(e, scope).ready == 1);

@@ -3,6 +3,7 @@
 #include "korvid/asset/module.h"
 #include "korvid/core/engine.h"
 #include "korvid/core/hash.h"
+#include "korvid/core/utf8.h"
 #include "korvid/core/log.h"
 #include "korvid/platform/io.h"
 #include "korvid/pack/zip.h"
@@ -85,23 +86,23 @@ KV_MODULE_DEFINE(asset_module) = {
 };
 
 const char* asset_path_key(const char* path, PathBuf& out) {
-    return path && pack_normalize(path, out) ? out.c_str() : path;
+    return path && io_tree_path(path, out) == 0 ? out.c_str() : path;
 }
 
 Handle AssetPathIndex::find(const char* key, const char* (*key_of)(void*, Handle), void* user) const {
     if (!key) return Handle{};
-    u64 k = hash_str(key);
+    u64 k = utf8_fold_hash(key);
     for (u32 i = 0; i < kProbes; ++i) {
         const Handle* h = by_hash.find(k + i);
         if (!h) continue; // a slot emptied by a remove: the next may still be the key's
         const char* kept = key_of(user, *h);
-        if (kept && !strcmp(kept, key)) return *h;
+        if (kept && utf8_fold_equal(kept, key)) return *h;
     }
     return Handle{};
 }
 
 bool AssetPathIndex::add(const char* key, Handle h) {
-    u64 k = hash_str(key);
+    u64 k = utf8_fold_hash(key);
     for (u32 i = 0; i < kProbes; ++i)
         if (!by_hash.find(k + i)) { by_hash.set(k + i, h); return true; }
     KV_ERROR("asset", "'%s': %u other keys share its hash; it is not kept by path", key, kProbes);
@@ -109,7 +110,7 @@ bool AssetPathIndex::add(const char* key, Handle h) {
 }
 
 void AssetPathIndex::remove(const char* key, Handle h) {
-    u64 k = hash_str(key);
+    u64 k = utf8_fold_hash(key);
     for (u32 i = 0; i < kProbes; ++i)
         if (const Handle* at = by_hash.find(k + i); at && *at == h) { by_hash.remove(k + i); return; }
 }

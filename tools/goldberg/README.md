@@ -48,7 +48,9 @@ for each program with assets, and the program finds the tree through
 ## Commands
 
 **cook** scans, cooks until stable, prints one line, and exits. Without `--out` it
-solves and reports and writes nothing.
+solves and reports and writes nothing. Two sources that cook to one output, or to two that
+differ only in case (`ui/Hud.png` and `ui/hud.png`: one file in a pack, and to a game that
+reads its assets without regard to case), are an error naming both, and neither is cooked.
 
 ```
 $ goldberg cook --roots build/linux-dev/goldberg/arcfire.roots

@@ -19,6 +19,7 @@
 //   5. Lua is told whether the host has anything left (goldberg.tick), and decides
 //      whether the session is stable.
 #include "korvid/core/path.h"
+#include "korvid/core/utf8.h"
 #include "korvid/goldberg/module.h"
 #include "korvid/core/array.h"
 #include "korvid/core/cli.h"
@@ -1617,6 +1618,17 @@ int host_path_drop(lua_State* L) {
     if (lua_isinteger(L, 1)) path_drop(*state_of(L), Handle{(u64)lua_tointeger(L, 1)});
     return 0;
 }
+// host.fold(text): the text without regard to case (core utf8_fold), what two outputs of one
+// tree are compared by: a pack, and a directory read on any OS, sees them as one.
+int host_fold(lua_State* L) {
+    usize n = 0;
+    const char* text = luaL_checklstring(L, 1, &n);
+    PathBuf out; // freed before anything can raise
+    utf8_fold(text, n, out);
+    lua_pushlstring(L, out.c_str(), out.len());
+    out.free();
+    return 1;
+}
 int host_path_text(lua_State* L) {
     lua_pushstring(L, path_text(*state_of(L), Handle{(u64)luaL_checkinteger(L, 1)}));
     return 1;
@@ -1677,7 +1689,7 @@ constexpr luaL_Reg k_host[] = {
     {"glob", host_glob}, {"glob_path", host_glob_path}, {"print", host_print}, {"warn", host_warn},
     {"now", host_now}, {"zone", host_zone}, {"zone_end", host_zone_end}, {"cwd", host_cwd}, {"active", host_active}, {"share", host_share}, {"finish", host_finish},
     {"listen", host_listen}, {"programs", host_programs}, {"window", host_window}, {"ui_ready", host_ui_ready}, {"ui_set", host_ui_set}, {"ui_get", host_ui_get},
-    {"clipboard", host_clipboard}, {"path", host_path}, {"path_drop", host_path_drop}, {"path_text", host_path_text},
+    {"clipboard", host_clipboard}, {"path", host_path}, {"path_drop", host_path_drop}, {"path_text", host_path_text}, {"fold", host_fold},
     {nullptr, nullptr},
 };
 

@@ -207,27 +207,33 @@ struct IoQueue {
     // no task workers started, it is done at the pump, as reads are. Priorities order it
     // with reads; the budget does not count it. offset, length and alloc are not used.
     Handle stat_file(const IoRequest& req);
-    // Submits a read of an asset by its logical path ("rocks/rock.png"): normalized
-    // ("a//b", "./a", "a\b" are "a/b"; ".." and absolute paths fail), then looked up in the
-    // mounts, the last mounted first. A pack hit is a ranged read of the pack's file (and
-    // an inflate, for a deflated entry); a directory hit is a whole-file read. The
-    // completion is the same either way; a path no mount has completes Failed with ENOENT.
+    // Submits a read of a file of the tree by its path (docs/design/paths.md): "/assets/rocks/rock.png",
+    // or "rocks/rock.png", which is read from /assets, as C++ writes it. Resolved as
+    // io_tree_path says, then looked up in the mounts, the last mounted first: a mount at
+    // `at` has the paths under it, named without it. A pack hit is a ranged read of the
+    // pack's file (and an inflate, for a deflated entry); a directory hit is a whole-file
+    // read. The completion is the same either way; a path no mount has completes Failed with
+    // ENOENT, one that does not resolve (above the root, not UTF-8) with EINVAL.
     Handle read_asset(const IoRequest& req);
-    // Mounts. A directory is checked to exist; a pack's tail, central directory and index
-    // are read now, synchronously, and its descriptor stays open until free(). False
-    // with a log line if the directory or the archive is not usable, and *err (if given):
-    // ENOTDIR, the OS's errno for a file that cannot be opened or read, EILSEQ for one that
-    // is not a usable zip.
+    // Mounts. `mount` puts a directory, or a pack (a file: read as a zip), at `at`: an
+    // absolute path under /assets or /user ("/assets" itself, "/assets/skins/blue",
+    // "/user/data"), resolved as a path is; a relative `at` is under /assets. The newest mount
+    // at a path wins. A directory is checked to exist; a pack's tail, central directory and
+    // index are read now, synchronously, and its descriptor stays open until free(). False
+    // with a log line if the directory or the archive is not usable, or `at` is not under
+    // /assets or /user, and *err (if given): ENOTDIR, EINVAL, the OS's errno for a file that
+    // cannot be opened or read, EILSEQ for one that is not a usable zip.
+    //   IoMountHeld: a directory is held inside itself, for what a program is handed rather
+    //   than made (a skin a user dropped in): a path whose file, its links resolved, is not
+    //   inside it is refused, EACCES, with its name in the log. A path's ".." cannot leave
+    //   the mount's `at` either (path_resolve refuses above the root; a mount's own reads
+    //   see nothing outside `at`).
+    // `unmount` takes the newest mount at `at` away: false when there is none. Reads already
+    // made complete as they were. mount_dir, mount_pack and mount_pack_at are mounts at /assets.
+    enum MountFlags : u32 { IoMountHeld = 1 };
+    bool   mount(const char* dir_or_pack, const char* at, u32 flags = 0, i32* err = nullptr);
+    bool   unmount(const char* at);
     bool   mount_dir(const char* dir, i32* err = nullptr);
-    // A directory at a logical prefix (Krome slice 9, KR38): "skin/blue/a.png" is `dir`'s
-    // a.png when `at` is "skin/blue/", and the mount sees nothing outside the prefix. It is
-    // held to its directory: a path whose file, its links resolved, is not inside it is
-    // refused, EACCES, with its name in the log (".." and absolute paths are refused for every
-    // mount, above). For what a program is handed rather than made: a skin a user dropped in.
-    // `at` ends with '/' (one is added), of any length. unmount_dir takes the newest mount
-    // at that prefix away: false when there is none. Reads already made complete as they were.
-    bool   mount_dir_at(const char* dir, const char* at, i32* err = nullptr);
-    bool   unmount_dir(const char* at);
     // With a prefix, only the entries under it are mounted, named without it: the part of
     // a larger archive that is this program's (an Android package's "assets/").
     // mount_pack_at mounts an archive that is `size` bytes at `offset` inside a file: a pack
@@ -414,6 +420,11 @@ struct IoFileWriter {
 // package, ENOENT for no such entry and, each logged with the entry's name, EIO for an
 // archive that ends inside it and EILSEQ for data that does not inflate or fails its CRC-32.
 bool io_read_bundled(const char* name, IoBytes* out, Allocator* alloc = nullptr, i32* err = nullptr);
+// A path of the tree as read_asset and the asset module read it (engine slice 15, P5): '\'
+// written for '/' (C++ on Windows), then path_resolve from /assets, so "rocks/rock.png",
+// "./rocks//rock.png" and "/assets/rocks/rock.png" are one path. 0, or EINVAL (above the
+// root, not UTF-8, empty) with `out` empty.
+i32  io_tree_path(const char* text, PathBuf& out);
 // Where a stored (uncompressed) entry's bytes are inside a zip archive, for mount_pack_at.
 // False if the archive cannot be read (*err: the OS's errno, or EILSEQ for what is not a
 // zip), has no such entry (ENOENT), or holds it deflated (EINVAL).
