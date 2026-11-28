@@ -688,16 +688,26 @@ void push_path(lua_State* L, int store, const char* path) {
 
 } // namespace
 
+namespace {
+// Into `into` whole and NUL-ended (KR43).
+void copy_whole(Array<char>& into, const char* v, usize n) {
+    into.len = 0;
+    if (!into.reserve((u32)n + 1)) { into.push(0); return; } // past what the heap gives: empty, never cut
+    memcpy(into.data, v, n);
+    into.data[n] = 0;
+    into.len = (u32)n + 1;
+}
+} // namespace
+
 bool krome_bound_selected(KromeModule& s, KromeScreen& sc, const KromeTree& tree, u32 node) {
     const KromeNode& n = tree.nodes[node];
     if (n.binding.is_null()) return false;
     if (n.bind_value == KROME_NONE) return krome_model_truthy(s, sc, name_str(n.binding));
-    char v[256];
-    krome_model_path_text(s, sc, name_str(n.binding), v, sizeof v);
-    return !strcmp(v, tree.strings.data + n.bind_value);
+    krome_model_text_whole(s, sc, name_str(n.binding), s.scratch);
+    return !strcmp(s.scratch.data, tree.strings.data + n.bind_value);
 }
 
-bool krome_model_value(KromeModule& s, KromeScreen& sc, const char* path, KromeValue* out, char* buf, usize cap) {
+bool krome_model_value(KromeModule& s, KromeScreen& sc, const char* path, KromeValue* out, Array<char>& buf) {
     lua_State* L = s.L;
     if (!L || sc.store == LUA_NOREF) return false;
     push_path(L, sc.store, path);
@@ -705,7 +715,13 @@ bool krome_model_value(KromeModule& s, KromeScreen& sc, const char* path, KromeV
     switch (lua_type(L, -1)) {
     case LUA_TNUMBER: *out = KromeValue::num((f32)lua_tonumber(L, -1)); break;
     case LUA_TBOOLEAN: *out = KromeValue::num(lua_toboolean(L, -1) ? 1.0f : 0.0f); break;
-    case LUA_TSTRING: format(buf, cap, "%s", lua_tostring(L, -1)); krome_string_value(buf, out); break;
+    case LUA_TSTRING: {
+        usize n = 0;
+        const char* str = lua_tolstring(L, -1, &n);
+        copy_whole(buf, str, n);
+        krome_string_value(buf.data, out);
+        break;
+    }
     case LUA_TTABLE: {
         f32 n[4];
         u32 c = 0;
@@ -804,6 +820,23 @@ const char* krome_model_path_text(KromeModule& s, KromeScreen& sc, const char* p
     if (v != out) { format(out, cap, "%s", v); v = out; }
     lua_pop(L, 1);
     return v;
+}
+
+u32 krome_model_text_whole(KromeModule& s, KromeScreen& sc, const char* path, Array<char>& into) {
+    lua_State* L = s.L;
+    if (!L || sc.store == LUA_NOREF || !path) { copy_whole(into, "", 0); return 0; }
+    push_path(L, sc.store, path);
+    if (lua_type(L, -1) == LUA_TSTRING) {
+        usize n = 0;
+        const char* str = lua_tolstring(L, -1, &n);
+        copy_whole(into, str, n);
+    } else {
+        char val[64];
+        const char* v = value_text(L, -1, val, sizeof val);
+        copy_whole(into, v, strlen(v));
+    }
+    lua_pop(L, 1);
+    return into.len ? into.len - 1 : 0;
 }
 
 void krome_model_into_text(KromeModule& s, KromeScreen& sc, const char* path, KromeTree& tree, u32 node) {
@@ -1197,10 +1230,15 @@ int widget_part(lua_State* L) {
     KromeTarget t{sc->id, overlay, node};
     if (lua_type(L, 4) == LUA_TBOOLEAN) { krome_set_part(*s, t, part, prop, nullptr, lua_toboolean(L, 4) ? 1 : 0); return 0; }
     KromeValue v;
-    char buf[256];
-    if (lua_type(L, 4) == LUA_TNUMBER) v = KromeValue::num((f32)lua_tonumber(L, 4));
-    else { format(buf, sizeof buf, "%s", luaL_tolstring(L, 4, nullptr)); lua_pop(L, 1); krome_string_value(buf, &v); }
+    if (lua_type(L, 4) == LUA_TNUMBER) {
+        v = KromeValue::num((f32)lua_tonumber(L, 4));
+        krome_set_part(*s, t, part, prop, &v, -1);
+        return 0;
+    }
+    // A string whole (KR43), set while Lua still holds it.
+    krome_string_value(luaL_tolstring(L, 4, nullptr), &v);
     krome_set_part(*s, t, part, prop, &v, -1);
+    lua_pop(L, 1);
     return 0;
 }
 

@@ -55,7 +55,8 @@ struct KromeView { u64 screen; u64 event; u32 first; u32 count; u32 total; u32 p
 // In: a model value from outside. kind: 0 a number, 1 a boolean (number 0 or 1), 2 a string
 // (text, up to KROME_SET_TEXT bytes, NUL-terminated if shorter), 3 a longer string: krome_set
 // keeps it whole in Krome, `number` says which, and `text` holds its first bytes (for the
-// trace and the CLI). A 3 is krome_set's alone: one made by hand finds nothing.
+// trace and the CLI). A 3 is krome_set's alone: one made by hand finds nothing. So krome_set
+// takes a string of any length; a KromeSet made by hand holds KROME_SET_TEXT bytes.
 constexpr u32 KROME_SET_TEXT = 56;
 struct KromeSet { u64 screen; u64 key; f64 number; u32 kind; u32 pad; char text[KROME_SET_TEXT]; };
 
@@ -116,8 +117,12 @@ u32 krome_find(const KromeTree& t, Name id);
 // Where the node with this id is, in logical pixels, on the screen or the topmost of its
 // overlays that has it. False when none does.
 bool krome_find_rect(Engine& e, Name screen, const char* id, rect2* out);
-// A model value as text, as {key} shows it; "" when unset. Valid until the next call.
+// A model value as text, as {key} shows it, whole whatever its length; "" when unset. `key`
+// is a key or a dotted path ("sel.key"). Valid until the next call.
 const char* krome_model_text(Engine& e, Name screen, const char* key);
+// The same into the caller's buffer, cut to fit and NUL-ended; the whole length, as format
+// returns it, so a caller whose buffer was too small knows (KR43).
+u32         krome_model_text(Engine& e, Name screen, const char* key, char* out, u32 cap);
 
 // The view's size when there is no window to ask (a test, a tool drawing off screen):
 // physical pixels and the scale they are of logical ones. Once set, the window is not read.

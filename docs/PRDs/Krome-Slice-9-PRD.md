@@ -1,6 +1,6 @@
 # Krome Slice 9 — Text whole, scrolls put back, behaviours told more, and skins from a directory
 
-Nov 27, 2026 · @starekrow · draft
+Nov 27, 2026 · @starekrow · building (see Status)
 
 ## Goal and exit criteria
 
@@ -144,4 +144,20 @@ open uncooked screens does not link the compiler.
 
 ## Status
 
-Draft. Nothing is built.
+**Milestone 1, text whole (KR43): built Nov 27, 2026**, on the branch `krome-slice-9` (from
+engine slice 14's `slice-14`). As above, and:
+
+- **The old form is whole too.** `krome_model_text(e, screen, key)` reads into a buffer of the
+  module's that grows to the value, rather than staying cut at 511 bytes until its callers
+  move: none of the engine's callers had to change, and none can be given a cut value now.
+  `krome_model_text(e, screen, key, out, cap)` copies into the caller's buffer and returns the
+  whole length. Both take a key or a dotted path, one function under them
+  (`krome_model_text_whole`).
+- **`KromeWidget::text`**, a bound property's string (`krome_model_value`), `w:part`'s string and
+  a choice's comparison (`krome_bound_selected`) are whole; none of their 256-byte buffers
+  is left.
+- **`krome.h`** says beside `KromeSet` that `krome_set` takes any length and a hand-made one 56
+  bytes.
+- **Checked:** `krome_tests` (794): four thousand bytes set and read back whole, and into a
+  16-byte buffer that is told 4,000. `ui_dev`'s refusal of a path of 511 bytes can go in
+  Blackwing's tree.

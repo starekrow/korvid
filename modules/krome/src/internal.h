@@ -311,7 +311,10 @@ struct KromeModule {
     u32                 next_id = 1;
     TickContext*        ctx = nullptr; // the running system's, for emits; null outside one
     u64                 fired = 0, script_errors = 0;
-    char                text[512] = {}; // krome_model_text's answer
+    // krome_model_text's and KromeWidget::text's answer, whole (KR43), and the bound
+    // property's string while it is set: each grows to the value.
+    Array<char>         text;
+    Array<char>         scratch;
 
     // The view: the window in physical pixels and its scale, or what a test or a tool with
     // no window said (krome_viewport).
@@ -564,10 +567,14 @@ u32  krome_model_length(KromeModule& s, KromeScreen& sc, const char* path);
 // (a table's keys in any order); 0 for nothing there. A sparse each's rows by it.
 u64  krome_model_hash(KromeModule& s, KromeScreen& sc, const char* path);
 const char* krome_model_path_text(KromeModule& s, KromeScreen& sc, const char* path, char* out, usize cap);
+// The value at `path` (a key, or a dotted path) as {path} shows it, whole, into `into`
+// (NUL-ended); its length.
+u32 krome_model_text_whole(KromeModule& s, KromeScreen& sc, const char* path, Array<char>& into);
 // The model's value at a path as a property takes it: a number, a boolean as 0 or 1, a
 // string parsed as markup's are ("40%", "10..90", "#ff0000"), a list of up to four numbers.
 // A string lands in `buf`. False when there is none (nil, a table that is not numbers).
-bool krome_model_value(KromeModule& s, KromeScreen& sc, const char* path, KromeValue* out, char* buf, usize cap);
+// A string is copied whole into `buf`, which *out then points into.
+bool krome_model_value(KromeModule& s, KromeScreen& sc, const char* path, KromeValue* out, Array<char>& buf);
 // A bound property set from the model as it is now (build.cc); the property's complaint, or null.
 const char* krome_apply_bound(KromeModule& s, KromeScreen& sc, KromeTree& tree, const KromeDep& d);
 // A string as markup's values are read: a number, a range, or the string itself.

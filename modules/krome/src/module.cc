@@ -321,6 +321,8 @@ bool krome_startup(Engine& e, ModuleInstance& self) {
     s->provided.alloc = &self.general;
     s->set_docs.alloc = &self.general;
     s->set_texts.alloc = &self.general;
+    s->text.alloc      = &self.general;
+    s->scratch.alloc   = &self.general;
     s->fonts.alloc = &self.general;
     s->images.alloc = s->image_errors.alloc = &self.general;
     s->layers.alloc = &self.general;
@@ -341,6 +343,8 @@ void krome_shutdown(Engine&, ModuleInstance& self) {
     s->set_docs.free();
     for (char* t : s->set_texts) if (t) free_in(s->general, t, strlen(t) + 1);
     s->set_texts.free();
+    s->text.free();
+    s->scratch.free();
     krome_free_view(*s);
     krome_lua_close(*s);
     krome_free_behaviours(*s);
@@ -759,9 +763,19 @@ const char* krome_model_text(Engine& e, Name screen, const char* key) {
     KromeModule* s = krome_state(e);
     KromeScreen* sc = s ? krome_screen(*s, screen) : nullptr;
     if (!sc) return "";
-    // A dotted path ("sel.key") as a screen's texts read one.
-    if (key && strchr(key, '.')) return krome_model_path_text(*s, *sc, key, s->text, sizeof s->text);
-    return krome_model_value_text(*s, *sc, key, s->text, sizeof s->text);
+    // A key, or a dotted path ("sel.key") as a screen's texts read one; whole (KR43).
+    krome_model_text_whole(*s, *sc, key, s->text);
+    return s->text.data;
+}
+
+u32 krome_model_text(Engine& e, Name screen, const char* key, char* out, u32 cap) {
+    if (out && cap) out[0] = 0;
+    KromeModule* s = krome_state(e);
+    KromeScreen* sc = s ? krome_screen(*s, screen) : nullptr;
+    if (!sc) return 0;
+    u32 n = krome_model_text_whole(*s, *sc, key, s->text);
+    if (out && cap) format(out, cap, "%s", s->text.data);
+    return n;
 }
 
 } // namespace kv

@@ -57,7 +57,8 @@ const char* KromeWidget::text() const {
     KromeScreen* sc;
     KromeTree* t = widget_tree(*this, &s, &sc);
     if (!t || t->nodes[node].binding.is_null()) return "";
-    return krome_model_path_text(*s, *sc, name_str(t->nodes[node].binding), s->text, sizeof s->text);
+    krome_model_text_whole(*s, *sc, name_str(t->nodes[node].binding), s->text);
+    return s->text.data;
 }
 
 void KromeWidget::set(f64 v) {

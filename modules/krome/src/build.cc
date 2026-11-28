@@ -226,9 +226,8 @@ void krome_string_value(const char* s, KromeValue* out) {
 }
 
 const char* krome_apply_bound(KromeModule& s, KromeScreen& sc, KromeTree& tree, const KromeDep& d) {
-    char buf[256];
     KromeValue v;
-    if (!krome_model_value(s, sc, name_str(d.path), &v, buf, sizeof buf)) return nullptr; // nothing there: left as it was
+    if (!krome_model_value(s, sc, name_str(d.path), &v, s.scratch)) return nullptr; // nothing there: left as it was
     return tree.set(d.node, name_str(d.prop), v, (KromeState)d.state);
 }
 

@@ -82,6 +82,22 @@ void test_set(kv::TestCtx& c) {
         frames(e, 1);
         KV_CHECK(c, !strcmp(krome_model_text(e, sc, "title"), "last"));
 
+        // KR43: four thousand bytes (a path a user typed) read back whole, and into a buffer
+        // that says how much there was.
+        static char path[4001];
+        for (u32 i = 0; i < 4000; ++i) path[i] = i % 100 == 99 ? '/' : (char)('a' + i % 26);
+        path[4000] = 0;
+        krome_set(e, sc, "title", path);
+        frames(e, 1);
+        KV_CHECK(c, !strcmp(krome_model_text(e, sc, "title"), path) && strlen(krome_model_text(e, sc, "title")) == 4000);
+        char small[16];
+        KV_CHECK(c, krome_model_text(e, sc, "title", small, sizeof small) == 4000 && strlen(small) == 15 && !memcmp(small, path, 15));
+        static char big[4096];
+        KV_CHECK(c, krome_model_text(e, sc, "title", big, sizeof big) == 4000 && !strcmp(big, path));
+        KV_CHECK(c, krome_model_text(e, sc, "unset", small, sizeof small) == 0 && small[0] == 0);
+        krome_set(e, sc, "title", "last");
+        frames(e, 1);
+
         // For a screen that is not there: taken all the same, nothing left behind.
         krome_set(e, name_intern("t/nope.lua"), "title", longer);
         frames(e, 1);
