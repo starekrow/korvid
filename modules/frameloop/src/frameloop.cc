@@ -256,6 +256,13 @@ bool parse_options(int argc, char** argv, FrameLoopConfig& cfg) {
             cfg.width = w;
             cfg.height = h;
         }
+        else if (strcmp(argv[i], "--pos") == 0 && i + 1 < argc) {
+            int x = 0, y = 0;
+            if (sscanf(argv[++i], "%d,%d", &x, &y) != 2) { KV_ERROR("frameloop", "--pos takes X,Y, not '%s'", argv[i]); return false; }
+            cfg.x = x;
+            cfg.y = y;
+            cfg.placed = true;
+        }
         else if (strcmp(argv[i], "--seed") == 0 && i + 1 < argc) {
             cfg.engine.seed = strtoull(argv[++i], nullptr, 0); // every module's ctx.rng(); a recording keeps it
             replay_keep_arg("--seed");
@@ -356,6 +363,9 @@ bool frameloop_startup(Engine& engine, ModuleInstance& self) {
     desc.title      = s->config.title;
     desc.width      = s->config.width;
     desc.height     = s->config.height;
+    desc.x          = s->config.x;
+    desc.y          = s->config.y;
+    desc.placed     = s->config.placed;
     renderer_choose(s->config.renderer); // before the window: it is made for the backend that will draw
     desc.surface    = (WindowSurface)renderer_window_surface();
     desc.vsync      = s->config.vsync;

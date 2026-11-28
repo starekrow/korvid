@@ -575,6 +575,20 @@ void window_main(void* arg) {
         mem_thread_exit();
         return;
     }
+    // A place to open at (KR44), before it is shown: the client area's top-left there, if the
+    // window at that place touches a monitor now; else where CW_USEDEFAULT put it.
+    if (w.desc.placed) {
+        RECT wr;
+        POINT c{0, 0};
+        if (GetWindowRect(h, &wr) && ClientToScreen(h, &c)) {
+            RECT at = {w.desc.x - (c.x - wr.left), w.desc.y - (c.y - wr.top), 0, 0};
+            at.right  = at.left + (wr.right - wr.left);
+            at.bottom = at.top + (wr.bottom - wr.top);
+            if (MonitorFromRect(&at, MONITOR_DEFAULTTONULL))
+                SetWindowPos(h, nullptr, at.left, at.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            else KV_INFO("window", "(%d, %d) is on no monitor now: the desktop places the window", w.desc.x, w.desc.y);
+        }
+    }
     ShowWindow(h, SW_SHOW);
     MSG m;
     while (GetMessageW(&m, nullptr, 0, 0) > 0) {
@@ -1072,6 +1086,18 @@ bool HostWindow::move_to(i32 x, i32 y) {
     if (!GetWindowRect(h, &wr) || !ClientToScreen(h, &c)) return false;
     return SetWindowPos(h, nullptr, x - (c.x - wr.left), y - (c.y - wr.top), 0, 0,
                         SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS) != 0;
+}
+
+// The client area asked for, in physical pixels: the window's own rect is that plus its
+// frame at its DPI, posted to the window's thread as move_to is.
+bool HostWindow::resize(u32 w, u32 h) {
+    HWND hw = (HWND)native_;
+    if (!hw || !w || !h) return false;
+    RECT r = {0, 0, (LONG)w, (LONG)h};
+    DWORD style = (DWORD)GetWindowLongPtrW(hw, GWL_STYLE), ex = (DWORD)GetWindowLongPtrW(hw, GWL_EXSTYLE);
+    if (!g_wins[id_].transparent) AdjustWindowRectExForDpi(&r, style, FALSE, ex, GetDpiForWindow(hw));
+    return SetWindowPos(hw, nullptr, 0, 0, r.right - r.left, r.bottom - r.top,
+                        SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS) != 0;
 }
 
 // The work area of the monitor the window is most on.

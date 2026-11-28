@@ -305,3 +305,23 @@ Draft, reviewed Nov 27.
   `platform_tests` (26) and `goldberg` (23). Both are this machine: 120 of the user's 128
   inotify instances (`fs.inotify.max_user_instances`) are held by desktop programs, so a
   test's watcher cannot open one. The same failure is on `main` (milestone 1's note).
+
+**Milestone 3, a window put back (KR44): built Nov 27, 2026.** As above, and:
+
+- **The place at open.** SDL opens a placed window hidden, places it in its own scale
+  (desktop pixels over `pixel_scale`, as `move_to`), and shows it, so the desktop never maps it
+  elsewhere first. A place where the window would touch no display (`SDL_GetDisplayBounds`;
+  Win32's `MonitorFromRect`) is logged and left to the desktop. Win32 (written, not built)
+  moves the window before its first `ShowWindow`, so its client area lands at the place.
+- **`HostWindow::resize`**: SDL's size in its coordinates; Win32's window rect from the client
+  size and the frame at its DPI, posted as `move_to` is. The phones refuse.
+- **`--pos X,Y`** and `FrameLoopConfig::x`, `y`, `placed`; **`platform_user_dir_at`** calls the
+  same `os_user_dir` with no engine, and `platform_user_dir` is unchanged.
+- **`ticker --report-place --resize-to WxH`** logs the place and size at ticks 30 and 60 and
+  resizes at 30.
+- **Seen on this machine** (GNOME 50, SDL 3.4.2): under X11 (Xwayland), `--pos 300,200 --size
+  640x360` opened at (300, 200) and 640x360, and resized to 800x500 at the next tick, staying at
+  (300, 200). On Wayland the size was honoured and the resize too, and no place was asked.
+  `--pos 90000,90000` was refused and the desktop placed it.
+- **Checked:** `platform_tests` (1,338; the 26 that fail are `fs_watch`'s, as above),
+  `platform_hid_tests` (258), linux-ship builds of everything.

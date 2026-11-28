@@ -127,6 +127,7 @@ renders once.
 | `--run-seconds N` | `ExitRequested{Timer}` after N seconds; for smoke tests and captures |
 | `--run-ticks N` | `ExitRequested{Timer}` at sim tick N: a run the same length on any machine, however its frames are paced |
 | `--size WxH` | the window's size over the config's |
+| `--pos X,Y` | where the window opens, in desktop pixels (`WindowDesc::x`, `y`): where the platform lets a program place a window (not Wayland, not a phone) and the place is on a display now; else where the desktop puts it |
 | `--quiet` | log at Warn and above |
 | `--validation`, `--no-validation` | the Vulkan validation layers (on in debug builds) |
 | `--no-vsync` | mailbox or immediate presentation; no slack, so no idle work |

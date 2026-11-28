@@ -67,6 +67,14 @@ void test_user_dirs(kv::TestCtx& c) {
         format(want, sizeof want, "%s/cache/Org/App/", root);
         KV_CHECK(c, !strcmp(platform_user_dir(e, UserDir::Cache, "Org", "App"), want) && io_is_dir(want));
         engine_shutdown(e);
+        // With no engine (KR44): the same places, and a buffer too small is refused.
+        char at[400];
+        format(want, sizeof want, "%s/conf/Org/Early/", root);
+        KV_CHECK(c, platform_user_dir_at(UserDir::Settings, "Org", "Early", at, sizeof at) && !strcmp(at, want) && io_is_dir(want));
+        format(want, sizeof want, "%s/cache/Org/Early/", root);
+        KV_CHECK(c, platform_user_dir_at(UserDir::Cache, "Org", "Early", at, sizeof at) && !strcmp(at, want));
+        char tiny[8];
+        KV_CHECK(c, !platform_user_dir_at(UserDir::Data, "Org", "Early", tiny, sizeof tiny) && tiny[0] == 0);
     }
     // None set, or one relative: the defaults under $HOME.
     {

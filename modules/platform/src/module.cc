@@ -294,6 +294,14 @@ const char* platform_base_dir(Engine& e) {
 }
 
 bool platform_exe_dir(char* out, u32 cap) { return os_base_path(out, cap); }
+bool platform_user_dir_at(UserDir which, const char* org, const char* app, char* out, u32 cap) {
+    if (!out || !cap) return false;
+    if (!os_user_dir(which, org ? org : "korvid", app ? app : "korvid", out, cap)) {
+        out[0] = 0;
+        return false;
+    }
+    return true;
+}
 
 bool platform_assets_dir(char* out, u32 cap) {
     char base[KV_PLATFORM_PATH_MAX], exe[128], path[KV_PLATFORM_PATH_MAX + 160];

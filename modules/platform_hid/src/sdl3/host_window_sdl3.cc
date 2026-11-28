@@ -399,6 +399,10 @@ bool HostWindow::open(const WindowDesc& desc) {
     if (desc.surface == WindowSurface::Metal) flags |= SDL_WINDOW_METAL;   // SDL_Metal_CreateView needs it
     if (desc.borderless) flags |= SDL_WINDOW_BORDERLESS;
     if (desc.transparent) flags |= SDL_WINDOW_TRANSPARENT | SDL_WINDOW_BORDERLESS;
+    // A place to open at: made hidden, placed, then shown, so the place is given in this
+    // window's own scale and before the desktop maps it where it would.
+    bool place = desc.placed && hid_backend_can_place();
+    if (place) flags |= SDL_WINDOW_HIDDEN;
 #if defined(__APPLE__)
     // Retina: without this the backing store is in window points and the system scales it
     // up, so a 2x display shows a quarter of the pixels. With it the framebuffer is in
@@ -430,6 +434,27 @@ bool HostWindow::open(const WindowDesc& desc) {
     height_  = (u32)ph;
     focused_ = (SDL_GetWindowFlags(w) & SDL_WINDOW_INPUT_FOCUS) != 0;
     transparent_ = desc.transparent && sdl_composited(w, x11_visual);
+    if (place) {
+        // In SDL's screen coordinates: desktop pixels over this window's scale. Used only if
+        // the window there touches a display (one that has gone since the place was kept is
+        // not used).
+        f32 k = pixel_scale();
+        int sx = (int)((f32)desc.x / k), sy = (int)((f32)desc.y / k);
+        int sw = (int)((f32)width_ / k), sh = (int)((f32)height_ / k);
+        bool seen = false;
+        int count = 0;
+        if (SDL_DisplayID* ids = SDL_GetDisplays(&count)) {
+            for (int i = 0; i < count && !seen; ++i) {
+                SDL_Rect b;
+                if (SDL_GetDisplayBounds(ids[i], &b))
+                    seen = sx < b.x + b.w && sx + sw > b.x && sy < b.y + b.h && sy + sh > b.y;
+            }
+            SDL_free(ids);
+        }
+        if (seen) SDL_SetWindowPosition(w, sx, sy);
+        else KV_INFO("window", "(%d, %d) is on no display now: the desktop places the window", desc.x, desc.y);
+        SDL_ShowWindow(w);
+    }
 #if KV_LIVE_RESIZE_TIMER
     modal_timer_ = modal_timer_start(this);
 #endif
@@ -859,6 +884,15 @@ bool HostWindow::move_to(i32 x, i32 y) {
     if (!w || !hid_backend_can_place()) return false;
     f32 k = pixel_scale();
     return SDL_SetWindowPosition(w, (int)((f32)x / k), (int)((f32)y / k));
+}
+
+// In SDL's screen coordinates, as the size was given at open.
+bool HostWindow::resize(u32 w, u32 h) {
+    SDL_Window* win = (SDL_Window*)native_;
+    if (!win || !w || !h) return false;
+    f32 k = pixel_scale();
+    int sw = (int)((f32)w / k + 0.5f), sh = (int)((f32)h / k + 0.5f);
+    return SDL_SetWindowSize(win, sw > 0 ? sw : 1, sh > 0 ? sh : 1);
 }
 
 bool HostWindow::display_bounds(rect2* out) const {

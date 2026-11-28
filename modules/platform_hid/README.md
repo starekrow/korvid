@@ -164,6 +164,16 @@ hold any resize, in pixels, 0 for none, and follow a change of scale. Krome give
 from a screen's `grip=` nodes and its root's size range
 ([krome](../krome/README.md#behaviour-worth-knowing)).
 
+**Putting a window back** (engine slice 14, KR44). `WindowDesc::x`, `y` and `placed` say where
+it opens, in the desktop pixels below: SDL opens it hidden, places it in its own scale and
+shows it; Win32 moves it before it is first shown. A place where the window would touch no
+display now (a monitor unplugged since it was kept) is not used, and the desktop chooses, as
+it does wherever `platform_can_place` is false. `HostWindow::resize(w, h)` asks for a client
+area in framebuffer pixels at the window's next turn; `WindowResized` says what the OS gave,
+which a tiled or maximized window may not change. A program reads where it left its window
+before it has an engine with `platform_user_dir_at` (platform), and the frame loop's `--pos`
+and `--size` pass both.
+
 **Placing a window** (slice 13, KR42). `HostWindow::position(&x, &y)` is its top-left on the
 desktop, `move_to(x, y)` puts it there (at the window's next turn; `WindowMoved` says where,
 as it does for the OS's own moves), and `display_bounds` is its display's work area. All in
@@ -210,8 +220,8 @@ Header `korvid/platform_hid/host_window.h`:
 
 | name | kind | what |
 |---|---|---|
-| `WindowDesc` | record | `title`, `width`, `height`, `vsync` (a preference the renderer reads), `surface` (`Software`, `Vulkan`, `Metal`, `D3D12`), `borderless`, `transparent` |
-| `HostWindow` | record | `open(desc)`, `close()`, `is_open()`, `id()`, `show(on)`, `position(&x, &y)`, `move_to(x, y)`, `display_bounds(&rect)`, `width()`, `height()`, `vsync()`, `focused()`, `visible()`, `hidden_why()`, `minimize(on)`, `pump(bus, input)`, `wait(seconds)`, `wake()`, `input_delay()`, `present_blank()`, `native_handle()`; `transparent()`, `shape(alpha, w, h)`, `grips(list, count)`, `grip_at(x, y)`, `bounds(min_w, min_h, max_w, max_h)` |
+| `WindowDesc` | record | `title`, `width`, `height`, `vsync` (a preference the renderer reads), `surface` (`Software`, `Vulkan`, `Metal`, `D3D12`), `borderless`, `transparent`, `x`, `y`, `placed` (where it opens) |
+| `HostWindow` | record | `open(desc)`, `close()`, `is_open()`, `id()`, `show(on)`, `position(&x, &y)`, `move_to(x, y)`, `resize(w, h)`, `display_bounds(&rect)`, `width()`, `height()`, `vsync()`, `focused()`, `visible()`, `hidden_why()`, `minimize(on)`, `pump(bus, input)`, `wait(seconds)`, `wake()`, `input_delay()`, `present_blank()`, `native_handle()`; `transparent()`, `shape(alpha, w, h)`, `grips(list, count)`, `grip_at(x, y)`, `bounds(min_w, min_h, max_w, max_h)` |
 | `KV_WINDOWS` | constant | 8: the most windows open at once |
 | `WindowGrip`, `WindowGripRect`, `KV_WINDOW_GRIPS` | enum, record, constant | `Move`, `N` ... `NW` by compass point, `None` (the program's); a rect in framebuffer pixels and its grip; 64 kept |
 

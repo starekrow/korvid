@@ -18,6 +18,9 @@
 // key pressed is logged with how long it waited, from the OS's stamp to the pump, and each
 // resize with when it was seen. --frame-every MS asks for a frame at a time, again and
 // again (a caret's blink), and says how late they came.
+//
+// --report-place logs the window's size and place at ticks 30 and 60, and --resize-to WxH
+// asks for that size at tick 30 (KR44): with the frame loop's --pos X,Y, a window put back.
 #include "korvid/ticker/module.h"
 #include "korvid/core/engine.h"
 #include "korvid/core/log.h"
@@ -26,6 +29,7 @@
 #include "korvid/platform_hid/events.h"
 #include "korvid/platform_hid/module.h"
 #include "korvid/platform/module.h"
+#include <stdio.h>
 #include <stdlib.h>
 
 namespace kv {
@@ -34,6 +38,8 @@ namespace {
 
 struct Ticker {
     u64 ticks = 0; bool want = false; u64 minimize_at = 0, restore_at = 0;
+    // --report-place: the window's place and size at ticks 30 and 60; --resize-to WxH at 30 (KR44).
+    bool report_place = false; u32 resize_w = 0, resize_h = 0;
     // --frame-every MS: a frame asked for at a time (engine_want_frame_at), and how late each came.
     f64 every = 0.0, asked = 0.0, late_sum = 0.0, late_max = 0.0;
     u64 asked_n = 0, drawn_n = 0;
@@ -62,6 +68,13 @@ void ticker_tick(TickContext& ctx) {
     if (HostWindow* w = platform_window(*ctx.engine)) {
         if (t.minimize_at && ctx.tick == t.minimize_at) { KV_INFO("ticker", "tick %llu: minimizing", (unsigned long long)ctx.tick); w->minimize(true); }
         if (t.restore_at && ctx.tick == t.restore_at) { KV_INFO("ticker", "tick %llu: restoring", (unsigned long long)ctx.tick); w->minimize(false); }
+        if (t.report_place && (ctx.tick == 30 || ctx.tick == 60)) {
+            i32 x = 0, y = 0;
+            bool placed = w->position(&x, &y);
+            KV_INFO("ticker", "tick %llu: the window %ux%u px, %s (%d, %d)", (unsigned long long)ctx.tick, w->width(), w->height(),
+                    placed ? "at" : "with no place to say, not", x, y);
+        }
+        if (t.resize_w && ctx.tick == 30) KV_INFO("ticker", "tick 30: resize to %ux%u %s", t.resize_w, t.resize_h, w->resize(t.resize_w, t.resize_h) ? "asked" : "refused");
     }
     for (const WindowVisibility& v : ctx.received<WindowVisibility>())
         KV_INFO("ticker", "tick %llu: %s", (unsigned long long)ctx.tick,
@@ -89,6 +102,11 @@ bool ticker_startup(Engine& e, ModuleInstance& self) {
     if (const char* v = frameloop_option(e, "--minimize-at")) t->minimize_at = (u64)atoll(v);
     if (const char* v = frameloop_option(e, "--restore-at")) t->restore_at = (u64)atoll(v);
     if (const char* v = frameloop_option(e, "--frame-every")) t->every = atof(v) * 1e-3;
+    t->report_place = frameloop_flag(e, "--report-place");
+    if (const char* v = frameloop_option(e, "--resize-to")) {
+        unsigned w = 0, h = 0;
+        if (sscanf(v, "%ux%u", &w, &h) == 2) { t->resize_w = w; t->resize_h = h; }
+    }
     if (t->every > 0.0) {
         t->asked = time_now() + t->every;
         t->asked_n = 1;
@@ -126,8 +144,8 @@ KV_MODULE_DEFINE(ticker_module) = {
 } // namespace kv
 
 namespace {
-constinit const char* const k_flags[] = {"--want-ticks"};
-constinit const char* const k_options[] = {"--minimize-at", "--restore-at", "--frame-every"};
+constinit const char* const k_flags[] = {"--want-ticks", "--report-place"};
+constinit const char* const k_options[] = {"--minimize-at", "--restore-at", "--frame-every", "--resize-to"};
 constinit const kv::FrameLoopConfig k_config = {
     .title  = "korvid ticker",
     .width  = 480,

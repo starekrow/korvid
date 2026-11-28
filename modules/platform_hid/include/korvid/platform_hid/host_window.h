@@ -29,6 +29,13 @@ struct WindowDesc {
     // where the platform composites (HostWindow::transparent() says whether it does). The
     // renderer is told through RendererDesc::transparent and presents premultiplied alpha.
     bool          transparent = false;
+    // Where the window opens (engine slice 14, KR44): its top-left in desktop pixels, as
+    // HostWindow::position gives it, when `placed`. Used where platform_can_place says a
+    // program may place a window, and only if the window's rect at that place touches a
+    // display there now (a place on a display that has gone is not used); otherwise the OS
+    // chooses, as without it. Not placed: the OS chooses.
+    i32           x = 0, y = 0;
+    bool          placed = false;
 };
 
 // What a part of a window is for, when the OS asks what is under a point (HostWindow::grips):
@@ -216,6 +223,11 @@ struct HostWindow {
     // Moves the window's top-left to (x, y). It lands at the window's next turn, and
     // WindowMoved says where. False where the platform does not let a program place it.
     bool move_to(i32 x, i32 y);
+    // Asks for a client area of w x h framebuffer pixels, held to bounds(). It lands at the
+    // window's next turn, and WindowResized says what the OS gave, which may differ (a tiled
+    // or maximized window keeps its size on some desktops). False where a program cannot
+    // size its window (a phone), or for a zero size.
+    bool resize(u32 w, u32 h);
     // The usable rect of the display the window is most on: its work area, without a taskbar
     // or a dock. False where it is not known.
     bool display_bounds(rect2* out) const;

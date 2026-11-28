@@ -45,5 +45,10 @@ bool        platform_assets_dir(char* out, u32 cap);
 // the names for the process.
 enum class UserDir : u8 { Settings, Data, Cache };
 const char* platform_user_dir(Engine& e, UserDir which, const char* org, const char* app);
+// The same directory with no engine (KR44), into `out`: for a program that reads its own
+// settings before it starts one (the window's size and place). Created if need be, as
+// above; org and app as above. False if the OS has none or it does not fit. On Android,
+// valid once platform_android_app has run, which it has before the program's main.
+bool        platform_user_dir_at(UserDir which, const char* org, const char* app, char* out, u32 cap);
 
 } // namespace kv

@@ -41,6 +41,10 @@ struct FrameLoopConfig {
     const char* title      = "korvid";
     u32         width      = 1280;
     u32         height     = 720;
+    // --pos X,Y: where the window opens, in desktop pixels, when `placed` (WindowDesc::x, y;
+    // used where the platform lets a program place a window and the place is on a display).
+    i32         x = 0, y = 0;
+    bool        placed     = false;
     bool        vsync      = true;
     bool        borderless = false;
     // --transparent: a window with an alpha channel and no frame (WindowDesc::transparent).

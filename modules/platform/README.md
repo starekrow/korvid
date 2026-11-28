@@ -332,6 +332,7 @@ Header `korvid/platform/paths.h`:
 | name | kind | what |
 |---|---|---|
 | `platform_user_dir(engine, which, org, app)`, `UserDir` | function, enum | `Settings`, `Data` or `Cache`: where each OS keeps that kind, created on first use, trailing separator |
+| `platform_user_dir_at(which, org, app, out, cap)` | function | the same directory with no engine, for settings read before one starts (KR44) |
 | `platform_base_dir(engine)`, `platform_exe_dir(out, cap)` | functions | the executable's directory with a trailing separator; assets live beneath it. The second asks the OS, for code with no engine |
 | `platform_assets_dir(out, cap)` | function | the program's loose assets, no trailing separator |
 
