@@ -49,15 +49,26 @@ each format. What the work is measured against:
 
 ## Any length (Decided 4)
 
-**`PathBuf`** in core: an `Array<char>`, NUL-ended, with `set`, `append`, `c_str`, `len`. Every
-path the engine keeps is one, or is interned (`Name` already takes any length). A function
-that takes a path takes a `const char*` of any length; one that hands a path back either
-returns a `PathBuf` or writes into the caller's buffer and returns the whole length, as
-`format` and `krome_model_text` do. No fixed array holds a path.
+**`PathBuf`** in core (`path.h`): 128 bytes, a path held inline when it fits (119 bytes and
+its NUL) and on the heap when it does not, so a path is no allocation unless it is a long
+one, and a long one works, a little slower. Its length, its capacity (0 while inline) and a
+union of the inline bytes with the heap's allocator and pointer. `c_str()` tests the capacity
+on every read rather than keeping a pointer to the inline bytes: that test is what keeps the
+struct relocatable, so a record holding one stays plain data in a `Pool`, an `Array` or a
+`Map`'s values, moved by `memcpy`. Like `Array`, copying one copies the heap pointer, and
+only `free()` gives the bytes back. With `set`, `append`, `c_str`, `len`, `free`.
+
+Every path the engine keeps is a `PathBuf`; none is interned (Decided Nov 28: a path a program
+builds and drops would grow the name table for good). A function that takes a path takes a
+`const char*` of any length; one that hands a path back either fills a `PathBuf` or writes
+into the caller's buffer and returns the whole length, as `format` and `krome_model_text` do.
+No fixed array holds a path.
 
 The four constants go. Where one sized a table's key (an asset's by-path map, a pack's index),
-the key becomes interned. The OS's own limits (4,096 bytes and 255 a name on Linux, `\\?\` on
-Windows) are an OS path's error, said as the OS's, with the path.
+the key is the path's 64-bit hash, and a hit is compared with the path the record keeps, as a
+pack's lookup already does; two paths of one hash take the next key. The OS's own limits
+(4,096 bytes and 255 a name on Linux, `\\?\` on Windows) are an OS path's error, said as the
+OS's, with the path.
 
 Not here: a path's length in a format's own encoding (a `.kimb`'s strings, a pack's entry
 names) is already a length-prefixed string; each is checked, and none is raised.
@@ -169,10 +180,8 @@ machine is to hand.
 
 ## For review
 
-1. **`PathBuf` or interned `Name`s everywhere.** A `Name` is any length already and compares in
-   one step, but is never freed; a path a program builds and drops (a save's) would grow the
-   name table for good. The draft interns what is a key (an asset's identity, a mount) and
-   keeps the rest in `PathBuf`s.
+1. **`PathBuf` or interned `Name`s everywhere.** Decided Nov 28: `PathBuf`, inline to 128 bytes
+   and on the heap past them; no path interned, keys by hash (above).
 2. **The folded index of a directory on Linux.** Built at the first miss, so a game whose
    paths match their files' case pays nothing; one that does not pays a listing once per
    directory. Refusing such a path at cook time instead (the dev tree's case must be right)
