@@ -51,6 +51,7 @@ struct Build {
     struct Window { const JsonValue* src; u32 first, want; bool taken; };
     Array<Window>*      windows = nullptr;
     Array<KromeSlot>*   slots = nullptr; // uses' children kept for w:open_slot; null: not kept
+    Array<KromeSlot>*   behave_frames = nullptr; // a behaviour's use's frame, for w.params; null: not kept
     // A sparse each built again: its rows as they were, any of which whose value did not
     // change is moved into place rather than built (KR22), and the nodes so moved.
     Array<KromeSparseRow>* reuse  = nullptr;
@@ -779,6 +780,8 @@ void node(Build& b, const KimbFile& f, const JsonValue& n, u32 parent, const Kro
     if (b.slots)
         for (const Over* o = over; o; o = o->next)
             if (json_get(o->file->doc, *o->use, "c")) { b.slots->push(KromeSlot{id, o->file, o->use, o->frame}); break; }
+    // The parameters its definition's use gave it (KR36a): the nearest definition's frame.
+    if (b.behave_frames && fr && fr->params) b.behave_frames->push(KromeSlot{id, fr->use_file, fr->use, fr});
     if (b.deps && !t.nodes[id].binding.is_null()) b.deps->push(KromeDep{id, head_key(name_str(t.nodes[id].binding)), KromeDep::Behave});
     krome_behave(b.s, KromeTarget{b.sc.id, b.overlay, id}, KromeCall::Update, KromeCallArgs{});
 }
@@ -862,6 +865,9 @@ bool krome_build_screen(KromeModule& s, KromeScreen& sc) {
     for (u32 i = sc.overlays.len; i > 0; --i) if (sc.overlays[i - 1]->slot) krome_close_overlay(s, sc, sc.overlays[i - 1]->id);
     sc.slots.alloc = s.general;
     sc.slots.clear();
+    sc.behave_frames.alloc = s.general;
+    sc.behave_frames.clear();
+    sc.updated_laid = false; // its behaviours are told again after this tree's first layout
     if (!root) { krome_error(s, f->file, 0, nullptr, 0, "no screen '%s'", screen ? screen : "?"); return false; }
     Array<Kept> kept{};
     keep_scroll(sc.tree, kept);
@@ -887,6 +893,7 @@ bool krome_build_screen(KromeModule& s, KromeScreen& sc) {
     if (s.tip.screen == sc.id && !s.tip.overlay) s.tip = KromeTarget{};
     Build b{s, sc, sc.tree, &sc.deps, &sc.regions, &sc.frames, &sc.scope, krome_theme_of(s, sc.scope)};
     b.slots = &sc.slots;
+    b.behave_frames = &sc.behave_frames;
     b.windows = &windows;
     node(b, *f, *root, KROME_NONE, nullptr, nullptr);
     windows.free();
@@ -1026,6 +1033,7 @@ bool rebuild_one(KromeModule& s, KromeScreen& sc, u32 i) {
         u32 tail = t.nodes[parent].last;
         Build b{s, sc, t, &sc.deps, &sc.regions, &sc.frames, r.scope, krome_theme_of(s, sc.scope)};
         b.slots = &sc.slots;
+    b.behave_frames = &sc.behave_frames;
         if (r.sparse) { b.reuse = &old_rows; b.reused = &reused; }
         u32 deps_before = sc.deps.len;
         u32 count = region_body(b, *r.file, *r.src, parent, r.frame, r.height > 0.0f ? &r : nullptr);

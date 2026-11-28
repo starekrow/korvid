@@ -4,7 +4,9 @@
 use "krome/std"
 script "kromedemo/skinkit.lua"
 
-// `pathslider @v 0..100`: a thumb along a three-point curve, a dot every eighth of it.
+// `pathslider @v 0..100`: a thumb along a three-point curve, a dot every eighth of it. The
+// curve's points are its use's to give, as fractions of its size (`p0="0,1" p1="0.5,0"
+// p2="1,1"`); each left out is the one below (Krome slice 9, KR36a).
 style pathslider {
     w=200 h=60 cursor=hand border=1 border-color=clear radius=4
     focused { border-color=ring }
@@ -16,7 +18,7 @@ style pathslider-thumb {
     w=12 h=12 radius=6 bg=knob border=1 border-color=edge
 }
 
-def pathslider {
+def pathslider p0 p1 p2 {
     box [pathslider] behave=pathslider dir=stack {
         box [pathslider-dot] part=dot0
         box [pathslider-dot] part=dot1

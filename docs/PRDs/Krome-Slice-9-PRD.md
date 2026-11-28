@@ -174,3 +174,21 @@ engine slice 14's `slice-14`). As above, and:
 - **Checked:** `krome_tests` (814; `scroll_test` new): a place set once the screen is built and
   kept by its layout, held to 900 of 50 rows of 20 in 100 and to 0, a row brought to the bottom
   (700), the same from Lua, and an offset put back after close and open.
+
+**Milestone 3, behaviours told more (KR36a to KR36c): built Nov 27, 2026.** As above, and:
+
+- **`w.params`**: a behaviour node built inside a definition's use keeps that use's frame
+  (`KromeScreen::behave_frames`, cleared when the tree is built again, as the slots are), and
+  `push_widget` gives its parameters as `w.params`; C++'s `KromeWidget::param(name)`. The
+  check already takes a declared parameter by name, so nothing in `kimb` changed. An overlay's
+  behaviours have none: an overlay is built from a table, with no use to give them.
+- **`w:part_rect`** and `KromeWidget::part_rect`; **`w:prop`** and `KromeWidget::prop`, through
+  `krome_set_prop`, which `krome_set_part` now calls with the part it found.
+- **An update after the first layout**: a screen's behaviours each get one once its tree has
+  places (`updated_laid`, set again when the tree is built again).
+- **kromedemo's path slider** (`skinkit`) is `def pathslider p0 p1 p2`, its points the use's
+  and its own when left out, its parts' sizes read from them once laid out. **std's dial**
+  turns its own frames when it has no `face` part. The gallery's uses are as they were, and
+  look the same.
+- **Checked:** `krome_tests` (819): the path slider's thumb on a use's curve and on its own,
+  and a faceless dial's own frame at the value; `kromedemo --demo` passes.

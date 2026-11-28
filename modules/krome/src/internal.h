@@ -168,6 +168,10 @@ struct KromeScreen {
     Array<KromeRegion> regions;
     Array<KromeSparseRow> sparse_rows; // the rows sparse eaches built, by anchor
     Array<KromeSlot> slots;
+    // Each behaviour node built inside a definition's use: the use's frame, whose parameters
+    // are the behaviour's w.params (KR36a). Cleared, as slots are, when the tree is built again.
+    Array<KromeSlot> behave_frames;
+    bool       updated_laid = false; // its behaviours had an update after its first layout (KR36b)
     u32        dead = 0;        // nodes rebuilt away since the tree was last built whole
     bool       waiting = false; // a kim() piece's file has not landed: built again when it does
     int        env = -2, store = -2, on = -2; // registry refs (LUA_NOREF is -2)
@@ -621,6 +625,12 @@ bool krome_pick(KromeModule& s, KromeScreen& sc, KromeTree& tree, u32 node);
 u32  krome_find_part(const KromeTree& t, u32 node, Name part);
 // A part's property (or flag, given a boolean) set by a behaviour; repaint and layout follow.
 void krome_set_part(KromeModule& s, const KromeTarget& t, const char* part, const char* prop, const KromeValue* v, i32 flag);
+// The same on the node itself (w:prop, KR36c): `n` is the node, `what` what errors call it.
+void krome_set_prop(KromeModule& s, const KromeTarget& t, u32 n, const char* what, const char* prop, const KromeValue* v, i32 flag);
+// The frame whose parameters a behaviour node was given (KR36a); null when none.
+const KromeFrame* krome_behave_frame(const KromeScreen& sc, u32 overlay, u32 node);
+// Every behaviour of the screen's tree given an update (after its first layout, KR36b).
+void krome_update_behaviours(KromeModule& s, KromeScreen& sc);
 // The use's children (KromeSlot) opened as an overlay below the node, in a box of `style`
 // (null: none). Its id, 0 when the node has none.
 u32  krome_open_slot(KromeModule& s, const KromeTarget& t, const char* style);

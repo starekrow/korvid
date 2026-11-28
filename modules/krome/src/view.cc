@@ -1705,6 +1705,12 @@ void view_window(KromeModule& s, Renderer* r, bool landed) {
             krome_send_views(s, *sc); // a sparse each's owner asked for the rows it now shows
             sc->repaint = true;
             for (KromeOverlay* o : sc->overlays) o->placed = false;
+            // Its behaviours told once their tree has places (KR36b): an update at build ran
+            // with every rect 0, so one that places by pixels is right from the first frame.
+            if (!sc->updated_laid) {
+                sc->updated_laid = true;
+                krome_update_behaviours(s, *sc);
+            }
         }
         for (KromeOverlay* o : sc->overlays)
             if (!o->placed || o->tree.dirty || landed) place_overlay(*sc, *o, m, W, H);

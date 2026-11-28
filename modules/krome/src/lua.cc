@@ -1260,6 +1260,49 @@ int widget_part(lua_State* L) {
     return 0;
 }
 
+// w:part_rect(name) -> {x, y, w, h}: a part's rect as last laid out, logical pixels in the
+// window as w.rect is; nil when there is no such part (KR36b).
+int widget_part_rect(lua_State* L) {
+    luaL_checktype(L, 1, LUA_TTABLE);
+    const char* part = luaL_checkstring(L, 2);
+    KromeModule* s;
+    KromeScreen* sc;
+    u32 overlay, node;
+    if (!widget_of(L, 1, &s, &sc, &overlay, &node)) return 0;
+    KromeTree* t = krome_target_tree(*s, KromeTarget{sc->id, overlay, node}, nullptr);
+    u32 n = t ? krome_find_part(*t, node, name_intern(part)) : KROME_NONE;
+    if (n == KROME_NONE) return 0;
+    const rect2 r = t->nodes[n].rect;
+    lua_createtable(L, 0, 4);
+    lua_pushnumber(L, r.x); lua_setfield(L, -2, "x");
+    lua_pushnumber(L, r.y); lua_setfield(L, -2, "y");
+    lua_pushnumber(L, r.w); lua_setfield(L, -2, "w");
+    lua_pushnumber(L, r.h); lua_setfield(L, -2, "h");
+    return 1;
+}
+
+// w:prop(prop, value): the node's own property, or flag (a boolean), as w:part sets a part's (KR36c).
+int widget_prop(lua_State* L) {
+    luaL_checktype(L, 1, LUA_TTABLE);
+    const char* prop = luaL_checkstring(L, 2);
+    KromeModule* s;
+    KromeScreen* sc;
+    u32 overlay, node;
+    if (!widget_of(L, 1, &s, &sc, &overlay, &node)) return 0;
+    KromeTarget t{sc->id, overlay, node};
+    if (lua_type(L, 3) == LUA_TBOOLEAN) { krome_set_prop(*s, t, node, "the node", prop, nullptr, lua_toboolean(L, 3) ? 1 : 0); return 0; }
+    KromeValue v;
+    if (lua_type(L, 3) == LUA_TNUMBER) {
+        v = KromeValue::num((f32)lua_tonumber(L, 3));
+        krome_set_prop(*s, t, node, "the node", prop, &v, -1);
+        return 0;
+    }
+    krome_string_value(luaL_tolstring(L, 3, nullptr), &v);
+    krome_set_prop(*s, t, node, "the node", prop, &v, -1);
+    lua_pop(L, 1);
+    return 0;
+}
+
 // w:open_slot([style]): the use's children opened below the node; their presses its pick.
 int widget_open_slot(lua_State* L) {
     luaL_checktype(L, 1, LUA_TTABLE);
@@ -1311,6 +1354,7 @@ void ensure_behaviour_tables(KromeModule& s) {
     lua_newtable(L);                     // the instance's metatable
     lua_newtable(L);                     // its methods
     const struct { const char* name; lua_CFunction fn; } fns[] = {{"set", widget_set}, {"emit", widget_emit}, {"open", widget_open}, {"part", widget_part},
+                                                                  {"part_rect", widget_part_rect}, {"prop", widget_prop},
                                                                   {"open_slot", widget_open_slot}, {"close", widget_close}, {"focus_next", widget_focus_next}, {"focus", widget_focus}};
     for (const auto& f : fns) {
         lua_pushlightuserdata(L, &s);
@@ -1321,7 +1365,8 @@ void ensure_behaviour_tables(KromeModule& s) {
     s.lua_widget_meta = luaL_ref(L, LUA_REGISTRYINDEX);
 }
 
-// The instance a Lua behaviour gets: { id, rect, lo, hi, step, path, value, focused, state }.
+// The instance a Lua behaviour gets: { id, rect, lo, hi, step, path, value, focused, state,
+// params }: params the use's, as its definition declares them (KR36a), by name.
 void push_widget(KromeModule& s, KromeScreen& sc, KromeTree& tree, u32 overlay, u32 node) {
     lua_State* L = s.L;
     const KromeNode& n = tree.nodes[node];
@@ -1337,6 +1382,10 @@ void push_widget(KromeModule& s, KromeScreen& sc, KromeTree& tree, u32 overlay, 
     lua_pushnumber(L, n.hi); lua_setfield(L, -2, "hi");
     lua_pushnumber(L, n.step); lua_setfield(L, -2, "step");
     lua_pushboolean(L, krome_is_focused(s, sc.id, overlay, node)); lua_setfield(L, -2, "focused");
+    const KromeFrame* fr = krome_behave_frame(sc, overlay, node);
+    lua_createtable(L, 0, fr ? (int)fr->params : 0);
+    for (u32 i = 0; fr && i < fr->params; ++i) { lua_pushstring(L, fr->values[i] ? fr->values[i] : ""); lua_setfield(L, -2, fr->names[i]); }
+    lua_setfield(L, -2, "params");
     if (!n.binding.is_null()) {
         lua_pushstring(L, name_str(n.binding));
         lua_setfield(L, -2, "path");

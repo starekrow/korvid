@@ -110,6 +110,41 @@ void KromeWidget::close() {
     if (s) krome_close_owned(*s, KromeTarget{screen_id, overlay, node});
 }
 
+const char* KromeWidget::param(const char* name) const {
+    KromeModule* s;
+    KromeScreen* sc;
+    if (!name || !widget_tree(*this, &s, &sc)) return nullptr;
+    const KromeFrame* f = krome_behave_frame(*sc, overlay, node);
+    for (u32 i = 0; f && i < f->params; ++i) if (!strcmp(f->names[i], name)) return f->values[i];
+    return nullptr;
+}
+
+bool KromeWidget::part_rect(const char* part, rect2* out) const {
+    KromeModule* s;
+    KromeScreen* sc;
+    KromeTree* t = widget_tree(*this, &s, &sc);
+    if (!t || !part || !out) return false;
+    u32 n = krome_find_part(*t, node, name_intern(part));
+    if (n == KROME_NONE) return false;
+    *out = t->nodes[n].rect;
+    return true;
+}
+
+void KromeWidget::prop(const char* prop, f64 v) {
+    KromeModule* s = e ? krome_state(*e) : nullptr;
+    if (!s) return;
+    KromeValue x = KromeValue::num((f32)v);
+    krome_set_prop(*s, KromeTarget{screen_id, overlay, node}, node, "the node", prop, &x, -1);
+}
+
+void KromeWidget::prop(const char* prop, const char* v) {
+    KromeModule* s = e ? krome_state(*e) : nullptr;
+    if (!s || !v) return;
+    KromeValue x;
+    krome_string_value(v, &x);
+    krome_set_prop(*s, KromeTarget{screen_id, overlay, node}, node, "the node", prop, &x, -1);
+}
+
 void KromeWidget::focus_next(i32 delta) {
     KromeModule* s = e ? krome_state(*e) : nullptr;
     if (s) krome_focus_owned(*s, KromeTarget{screen_id, overlay, node}, delta);
@@ -133,17 +168,40 @@ void krome_set_part(KromeModule& s, const KromeTarget& t, const char* part, cons
     if (!tree || !sc || t.node >= tree->nodes.len || !part || !prop) return;
     u32 n = krome_find_part(*tree, t.node, name_intern(part));
     if (n == KROME_NONE) { krome_error(s, name_str(sc->name), tree->nodes[t.node].line, nullptr, 0, "no part '%s' under the node", part); return; }
+    char what[80];
+    format(what, sizeof what, "part %s", part);
+    krome_set_prop(s, t, n, what, prop, v, flag);
+}
+
+void krome_set_prop(KromeModule& s, const KromeTarget& t, u32 n, const char* part, const char* prop, const KromeValue* v, i32 flag) {
+    KromeScreen* sc = nullptr;
+    KromeTree* tree = krome_target_tree(s, t, &sc);
+    if (!tree || !sc || n >= tree->nodes.len || !prop) return;
     const KromeNode before = tree->nodes[n];
     u8 was_tied = before.tied;
     const char* bad = flag >= 0 ? tree->set_flag(n, prop, flag != 0) : tree->set(n, prop, *v, KromeState::Base);
     if (!bad && tree->nodes[n].tied != was_tied) {
         u32 up = tree->nodes[n].parent;
-        if (up == KROME_NONE || tree->nodes[up].dir != KromeDir::Stack) { tree->nodes[n].tied = was_tied; bad = "places a child of a stack, and this part's parent is not one"; }
+        if (up == KROME_NONE || tree->nodes[up].dir != KromeDir::Stack) { tree->nodes[n].tied = was_tied; bad = "places a child of a stack, and this node's parent is not one"; }
     }
-    if (bad) { krome_error(s, name_str(sc->name), tree->nodes[n].line, nullptr, 0, "part %s: %s: %s", part, prop, bad); return; }
+    if (bad) { krome_error(s, name_str(sc->name), tree->nodes[n].line, nullptr, 0, "%s: %s: %s", part, prop, bad); return; }
     krome_moved(s, t.screen, t.overlay, *tree, n, before); // a size or an offset eases there
     sc->repaint = true;
     if (t.overlay) if (KromeOverlay* o = krome_overlay(*sc, t.overlay)) o->placed = false;
+}
+
+const KromeFrame* krome_behave_frame(const KromeScreen& sc, u32 overlay, u32 node) {
+    if (overlay) return nullptr; // an overlay's behaviours are built from a table: no use to have given them any
+    for (const KromeSlot& f : sc.behave_frames) if (f.node == node) return f.frame;
+    return nullptr;
+}
+
+void krome_update_behaviours(KromeModule& s, KromeScreen& sc) {
+    for (u32 i = 0; i < sc.tree.nodes.len; ++i) {
+        const KromeNode& n = sc.tree.nodes[i];
+        if (n.behave.is_null() || (n.flags & KROME_DEAD)) continue;
+        krome_behave(s, KromeTarget{sc.id, 0, i}, KromeCall::Update, KromeCallArgs{});
+    }
 }
 
 u32 krome_open_slot(KromeModule& s, const KromeTarget& t, const char* style) {

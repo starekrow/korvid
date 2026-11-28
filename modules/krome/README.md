@@ -249,6 +249,16 @@ opened; `w:focus_next(delta)` moves the focus through what is focusable there, a
 the focused node there does not take come to the behaviour; `w:focus([keyboard])` takes the
 focus back. `w:set` writes tables too (a tree's open set).
 
+What a behaviour is told of its own (slice 9, KR36a to KR36c): `w.params`, the parameters its
+definition's use gave it, by the names the definition declares (`def pathslider p0 p1 p2`,
+used as `pathslider p0="0,1"`), each the text given and "" for one left out;
+`w:part_rect(name)`, a part's `{x, y, w, h}` as last laid out, in the window as `w.rect` is (nil
+for no such part); and `w:prop(prop, value)`, the node's own property or flag, as `w:part` sets
+a part's. `update(w)` also runs once after a screen's first layout, so one that places by
+pixels is right from the first frame. C++ has `param(name)`, `part_rect(name, &r)` and `prop`.
+std's `dial` with no `part=face` child turns its own frames (`image "knob.png" frames=32
+behave=dial @v 0..100`).
+
 **The keyboard.** Any focusable node can have the focus: an edit, a `hit`, anything with an
 event, a binding or a behaviour, or `focusable`; never `nofocus`, nor what is disabled or
 hidden. A press gives it; Tab and Shift+Tab move it in document order (`taborder=N` sorts

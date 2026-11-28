@@ -58,7 +58,8 @@ local slider = {
 -- ---- dial: a strip of frames turned by the pointer's angle (Krome slice 8, KR36) ---------
 
 -- Its face is a strip (`frames=32`) given as the use's child with `part=face`: its frame
--- follows the value. A press or a drag sets the value by the pointer's angle about the
+-- follows the value. A node with no face draws its own (`image "knob.png" frames=32
+-- behave=dial`: w:prop, Krome slice 9's KR36c). A press or a drag sets the value by the pointer's angle about the
 -- dial's middle, through 270 degrees from bottom left to bottom right; the keys and the
 -- wheel are the slider's.
 local sweep = 135 -- degrees either side of straight up
@@ -76,7 +77,8 @@ local dial = {
   wheel = slider.wheel,
   update = function(w)
     local lo, hi = range(w)
-    w:part("face", "frame-at", clamp(((tonumber(w.value) or lo) - lo) / (hi - lo), 0, 1))
+    local at = clamp(((tonumber(w.value) or lo) - lo) / (hi - lo), 0, 1)
+    if w:part_rect("face") then w:part("face", "frame-at", at) else w:prop("frame-at", at) end
   end,
 }
 

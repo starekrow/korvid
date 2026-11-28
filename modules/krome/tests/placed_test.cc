@@ -819,6 +819,41 @@ void test_pathslider(TestCtx& c) {
     KV_CHECK(c, krome_focus_key(s, Key::Left, 0) && atof(krome_model_text(e, scn, "along")) == 99.0);
     frames(e, 1);
     KV_CHECK(c, on_curve(0.99f));
+
+    // Krome slice 9: its points from its use (KR36a), and a dial with no face turning its own
+    // frames (KR36c). The thumb's size is read from the part (KR36b): placed by it, it sits on
+    // the use's curve.
+    const char* given =
+        "use \"krome/std\"\n"
+        "use \"kromedemo/skinkit\"\n"
+        "screen main { box dir=col pad=20 {\n"
+        "  pathslider id=bent @bent 0..100 step=1 p0=\"0,1\" p1=\"0.5,0\" p2=\"1,1\"\n"
+        "  image \"kromedemo/dial.png\" id=self behave=dial @turn 0..100 frames=32 w=48 h=48\n"
+        "} }\n";
+    Name g = open_kim(c, e, "t/ps2.kim", given, "main");
+    for (u32 i = 0; i < 400 && !krome_ready(e, g); ++i) { frames(e, 1); time_sleep(0.001); }
+    krome_set(e, g, "bent", 30.0);
+    krome_set(e, g, "turn", 50.0);
+    frames(e, 3);
+    KV_CHECK(c, krome_ready(e, g));
+    KromeScreen& gs = *krome_screen(s, g);
+    u32 bent = krome_find(gs.tree, name_intern("bent"));
+    u32 self = krome_find(gs.tree, name_intern("self"));
+    KV_CHECK(c, bent != KROME_NONE && self != KROME_NONE);
+    if (bent != KROME_NONE) {
+        u32 bt = krome_find_part(gs.tree, bent, name_intern("thumb"));
+        const rect2 br = gs.tree.nodes[bent].rect;
+        f32 t = 0.3f, a = (1 - t) * (1 - t), b2 = 2 * (1 - t) * t, cc = t * t;
+        f32 x = br.x + (a * 0.0f + b2 * 0.5f + cc * 1.0f) * br.w, y = br.y + (a * 1.0f + b2 * 0.0f + cc * 1.0f) * br.h;
+        const rect2& tr = gs.tree.nodes[bt].rect;
+        f32 cx = tr.x + tr.w * 0.5f, cy = tr.y + tr.h * 0.5f;
+        KV_CHECK(c, bt != KROME_NONE && cx - x < 0.05f && x - cx < 0.05f && cy - y < 0.05f && y - cy < 0.05f);
+        if (!(cx - x < 0.05f && x - cx < 0.05f && cy - y < 0.05f && y - cy < 0.05f)) KV_ERROR("test", "the given curve: thumb at (%g, %g), want (%g, %g)", cx, cy, x, y);
+    }
+    if (self != KROME_NONE) {
+        const KromeLook lk = gs.tree.resolve_look(self, KromeState::Base, nullptr);
+        KV_CHECK(c, lk.frame_at && lk.frame > 0.49f && lk.frame < 0.51f);
+    }
     const KimErrors* er = krome_errors(e);
     KV_CHECK(c, !er || er->count == 0);
     if (er && er->count) { char line[300]; for (u32 i = 0; i < er->count; ++i) { er->format_one(i, line, sizeof line); KV_ERROR("test", "  %s", line); } }

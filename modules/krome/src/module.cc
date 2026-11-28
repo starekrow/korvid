@@ -60,6 +60,7 @@ void free_screen(KromeModule& s, KromeScreen* sc) {
     sc->regions.free();
     sc->sparse_rows.free();
     sc->slots.free();
+    sc->behave_frames.free();
     sc->uses.free();
     sc->tree.free();
     sc->deps.free();

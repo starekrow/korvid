@@ -174,6 +174,15 @@ struct KromeWidget {
     void        open_slot(const char* style = nullptr);
     void        close();
     void        focus_next(i32 delta); // the focus through what is focusable in what it opened
+    // Its use's parameters, as its definition declares them (`def pathslider p0 p1 p2`), by
+    // name: the text the use gave, null for one not declared (KR36a).
+    const char* param(const char* name) const;
+    // A part's rect, logical pixels in the window as `rect` is, as last laid out. False when
+    // there is no such part (KR36b).
+    bool        part_rect(const char* part, rect2* out) const;
+    // The node's own property (KR36c), as part() sets a part's.
+    void        prop(const char* prop, f64 v);
+    void        prop(const char* prop, const char* v);
 };
 
 struct KromeBehaviourDesc {
