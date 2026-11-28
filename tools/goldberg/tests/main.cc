@@ -433,6 +433,27 @@ void test_cook(TestCtx& c) {
 }
 
 // Shell converters: a script per step, a chain of two, and the script that streams.
+// Paths of any length (engine slice 15, P2): a source whose asset path is 600 bytes, past the
+// 199 the rows once held, is cooked, and clean the second time.
+void test_long_paths(TestCtx& c) {
+    c.begin("goldberg long paths");
+    Tree t;
+    KV_CHECK(c, t.make("kv-goldberg-long"));
+    char root[600], out[600];
+    snprintf(root, sizeof root, "g=%s/assets", t.dir.c_str());
+    snprintf(out, sizeof out, "%s/out", t.dir.c_str());
+    LocalPath deep, src, dst;
+    for (u32 i = 0; i < 6; ++i) { for (u32 k = 0; k < 99; ++k) deep.append((char)('a' + i)); deep.append('/'); }
+    deep.append("far.png");
+    src.setf("assets/%s", deep.c_str());
+    dst.setf("out/g/%s", deep.c_str());
+    KV_CHECK(c, deep.len() > 590 && t.put(src.c_str(), "far"));
+    KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir.c_str(), "--out", out, "--watch", "none") == 0 && has(g_out.data, "1 cooked, 0 clean, 0 failed"));
+    KV_CHECK(c, io_is_file(t.path(dst.c_str())) && strcmp(t.read(dst.c_str()), "far") == 0);
+    KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir.c_str(), "--out", out, "--watch", "none") == 0 && has(g_out.data, "0 cooked, 1 clean, 0 failed"));
+    t.free();
+}
+
 void test_scripts(TestCtx& c) {
     c.begin("goldberg scripts");
     if (!process_supported()) return;
@@ -1199,6 +1220,7 @@ int main(int argc, char** argv) {
     test_rules(c);
     test_mistakes(c);
     test_cook(c);
+    test_long_paths(c);
     test_scripts(c);
     test_exec(c);
     test_kim(c);

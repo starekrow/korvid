@@ -27,12 +27,10 @@ struct KimcState {
     Allocator* general = nullptr;
     Op         op      = Op::None;
     Stage      stage   = Stage::Idle;
-    char       in[1024]   = {};
-    char       out[1024]  = {};
-    char       temp[1100] = {};
-    char       as[1024]   = {}; // the file name the document records; the input's path when empty
+    PathBuf    in, out, temp;
+    PathBuf    as;                // the file name the document records; the input's path when empty
     u32        flags      = 0;
-    char       roots[2048] = {};  // check: NAME=DIR and DIR, NUL separated, where uses are found
+    Array<char> roots;            // check: NAME=DIR and =DIR, NUL after each, where uses are found
     u32        root_count  = 0;
     Handle     io;
     usize      in_size = 0, out_size = 0;
@@ -60,13 +58,13 @@ void cmd_compile(CliContext& ctx, Span<const char* const> args) {
     const char* p[2] = {};
     u32 n = 0;
     s->flags = 0;
-    s->as[0] = 0;
+    s->as.clear();
     for (u32 i = 0; i < args.len; ++i) {
         const char* a = args[i];
         if (!strcmp(a, "--no-lines")) { s->flags |= KV_KIM_NO_LINES; continue; }
         if (!strcmp(a, "--as")) {
             if (i + 1 == args.len) { ctx.fail("%s", usage); return; }
-            format(s->as, sizeof s->as, "%s", args[++i]);
+            s->as.set(args[++i]);
             continue;
         }
         if (a[0] == '-' && a[1] == '-') { ctx.fail("%s: unknown option '%s'", usage, a); return; }
@@ -74,10 +72,8 @@ void cmd_compile(CliContext& ctx, Span<const char* const> args) {
         p[n++] = a;
     }
     if (n < 2) { ctx.fail("%s", usage); return; }
-    if (format(s->in, sizeof s->in, "%s", p[0]) >= (i32)sizeof s->in || format(s->out, sizeof s->out, "%s", p[1]) >= (i32)sizeof s->out) {
-        ctx.fail("path too long");
-        return;
-    }
+    s->in.set(p[0]);
+    s->out.set(p[1]);
     s->op = Op::Compile;
     s->stage = Stage::Read;
     s->io = Handle{};
@@ -88,9 +84,9 @@ void cmd_check(CliContext& ctx, Span<const char* const> args) {
     if (busy(ctx, s)) return;
     const char* usage = "kimc check <in.kim> [--root NAME=DIR]... [--tree DIR]... [--as asset/path.kim]";
     const char* in = nullptr;
-    s->as[0] = 0;
+    s->as.clear();
     s->root_count = 0;
-    usize used = 0;
+    s->roots.clear();
     for (u32 i = 0; i < args.len; ++i) {
         const char* a = args[i];
         if (!strcmp(a, "--root") || !strcmp(a, "--tree")) {
@@ -98,18 +94,15 @@ void cmd_check(CliContext& ctx, Span<const char* const> args) {
             const char* v = args[++i];
             bool named = !strcmp(a, "--root");
             if (named && !strchr(v, '=')) { ctx.fail("%s: --root takes NAME=DIR", usage); return; }
-            usize n = strlen(v) + 1 + (named ? 0 : 1);
-            if (used + n >= sizeof s->roots) { ctx.fail("too many roots"); return; }
             // A tree is stored as "=DIR": no name, every use under it by its whole path.
-            if (!named) s->roots[used++] = '=';
-            memcpy(s->roots + used, v, strlen(v) + 1);
-            used += strlen(v) + 1;
+            if (!named) s->roots.push('=');
+            memcpy(s->roots.push_n((u32)strlen(v) + 1), v, strlen(v) + 1);
             ++s->root_count;
             continue;
         }
         if (!strcmp(a, "--as")) {
             if (i + 1 == args.len) { ctx.fail("%s", usage); return; }
-            format(s->as, sizeof s->as, "%s", args[++i]);
+            s->as.set(args[++i]);
             continue;
         }
         if (a[0] == '-' && a[1] == '-') { ctx.fail("%s: unknown option '%s'", usage, a); return; }
@@ -117,7 +110,7 @@ void cmd_check(CliContext& ctx, Span<const char* const> args) {
         in = a;
     }
     if (!in) { ctx.fail("%s", usage); return; }
-    if (format(s->in, sizeof s->in, "%s", in) >= (i32)sizeof s->in) { ctx.fail("path too long"); return; }
+    s->in.set(in);
     s->op = Op::Check;
     s->stage = Stage::Read;
     s->io = Handle{};
@@ -138,18 +131,18 @@ int compile(Engine& e, KimcState& s, const u8* data, usize size) {
     Array<u8> bytes;
     bytes.alloc = s.general;
     KimErrors errors;
-    if (!kim_compile((const char*)data, size, s.as[0] ? s.as : s.in, bytes, errors, s.flags)) {
+    if (!kim_compile((const char*)data, size, !s.as.empty() ? s.as.c_str() : s.in.c_str(), bytes, errors, s.flags)) {
         report(errors);
         bytes.free();
         return 1;
     }
     s.out_size = bytes.len;
-    format(s.temp, sizeof s.temp, "%s.kimc-tmp", s.out);
+    s.temp.setf("%s.kimc-tmp", s.out.c_str());
     IoWriteRequest w;
-    w.path = s.temp; w.data = bytes.data; w.size = bytes.len; w.alloc = s.general;
+    w.path = s.temp.c_str(); w.data = bytes.data; w.size = bytes.len; w.alloc = s.general;
     s.io = platform_io(e)->write_file(w);
     bytes.free(); // the write took a copy
-    if (s.io.is_null()) { KV_ERROR("kimc", "cannot write '%s'", s.temp); return 1; }
+    if (s.io.is_null()) { KV_ERROR("kimc", "cannot write '%s'", s.temp.c_str()); return 1; }
     s.stage = Stage::Write;
     return 0;
 }
@@ -163,7 +156,7 @@ struct CheckJob {
     Arena*     arena = nullptr;
     KimErrors* errors = nullptr;
     KimbFile   files[KV_KIMB_MAX_SCOPE];
-    char       names[KV_KIMB_MAX_SCOPE][256] = {};
+    const char* names[KV_KIMB_MAX_SCOPE] = {}; // in the arena
     u32        count = 0;
 };
 
@@ -173,8 +166,10 @@ const KimbFile* load(CheckJob& j, const char* path, const char* as) {
     IoBytes b;
     if (!io_read_file(path, &b)) return nullptr;
     KimbFile& f = j.files[j.count];
-    format(j.names[j.count], sizeof j.names[0], "%s", as);
-    const char* name = j.names[j.count];
+    usize an = strlen(as) + 1;
+    char* name = arena_push_n<char>(*j.arena, an);
+    memcpy(name, as, an);
+    j.names[j.count] = name;
     usize n = strlen(path);
     bool ok;
     if (n > 4 && !strcmp(path + n - 4, ".kim")) {
@@ -192,11 +187,10 @@ const KimbFile* load(CheckJob& j, const char* path, const char* as) {
 const KimbFile* find_use(void* user, const char* use) {
     CheckJob& j = *(CheckJob*)user;
     for (u32 i = 0; i < j.count; ++i) {
-        char want[300];
-        format(want, sizeof want, "%s.kim", use);
-        if (!strcmp(j.names[i], want)) return &j.files[i];
+        usize ul = strlen(use);
+        if (!strncmp(j.names[i], use, ul) && !strcmp(j.names[i] + ul, ".kim")) return &j.files[i];
     }
-    const char* r = j.s->roots;
+    const char* r = j.s->roots.data;
     for (u32 i = 0; i < j.s->root_count; ++i, r += strlen(r) + 1) {
         const char* eq = strchr(r, '=');
         const char* dir = eq + 1;
@@ -206,12 +200,12 @@ const KimbFile* find_use(void* user, const char* use) {
             if (strncmp(use, r, nl) != 0 || use[nl] != '/') continue;
             rest = use + nl + 1;
         }
-        char path[1400], as[300];
-        format(as, sizeof as, "%s.kim", use);
+        LocalPath path, as;
+        as.setf("%s.kim", use);
         static const char* const exts[] = {".kim", ".kimb"};
         for (const char* ext : exts) {
-            format(path, sizeof path, "%s/%s%s", dir, rest, ext);
-            if (io_is_file(path)) return load(j, path, as);
+            path.setf("%s/%s%s", dir, rest, ext);
+            if (io_is_file(path.c_str())) return load(j, path.c_str(), as.c_str());
         }
     }
     return nullptr;
@@ -225,10 +219,10 @@ int check(KimcState& s) {
     j.s = &s;
     j.arena = &arena;
     j.errors = &errors;
-    const KimbFile* f = load(j, s.in, s.as[0] ? s.as : s.in);
+    const KimbFile* f = load(j, s.in.c_str(), !s.as.empty() ? s.as.c_str() : s.in.c_str());
     int code = 0;
     if (!f) {
-        if (!errors.total) KV_ERROR("kimc", "cannot read '%s'", s.in);
+        if (!errors.total) KV_ERROR("kimc", "cannot read '%s'", s.in.c_str());
         code = 1;
     } else {
         KimbScope scope;
@@ -252,14 +246,14 @@ void kimc_pump(TickContext& ctx) {
     if (s.stage == Stage::Read) {
         if (s.io.is_null()) {
             IoRequest r;
-            r.path = s.in; r.alloc = s.general;
+            r.path = s.in.c_str(); r.alloc = s.general;
             s.io = io->read_file(r);
-            if (s.io.is_null()) { KV_ERROR("kimc", "cannot read '%s'", s.in); finish(e, s, 1); }
+            if (s.io.is_null()) { KV_ERROR("kimc", "cannot read '%s'", s.in.c_str()); finish(e, s, 1); }
             return;
         }
         if (IoCompletion done; io->take(s.io, &done)) {
             s.io = Handle{};
-            if (done.status != IoStatus::Done) { KV_ERROR("kimc", "cannot read '%s' (errno %d)", s.in, done.error); finish(e, s, 1); return; }
+            if (done.status != IoStatus::Done) { KV_ERROR("kimc", "cannot read '%s' (errno %d)", s.in.c_str(), done.error); finish(e, s, 1); return; }
             s.in_size = done.bytes.size;
             int code = compile(e, s, (const u8*)done.bytes.data, done.bytes.size);
             done.bytes.free();
@@ -274,13 +268,13 @@ void kimc_pump(TickContext& ctx) {
             if (c.request != s.io) continue;
             IoCompletion done = c;
             io->reap(done.request);
-            if (done.status != IoStatus::Done || !io_rename(s.temp, s.out)) {
-                KV_ERROR("kimc", "cannot write '%s'", s.out);
-                io_remove(s.temp);
+            if (done.status != IoStatus::Done || !io_rename(s.temp.c_str(), s.out.c_str())) {
+                KV_ERROR("kimc", "cannot write '%s'", s.out.c_str());
+                io_remove(s.temp.c_str());
                 finish(e, s, 1);
                 return;
             }
-            print("%s: %llu bytes from %llu\n", s.out, (unsigned long long)s.out_size, (unsigned long long)s.in_size);
+            print("%s: %llu bytes from %llu\n", s.out.c_str(), (unsigned long long)s.out_size, (unsigned long long)s.in_size);
             finish(e, s, 0);
             return;
         }
@@ -305,6 +299,13 @@ constinit const SystemDesc k_systems[] = {
     {.name = ".pump", .phase = Phase::PreSim, .fn = kimc_pump, .main_thread = true, .runs = RunWhen::Always},
 };
 
+void kimc_shutdown(Engine&, ModuleInstance& self) {
+    KimcState* s = self.state_as<KimcState>();
+    if (!s) return;
+    s->in.free(); s->out.free(); s->temp.free(); s->as.free();
+    s->roots.free();
+}
+
 } // namespace
 
 KV_MODULE_DEFINE(kimc_module) = {
@@ -312,6 +313,7 @@ KV_MODULE_DEFINE(kimc_module) = {
     .systems  = k_systems,
     .commands = k_commands,
     .startup  = kimc_startup,
+    .shutdown = kimc_shutdown,
     .memory   = {.reserve = 64 * 1024},
 };
 

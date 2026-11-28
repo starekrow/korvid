@@ -150,7 +150,7 @@ local function touch(self, ev)
             if not work then return end -- loose in the work root: nobody's
         end
         local is_berg = ev.path:sub(-5) == ".berg" and not work
-        local h = files:spawn{ path = ev.path, root = ev.root, is_berg = is_berg, scan = self.gen[ev.root] }
+        local h = files:spawn{ path = host.path(ev.path), root = ev.root, is_berg = is_berg, scan = self.gen[ev.root] }
         if not h then error("goldberg.file is full: more files than the pool holds") end
         f = { key = key, root = ev.root, path = ev.path, h = h, is_berg = is_berg, work = work, rel = rel }
         self.files[key] = f
@@ -186,6 +186,7 @@ local function forget(self, key)
     local f = self.files[key]
     if not f then return end
     if f.hash and not f.is_berg then self.state_dirty = true end
+    host.path_drop(host.ktables.file:get(f.h, "path")) -- a row keeps a handle to its path: let it go first
     host.ktables.file:destroy(f.h)
     self.files[key] = nil
     self.unsolved[key] = nil
@@ -200,7 +201,7 @@ local function forget(self, key)
         if f.is_berg then self.berg_hashing = self.berg_hashing - 1 end
     end
     if f.is_berg then
-        if f.berg_h then host.ktables.berg:destroy(f.berg_h) end
+        if f.berg_h then host.path_drop(host.ktables.berg:get(f.berg_h, "path")); host.ktables.berg:destroy(f.berg_h) end
         self.rules:remove(key)
         mark_affected(self, f.root, f.path)
     end
@@ -230,7 +231,7 @@ local function hashed(self, ev)
         self.rules:set(key, ev.text or "", root.dir .. "/" .. f.path)
         local rec = self.rules:get(key)
         local bergs = host.ktables.berg
-        if not f.berg_h then f.berg_h = bergs:spawn{ path = f.path, root = f.root } end
+        if not f.berg_h then f.berg_h = bergs:spawn{ path = host.path(f.path), root = f.root } end
         if f.berg_h then bergs:set(f.berg_h, "version", rec.version); bergs:set(f.berg_h, "ok", rec.ok) end
         mark_affected(self, f.root, f.path)
     else

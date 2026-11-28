@@ -9,6 +9,7 @@
 // script module's (modules/script), which goldberg opens too.
 #include "kvscript.h"
 #include "korvid/kvscript/module.h"
+#include "korvid/core/path.h"
 #include "korvid/core/engine.h"
 #include "korvid/core/format.h"
 #include "korvid/core/memory.h"
@@ -50,9 +51,9 @@ int run_script(const char* path, Span<const char* const> args) {
     }
     lua_setglobal(L, "arg");
     lua_pushcfunction(L, script_traceback);
-    char chunk[600];
-    format(chunk, sizeof chunk, "@%s", path);
-    int status = luaL_loadbuffer(L, (const char*)source.data, source.size, chunk);
+    LocalPath chunk;
+    chunk.setf("@%s", path);
+    int status = luaL_loadbuffer(L, (const char*)source.data, source.size, chunk.c_str());
     source.free();
     int code = 0;
     if (status == LUA_OK) {

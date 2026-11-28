@@ -260,8 +260,28 @@ Draft.
   and linux-debug under `--sanitize address,undefined`; render-gate on Vulkan and the CPU
   renderer; `tools/doccheck.sh` reports nothing new. android-dev builds; the Windows and
   macOS halves are written, not built.
-- **What stops the second part:** goldberg's records (`GbFile`, `GbEvent`, `GbBerg`,
-  `GbStep`) are KTable components whose paths are `char[200]` schema fields, in tables of up
-  to 262,144 rows. A `PathBuf` cannot be a component's field (rows are copied and dropped
-  without a free, and the schema has no such type), so how a table row holds a path of any
-  length is to be decided first.
+- **The second part:** see below.
+
+**Milestone 2, any length (P2), the tools: built Nov 28, 2026.** goldberg, kimc, kvimagetool,
+kbor and kvscript. With it P2 is done: no fixed array holds a path. As above, and:
+
+- **goldberg's rows name their paths by handle** (decided Nov 28: a side table). `GbFile`,
+  `GbEvent`, `GbBerg` and `GbStep` hold a `goldberg.path` handle into a pool of `PathBuf`s
+  beside the rows: a row is plain data the ktable copies and drops, and a schema field is
+  fixed. Lua makes one with `host.path(text)`, drops it with its row (`host.path_drop`) and
+  reads it with `host.path_text`; it keeps its own copy of every path already, so only the
+  spawns and destroys changed. The handle's name is the path, for the CLI. What rows are
+  left at shutdown, the table frees whole.
+- **`kGbPath` (200) is gone**, and with it every "a path too long to track" refusal: a scan,
+  a watcher's event, a run's outputs, `host.touch`. The hash, copy and run requests, the
+  holds, the roots and the session's own directories are `PathBuf`s; a program hears a
+  `changed` line whole.
+- **kimc's `--root` list** is an `Array<char>`, not 2,048 bytes; a check's names are in its
+  arena. kvimagetool, kbor and kvscript keep their paths in `PathBuf`s.
+- **Found on the way:** an unchecked format (`lua_pushfstring`) is not caught by the
+  compiler when a `PathBuf` is passed to it; goldberg's one was found by its tests, and none
+  is left.
+- **Checked:** `goldberg_tests` (334; `long paths`: a source 600 bytes down cooked, then
+  clean), `kimc_tests`, `kbor_tests`; linux-debug, linux-dev, linux-ship, and linux-debug
+  under `--sanitize address,undefined`; render-gate on Vulkan and the CPU renderer;
+  `tools/doccheck.sh` reports nothing new.

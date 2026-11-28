@@ -34,8 +34,8 @@ enum class Op : u8 { None, Compare, Png };
 enum class Stage : u8 { Idle, Read, Write };
 
 struct Pic {
-    char   name[128];  // the stem: what pairs A's with B's, and names what is written
-    char   path[1100];
+    PathBuf name;      // the stem: what pairs A's with B's, and names what is written
+    PathBuf path;
     Handle io;
     u32    width = 0, height = 0;
     u8*    rgb   = nullptr; // width * height * 3, from the module's allocator
@@ -46,7 +46,7 @@ struct PictureState {
     Allocator* general = nullptr;
     Op         op      = Op::None;
     Stage      stage   = Stage::Idle;
-    char       a[512] = {}, b[512] = {}, out[512] = {}; // out: --diff's directory, or png's
+    PathBuf    a, b, out; // out: --diff's directory, or png's; empty: none
     u32        threshold = 8, max_channel = 255;
     f32        max_fraction = 0.005f;
     Array<Pic> pics;   // A's (count_a of them), then B's
@@ -69,6 +69,8 @@ void say(const char* fmt, ...) {
 void free_pic(PictureState& s, Pic& p) {
     if (p.rgb) free_in(s.general, p.rgb, (usize)p.width * p.height * 3);
     p.rgb = nullptr;
+    p.name.free();
+    p.path.free();
 }
 
 void reset(PictureState& s) {
@@ -77,7 +79,7 @@ void reset(PictureState& s) {
     s.match.clear();
     s.op = Op::None; s.stage = Stage::Idle;
     s.count_a = s.submitted = s.completed = s.failures = s.writes_out = s.write_failures = 0;
-    s.out[0] = 0;
+    s.out.clear();
 }
 
 void finish(Engine& e, PictureState& s, int code) {
@@ -105,22 +107,20 @@ bool ends_with(const char* s, const char* tail) {
 bool is_picture(const char* name) { return ends_with(name, ".ppm") || ends_with(name, ".png"); }
 
 // The file name without its directory or extension.
-void stem_of(const char* path, char* out, usize cap) {
+void stem_of(const char* path, PathBuf& out) {
     const char* base = path;
     for (const char* p = path; *p; ++p) if (*p == '/' || *p == '\\') base = p + 1;
     usize n = strlen(base);
     const char* dot = strrchr(base, '.');
     if (dot && dot != base) n = (usize)(dot - base);
-    if (n >= cap) n = cap - 1;
-    memcpy(out, base, n);
-    out[n] = 0;
+    out.set(base, n);
 }
 
 bool add_pic(PictureState& s, const char* dir, const char* name) {
     Pic p{};
-    int n = dir ? format(p.path, sizeof p.path, "%s/%s", dir, name) : format(p.path, sizeof p.path, "%s", name);
-    if (n < 0 || (usize)n >= sizeof p.path) { KV_ERROR("kvimagetool", "path too long: '%s'", name); return false; }
-    stem_of(name, p.name, sizeof p.name);
+    if (dir) p.path.setf("%s/%s", dir, name);
+    else p.path.set(name);
+    stem_of(name, p.name);
     s.pics.push(p);
     return true;
 }
@@ -134,7 +134,7 @@ bool add_listed(void* user, const char* relative) {
     return true;
 }
 
-int by_name(const void* a, const void* b) { return strcmp(((const Pic*)a)->name, ((const Pic*)b)->name); }
+int by_name(const void* a, const void* b) { return strcmp(((const Pic*)a)->name.c_str(), ((const Pic*)b)->name.c_str()); }
 
 // Adds `path`'s pictures: every picture in it if a directory, else the file. False with
 // the reason given if it is neither.
@@ -161,26 +161,26 @@ void cmd_compare(CliContext& ctx, Span<const char* const> args) {
     const char* usage = "kvimagetool compare <a> <b> [--threshold N] [--max-fraction F] [--max-channel N] [--diff DIR]";
     const char* pos[2] = {};
     u32 npos = 0;
-    s->threshold = 8; s->max_fraction = 0.005f; s->max_channel = 255; s->out[0] = 0;
+    s->threshold = 8; s->max_fraction = 0.005f; s->max_channel = 255; s->out.clear();
     for (u32 i = 0; i < args.len; ++i) {
         const char* a = args[i];
         bool has_value = i + 1 < args.len;
         if (!strcmp(a, "--threshold") && has_value) { if (!cli_arg_u32(ctx, args[++i], "--threshold", &s->threshold)) return; }
         else if (!strcmp(a, "--max-channel") && has_value) { if (!cli_arg_u32(ctx, args[++i], "--max-channel", &s->max_channel)) return; }
         else if (!strcmp(a, "--max-fraction") && has_value) { if (!cli_arg_f32(ctx, args[++i], "--max-fraction", &s->max_fraction)) return; }
-        else if (!strcmp(a, "--diff") && has_value) format(s->out, sizeof s->out, "%s", args[++i]);
+        else if (!strcmp(a, "--diff") && has_value) s->out.set(args[++i]);
         else if (a[0] == '-' && a[1] == '-') { ctx.fail("%s: unknown option '%s'", usage, a); return; }
         else if (npos < 2) pos[npos++] = a;
         else { ctx.fail("%s", usage); return; }
     }
     if (npos != 2) { ctx.fail("%s", usage); return; }
-    format(s->a, sizeof s->a, "%s", pos[0]);
-    format(s->b, sizeof s->b, "%s", pos[1]);
+    s->a.set(pos[0]);
+    s->b.set(pos[1]);
     bool a_dir = false, b_dir = false;
-    if (!gather(ctx, *s, s->a, &a_dir)) { reset(*s); return; }
+    if (!gather(ctx, *s, s->a.c_str(), &a_dir)) { reset(*s); return; }
     s->count_a = s->pics.len;
-    if (s->count_a == 0) { ctx.fail("no .ppm or .png pictures in '%s'", s->a); reset(*s); return; }
-    if (!gather(ctx, *s, s->b, &b_dir)) { reset(*s); return; }
+    if (s->count_a == 0) { ctx.fail("no .ppm or .png pictures in '%s'", s->a.c_str()); reset(*s); return; }
+    if (!gather(ctx, *s, s->b.c_str(), &b_dir)) { reset(*s); return; }
     // Each of A's pictures meets B's of the same stem (.ppm before .png), or B itself when
     // B is one file.
     for (u32 i = 0; i < s->count_a; ++i) {
@@ -188,7 +188,7 @@ void cmd_compare(CliContext& ctx, Span<const char* const> args) {
         if (!b_dir) m = (i32)s->count_a;
         else
             for (u32 j = s->count_a; j < s->pics.len; ++j)
-                if (!strcmp(s->pics[j].name, s->pics[i].name) && (m < 0 || ends_with(s->pics[j].path, ".ppm"))) m = (i32)j;
+                if (!strcmp(s->pics[j].name.c_str(), s->pics[i].name.c_str()) && (m < 0 || ends_with(s->pics[j].path.c_str(), ".ppm"))) m = (i32)j;
         s->match.push(m);
     }
     s->op = Op::Compare;
@@ -200,12 +200,12 @@ void cmd_png(CliContext& ctx, Span<const char* const> args) {
     PictureState* s = state(*ctx.engine);
     if (busy(ctx, s)) return;
     if (args.len != 2) { ctx.fail("kvimagetool png <file or dir> <out dir>: every picture as a PNG, to keep as a reference"); return; }
-    format(s->a, sizeof s->a, "%s", args[0]);
-    format(s->out, sizeof s->out, "%s", args[1]);
+    s->a.set(args[0]);
+    s->out.set(args[1]);
     bool dir = false;
-    if (!gather(ctx, *s, s->a, &dir)) { reset(*s); return; }
+    if (!gather(ctx, *s, s->a.c_str(), &dir)) { reset(*s); return; }
     s->count_a = s->pics.len;
-    if (s->count_a == 0) { ctx.fail("no .ppm or .png pictures in '%s'", s->a); reset(*s); return; }
+    if (s->count_a == 0) { ctx.fail("no .ppm or .png pictures in '%s'", s->a.c_str()); reset(*s); return; }
     s->op = Op::Png;
     s->stage = Stage::Read;
 }
@@ -215,19 +215,19 @@ void cmd_png(CliContext& ctx, Span<const char* const> args) {
 // A read file, decoded to RGB8 (a PNG's alpha dropped).
 bool decode(PictureState& s, Pic& p, const u8* data, usize size) {
     const char* why = nullptr;
-    if (ends_with(p.path, ".png")) {
+    if (ends_with(p.path.c_str(), ".png")) {
         PngImage img;
-        if (!png_decode(data, size, s.general, img, &why)) { KV_ERROR("kvimagetool", "%s: %s", p.path, why); return false; }
+        if (!png_decode(data, size, s.general, img, &why)) { KV_ERROR("kvimagetool", "%s: %s", p.path.c_str(), why); return false; }
         usize n = (usize)img.width * img.height;
         u8* rgb = (u8*)alloc_in(s.general, n * 3);
         if (rgb) for (usize i = 0; i < n; ++i) { rgb[i * 3] = img.rgba[i * 4]; rgb[i * 3 + 1] = img.rgba[i * 4 + 1]; rgb[i * 3 + 2] = img.rgba[i * 4 + 2]; }
         free_in(s.general, img.rgba, n * 4);
-        if (!rgb) { KV_ERROR("kvimagetool", "%s: out of memory", p.path); return false; }
+        if (!rgb) { KV_ERROR("kvimagetool", "%s: out of memory", p.path.c_str()); return false; }
         p.width = img.width; p.height = img.height; p.rgb = rgb;
         return true;
     }
     PpmImage img;
-    if (!ppm_decode(data, size, s.general, img, &why)) { KV_ERROR("kvimagetool", "%s: %s", p.path, why); return false; }
+    if (!ppm_decode(data, size, s.general, img, &why)) { KV_ERROR("kvimagetool", "%s: %s", p.path.c_str(), why); return false; }
     p.width = img.width; p.height = img.height; p.rgb = img.rgb;
     return true;
 }
@@ -237,8 +237,9 @@ void write_png(Engine& e, PictureState& s, const char* name, const u8* rgb, u32 
     Array<u8> file;
     file.alloc = s.general;
     const char* why = nullptr;
-    char path[1024];
-    format(path, sizeof path, "%s/%s", s.out, name);
+    LocalPath path_;
+    path_.setf("%s/%s", s.out.c_str(), name);
+    const char* path = path_.c_str();
     if (!png_encode(rgb, w, h, 3, file, &why)) { KV_ERROR("kvimagetool", "%s: %s", path, why); ++s.write_failures; return; }
     IoWriteRequest r;
     r.path = path; r.data = file.data; r.size = file.len; r.alloc = s.general; r.user = 1;
@@ -250,7 +251,7 @@ void write_png(Engine& e, PictureState& s, const char* name, const u8* rgb, u32 
 // One pair: its line, and its difference picture when asked and there is any. True if it passed.
 bool compare(Engine& e, PictureState& s, const Pic& a, const Pic& b) {
     if (a.width != b.width || a.height != b.height) {
-        say("FAIL %-28s size %ux%u against %ux%u", a.name, a.width, a.height, b.width, b.height);
+        say("FAIL %-28s size %ux%u against %ux%u", a.name.c_str(), a.width, a.height, b.width, b.height);
         return false;
     }
     usize n = (usize)a.width * a.height;
@@ -274,19 +275,19 @@ bool compare(Engine& e, PictureState& s, const Pic& a, const Pic& b) {
         format(where, sizeof where, "; first at (%u, %u): (%u, %u, %u) against (%u, %u, %u)", (u32)(first % a.width), (u32)(first / a.width),
                  pa[0], pa[1], pa[2], pb[0], pb[1], pb[2]);
     }
-    say("%s %-28s largest channel difference %3u, %llu pixels past %u (%.4f%%)%s", ok ? "ok  " : "FAIL", a.name, worst,
+    say("%s %-28s largest channel difference %3u, %llu pixels past %u (%.4f%%)%s", ok ? "ok  " : "FAIL", a.name.c_str(), worst,
         (unsigned long long)over, s.threshold, fraction * 100.0, where);
-    if (s.out[0] && worst) {
+    if (!s.out.empty() && worst) {
         // The difference, amplified eight times.
         u8* diff = (u8*)alloc_in(s.general, n * 3);
-        if (!diff) { KV_ERROR("kvimagetool", "%s: out of memory for its difference", a.name); ++s.write_failures; return ok; }
+        if (!diff) { KV_ERROR("kvimagetool", "%s: out of memory for its difference", a.name.c_str()); ++s.write_failures; return ok; }
         for (usize i = 0; i < n * 3; ++i) {
             u32 x = a.rgb[i] > b.rgb[i] ? a.rgb[i] - b.rgb[i] : b.rgb[i] - a.rgb[i];
             diff[i] = (u8)(x * 8 > 255 ? 255 : x * 8);
         }
-        char name[160];
-        format(name, sizeof name, "%s.diff.png", a.name);
-        write_png(e, s, name, diff, a.width, a.height);
+        LocalPath name;
+        name.setf("%s.diff.png", a.name.c_str());
+        write_png(e, s, name.c_str(), diff, a.width, a.height);
         free_in(s.general, diff, n * 3);
     }
     return ok;
@@ -294,22 +295,22 @@ bool compare(Engine& e, PictureState& s, const Pic& a, const Pic& b) {
 
 // Every picture is read: compare or encode, and submit what is to be written.
 void work(Engine& e, PictureState& s) {
-    if (s.out[0] && !io_make_dirs(s.out)) { KV_ERROR("kvimagetool", "cannot make '%s'", s.out); finish(e, s, 1); return; }
+    if (!s.out.empty() && !io_make_dirs(s.out.c_str())) { KV_ERROR("kvimagetool", "cannot make '%s'", s.out.c_str()); finish(e, s, 1); return; }
     if (s.op == Op::Png) {
         for (u32 i = 0; i < s.count_a; ++i) {
             const Pic& p = s.pics[i];
             if (!p.ok) continue;
-            char name[160];
-            format(name, sizeof name, "%s.png", p.name);
-            write_png(e, s, name, p.rgb, p.width, p.height);
+            LocalPath name;
+            name.setf("%s.png", p.name.c_str());
+            write_png(e, s, name.c_str(), p.rgb, p.width, p.height);
         }
     } else {
         for (u32 i = 0; i < s.count_a; ++i) {
             const Pic& a = s.pics[i];
             i32 m = s.match[i];
-            if (m < 0) { say("FAIL %-28s not in %s", a.name, s.b); ++s.failures; continue; }
+            if (m < 0) { say("FAIL %-28s not in %s", a.name.c_str(), s.b.c_str()); ++s.failures; continue; }
             const Pic& b = s.pics[(u32)m];
-            if (!a.ok || !b.ok) { say("FAIL %-28s could not be read", a.name); ++s.failures; continue; }
+            if (!a.ok || !b.ok) { say("FAIL %-28s could not be read", a.name.c_str()); ++s.failures; continue; }
             if (!compare(e, s, a, b)) ++s.failures;
         }
     }
@@ -327,9 +328,9 @@ void picture_pump(TickContext& ctx) {
         if (s.submitted == 0) {
             for (Pic& p : s.pics) {
                 IoRequest r;
-                r.path = p.path; r.alloc = s.general; r.user = 2;
+                r.path = p.path.c_str(); r.alloc = s.general; r.user = 2;
                 p.io = io->read_file(r);
-                if (p.io.is_null()) { KV_ERROR("kvimagetool", "cannot read '%s'", p.path); p.done = true; ++s.completed; }
+                if (p.io.is_null()) { KV_ERROR("kvimagetool", "cannot read '%s'", p.path.c_str()); p.done = true; ++s.completed; }
             }
             s.submitted = s.pics.len;
         }
@@ -341,7 +342,7 @@ void picture_pump(TickContext& ctx) {
             io->reap(c.request);
             p->done = true;
             ++s.completed;
-            if (c.status != IoStatus::Done) { KV_ERROR("kvimagetool", "cannot read '%s' (errno %d)", p->path, c.error); continue; }
+            if (c.status != IoStatus::Done) { KV_ERROR("kvimagetool", "cannot read '%s' (errno %d)", p->path.c_str(), c.error); continue; }
             p->ok = decode(s, *p, (const u8*)c.bytes.data, c.bytes.size);
             c.bytes.free();
         }
@@ -362,7 +363,7 @@ void picture_pump(TickContext& ctx) {
         for (u32 i = 0; i < s.count_a; ++i) if (!s.pics[i].ok) ++unread;
         int code = s.write_failures ? 1 : 0;
         if (s.op == Op::Png) {
-            say("%u pictures written to %s", s.count_a - unread, s.out);
+            say("%u pictures written to %s", s.count_a - unread, s.out.c_str());
             if (unread) code = 1;
         } else {
             say("%u of %u pictures within tolerance", s.count_a - s.failures, s.count_a);
@@ -389,6 +390,7 @@ void picture_shutdown(Engine&, ModuleInstance& self) {
     reset(*s);
     s->pics.free();
     s->match.free();
+    s->a.free(); s->b.free(); s->out.free();
 }
 
 constinit const CliCommandDesc k_commands[] = {

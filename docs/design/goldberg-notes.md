@@ -178,7 +178,9 @@ the end of the cold cook (logged; nothing lost).
 - **A converter's script lives under an asset root**, so that it is hashed like any
   source. Tools shared across modules will want somewhere better.
 - **Eight scripts at once**, a constant (now a lane's limit, set at startup).
-- **Paths are 200 bytes** in the pools. A longer one is reported and not tracked.
+- **Paths are any length** (engine slice 15). A row keeps a handle into goldberg's paths
+  table (`goldberg.path`), not the path, since a row is plain data the ktable copies and drops;
+  Lua makes one with `host.path(text)` and drops it with the row (`host.path_drop`).
 - **`status` and `explain` reach a watch only through its port or its stdin.** From
   another terminal you have to know the port.
 - **The project's `goldberg.berg` is polled** four times a second in a watch, since it

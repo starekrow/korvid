@@ -30,9 +30,9 @@ struct KborState {
     Allocator* general = nullptr;
     Op         op      = Op::None;
     Stage      stage   = Stage::Idle;
-    char       in[1024]  = {};
-    char       out[1024] = {};  // empty: stdout (decode)
-    char       temp[1100] = {}; // where the write goes before it is renamed to `out`
+    PathBuf    in;
+    PathBuf    out;             // empty: stdout (decode)
+    PathBuf    temp;            // where the write goes before it is renamed to `out`
     bool       compact = false;
     Handle     io;
     usize      in_size = 0, out_size = 0;
@@ -77,10 +77,9 @@ bool words(CliContext& ctx, Span<const char* const> args, const char* usage, u32
 }
 
 bool start(CliContext& ctx, KborState& s, Op op, const char* in, const char* out) {
-    if (format(s.in, sizeof s.in, "%s", in) >= (i32)sizeof s.in || format(s.out, sizeof s.out, "%s", out ? out : "") >= (i32)sizeof s.out) {
-        ctx.fail("path too long");
-        return false;
-    }
+    (void)ctx;
+    s.in.set(in);
+    s.out.set(out ? out : "");
     s.op = op;
     s.stage = Stage::Read;
     s.io = Handle{};
@@ -127,16 +126,16 @@ void cmd_info(CliContext& ctx, Span<const char* const> args) {
 // The output's bytes: to stdout, or a write to the temporary name. False when it failed.
 bool emit(Engine& e, KborState& s, const Array<u8>& bytes) {
     s.out_size = bytes.len;
-    if (!s.out[0]) {
+    if (s.out.empty()) {
         output_write(false, (const char*)bytes.data, bytes.len);
         print_flush();
         return true;
     }
-    format(s.temp, sizeof s.temp, "%s.kbor-tmp", s.out);
+    s.temp.setf("%s.kbor-tmp", s.out.c_str());
     IoWriteRequest w;
-    w.path = s.temp; w.data = bytes.data; w.size = bytes.len; w.alloc = s.general;
+    w.path = s.temp.c_str(); w.data = bytes.data; w.size = bytes.len; w.alloc = s.general;
     s.io = platform_io(e)->write_file(w);
-    if (s.io.is_null()) { KV_ERROR("kbor", "cannot write '%s'", s.temp); return false; }
+    if (s.io.is_null()) { KV_ERROR("kbor", "cannot write '%s'", s.temp.c_str()); return false; }
     s.stage = Stage::Write;
     return true;
 }
@@ -146,17 +145,17 @@ int convert(Engine& e, KborState& s, const u8* data, usize size) {
     // A tree is at most a node (24 bytes) per input byte, and its strings a few bytes more
     // than the input's: the arena reserves that much address space and commits what it uses.
     Arena arena;
-    if (!arena_create(arena, size * 32 + (1u << 20), "kbor", MemTag{})) { KV_ERROR("kbor", "out of memory for '%s'", s.in); return 1; }
+    if (!arena_create(arena, size * 32 + (1u << 20), "kbor", MemTag{})) { KV_ERROR("kbor", "out of memory for '%s'", s.in.c_str()); return 1; }
     JsonDoc doc;
     KborInfo info;
     bool ok = s.op == Op::Encode ? json_parse((const char*)data, size, &arena.a, doc) : kbor_parse(data, size, &arena.a, doc, &info);
     int code = 0;
     if (!ok) {
-        if (s.op == Op::Encode) KV_ERROR("kbor", "%s:%u: %s", s.in, doc.error_line, doc.error);
-        else KV_ERROR("kbor", "%s: %s at byte %u", s.in, doc.error, doc.error_at);
+        if (s.op == Op::Encode) KV_ERROR("kbor", "%s:%u: %s", s.in.c_str(), doc.error_line, doc.error);
+        else KV_ERROR("kbor", "%s: %s at byte %u", s.in.c_str(), doc.error, doc.error_at);
         code = 1;
     } else if (s.op == Op::Info) {
-        say("%s: %llu bytes, %s%s", s.in, (unsigned long long)size, info.summarized ? "normalized (summary)" : "not normalized (no summary)",
+        say("%s: %llu bytes, %s%s", s.in.c_str(), (unsigned long long)size, info.summarized ? "normalized (summary)" : "not normalized (no summary)",
             info.indefinite ? ", indefinite lengths" : "");
         say("  values %llu, text keys %llu, index keys %llu, distinct names %llu",
             (unsigned long long)info.counts.nodes, (unsigned long long)info.counts.keys, (unsigned long long)info.index_keys, (unsigned long long)info.names);
@@ -168,9 +167,9 @@ int convert(Engine& e, KborState& s, const u8* data, usize size) {
         if (s.op == Op::Decode) json_write(doc, bytes, s.compact ? 0 : KV_JSON_WRITE_PRETTY);
         else kbor_write(doc, bytes);
         // Normalizing a file that is already normalized changes nothing: nothing is written.
-        if (s.op == Op::Normalize && !strcmp(s.in, s.out) && bytes.len == size && memcmp(bytes.data, data, size) == 0) {
-            say("%s: already normalized, %llu bytes", s.in, (unsigned long long)size);
-            s.out[0] = 0;
+        if (s.op == Op::Normalize && !strcmp(s.in.c_str(), s.out.c_str()) && bytes.len == size && memcmp(bytes.data, data, size) == 0) {
+            say("%s: already normalized, %llu bytes", s.in.c_str(), (unsigned long long)size);
+            s.out.clear();
             s.op = Op::Info; // finished below, as info is
         } else if (!emit(e, s, bytes)) code = 1;
         bytes.free(); // the write took a copy
@@ -189,14 +188,14 @@ void kbor_pump(TickContext& ctx) {
     if (s.stage == Stage::Read) {
         if (s.io.is_null()) {
             IoRequest r;
-            r.path = s.in; r.alloc = s.general;
+            r.path = s.in.c_str(); r.alloc = s.general;
             s.io = io->read_file(r);
-            if (s.io.is_null()) { KV_ERROR("kbor", "cannot read '%s'", s.in); finish(e, s, 1); }
+            if (s.io.is_null()) { KV_ERROR("kbor", "cannot read '%s'", s.in.c_str()); finish(e, s, 1); }
             return;
         }
         if (IoCompletion done; io->take(s.io, &done)) {
             s.io = Handle{};
-            if (done.status != IoStatus::Done) { KV_ERROR("kbor", "cannot read '%s' (errno %d)", s.in, done.error); finish(e, s, 1); return; }
+            if (done.status != IoStatus::Done) { KV_ERROR("kbor", "cannot read '%s' (errno %d)", s.in.c_str(), done.error); finish(e, s, 1); return; }
             s.in_size = done.bytes.size;
             int code = convert(e, s, (const u8*)done.bytes.data, done.bytes.size);
             done.bytes.free();
@@ -212,18 +211,18 @@ void kbor_pump(TickContext& ctx) {
             IoCompletion done = c;
             io->reap(done.request);
             if (done.status != IoStatus::Done) {
-                KV_ERROR("kbor", "cannot write '%s' (errno %d)", s.temp, done.error);
-                io_remove(s.temp);
+                KV_ERROR("kbor", "cannot write '%s' (errno %d)", s.temp.c_str(), done.error);
+                io_remove(s.temp.c_str());
                 finish(e, s, 1);
                 return;
             }
-            if (!io_rename(s.temp, s.out)) {
-                KV_ERROR("kbor", "cannot rename '%s' to '%s'", s.temp, s.out);
-                io_remove(s.temp);
+            if (!io_rename(s.temp.c_str(), s.out.c_str())) {
+                KV_ERROR("kbor", "cannot rename '%s' to '%s'", s.temp.c_str(), s.out.c_str());
+                io_remove(s.temp.c_str());
                 finish(e, s, 1);
                 return;
             }
-            say("%s: %llu bytes from %llu", s.out, (unsigned long long)s.out_size, (unsigned long long)s.in_size);
+            say("%s: %llu bytes from %llu", s.out.c_str(), (unsigned long long)s.out_size, (unsigned long long)s.in_size);
             finish(e, s, 0);
             return;
         }
@@ -250,6 +249,12 @@ constinit const SystemDesc k_systems[] = {
     {.name = ".pump", .phase = Phase::PreSim, .fn = kbor_pump, .main_thread = true, .runs = RunWhen::Always},
 };
 
+void kbor_shutdown(Engine&, ModuleInstance& self) {
+    KborState* s = self.state_as<KborState>();
+    if (!s) return;
+    s->in.free(); s->out.free(); s->temp.free();
+}
+
 } // namespace
 
 KV_MODULE_DEFINE(kbor_module) = {
@@ -257,6 +262,7 @@ KV_MODULE_DEFINE(kbor_module) = {
     .systems  = k_systems,
     .commands = k_commands,
     .startup  = kbor_startup,
+    .shutdown = kbor_shutdown,
     .memory   = {.reserve = 64 * 1024},
 };
 

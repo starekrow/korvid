@@ -99,7 +99,7 @@ void test_level(kv::TestCtx& c) {
     format(dir, sizeof dir, "%s/level_test", scratch.c_str());
     io_make_dirs(dir);
     KV_CHECK(c, write(dir, "town.map", "town v1") && write(dir, "field.map", "field v1") && write(dir, "shared.bin", "shared"));
-    // The scratch.c_str() mount is the directory these went into.
+    // The scratch mount is the directory these went into.
 
     const LevelDesc levels[] = {{"town", "level_test/town.map", 1}, {"field", "level_test/field.map", 2}};
     LevelConfig cfg;

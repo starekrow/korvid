@@ -162,7 +162,11 @@ local function drop_step(g, key, why)
     unlink_uses(g, step)
     local was_running = step.state == "running"
     set_state(g, step, "clean") -- out of the counts
-    if step.h then host.ktables.step:destroy(step.h) end
+    if step.h then
+        local steps = host.ktables.step
+        host.path_drop(steps:get(step.h, "output")); host.path_drop(steps:get(step.h, "source")) -- the row's paths go with it
+        steps:destroy(step.h)
+    end
     g.steps[key] = nil
     g.todo[key] = nil
     if step.kind == "copy" then
@@ -220,14 +224,14 @@ function Graph:file_changed(key)
         f.collision = nil
         if not step then
             step = { kind = "copy", output = out, file = key, root = f.root, source = f.path, state = "clean" }
-            step.h = host.ktables.step:spawn{ output = out, source = f.path, root = f.root }
+            step.h = host.ktables.step:spawn{ output = host.path(out), source = host.path(f.path), root = f.root }
             self.steps[key] = step
             self.claim[out] = key
         end
     else
         if not step then
             step = { kind = "shell", file = key, root = f.root, source = f.path, state = "clean", work = convert.work_dir(key, a.conv.name) }
-            step.h = host.ktables.step:spawn{ output = "(work)/" .. step.work, source = f.path, root = f.root }
+            step.h = host.ktables.step:spawn{ output = host.path("(work)/" .. step.work), source = host.path(f.path), root = f.root }
             self.steps[key] = step
             self.by_work[step.work] = step
         end
