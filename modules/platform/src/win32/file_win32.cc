@@ -122,6 +122,25 @@ bool os_path_is_dir_link(const char* path) {
            os_path_kind(path) == OsPathKind::Dir;
 }
 
+// The handle's final path: links and junctions resolved, without the \\?\ prefix.
+bool os_real_path(const char* path, char* out, u32 cap) {
+    WidePath wp;
+    if (!wp.set(path)) return false;
+    HANDLE h = CreateFileW(wp.w, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                           OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    wchar_t buf[32768];
+    DWORD n = GetFinalPathNameByHandleW(h, buf, 32768, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    CloseHandle(h);
+    if (!n || n >= 32768) return false;
+    const wchar_t* w = buf;
+    if (!wcsncmp(w, L"\\\\?\\UNC\\", 8)) { buf[6] = L'\\'; w = buf + 6; } // \\?\UNC\server: \\server
+    else if (!wcsncmp(w, L"\\\\?\\", 4)) w += 4;
+    if (!narrow(w, out, (int)cap)) return false;
+    for (char* p = out; *p; ++p) if (*p == '\\') *p = '/';
+    return true;
+}
+
 OsPathKind os_path_kind(const char* path) {
     WidePath wp;
     if (!wp.set(path)) return OsPathKind::None;

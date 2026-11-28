@@ -97,6 +97,16 @@ OsPathKind os_path_kind(const char* path) {
     return OsPathKind::Other;
 }
 
+bool os_real_path(const char* path, char* out, u32 cap) {
+    char* r = realpath(path, nullptr); // any length the OS allows
+    if (!r) return false;
+    usize n = strlen(r);
+    bool ok = n < cap;
+    if (ok) memcpy(out, r, n + 1);
+    free(r);
+    return ok;
+}
+
 bool os_path_is_dir_link(const char* path) {
     struct stat st;
     return lstat(path, &st) == 0 && S_ISLNK(st.st_mode) && stat(path, &st) == 0 && S_ISDIR(st.st_mode);

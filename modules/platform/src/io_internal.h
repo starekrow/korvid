@@ -48,6 +48,11 @@ struct IoMount {
     Handle    fd;          // the pack's file, open for the queue's life
     u64       base = 0;    // where the archive starts in that file (a pack inside another archive)
     char      prefix[64] = {}; // only the archive's entries under this are seen, without it ("assets/")
+    // A directory mounted at a logical prefix (mount_dir_at): only paths under `at` are
+    // looked for in it, named without it, and each is held inside `real`, the directory with
+    // its links resolved ('/' ended).
+    char      at[64] = {};
+    char      real[256] = {};
     PackTable table;
 };
 

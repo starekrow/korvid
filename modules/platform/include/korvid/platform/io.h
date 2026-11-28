@@ -218,6 +218,15 @@ struct IoQueue {
     // ENOTDIR, the OS's errno for a file that cannot be opened or read, EILSEQ for one that
     // is not a usable zip, ENAMETOOLONG for a path past a mount's 255 bytes.
     bool   mount_dir(const char* dir, i32* err = nullptr);
+    // A directory at a logical prefix (Krome slice 9, KR38): "skin/blue/a.png" is `dir`'s
+    // a.png when `at` is "skin/blue/", and the mount sees nothing outside the prefix. It is
+    // held to its directory: a path whose file, its links resolved, is not inside it is
+    // refused, EACCES, with its name in the log (".." and absolute paths are refused for every
+    // mount, above). For what a program is handed rather than made: a skin a user dropped in.
+    // `at` ends with '/' (one is added), at most 63 bytes. unmount_dir takes the newest mount
+    // at that prefix away: false when there is none. Reads already made complete as they were.
+    bool   mount_dir_at(const char* dir, const char* at, i32* err = nullptr);
+    bool   unmount_dir(const char* at);
     // With a prefix, only the entries under it are mounted, named without it: the part of
     // a larger archive that is this program's (an Android package's "assets/").
     // mount_pack_at mounts an archive that is `size` bytes at `offset` inside a file: a pack

@@ -192,3 +192,17 @@ engine slice 14's `slice-14`). As above, and:
   look the same.
 - **Checked:** `krome_tests` (819): the path slider's thumb on a use's curve and on its own,
   and a faceless dial's own frame at the value; `kromedemo --demo` passes.
+
+**Milestone 4, mounts (KR38): built Nov 27, 2026.** As above, and:
+
+- **`IoQueue::mount_dir_at(dir, at)` and `unmount_dir(at)`**, rather than a prefix on
+  `mount_dir`: a pack's prefix is the part of the archive mounted, and a directory's is where it
+  is mounted, and one parameter meaning both ways round would be read wrong. `read_asset`
+  serves a path under `at` from the directory, named without it, and nothing else from it.
+- **Held inside**: the directory's real path is kept at the mount (`os_real_path`: `realpath`;
+  Windows' `GetFinalPathNameByHandleW`, written), and a file found under it whose real path is
+  not inside is refused, `EACCES`, named in the log. `..` and absolute paths were already
+  refused for every mount by the path's normalising.
+- **Checked:** `platform_tests` (1,555; `io mount at a prefix` new, under both backends): reads
+  under the prefix, nothing outside it, `..` refused, a link out refused and one that stays in
+  read, unmounting, and a mount with no prefix refused.

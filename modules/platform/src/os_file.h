@@ -35,6 +35,9 @@ void   os_dir_sync(const char* dir);
 using OsPathKind = IoKind;
 // What a path names, following links.
 OsPathKind os_path_kind(const char* path);
+// The path with every link resolved and nothing relative left, '/' separated: what is really
+// there. False where it does not exist or does not fit.
+bool os_real_path(const char* path, char* out, u32 cap);
 // Whether path is itself a symbolic link (a junction too, on Windows) that reaches a
 // directory: what a recursive watch does not go down (KR16).
 bool os_path_is_dir_link(const char* path);

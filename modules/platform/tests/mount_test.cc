@@ -14,6 +14,9 @@
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
+#if !defined(_WIN32)
+#include <unistd.h>
+#endif
 
 namespace {
 
@@ -173,3 +176,51 @@ void test_io_mounts(kv::TestCtx& c) {
     io_remove(path); format(path, sizeof path, "%s/x", loose); io_remove(path); io_remove(loose);
     io_remove(pack); io_remove(zip); io_remove(bad); io_remove(dir);
 }
+
+// A directory at a prefix (Krome slice 9, KR38): served only under it, named without it, held
+// inside it (a link out refused, EACCES; ".." refused for every mount, EINVAL), and taken away.
+void test_io_mount_at(kv::TestCtx& c) {
+    using namespace kv;
+    c.begin("io mount at a prefix");
+    char dir[256], skin[320], outside[320], path[400];
+    KV_CHECK(c, io_make_temp_dir("korvid-mountat", dir, sizeof dir));
+    format(skin, sizeof skin, "%s/skin", dir);
+    format(outside, sizeof outside, "%s/secret.txt", dir);
+    format(path, sizeof path, "%s/img", skin);
+    KV_CHECK(c, io_make_dirs(path));
+    format(path, sizeof path, "%s/main.kim", skin);
+    KV_CHECK(c, io_write_file(path, "screen", 6));
+    format(path, sizeof path, "%s/img/a.png", skin);
+    KV_CHECK(c, io_write_file(path, "png", 3));
+    KV_CHECK(c, io_write_file(outside, "secret", 6));
+#if !defined(_WIN32)
+    format(path, sizeof path, "%s/out.txt", skin);
+    KV_CHECK(c, symlink(outside, path) == 0);              // a link out of it
+    format(path, sizeof path, "%s/same.png", skin);
+    KV_CHECK(c, symlink("img/a.png", path) == 0);          // a link that stays in it
+#endif
+    const IoBackend backends[] = {IoBackend::Sync, IoBackend::Auto};
+    for (IoBackend backend : backends) {
+        IoQueue q;
+        KV_CHECK(c, q.init(nullptr, 64, backend));
+        i32 err = 0;
+        Array<u8> got{};
+        KV_CHECK(c, q.mount_dir_at(skin, "skins/blue", &err));
+        KV_CHECK(c, read_one(q, "skins/blue/main.kim", got, &err) == IoStatus::Done && got.len == 6);
+        KV_CHECK(c, read_one(q, "skins/blue/img/a.png", got, &err) == IoStatus::Done && got.len == 3);
+        KV_CHECK(c, read_one(q, "main.kim", got, &err) == IoStatus::Failed && err == ENOENT);             // not under the prefix
+        KV_CHECK(c, read_one(q, "skins/blue/../secret.txt", got, &err) == IoStatus::Failed && err == EINVAL);
+#if !defined(_WIN32)
+        KV_CHECK(c, read_one(q, "skins/blue/out.txt", got, &err) == IoStatus::Failed && err == EACCES);   // refused, by name
+        KV_CHECK(c, read_one(q, "skins/blue/same.png", got, &err) == IoStatus::Done && got.len == 3);
+#endif
+        KV_CHECK(c, !q.unmount_dir("skins/red") && q.unmount_dir("skins/blue"));
+        KV_CHECK(c, read_one(q, "skins/blue/main.kim", got, &err) == IoStatus::Failed && err == ENOENT);
+        KV_CHECK(c, !q.unmount_dir("skins/blue"));
+        KV_CHECK(c, !q.mount_dir_at(skin, "", &err) && !q.mount_dir_at(skin, nullptr, &err));
+        got.free();
+        q.free();
+    }
+    KV_CHECK(c, io_remove_tree(dir));
+}
+

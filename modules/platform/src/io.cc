@@ -650,6 +650,43 @@ bool IoQueue::mount_dir(const char* dir, i32* err) {
     return true;
 }
 
+bool IoQueue::mount_dir_at(const char* dir, const char* at, i32* err) {
+    usize an = at ? strlen(at) : 0;
+    if (!an || an + 2 > sizeof(IoMount::at)) { KV_ERROR("io", "mount: '%s' is not a prefix of 1 to 62 bytes", at ? at : "?"); if (err) *err = ENAMETOOLONG; return false; }
+    if (!mount_dir(dir, err)) return false;
+    IoMount& m = (*mounts)[mounts->len - 1];
+    memcpy(m.at, at, an + 1);
+    if (m.at[an - 1] != '/') { m.at[an] = '/'; m.at[an + 1] = 0; }
+    char real[sizeof m.real];
+    usize rn = 0;
+    if (!os_real_path(dir, real, sizeof real - 1) || (rn = strlen(real)) + 2 > sizeof real) {
+        KV_ERROR("io", "mount: '%s' has no real path to hold it to", dir);
+        mounts->pop();
+        if (err) *err = ENAMETOOLONG;
+        return false;
+    }
+    if (rn && real[rn - 1] != '/') { real[rn] = '/'; real[rn + 1] = 0; }
+    memcpy(m.real, real, strlen(real) + 1);
+    KV_INFO("io", "  at %s, held inside %s", m.at, m.real);
+    return true;
+}
+
+bool IoQueue::unmount_dir(const char* at) {
+    if (!at || !mounts) return false;
+    usize an = strlen(at);
+    for (u32 i = mounts->len; i-- > 0;) {
+        IoMount& m = (*mounts)[i];
+        if (m.is_pack || !m.at[0]) continue;
+        usize mn = strlen(m.at);
+        if (!(mn == an || (mn == an + 1 && m.at[an] == '/')) || strncmp(m.at, at, an) != 0) continue;
+        KV_INFO("io", "unmounted directory %s (at %s)", m.path, m.at);
+        for (u32 j = i + 1; j < mounts->len; ++j) (*mounts)[j - 1] = (*mounts)[j];
+        mounts->pop();
+        return true;
+    }
+    return false;
+}
+
 namespace {
 
 // Opens an archive (a whole file, or `span` bytes at `base` inside one) and reads its
@@ -873,9 +910,23 @@ Handle IoQueue::read_asset(const IoRequest& req) {
         for (u32 i = mounts->len; i-- > 0;) {
             IoMount& m = (*mounts)[i];
             if (!m.is_pack) {
+                const char* rel = norm;
+                usize an = strlen(m.at);
+                if (an) { // at a prefix: only what is under it, named without it
+                    if (strncmp(norm, m.at, an) != 0) continue;
+                    rel = norm + an;
+                }
                 char full[sizeof m.path + KV_PACK_PATH_MAX];
-                int n = format(full, sizeof full, "%s%s", m.path, norm);
+                int n = format(full, sizeof full, "%s%s", m.path, rel);
                 if (n < 0 || (usize)n >= sizeof full || os_path_kind(full) != OsPathKind::File) continue;
+                if (an) { // held to its directory: a link out of it is refused
+                    char real[sizeof m.path + KV_PACK_PATH_MAX];
+                    if (!os_real_path(full, real, sizeof real) || strncmp(real, m.real, strlen(m.real)) != 0) {
+                        KV_WARN("io", "'%s' is outside its mount %s (%s): refused", norm, m.at, m.real);
+                        e.fail_errno = EACCES;
+                        break;
+                    }
+                }
                 if (!entry_set_path(e, full)) { e.fail_errno = ENOMEM; break; }
                 e.fail_errno = 0;
                 break;

@@ -4,6 +4,7 @@ void test_io(kv::TestCtx&);
 void test_io_write(kv::TestCtx&);
 void test_io_budget(kv::TestCtx&);
 void test_io_mounts(kv::TestCtx&);
+void test_io_mount_at(kv::TestCtx&);
 void test_io_make_dirs(kv::TestCtx&);
 void test_io_remove_tree(kv::TestCtx&);
 void test_io_now(kv::TestCtx&);
@@ -50,6 +51,7 @@ int main(int argc, char** argv) {
     test_io_write(c);
     test_io_budget(c);
     test_io_mounts(c);
+    test_io_mount_at(c);
     test_io_make_dirs(c);
     test_io_remove_tree(c);
     test_io_now(c);
