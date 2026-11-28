@@ -72,6 +72,17 @@ bytes that cannot be framed end it (`dbus_lost_why`). `DbusWriter` and `DbusRead
 wire format, checked against the signature as they go. Linux's: on Windows and macOS
 `dbus_open` says so, and the wire format still builds and is tested.
 
+**Keeping awake** (`power.h`, engine slice 14, KR47). `platform_keep_awake(e, KeepAwake::System
+or Display, why)` holds off the machine's idle sleep, or that and the display's, until
+`platform_release_awake`; holds count, and a lid closed or a sleep the user asks for is never
+stopped. Linux asks the desktop portal's `Inhibit` (GNOME's and KDE's session inhibitor, which
+their idle suspend and blanking honour), else logind's idle inhibitor or the screen saver's
+`Inhibit`, over D-Bus on a thread of the platform's own, so a hold never blocks a tick;
+Windows makes a power request, macOS an IOKit assertion. `platform_awake_state` says what is
+held and how, or why not. Not offered on the phones yet. A window does not keep the display
+on by itself: the frame loop holds it while a game is played (its window shown and focused
+under continuous pacing).
+
 **Watching** (`fs_watch.h`). An `FsWatcher` is given directory trees and polled, like a
 socket: no thread of its own, no blocking. The native backend asks the OS (inotify on
 Linux, ReadDirectoryChangesW on Windows, FSEvents on macOS); the polling backend, which
@@ -386,6 +397,14 @@ Header `korvid/platform/net.h`:
 | `net_connect_unix_now(name, NetUnixName::Path or Abstract, &sock, seconds, &err)`, `net_socket_pair(&a, &b, &err)` | functions | a Unix-domain socket by name (ENOENT, ECONNREFUSED, ENAMETOOLONG; Abstract is Linux's), or two connected ends (POSIX; EAFNOSUPPORT on Windows) |
 | `NetSocket::read_with(buf, cap, handles, cap, &got)`, `write_now_with(data, size, handles, count, seconds)`, `handles_dropped` | methods, field | descriptors across a Unix-domain socket: those received become handles (a socket, a pipe, else a file) the caller owns; at most `kNetMaxHandles` (16) a time |
 | `NetWaker` (`open`, `close`, `wake`, `is_open`), `net_wait(sock, want_write, &waker, seconds)`, `kNetReadable`, `kNetWritable`, `kNetWoken` | record, function, constants | a thread's exact wait on its socket, ended by another thread's `wake()`: what happened, or 0 when the time ran out |
+
+Header `korvid/platform/power.h`:
+
+| name | kind | what |
+|---|---|---|
+| `platform_keep_awake(engine, what, why)`, `KeepAwake`, `AwakeHold` | function, enum, record | holds `System` (the machine's idle sleep) or `Display` off until released; counted; main thread |
+| `platform_release_awake(engine, hold)` | function | lets a hold go; none or one released already is nothing |
+| `platform_awake_state(engine)`, `AwakeState` | function, record | the holds, whether the OS holds each kind and how (`portal`, `logind`, `screensaver`, `power request`, `assertion`), and why not |
 
 Header `korvid/platform/dbus.h`:
 

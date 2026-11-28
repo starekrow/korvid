@@ -219,6 +219,12 @@ touchpad. A game that depends on frameloop has all of them.
   times as long, under any pacing, so ticks keep at least three quarters of the time. Metal's
   `nextDrawable` and the CPU renderer's software present are not bounded; the end-of-run
   lines count frames not taken and presents that held off.
+- **The display is held on only while a game is played** (engine slice 14, KR47): the loop
+  takes a `KeepAwake::Display` hold while its window is shown and focused under
+  `Continuous` pacing, and lets it go when either stops, so a game paused in the background
+  lets the screen saver do its thing. SDL's own hold is turned off
+  (`SDL_HINT_VIDEO_ALLOW_SCREENSAVER`). A player that wants the machine awake asks
+  (`platform_keep_awake`, platform's `power.h`).
 - **The window's size reaches the renderer at render rate**, not tick rate: if a frame is
   presented at a stale size during a live resize, the compositor withholds the next one.
 - **Mouse resizing stalls on GNOME Wayland** for the whole drag, because libdecor repaints

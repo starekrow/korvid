@@ -21,6 +21,8 @@
 //
 // --report-place logs the window's size and place at ticks 30 and 60, and --resize-to WxH
 // asks for that size at tick 30 (KR44): with the frame loop's --pos X,Y, a window put back.
+// --keep-awake system|display holds the machine or the display for the run and logs how at
+// tick 60 (KR47).
 #include "korvid/ticker/module.h"
 #include "korvid/core/engine.h"
 #include "korvid/core/log.h"
@@ -29,8 +31,10 @@
 #include "korvid/platform_hid/events.h"
 #include "korvid/platform_hid/module.h"
 #include "korvid/platform/module.h"
+#include "korvid/platform/power.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 namespace kv {
 
@@ -40,6 +44,8 @@ struct Ticker {
     u64 ticks = 0; bool want = false; u64 minimize_at = 0, restore_at = 0;
     // --report-place: the window's place and size at ticks 30 and 60; --resize-to WxH at 30 (KR44).
     bool report_place = false; u32 resize_w = 0, resize_h = 0;
+    // --keep-awake system|display: a hold for the run, its state logged at tick 60 (KR47).
+    AwakeHold awake; bool awake_logged = false;
     // --frame-every MS: a frame asked for at a time (engine_want_frame_at), and how late each came.
     f64 every = 0.0, asked = 0.0, late_sum = 0.0, late_max = 0.0;
     u64 asked_n = 0, drawn_n = 0;
@@ -74,6 +80,12 @@ void ticker_tick(TickContext& ctx) {
             KV_INFO("ticker", "tick %llu: the window %ux%u px, %s (%d, %d)", (unsigned long long)ctx.tick, w->width(), w->height(),
                     placed ? "at" : "with no place to say, not", x, y);
         }
+        if (t.awake.id && !t.awake_logged && ctx.tick >= 60) {
+            AwakeState a = platform_awake_state(*ctx.engine);
+            KV_INFO("ticker", "tick %llu: keep-awake: machine %s%s%s, display %s%s%s%s%s", (unsigned long long)ctx.tick, a.system ? "held through " : "not held",
+                    a.system_how, "", a.display ? "held through " : "not held", a.display_how, a.why_not[0] ? " (" : "", a.why_not, a.why_not[0] ? ")" : "");
+            t.awake_logged = true;
+        }
         if (t.resize_w && ctx.tick == 30) KV_INFO("ticker", "tick 30: resize to %ux%u %s", t.resize_w, t.resize_h, w->resize(t.resize_w, t.resize_h) ? "asked" : "refused");
     }
     for (const WindowVisibility& v : ctx.received<WindowVisibility>())
@@ -103,6 +115,8 @@ bool ticker_startup(Engine& e, ModuleInstance& self) {
     if (const char* v = frameloop_option(e, "--restore-at")) t->restore_at = (u64)atoll(v);
     if (const char* v = frameloop_option(e, "--frame-every")) t->every = atof(v) * 1e-3;
     t->report_place = frameloop_flag(e, "--report-place");
+    if (const char* v = frameloop_option(e, "--keep-awake"))
+        t->awake = platform_keep_awake(e, strcmp(v, "display") == 0 ? KeepAwake::Display : KeepAwake::System, "ticker is keeping awake");
     if (const char* v = frameloop_option(e, "--resize-to")) {
         unsigned w = 0, h = 0;
         if (sscanf(v, "%ux%u", &w, &h) == 2) { t->resize_w = w; t->resize_h = h; }
@@ -117,6 +131,7 @@ bool ticker_startup(Engine& e, ModuleInstance& self) {
 }
 
 void ticker_shutdown(Engine& e, ModuleInstance& self) {
+    if (Ticker* t = self.state_as<Ticker>()) platform_release_awake(e, t->awake);
     if (Ticker* t = self.state_as<Ticker>()) KV_INFO("ticker", "%llu ticks run by the sim", (unsigned long long)t->ticks);
     if (Ticker* t = self.state_as<Ticker>(); t && t->every > 0.0)
         KV_INFO("ticker", "%llu frames asked for at a time, %llu drawn: %.2f ms late on average, %.2f ms the latest", (unsigned long long)t->asked_n,
@@ -145,7 +160,7 @@ KV_MODULE_DEFINE(ticker_module) = {
 
 namespace {
 constinit const char* const k_flags[] = {"--want-ticks", "--report-place"};
-constinit const char* const k_options[] = {"--minimize-at", "--restore-at", "--frame-every", "--resize-to"};
+constinit const char* const k_options[] = {"--minimize-at", "--restore-at", "--frame-every", "--resize-to", "--keep-awake"};
 constinit const kv::FrameLoopConfig k_config = {
     .title  = "korvid ticker",
     .width  = 480,

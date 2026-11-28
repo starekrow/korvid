@@ -15,6 +15,7 @@
 #include "korvid/platform_hid/events.h"
 #include "korvid/platform/module.h"
 #include "korvid/platform/io.h"
+#include "korvid/platform/power.h"
 #include "korvid/platform_hid/module.h"
 #include "korvid/touchpad/module.h"
 #include "korvid/render/renderer.h"
@@ -122,6 +123,7 @@ struct FrameLoopState {
     RenderTimes     held_worst{};
     u64             not_taken    = 0; // renders that missed their deadline (RenderTimes::not_taken)
     f64             no_frame_before = 0.0; // a present that blocked holds off the next frame till then
+    AwakeHold       display_hold;        // the display held on while the game is being played (KR47)
     u64             held_off     = 0;   // presents that blocked and held off the next frame
 };
 
@@ -707,6 +709,22 @@ bool decoupled_pass(Engine& engine, FrameLoopState& s, bool& slept, bool tick_al
     return false;
 }
 
+// The display is held on while the game is being played: its window shown and focused under
+// continuous pacing (engine slice 14, KR47). A game paused in the background, a player on
+// demand or decoupled, keeps nothing awake unless it asks (platform_keep_awake).
+void hold_display(Engine& engine, FrameLoopState& s) {
+    bool want = s.config.pacing == Pacing::Continuous && s.window && s.window->visible() && s.window->focused();
+    if (want == (s.display_hold.id != 0)) return;
+    if (want) {
+        char why[96];
+        format(why, sizeof why, "%s is being played", s.config.title && s.config.title[0] ? s.config.title : "A game");
+        s.display_hold = platform_keep_awake(engine, KeepAwake::Display, why);
+    } else {
+        platform_release_awake(engine, s.display_hold);
+        s.display_hold = AwakeHold{};
+    }
+}
+
 // --run-seconds: ExitRequested (Timer) once the run has lasted that long.
 void run_time_check(FrameLoopState& s, f64 start) {
     if (s.config.run_seconds >= 0.0 && !s.timer_fired && time_now() - start >= s.config.run_seconds) {
@@ -736,6 +754,7 @@ void run(Engine& engine, FrameLoopState& s) {
         // window hidden: one seen is drawn (the main one hidden is left as it is).
         bool hidden = !any_shown(s);
         if (hidden) ++s.hidden_passes;
+        hold_display(engine, s);
         // A present that blocked holds off the next frame under any pacing: decided as decoupled
         // pacing decides it till then, ticking as the pacing would.
         bool held = time_now() < s.no_frame_before;
@@ -885,6 +904,8 @@ void run(Engine& engine, FrameLoopState& s) {
     }
     platform_modal_frame(engine, nullptr, nullptr);
     platform_surface_hook(engine, nullptr, nullptr); // the renderer goes down before the window does
+    platform_release_awake(engine, s.display_hold);
+    s.display_hold = AwakeHold{};
     if (s.modal_frames) KV_INFO("frameloop", "%llu frames ran inside live resizes", (unsigned long long)s.modal_frames);
     if (s.held_off)
         KV_INFO("frameloop", "%llu presents blocked %.0f ms or more and held off the next frame %.0f times as long",

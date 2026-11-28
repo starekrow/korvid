@@ -342,3 +342,27 @@ Draft, reviewed Nov 27.
   43 us), clean under `--sanitize address,undefined`; the 26 that fail are `fs_watch`'s, as
   above. Windows and macOS compile only the wire format's half and `dbus_open`'s refusal, as
   in Blackwing, and are not built here.
+
+**Milestone 5, keep-awake (KR47): built Nov 27, 2026.** As above, and:
+
+- **`power.h`**: `platform_keep_awake`, `platform_release_awake`, `platform_awake_state`. The
+  holds are counted on the main thread (`power.cc`, 64 at most); the OS's half is told only
+  when a kind's want changes (`power_internal.h`).
+- **Linux** (`linux/power_linux.cc`): Blackwing's order, on a thread of the platform's own that
+  opens the buses when first wanted. System: the portal's `Inhibit` with suspend (4), else
+  logind's `idle` inhibitor in block mode. Display: the portal with idle (8), else
+  `org.freedesktop.ScreenSaver.Inhibit`. One that cannot be had is tried again after 30 s, and
+  the state says why. **Windows** (written): a power request per kind, the display's with the
+  system's. **macOS** (written; `IOKit` linked): an assertion per kind. **Android and iOS**:
+  not offered yet, and the state says so. That differs from the draft's table: the phones'
+  wake lock, `FLAG_KEEP_SCREEN_ON` and `idleTimerDisabled` are the window's (`platform_hid`'s)
+  and are left for later.
+- **The screen saver** (decided 3): `platform_hid` sets `SDL_HINT_VIDEO_ALLOW_SCREENSAVER`, and
+  the frame loop holds the display while its window is shown and focused under continuous
+  pacing, with the window's title in the reason.
+- **Seen on this machine** (GNOME 50): GNOME's session manager listed the hold with flag 4 and
+  "ticker is keeping awake" for `ticker --keep-awake system`, with flag 8 for `display`, and
+  neither after the run; `ticker --pacing continuous`, focused, listed "korvid ticker is being
+  played" with flag 8; `--pacing decoupled` listed nothing of ours, SDL's included.
+- **Checked:** `platform_tests` (1,511, every one passing this time, `fs_watch`'s too, with
+  inotify instances to spare), also under `--sanitize address,undefined`; linux-ship builds.

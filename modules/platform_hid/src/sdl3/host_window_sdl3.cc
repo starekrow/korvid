@@ -56,6 +56,10 @@ u32 g_wake_event = 0;
 
 bool hid_video_up() {
     if (SDL_WasInit(SDL_INIT_VIDEO) & SDL_INIT_VIDEO) return true;
+    // SDL keeps the display on for as long as its video is up, a game paused in the
+    // background included. The engine does not (engine slice 14, KR47): the frame loop holds
+    // the display while a game is being played (platform_keep_awake), and nothing else does.
+    SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "1");
     if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) {
         KV_ERROR("hid", "SDL video unavailable: %s", SDL_GetError());
         return false;

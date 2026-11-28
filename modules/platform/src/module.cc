@@ -9,6 +9,7 @@
 #include "os_paths.h"
 #include "os_file.h"
 #include "platform_state.h"
+#include "power_internal.h"
 #include "wake_watch.h"
 #include "platform_parts.h"
 #include "korvid/platform/alert.h"
@@ -90,6 +91,8 @@ void platform_shutdown(Engine& e, ModuleInstance& self) {
     s->members.free(); // what owners left watched: the thread that watched it is gone
     settings_close(s->settings); // what was set, written
     s->settings = nullptr;
+    power_shutdown(s->power); // what the OS was holding awake, let go
+    s->power = nullptr;
     s->io.free();
     io_bundle_close();
     if (s->waiter.wait) KV_WARN("platform", "a waiter still set at shutdown");

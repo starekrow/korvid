@@ -37,6 +37,7 @@ void test_fuzz(kv::TestCtx&);
 void test_fake_bus(kv::TestCtx&);
 void test_private_bus(kv::TestCtx&);
 void test_session_bus(kv::TestCtx&);
+void test_keep_awake(kv::TestCtx&);
 int  settings_child(int argc, char** argv);
 #include <string.h>
 
@@ -80,5 +81,6 @@ int main(int argc, char** argv) {
     test_fake_bus(c);
     test_private_bus(c);
     test_session_bus(c);
+    test_keep_awake(c);
     return kv::test_report(c, "platform_tests");
 }

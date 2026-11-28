@@ -12,6 +12,7 @@ struct PlatformState {
     char    settings_path[KV_PLATFORM_PATH_MAX]; // UserDir::Settings, once asked for
     char    cache_path[KV_PLATFORM_PATH_MAX];    // UserDir::Cache, once asked for
     struct SettingsStore* settings = nullptr;    // platform_settings, once asked for
+    struct PowerState*    power = nullptr;       // power.h: the holds, once one is taken
     struct  Pump { PlatformPumpFn fn; void* user; } pumps[KV_PLATFORM_PUMP_MAX];
     u32     pump_count = 0;
     // platform_wait's: the window's wait if one is set, else an event of its own (os_event_wait: to the
