@@ -196,14 +196,38 @@ bool acquire_surfaces(Renderer* r, FrameInFlight& f, bool ui_ok, f64* waited) {
 
 } // namespace rc
 
+namespace rc {
+
+// renderer_dev_stall's sleep, inside the call it names (dev builds; nothing otherwise).
+inline void dev_stall(Renderer* r, RenderStall at) {
+#if KV_DEV
+    if (r->stall == at && r->stall_seconds > 0.0) time_sleep(r->stall_seconds);
+#else
+    KV_UNUSED(r); KV_UNUSED(at);
+#endif
+}
+
+} // namespace rc
+
 bool renderer_render(Renderer* r, const RenderView& view) {
     if (!r) return false;
     FrameInFlight& f = r->frames[r->frame_index];
     f64 waited = 0.0;
+    // Each call that can block, timed on the wall clock (renderer_last_times): kept as far as
+    // the frame got, so a frame given up on still says where it was held.
+    RenderTimes& times = r->last_times;
+    times = RenderTimes{};
+    const f64 t_start = time_now();
+    f64 t = t_start;
+    auto lap = [&](f64& into) { f64 now = time_now(); into += now - t; t = now; };
+    struct Total { RenderTimes& times; f64 start; ~Total() { times.total = time_now() - start; } } total{times, t_start};
     KV_RB_FRAME_SCOPE {
         // This slot's previous frame: once it is done, what it queued for destruction can go,
         // its span of the ring is free, and what is its own (its sets) may be rewritten.
-        if (!rb_frame_wait(r, f, &waited)) return false;
+        rc::dev_stall(r, RenderStall::Fence);
+        bool waited_ok = rb_frame_wait(r, f, &waited);
+        lap(times.fence);
+        if (!waited_ok) return false;
         r->last_wait = 0.0;
         rc_ring_release(r, f);
         rc_run_garbage(r, f);
@@ -226,21 +250,33 @@ bool renderer_render(Renderer* r, const RenderView& view) {
         bool ui_ok = rc::stage_ui(r, f);
 
         r->main_skipped = !view.main_surface;
-        if (!rb_frame_acquire(r, f, &waited)) return false;
+        t = time_now();
+        rc::dev_stall(r, RenderStall::Acquire);
+        bool acquired = rb_frame_acquire(r, f, &waited);
+        lap(times.acquire);
+        if (!acquired) return false;
         r->main_skipped = false;
-        if (!rc::acquire_surfaces(r, f, ui_ok, &waited)) return false;
+        bool others = rc::acquire_surfaces(r, f, ui_ok, &waited);
+        lap(times.surfaces);
+        if (!others) return false;
         if (!rc::record_frame(r, f, view, ui_ok)) return false;
         if (!rb_frame_submit(r, f)) return false;
         f.submitted = true;
         f.garbage_owned = f.garbage.len; // destroyed when the frame is done; anything queued later waits for the next
         rc_ring_submitted(r, f);
-        if (!rb_frame_present(r, f, &waited)) return false;
+        t = time_now();
+        rc::dev_stall(r, RenderStall::Present);
+        bool presented = rb_frame_present(r, f, &waited);
+        lap(times.present);
+        if (!presented) return false;
         if (f.have_image) ++r->presents[0];
         for (u32 s = 1; s < kSurfaces; ++s) {
             if (!(f.surfaces & (1u << s))) continue;
             Surface& sf = r->surfaces[s];
             r->surface_at = s;
+            t = time_now();
             bool ok = rb_surface_present(r, f, sf, &waited);
+            lap(times.surfaces);
             r->surface_at = 0;
             if (!ok) return false;
             sf.drawn_version = sf.drawing_version;

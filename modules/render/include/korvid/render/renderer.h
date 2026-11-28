@@ -156,6 +156,24 @@ bool       renderer_render(Renderer* r, const RenderView& view);
 // work before the next render without delaying a frame.
 f64        renderer_last_wait(const Renderer* r);
 
+// Where the last renderer_render's time went, in seconds on the wall clock, around each
+// call that can block: the slot's previous frame (its fence, or Metal's command buffer),
+// acquiring the main window's image, presenting it, and the other windows' acquires and
+// presents together. `total` is the whole call. Unlike renderer_last_wait these are
+// measured by the core around the backend's calls, so every backend has them, the CPU
+// renderer's software present included. Engine slice 14 (KR45) reads them to find what
+// holds a frame when a display does not take it.
+struct RenderTimes {
+    f64 fence = 0.0, acquire = 0.0, present = 0.0, surfaces = 0.0, total = 0.0;
+};
+RenderTimes renderer_last_times(const Renderer* r);
+
+// Dev builds: every frame from now, one of the calls above takes `seconds` longer, slept
+// inside it, as a display that does not take frames would hold it. 0 or None stops. For
+// the loop's tests and `--dev-stall`; a ship build ignores it.
+enum class RenderStall : u8 { None, Fence, Acquire, Present };
+void       renderer_dev_stall(Renderer* r, RenderStall where, f64 seconds);
+
 // What the GPU did with the last frame whose results are in (the frame before the one
 // rendering now), when the backend measures it: in a dev build while the profiler records,
 // by timestamps around the frame's passes and a count of the shader invocations. `valid`

@@ -283,6 +283,9 @@ struct RenderCore {
     u32      checks_passed = 0, checks_failed = 0;
 
     f64 last_wait = 0.0; // seconds blocked in the last renderer_render
+    RenderTimes last_times{}; // where the last renderer_render's time went (renderer_last_times)
+    RenderStall stall = RenderStall::None; // renderer_dev_stall: dev builds only
+    f64         stall_seconds = 0.0;
 
     // The surfaces (SurfaceCore): what each has presented, 0 the main window's; the one a
     // Surface pass draws into; and whether this frame leaves the main window alone

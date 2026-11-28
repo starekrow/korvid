@@ -1,0 +1,263 @@
+# Engine Slice 14 — Frames that wait, windows put back, and the machine's sleep
+
+Nov 27, 2026 · @starekrow · draft, reviewed
+
+## Goal and exit criteria
+
+Drafted from what Blackwing still asks of the engine
+(`docs/PRDs/Korvid-Changes-For-Blackwing.md` in Blackwing's checkout): KR45, the rest of
+KR44, and KR46 and KR47 from Blackwing's slice 5. Each keeps Blackwing's ID. KR48, the
+main thread's run loop for Apple's frameworks, is left out of this slice on purpose. The
+Krome half of KR44 (a scroll box's place) is [Krome slice 9](Krome-Slice-9-PRD.md)'s.
+
+The four have one thing in common: a program that runs for days is unlike a game. A game is
+on screen, in front, and quit at the end of an evening. A music player sits paused behind
+other windows, is put back where it was left at the next login, keeps the machine awake
+only while it plays, and has to notice when the lid closes. Nothing here is specific to a
+music player: a game also wants its window back where it was, the display kept on during a
+cutscene, and to pause when the machine sleeps.
+
+KR45 is P0 for Blackwing's slice 5. The others are P1 and wanted by its milestone 3; it
+works around them in its own `media_platform` until they land.
+
+It is done when:
+
+- A program that asks for ticks at 60 Hz and a frame a second, in a window whose presents
+  block for a second each, runs 600 ticks in ten seconds (KR45).
+- A program that saved its window's rectangle opens with it as it was, on each desktop that
+  lets a program place a window, and at its size where it does not. It can resize its window
+  after it opens. It can read its own settings before it starts an engine (KR44).
+- A module is told before the machine sleeps and after it wakes, on Linux, Windows and
+  macOS, with a window and headless (KR46).
+- A program can keep the machine awake, with or without the display, and let it go; a window
+  of its own no longer keeps the display on unless it asks (KR47).
+- A game is the program it was: the demos' hashes, goldberg's window, render-gate.
+
+## What the code has
+
+Checked Nov 27 on `main` (09a4d13).
+
+| ID | Where | What is there now |
+|---|---|---|
+| KR45 | `frameloop/src/frameloop.cc` (`run`, `decoupled_pass`) | One thread: pump, `engine_frame`, Work, the Frame cycle, `renderer_render`. A decoupled pass that draws then ticks and renders in the shared body, so a render that blocks delays the next ticks |
+| KR45 | `render` (`core/frame.inl`) | `rb_frame_wait`, `rb_frame_acquire`, record, submit, present. `kFramesInFlight = 2`. `renderer_last_wait` measures the blocking and the loop uses it only as slack for Work |
+| KR45 | `renderer-vulkan` | `vkWaitForFences` and `vkAcquireNextImageKHR` with `UINT64_MAX`; FIFO when vsync is on; `minImageCount + 1` images |
+| KR45 | `renderer-d3d12`, `renderer-metal` | D3D12 waits on the frame-latency object for up to 1 s and ignores the result. Metal's `nextDrawable` uses the system's 1 s timeout; `waitUntilCompleted` is unbounded |
+| KR44 | `platform_hid` (`host_window.h`) | `WindowDesc` has a size and no place. `position`, `move_to`, `display_bounds` and `platform_can_place` from slice 13. No resize |
+| KR44 | `frameloop` | `--size WxH` to `WindowDesc`; no place |
+| KR44 | `platform` (`paths.h`) | `platform_user_dir(Engine&, ...)` caches in `PlatformState`; it uses the engine for nothing else. `os_user_dir` underneath needs none, and is internal. `platform_exe_dir` and `platform_assets_dir` are engine-free already |
+| KR46 | anywhere | Nothing about the machine's sleep. Android's `platform_android_on_foreground` is the nearest thing |
+| KR47 | anywhere | Nothing. SDL3's video init disables the screen saver by default (`SDL_HINT_VIDEO_ALLOW_SCREENSAVER`), so every windowed program keeps the display on (to be confirmed at milestone 4) |
+| KR46, KR47 | Linux | No D-Bus client in the engine; KR49's Unix sockets and `net_wait` are there. Blackwing's `dbus` module (2,200 lines, written on them in the engine's style, fuzzed) is |
+
+## A present that blocks (KR45)
+
+The fix is to never begin a frame that cannot be taken, rather than to move the render to a
+thread of its own. The render on a thread of its own is the larger change (every renderer's
+state, `renderer_ui_set` and the Frame cycle's handoff) and is kept as the fallback if the
+first does not hold.
+
+1. **Acquire with a deadline.** Each backend's `rb_frame_acquire` and `rb_frame_wait` take a
+   deadline instead of waiting forever: Vulkan's `vkAcquireNextImageKHR` and
+   `vkWaitForFences` with a timeout, `VK_TIMEOUT` and `VK_NOT_READY` meaning no image; the
+   D3D12 latency wait with a timeout whose result is read; Metal with
+   `allowsNextDrawableTimeout` and a nil drawable, and a check of the last command buffer's
+   status instead of `waitUntilCompleted`. The deadline is the loop's: the next tick due, so
+   at most a tick or two is lost.
+2. **A frame not taken.** `renderer_render` says whether it drew (`RenderResult::not_taken`
+   or a bool). The loop keeps the frame wanted and tries again on a later pass. Nothing that
+   was recorded is lost: the Frame cycle's lists stay as they were until a frame is drawn.
+3. **The present itself.** Where the present call blocks (some X11 WSI paths block in
+   `vkQueuePresentKHR`, not in acquire), the loop counts how long the last one took and, past
+   a threshold, gives the ticks it owes before it begins another frame. Milestone 1 measures
+   which call holds the second under XWayland before any of this is written.
+4. **The CPU renderer** has no queue: its present is `SDL_UpdateWindowSurface`. If that is
+   what blocks, it is not bounded here, and the page says so.
+
+Under `Pacing::Continuous` a game sees no change unless its presents block, which no game
+on a desktop does today.
+
+## A window put back (KR44)
+
+- **`WindowDesc::x`, `y` and `placed`.** A place in desktop pixels (`HostWindow::position`'s),
+  used at open where `platform_can_place` says yes and ignored where it does not. SDL3: the
+  create properties `SDL_PROP_WINDOW_CREATE_X_NUMBER`, `Y`. Win32: instead of
+  `CW_USEDEFAULT`, and the DPI of the monitor at that place.
+- **A place on a display that has gone** is not used. `platform_display_bounds` exists for
+  the program to check; the backend also refuses a rect that no display's bounds touch, and
+  opens where the OS chooses.
+- **`HostWindow::resize(w, h)`**, in framebuffer pixels as `bounds` is, held to the window's
+  bounds; the OS may refuse (a tiled window on Wayland), and `WindowResized` says what it got.
+  The phones return false.
+- **`--pos X,Y`** beside `--size` in `frameloop`.
+- **`platform_user_dir_at(UserDir, org, app, char* out, u32 cap)`**: the same directory with
+  no engine, beside `platform_exe_dir`. `platform_user_dir` keeps its cache and calls it.
+  Android needs `platform_android_app()` to have run, which it has before `main`.
+
+## The machine's sleep (KR46)
+
+Two events in `platform` (not `platform_hid`: a headless program wants them):
+**`SystemSleeping`**, emitted before the machine sleeps where the OS says so in advance, and
+**`SystemWoke`**, after, with the seconds asleep where known.
+
+| platform | before | after |
+|---|---|---|
+| Linux | logind's `PrepareForSleep(true)` on the system bus, with a delay inhibitor held so the program has its moment (released after the tick that saw the event) | `PrepareForSleep(false)`; seconds from `CLOCK_BOOTTIME` minus `CLOCK_MONOTONIC` |
+| Windows | `PBT_APMSUSPEND` through `RegisterSuspendResumeNotification` on a message-only window of the platform's own, so headless works | `PBT_APMRESUMEAUTOMATIC` |
+| macOS | `IORegisterForSystemPower`'s `kIOMessageSystemWillSleep`, on a thread with a run loop of its own: needs nothing of the main thread (so not KR48) | `kIOMessageSystemHasPoweredOn` |
+| Android, iOS | not offered: the app's lifecycle is the answer there, and the page says so | |
+
+Where the bus or the service cannot be reached, the program is told once in the log and gets
+no events; nothing else fails.
+
+## Keeping awake (KR47)
+
+`platform_keep_awake(e, KeepAwake what, const char* why)` returns a hold;
+`platform_release_awake(e, hold)` lets it go. `what` is `System` (the machine does not idle
+to sleep; the display may) or `Display` (neither). Holds count: the machine sleeps when none
+is left. A lid closed or a sleep the user asks for is never stopped.
+
+| platform | System | Display |
+|---|---|---|
+| Linux | logind `Inhibit("idle:sleep", ..., "block")`, which answers with a descriptor (KR49 carries it); closed to release | `org.freedesktop.ScreenSaver.Inhibit` on the session bus; with a window, SDL's screen saver call as well |
+| Windows | `PowerCreateRequest` with `PowerRequestSystemRequired` | `PowerRequestDisplayRequired` |
+| macOS | `IOPMAssertionCreateWithName(kIOPMAssertPreventUserIdleSystemSleep)` | `kIOPMAssertPreventUserIdleDisplaySleep` |
+| Android | a partial wake lock (needs the permission in the manifest; refused and logged without) | `FLAG_KEEP_SCREEN_ON` through `KorvidActivity` |
+| iOS | not offered | `idleTimerDisabled` |
+
+**A window no longer keeps the display on by itself.** `platform_hid` sets
+`SDL_HINT_VIDEO_ALLOW_SCREENSAVER` and `frameloop` takes a `Display` hold while the window
+is shown and focused under `Pacing::Continuous`, so a game behaves as it does now, and an
+on-demand or decoupled window keeps nothing awake unless it asks. This is the one change a
+game could notice.
+
+## D-Bus on Linux
+
+KR46 and KR47 need the system and session buses on Linux. The draft's answer is to take
+Blackwing's `dbus` module into the engine as it is, since it is written on the engine's
+platform, in the engine's style, tested and fuzzed, and Blackwing's `media_platform` would
+then use the engine's. `platform` would depend on it only on Linux, through a small part of
+its own that holds one connection to each bus on a thread, opened on first use. The other
+choice is a minimal client inside `platform` (authenticate, `AddMatch`, one call, one
+signal), which is a second D-Bus client in the same program.
+
+## Out of scope
+
+- **KR48**, the main thread's run loop for Apple's frameworks.
+- **The render on a thread of its own**, unless milestone 1 shows the deadline does not hold.
+- **Battery and power source** (on battery, low power mode). Nothing asks yet.
+- **The display's own sleep as an event.** `WindowHidden` covers what a program draws.
+- **Phones' sleep**: the lifecycle events already there.
+
+## Requirements
+
+| ID | Requirement | Priority |
+|---|---|---|
+| KR45 | Acquire and the frame's fence wait take a deadline in every renderer; `renderer_render` says when a frame was not taken | P0 |
+| KR45 | The loop keeps a frame not taken wanted and runs the ticks owed before it begins another | P0 |
+| KR44 | `WindowDesc` place at open; `HostWindow::resize`; `--pos` | P1 |
+| KR44 | `platform_user_dir_at` with no engine | P1 |
+| KR46 | `SystemSleeping` and `SystemWoke` on Linux, Windows and macOS, headless as well | P1 |
+| KR47 | `platform_keep_awake` and its release, `System` and `Display`, on every platform in the table | P1 |
+| KR47 | A window keeps the display on only under continuous pacing, or when asked | P1 |
+| D1 | D-Bus in `platform` (`dbus.h`, from Blackwing's `dbus`); the connection on Linux | P1 |
+| W1 | A game runs as before: the demos' hashes, goldberg's window, render-gate | P0 |
+| R14 | The module pages and quick references of `platform`, `platform_hid`, `render` and `frameloop` change with their headers; `tools/doccheck.sh` reports nothing new | P0 |
+
+## Milestones
+
+1. **Measure KR45.** A test window whose presents block (XWayland not on screen, as
+   Blackwing found; and a fake backend that sleeps in acquire, in present, and in the fence),
+   with each call's time logged. Which call holds the second is written here before any fix.
+2. **Deadlines** (KR45). Vulkan and the loop first, with the fake backend's test running 600
+   ticks; then the CPU renderer as far as it can; D3D12 and Metal written.
+3. **The window put back** (KR44). The place at open, `resize`, `--pos`,
+   `platform_user_dir_at`. `examples/window --pos` on X11 and Wayland; Win32 written.
+4. **D-Bus in `platform`** (D1), and Blackwing's `media_platform` moved onto it in Blackwing's
+   tree.
+5. **Keep-awake** (KR47). Linux on logind and the screen saver, the hint and the frame loop's
+   hold; then Windows, macOS, Android and iOS written.
+6. **Sleep and wake** (KR46). Linux first (suspend the laptop with a program headless and with
+   a window); Windows and macOS written.
+
+**Verification.** `kormake test` on linux-debug, linux-dev and linux-ship; `platform`,
+`platform_hid`, `frameloop` and `dbus` under `--sanitize address,undefined` and `thread`;
+render-gate on each backend after milestone 2; the demos' hashes as recorded. Windows, macOS
+and the phones are written and not verified unless a machine is to hand: the status says
+which.
+
+## For review
+
+1. **Deadlines, not a render thread** (KR45). Cheaper, and it leaves the one-thread loop
+   every game knows. If milestone 1 finds the second spent in a call that takes no timeout
+   (the present, or the CPU renderer's update), the render thread comes back as the answer.
+2. **`dbus` from Blackwing into the engine** (D1), or a minimal client in `platform`.
+3. **The screen saver.** A windowed game today keeps the display on whether it is played or
+   paused in the background. The draft ties that to continuous pacing and a shown, focused
+   window. A game that wants the old behaviour takes a hold.
+4. **Sleep in `platform`, not `platform_hid`.** A headless program (Blackwing with no face)
+   wants it, and so it is not a window's event.
+5. **Linux's delay inhibitor** (KR46). Holding one gives a program its tick before the
+   machine sleeps, and logind waits at most `InhibitDelayMaxSec` (5 s by default) for it. A
+   program that hangs holds the suspend for that long.
+
+### Decided
+
+Nov 27, 2026, by @starekrow:
+
+1. **Deadlines first.** Try them; the render thread stays the fallback if milestone 1 or 2
+   says they do not hold.
+2. **D-Bus is a part of `platform`**, not a module of its own: it is core to a desktop
+   program. Blackwing's `dbus` comes in as `korvid/platform/dbus.h`, its connection Linux's,
+   and Blackwing's `media_platform` moves onto it.
+3. **The screen saver does its thing unless the game is being played.** A game paused in the
+   background keeping the system spun up is the annoyance this fixes: the display is held
+   only while a window is shown, focused and paced continuously, or when a program asks.
+4. **Everyone gets sleep awareness.** In `platform`, with no opt-in: every program, headless
+   or windowed, game or not, is told.
+5. **The delay inhibitor stays.** A program that hangs adding up to 5 s to a suspend is an
+   acceptable cost.
+
+## Status
+
+Draft, reviewed Nov 27.
+
+**Milestone 1, KR45 measured: built Nov 27, 2026.** As above, and:
+
+- **What a render's time went to.** `renderer_last_times` (`renderer.h`): the core times each
+  call that can block, on the wall clock around the backend's call, so every backend has it:
+  the slot's fence, the main window's acquire, its present, and the other windows'. The loop
+  logs a render that holds it 50 ms or more with that split, the first five times, and the
+  worst of each at the end of the run.
+- **A display that does not take frames, on demand.** `renderer_dev_stall` and the loop's
+  `--dev-stall fence|acquire|present[:S]` (dev builds) sleep inside the named call every
+  frame. Not a fake backend: a sleep in the core around the real one's call reaches every
+  backend with no backend of its own to keep.
+- **Measured** with `ticker --pacing decoupled --want-ticks --frame-every 1000 --run-seconds
+  10` (Blackwing's shape: every tick wanted and a frame a second), Vulkan on RADV (Radeon
+  780M, Mesa 26.0.8), SDL 3.4.2, GNOME 50:
+
+| run | ticks in 10 s (600 owed) | frames drawn | held renders, the worst |
+|---|---|---|---|
+| Wayland, no stall | 600 | 30 | none |
+| Wayland, `--dev-stall present:1` | 37 and 204 in two runs | 11, 7 | present 1000.5 ms |
+| Wayland, `--dev-stall acquire:1` | 37 | 11, none without a tick | acquire 1004.3 ms |
+| Wayland, `--dev-stall fence:1` | 261 | 6 | fence 1000.6 ms |
+| X11 (Xwayland), no stall, on screen | 600 | 30 | none |
+| X11, continuous, minimized at tick 120 and restored at 240 | 342, and 112 in an earlier run | 1 fps from just after the restore | **acquire 1002.3 ms**; fence 0.0, present 0.1 |
+
+- **What holds the second under Xwayland is the acquire.** `vkAcquireNextImageKHR` with
+  `UINT64_MAX`, on a FIFO swapchain of four images, waits about a second each time, as the X
+  server paces a window it has not put back on screen. The fence and the present take
+  nothing. This is the call milestone 2 gives a deadline, so the draft's plan holds:
+  no render thread is needed for the case Blackwing found.
+- **The 37-tick runs** are the loop's own share of it: a render held a second leaves the frame
+  asked for at "a second after the last" already due, so every pass draws and no pass ticks
+  alone. A frame not taken must not count as a frame drawn when the next is asked for.
+- **Not reproduced every time.** The restore stall came in two runs of four; in the others
+  the restore was not seen, or the window came back on screen at once. Blackwing's own case
+  (a window covered or on another workspace, under Xwayland) is not tried here: it needs
+  someone at the desktop.
+- **Checked:** `render_tests` (99), linux-ship builds (the stall compiled out), render-gate
+  on Vulkan with one failure that is not this slice's: `goldberg watch`, 49 of 329 checks,
+  failing the same on `main` without these changes.

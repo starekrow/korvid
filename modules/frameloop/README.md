@@ -144,6 +144,7 @@ renders once.
 | `--trace-events` | print every delivered event with its emitter (dev builds) |
 | `--record FILE`, `--replay FILE` | write a run's input to a file; play a file back and check its hashes (above) |
 | `--hitch-ms N` | log a frame longer than N ms with its pump, tick and render split, and its zone tree |
+| `--dev-stall fence\|acquire\|present[:S]` | dev builds: every frame's fence wait, acquire or present takes S seconds longer (1 if left out), as a display that does not take frames holds it (`renderer_dev_stall`). A render that holds the loop 50 ms or more is always logged with where its time went (`renderer_last_times`), the first five times, then counted at the end |
 | `--profile FILE`, `--prof-report` | a Chrome trace; the top zones with every fps line. Either turns on GPU timing: a `gpu` line with every fps line (the GPU's frame, its sort and draw, overdraw: `renderer_gpu_stats`) and a `gpu` track in the zones and the trace |
 | `--overlay` | the fps and memory lines (and with `--prof-report`, the top zones) on screen |
 | `--screenshot FILE`, `--screenshot-frame N`, `--screenshot-tick N` | one presented frame as a binary PPM: frame 90 unless said otherwise, or the first at or past tick N, counting every tick except those a load held. The CLI's `screenshot FILE` takes the next frame drawn |

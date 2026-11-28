@@ -34,6 +34,8 @@ namespace {
 // Set by frameloop_main before engine_init; read by startup. Plain static storage.
 FrameLoopConfig g_config;
 f64             g_hitch_ms     = 0.0;
+RenderStall     g_stall        = RenderStall::None; // --dev-stall WHERE:SECONDS (dev builds)
+f64             g_stall_s      = 0.0;
 bool            g_hash_ticks   = false;
 bool            g_hash_systems = false;
 bool            g_trace_events = false;
@@ -114,7 +116,16 @@ struct FrameLoopState {
     u64             main_ui_version = ~0ull;
     u32             main_sprites = 0;  // the sprites the main window last presented
     u64             main_skipped = 0; // frames that left the main window as it was
+    // Renders that took longer than kHeldRender (KR45): how many, and the worst of each of
+    // renderer_last_times' calls over the run, to say what held them.
+    u64             held_renders = 0;
+    RenderTimes     held_worst{};
 };
+
+// A render this long held the loop's ticks (engine slice 14, KR45): said in the log, with
+// where its time went, the first few times and then counted.
+constexpr f64 kHeldRender = 0.050;
+constexpr u64 kHeldLogged = 5;
 
 // Whether any window the loop draws is seen: the main one, or another.
 bool any_shown(const FrameLoopState& s) {
@@ -212,6 +223,17 @@ bool parse_options(int argc, char** argv, FrameLoopConfig& cfg) {
         else if (strcmp(argv[i], "--borderless") == 0) cfg.borderless = true;
         else if (strcmp(argv[i], "--transparent") == 0) cfg.transparent = true;
         else if (strcmp(argv[i], "--hitch-ms") == 0 && i + 1 < argc) g_hitch_ms = atof(argv[++i]);
+        else if (strcmp(argv[i], "--dev-stall") == 0 && i + 1 < argc) {
+            const char* v = argv[++i];
+            const char* colon = strchr(v, ':');
+            usize n = colon ? (usize)(colon - v) : strlen(v);
+            g_stall_s = colon ? atof(colon + 1) : 1.0;
+            if (n == 5 && strncmp(v, "fence", 5) == 0) g_stall = RenderStall::Fence;
+            else if (n == 7 && strncmp(v, "acquire", 7) == 0) g_stall = RenderStall::Acquire;
+            else if (n == 7 && strncmp(v, "present", 7) == 0) g_stall = RenderStall::Present;
+            else { KV_ERROR("frameloop", "--dev-stall takes fence, acquire or present, and :SECONDS (1 if left out), not '%s'", v); return false; }
+            if (!(g_stall_s > 0.0)) { KV_ERROR("frameloop", "--dev-stall %s: the seconds must be positive", v); return false; }
+        }
         else if (strcmp(argv[i], "--hash") == 0) g_hash_ticks = true;
         else if (strcmp(argv[i], "--hash-systems") == 0) g_hash_systems = true;
         else if (strcmp(argv[i], "--trace-events") == 0) g_trace_events = true;
@@ -343,6 +365,14 @@ bool frameloop_startup(Engine& engine, ModuleInstance& self) {
     rd.sprite_rows   = s->config.sprite_rows;
     s->renderer = renderer_create(engine, rd);
     if (!s->renderer) return false;
+    if (g_stall != RenderStall::None) {
+#if KV_DEV
+        renderer_dev_stall(s->renderer, g_stall, g_stall_s);
+        KV_WARN("frameloop", "--dev-stall: every frame's %s takes %.3f s longer", g_stall == RenderStall::Fence ? "fence" : g_stall == RenderStall::Acquire ? "acquire" : "present", g_stall_s);
+#else
+        KV_WARN("frameloop", "--dev-stall is for dev builds; ignored");
+#endif
+    }
     // A present that never waits for the display (a software surface): the loop spaces the
     // frames itself, as vsync would, unless it was asked not to.
     s->self_paced = rd.vsync && !renderer_caps(s->renderer).paced;
@@ -467,6 +497,19 @@ void render_frame(Engine& engine, FrameLoopState& s) {
         else ++s.main_skipped;
     }
     renderer_render(s.renderer, view);
+    RenderTimes rt = renderer_last_times(s.renderer);
+    if (rt.total >= kHeldRender) {
+        if (++s.held_renders <= kHeldLogged)
+            KV_WARN("frameloop", "a render held the loop %.1f ms: fence %.1f, acquire %.1f, present %.1f, other windows %.1f%s",
+                    rt.total * 1e3, rt.fence * 1e3, rt.acquire * 1e3, rt.present * 1e3, rt.surfaces * 1e3,
+                    s.held_renders == kHeldLogged ? " (the rest are counted)" : "");
+        RenderTimes& worst = s.held_worst;
+        if (rt.total > worst.total) worst.total = rt.total;
+        if (rt.fence > worst.fence) worst.fence = rt.fence;
+        if (rt.acquire > worst.acquire) worst.acquire = rt.acquire;
+        if (rt.present > worst.present) worst.present = rt.present;
+        if (rt.surfaces > worst.surfaces) worst.surfaces = rt.surfaces;
+    }
     RendererGpuStats gs = renderer_gpu_stats(s.renderer);
     if (gs.valid) {
         ++s.gpu_frames;
@@ -801,6 +844,11 @@ void run(Engine& engine, FrameLoopState& s) {
     platform_modal_frame(engine, nullptr, nullptr);
     platform_surface_hook(engine, nullptr, nullptr); // the renderer goes down before the window does
     if (s.modal_frames) KV_INFO("frameloop", "%llu frames ran inside live resizes", (unsigned long long)s.modal_frames);
+    if (s.held_renders) {
+        const RenderTimes& w = s.held_worst;
+        KV_INFO("frameloop", "%llu renders held the loop %.0f ms or more; the worst: %.1f ms, fence %.1f, acquire %.1f, present %.1f, other windows %.1f",
+                (unsigned long long)s.held_renders, kHeldRender * 1e3, w.total * 1e3, w.fence * 1e3, w.acquire * 1e3, w.present * 1e3, w.surfaces * 1e3);
+    }
     if (s.config.pacing != Pacing::Continuous || s.hidden_passes) {
         PlatformWaits w = platform_waits(engine);
         KV_INFO("frameloop", "%llu frames drawn, %llu ticks, %llu of them without a frame; %llu waits over %.1f s, ended by the window %llu, "

@@ -47,6 +47,16 @@ RenderCaps renderer_caps([[maybe_unused]] const Renderer* r) {
 
 Handle renderer_default_material(const Renderer* r) { return r ? r->default_material : Handle{}; }
 f64    renderer_last_wait(const Renderer* r) { return r ? r->last_wait : 0.0; }
+RenderTimes renderer_last_times(const Renderer* r) { return r ? r->last_times : RenderTimes{}; }
+void   renderer_dev_stall(Renderer* r, RenderStall where, f64 seconds) {
+#if KV_DEV
+    if (!r) return;
+    r->stall         = seconds > 0.0 ? where : RenderStall::None;
+    r->stall_seconds = seconds > 0.0 ? seconds : 0.0;
+#else
+    KV_UNUSED(r); KV_UNUSED(where); KV_UNUSED(seconds);
+#endif
+}
 RendererGpuStats renderer_gpu_stats(const Renderer* r) { return r ? r->gpu_prof.last : RendererGpuStats{}; }
 
 // ---- the render world -----------------------------------------------------------------------
