@@ -248,6 +248,21 @@ struct IoQueue {
     u32    capacity() const;
     u32    mount_count() const;
     const PackTable* mount_table(u32 mount) const;
+    // The tree as a person looks at it (the CLI's /assets and /user, engine slice 15, P12),
+    // blocking as io_read_file is: not for a tick's work. A person's request is answered in
+    // the frame it is made, so these do not warn as a blocking call in a tick does. `locate` names the mount that has a
+    // tree path as a file, found as read_asset finds it (the newest first, whatever its case):
+    // its index, or -1 with *err (EINVAL, ENOENT, EACCES for a held mount's link out), and the
+    // file's size. `read_now` reads that file whole, NUL-ended past its size. `list_now` calls
+    // `fn` for each name in one mount's directory `dir` (a tree path; nothing when `dir` is not
+    // under the mount's place), a directory's name '/' ended; a pack's directories come once
+    // for each entry under them. `mount_place_of` and `mount_source` say where a mount is in
+    // the tree and what it is (the directory, '/' ended, or the pack's file); null past the count.
+    i32    locate(const char* path, u64* size = nullptr, i32* err = nullptr);
+    bool   read_now(const char* path, IoBytes* out, Allocator* alloc = nullptr, i32* err = nullptr);
+    void   list_now(u32 mount, const char* dir, void (*fn)(void* user, const char* name, u64 size), void* user);
+    const char* mount_place_of(u32 mount) const;
+    const char* mount_source(u32 mount) const;
     // Submits a whole-file write (create or truncate); the bytes are copied now. Same
     // pump, priorities, budget and completions as a read. Null handle as above.
     Handle write_file(const IoWriteRequest& req);

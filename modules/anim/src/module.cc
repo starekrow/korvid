@@ -297,7 +297,7 @@ void clips_list(CliContext& ctx, const char* dir, CliEmitFn emit, void* user) {
 bool clips_describe(CliContext& ctx, const char* rel) {
     AnimState_* s = state(*ctx.engine);
     for (u32 i = 0; s && i < s->clips.len; ++i) {
-        if (!s->clips.is_alive(i) || strcmp(s->clips.items[i].path.c_str(), rel) != 0) continue;
+        if (!s->clips.is_alive(i) || !cli_names(s->clips.items[i].path.c_str(), rel)) continue;
         const AnimClip& c = s->clips.items[i];
         ctx.print("%s: %s, %.3f s, %s, %u tracks, %u keys, %u players", c.path.c_str(), clip_state_name(c.state), c.duration, anim_loop_name(c.loop), c.tracks.len, c.keys.len, c.players);
         for (const AnimTrack& t : c.tracks) {

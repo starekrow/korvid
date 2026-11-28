@@ -37,7 +37,7 @@ bool fonts_describe(CliContext& ctx, const char* rel) {
         const FontAsset& f = s->fonts.items[i];
         LocalPath name;
         name.setf("%s@%g", f.path.c_str(), f.px);
-        if (strcmp(name.c_str(), rel) != 0) continue;
+        if (!cli_names(name.c_str(), rel)) continue;
         u32 glyphs = 0, pages = 0;
         font_counts(f, &glyphs, &pages);
         ctx.print("%s at %g px: %s, %u glyphs made in %u pages of %ux%u (first slot %u), %u faces, ascent %.0f, descent %.0f, line %.0f, %u kerning pairs, %u misses, built in %.1f ms",
@@ -63,7 +63,7 @@ void sounds_list(CliContext& ctx, const char* dir, CliEmitFn emit, void* user) {
 bool sounds_describe(CliContext& ctx, const char* rel) {
     AssetState_* s = asset_state(*ctx.engine);
     for (u32 i = 0; s && i < s->sounds.len; ++i) {
-        if (!s->sounds.is_alive(i) || strcmp(s->sounds.items[i].path.c_str(), rel) != 0) continue;
+        if (!s->sounds.is_alive(i) || !cli_names(s->sounds.items[i].path.c_str(), rel)) continue;
         const SoundAsset& snd = s->sounds.items[i];
         ctx.print("%s: %s, %u Hz, %u channel%s, %u frames (%.2f s), %llu KB", snd.path.c_str(), state_name(snd.state), snd.rate, snd.channels,
                   snd.channels == 1 ? "" : "s", snd.frames, snd.seconds(), (unsigned long long)((usize)snd.frames * snd.channels * 4 / 1024));

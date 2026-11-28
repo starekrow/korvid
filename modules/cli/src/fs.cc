@@ -1,4 +1,4 @@
-// The filesystem verbs: ls, cd, pwd, print, patch. A path is resolved against the
+// The filesystem verbs: ls, cd, pwd, print, cat, patch. A path is resolved against the
 // session's working directory, its first component picks a mount, and the rest goes to
 // the mount. The root lists the mounts.
 #include "cli_internal.h"
@@ -26,7 +26,15 @@ const CliMountDesc* mount_of(CliState& cli, const char* path, const char** rel) 
     return nullptr;
 }
 
-struct Entry { char name[64]; char summary[160]; };
+// A name and its summary as the mount gave them, of any length (a path's), copied to scratch.
+struct Entry { const char* name; const char* summary; };
+
+const char* scratch_copy(const char* s) {
+    usize n = strlen(s);
+    char* c = (char*)alloc_in(mem_scratch(), n + 1, 1);
+    memcpy(c, s, n + 1);
+    return c;
+}
 
 struct Collect {
     Array<Entry>* out;
@@ -38,10 +46,7 @@ bool collect_emit(void* user, const char* name, const char* summary) {
     Collect& c = *(Collect*)user;
     ++c.total;
     if (c.out->len >= c.cap) return c.total <= c.cap + 1000; // count a little past the cap, then stop
-    Entry e;
-    strncpy(e.name, name, sizeof e.name - 1); e.name[sizeof e.name - 1] = 0;
-    strncpy(e.summary, summary ? summary : "", sizeof e.summary - 1); e.summary[sizeof e.summary - 1] = 0;
-    c.out->push(e);
+    c.out->push(Entry{scratch_copy(name), scratch_copy(summary ? summary : "")});
     return true;
 }
 
@@ -81,9 +86,9 @@ void list_dir(CliContext& ctx, CliState& cli, const char* path, u32 cap) {
     Collect col{&entries, cap};
     if (strcmp(path, "/") == 0) {
         for (const CliMountDesc* m : cli.mounts) {
-            char name[64];
-            format(name, sizeof name, "%s/", m->path + 1);
-            collect_emit(&col, name, "");
+            LocalPath name;
+            name.setf("%s/", m->path + 1);
+            collect_emit(&col, name.c_str(), "");
         }
     } else {
         const char* rel = nullptr;
@@ -161,6 +166,24 @@ void cli_fs_print(CliContext& ctx, Span<const char* const> args) {
         ctx.fail("no such path: %s", path.c_str());
         return;
     }
+}
+
+// A node's bytes (engine slice 15, P12): a file's, as it is. On a TCP session the bytes are
+// framed (`bytes N`, then N bytes); elsewhere they come as hex lines. A node of a mount of
+// objects (one with no `read`: /krome, /ktables) is refused, a directory there included:
+// print describes it.
+void cli_fs_cat(CliContext& ctx, Span<const char* const> args) {
+    CliState& cli = *cli_state(*ctx.engine);
+    if (args.len != 1) { ctx.fail("usage: cat <path>"); return; }
+    LocalPath path;
+    if (!cli_resolve(ctx, args[0], path)) return;
+    Node n = classify(ctx, cli, path.c_str());
+    if (n == Node::None) { ctx.fail("no such path: %s", path.c_str()); return; }
+    const char* rel = nullptr;
+    const CliMountDesc* m = n == Node::Root ? nullptr : mount_of(cli, path.c_str(), &rel);
+    if (m && !m->read) { ctx.fail("%s is an object: print describes it", path.c_str()); return; }
+    if (n != Node::Leaf) { ctx.fail("%s is a directory: ls lists it", path.c_str()); return; }
+    if (!m->read(ctx, rel) && !ctx.failed) ctx.fail("cannot read %s", path.c_str());
 }
 
 void cli_fs_patch(CliContext& ctx, Span<const char* const> args) {

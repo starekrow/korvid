@@ -23,15 +23,15 @@ allocate outside the scratch arena.
 
 Everything the game has shows up as a path, the way a Unix system puts the kernel in
 `/proc`. `ls /` names the top level; a session has a working directory; `cd`, `pwd`,
-`print` and `patch` take absolute or relative paths with `.` and `..`. The tree is
-virtual: a module mounts a piece of it by declaring a `CliMountDesc` in its
-`ModuleDesc::mounts` (`path`, `list`, `describe`, `patch`), and the cli module owns the
+`print`, `cat` and `patch` take absolute or relative paths of any length with `.` and `..`.
+The tree is virtual: a module mounts a piece of it by declaring a `CliMountDesc` in its
+`ModuleDesc::mounts` (`path`, `list`, `describe`, `patch`, `read`), and the cli module owns the
 working directory, the path rules and the verbs. Engine names map their dots to slashes
 on the way in, so a module is a directory wherever its things appear.
 
     > ls /
-    buses/  clips/  clock/  events/  fonts/  handlers/  ktables/  materials/  mem/
-    modules/  perf/  resources/  sounds/  systems/  textures/  triggers/  voices/
+    assets/  buses/  clips/  clock/  dev/  events/  fonts/  handlers/  ktables/  materials/
+    mem/  modules/  perf/  resources/  sounds/  systems/  textures/  triggers/  user/  voices/
     > cd /ktables/rocks
     > ls
     bullet/   14 live of 4096
@@ -49,7 +49,29 @@ fields patch through the schema), `/systems` and `/handlers` (the schedule with 
 levels), `/resources`, `/events`, `/triggers`, `/clock` (patch `paused`, `rate`, `step`),
 `/modules`, `/mem`, `/perf` (the profiler's zones when it is on), and from the modules
 that own the formats `/materials` (patch `texture`, `blend`, `tint`, `params`),
-`/textures`, `/fonts`, `/sounds`, `/clips`, `/voices`, `/buses` (patch a gain).
+`/textures`, `/fonts`, `/sounds`, `/clips`, `/voices`, `/buses` (patch a gain). An asset view
+names each record by the absolute path it came from, without the leading `/`:
+`/textures/assets/rocks/rock.png`.
+
+**Files and objects.** A node is a file or an object. `/assets` and `/user` (the platform
+module's) are the tree the I/O queue reads, its mounts merged: a directory lists every mount's
+names under it, the newest mount's where two have one, and a mount's place is a directory.
+`print /assets` lists the mounts in the order they are searched; `print` of a file says its
+size and the mount it is read from. `cat PATH` gives a file's bytes, read from the mount that
+has it whatever its case; every other mount's nodes are objects (a ktable's rows, a Krome
+screen), refused with "PATH is an object: print describes it". A mount whose nodes are files
+gives `CliMountDesc::read`, which answers through `ctx.bytes`.
+
+    > print /assets
+    /assets              directory /home/me/game/build/assets/game/
+    > ls /assets/krome
+    icons/
+    std.kimb  5787 bytes
+    std.lua   6191 bytes
+    > cat /assets/krome/std.kimb
+    00000000  d9 cb 0b 82 84 19 04 c0 18 80 19 01 87 19 0c 17  ................
+    00000010  a8 63 6b 69 6d 01 64 66 69 6c 65 6d 6b 72 6f 6d  .ckim.dfilemkrom
+    ...
 
 `ls` lists 200 entries and says how many more; `ls -n N` for more. A `print` on a
 directory lists it; an `ls` on a leaf prints it. Writes are direct, as material patches
@@ -96,6 +118,17 @@ One request per line. Responses are lines.
 A request written as `#id ...` gets every response line prefixed with `#id ` and ends with
 `#id ok` or `#id err <message>`, so a tool can send several requests and sort the answers.
 Without an id a request ends with `ok` or `err: <message>`. Double quotes group words.
-Lines are at most 1023 bytes; a longer one is answered with an error and discarded.
+A line has no length but a guard's: up to 64 KiB, so a path of any length fits; a longer one
+is answered with an error and discarded. An answer's line is as long as it is.
+
+**Bytes.** `cat` on a TCP session that is not ASCII frames the file: a line `bytes N` (with
+the request's id), then the N bytes as they are, which need not end in a newline, then the
+status line. A client reads N bytes after the frame's line, not up to a newline. stdin, an
+ASCII transport and `cli_run` get them as hex lines instead, 16 bytes a line with their
+offset and an ASCII column.
+
+    #3 cat /assets/a.bin
+    #3 bytes 300
+    <300 bytes>#3 ok
 
 `cli_run(engine, line, sink, user)` runs a request from code, for tools and tests.

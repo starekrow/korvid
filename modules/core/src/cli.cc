@@ -8,9 +8,24 @@
 namespace kv {
 
 void CliContext::vprint(const char* fmt, va_list args) {
-    char line[1024];
-    vformat(line, sizeof line, fmt, args);
-    if (sink) sink(user, line);
+    if (!sink) return;
+    LocalPath line;
+    line.vappendf(fmt, args);
+    sink(user, line.c_str());
+}
+
+void CliContext::bytes(const void* data, usize n) {
+    if (bytes_sink) { bytes_sink(user, data, n); return; }
+    const u8* p = (const u8*)data;
+    for (usize at = 0; at < n; at += 16) {
+        char line[96];
+        int k = format(line, sizeof line, "%08llx ", (unsigned long long)at);
+        for (usize i = at; i < at + 16; ++i) k += i < n ? format(line + k, sizeof line - (usize)k, " %02x", p[i]) : format(line + k, sizeof line - (usize)k, "   ");
+        k += format(line + k, sizeof line - (usize)k, "  ");
+        for (usize i = at; i < at + 16 && i < n; ++i) line[k++] = p[i] >= 32 && p[i] < 127 ? (char)p[i] : '.';
+        line[k] = 0;
+        if (sink) sink(user, line);
+    }
 }
 
 void CliContext::print(const char* fmt, ...) {
@@ -25,7 +40,8 @@ void CliContext::fail(const char* fmt, ...) {
     failed = true;
     va_list args;
     va_start(args, fmt);
-    vformat(error, sizeof error, fmt, args);
+    error.clear();
+    error.vappendf(fmt, args);
     va_end(args);
 }
 
@@ -77,6 +93,7 @@ bool cli_resolve(CliContext& ctx, const char* arg, PathBuf& out) {
 
 bool CliTree::add(const char* full_name, bool container, const char* summary) {
     if (!more) return false;
+    if (full_name[0] == '/') ++full_name; // an asset's path, listed from its root
     usize dlen = strlen(dir);
     if (strncmp(full_name, dir, dlen) != 0) return true;
     const char* rest = full_name + dlen;

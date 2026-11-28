@@ -311,9 +311,10 @@ Header `korvid/core/cli.h`, the filesystem side:
 
 | name | kind | what |
 |---|---|---|
-| `CliMountDesc` | record | a module's piece of the CLI's tree: `path` ("/materials"), `list(ctx, dir, emit, user)`, `describe(ctx, rel)`, `patch(ctx, rel, values)` |
+| `CliMountDesc` | record | a module's piece of the CLI's tree: `path` ("/materials"), `list(ctx, dir, emit, user)`, `describe(ctx, rel)`, `patch(ctx, rel, values)`, `read(ctx, rel)` (a file's bytes, through `ctx.bytes`, for `cat`; null: the mount's nodes are objects) |
 | `CliEmitFn` | function type | `list` calls it per child; a name ending in `/` is a directory; returning false stops the listing |
-| `CliTree` | record | turns flat names with slashes into one directory's children, directories once: `add(full_name, container, summary)` |
+| `CliTree` | record | turns flat names with slashes into one directory's children, directories once: `add(full_name, container, summary)`; an absolute name (an asset's path) without its leading `/` |
+| `cli_names(path, rel)` | function | whether a record's path is the node `rel` names, as `CliTree::add` listed it |
 | `cli_resolve(ctx, arg, out)` | function | a path of any length against the session's working directory (`CliContext::cwd`, a `PathBuf`), normalized into a `PathBuf` |
 | `cli_dots_to_slashes`, `cli_slashes_to_dots` | functions | engine names in the tree |
 | `schema_field_lane(f, row, lane, &v)`, `schema_field_set(f, row, lane, v)` | functions | (component.h) a field's lane as a double, and back |
@@ -420,7 +421,7 @@ Header `korvid/core/utf8.h`, `json.h`, `kbor.h`, `base64.h`, `cli.h`, `random.h`
 | `glob_match(pattern, path)`, `glob_match_path`, `glob_is_literal` | functions | `*`, `?`, `[...]`, `**` over paths; as a rule file means a pattern; no glob characters |
 | `Sha256`, `sha256(data, size, out)`, `sha256_hex(digest, out)` | record, functions | content identity, in pieces or at once; the digest as 64 hex characters |
 | `sort(base, count, size, compare[, ctx])` | function | a deterministic in-place sort: insertion for 16 or fewer, heapsort above |
-| `CliCommandDesc`, `CliContext`, `cli_arg_f32`, `cli_arg_u32` | records, functions | a command as module data; `print`, `fail`; argument parsing |
+| `CliCommandDesc`, `CliContext`, `cli_arg_f32`, `cli_arg_u32` | records, functions | a command as module data; `print` (a line of any length), `bytes(data, n)` (a file's, framed by the transport or hex lines), `fail`; argument parsing |
 | `Rng` | record | PCG32: `seeded(seed, stream)`, `next`, `unit`, `range`, `below`, `chance` |
 | `Mt19937` | record | MT19937: `seeded(seed)` as Python's `random.Random(seed)`, `seeded_std(seed)` as `std::mt19937`; `next`, `unit`, `below`, `range` as `getrandbits(32)`, `random()`, `randrange(n)`, `randint(lo, hi)`; 2.5 KB, for matching another program's numbers, not for the sim |
 | `KV_TRACE`, `KV_DEBUG_LOG`, `KV_INFO`, `KV_WARN`, `KV_ERROR`, `LogLevel`, `log_set_level`, `log_level`, `log_write` | macros, enum, functions | one line per call, `[ INFO] tag: text`; Warn and Error to stderr, the rest to stdout |

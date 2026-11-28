@@ -47,15 +47,22 @@ struct CliContext {
     Engine* engine = nullptr; // the running engine
     void  (*sink)(void* user, const char* line) = nullptr; // one response line, without the newline
     void*   user   = nullptr; // the sink's
+    // Bytes as they are (cat of a file), where the transport carries them: a TCP session
+    // frames them (a `bytes N` line, then the N bytes). Null: bytes() prints them as hex
+    // lines through `sink` (the terminal, an ASCII transport, cli_run).
+    void  (*bytes_sink)(void* user, const void* data, usize n) = nullptr;
     // The session's working directory, of any length (empty reads as "/"); null when the
     // request has no session (cli_run), which paths read as "/".
     PathBuf* cwd   = nullptr;
     bool    failed = false;   // set by fail()
-    char    error[200] = {};  // fail()'s message
+    LocalPath error;          // fail()'s message, of any length (a path's)
 
-    // One response line, printf-style, without the newline; cut at 1023 bytes.
+    // One response line, printf-style, without the newline, of any length (a path's).
     void print(const char* fmt, ...) KV_PRINTF(2, 3);
     void vprint(const char* fmt, va_list args);
+    // A node's bytes, whole (engine slice 15, P12): framed where the transport carries bytes,
+    // else hex-dumped, 16 bytes a line with their offset.
+    void bytes(const void* data, usize n);
     // The request fails with this message; the transport reports it after the lines so far.
     // The first call's message stands; later calls change nothing.
     void fail(const char* fmt, ...) KV_PRINTF(2, 3);
@@ -125,6 +132,10 @@ struct CliMountDesc {
     // Sets the node at `rel` from `values`; false, with ctx.fail, if it cannot. Null for a
     // mount with nothing writable.
     bool (*patch)(CliContext& ctx, const char* rel, Span<const char* const> values) = nullptr;
+    // The node at `rel` as bytes, through ctx.bytes, for `cat`: a file's, or an object's
+    // serialization. False if there is none (with ctx.fail for a reason of its own). Null: the
+    // mount's nodes are objects, and cat of one is refused, naming it so.
+    bool (*read)(CliContext& ctx, const char* rel) = nullptr;
 };
 
 // Resolves `arg` against the context's working directory into a normalized absolute path
@@ -145,9 +156,18 @@ struct CliTree {
     Array<char> seen{};           // directories already emitted, each whole and NUL-ended
     ~CliTree() { seen.free(); }
     // Offers one full name: emits it, or its first directory once, if it is under `dir`.
-    // Returns `more`.
+    // An absolute name (an asset's path, "/assets/ui/a.png") is offered without its leading
+    // '/': it is listed at /textures/assets/ui/a.png. Returns `more`.
     bool add(const char* full_name, bool container, const char* summary);
 };
+
+// Whether a record's path is the node `rel` names under a mount: an absolute path
+// ("/assets/ui/a.png") is listed without its leading '/' (CliTree::add), so it is "assets/ui/a.png".
+inline bool cli_names(const char* path, const char* rel) {
+    if (path[0] == '/') ++path;
+    while (*path && *path == *rel) { ++path; ++rel; }
+    return *path == *rel;
+}
 
 // Engine names in the tree: "rocks.rock" <-> "rocks/rock". Both cut at `cap` - 1 bytes.
 void cli_dots_to_slashes(const char* name, char* out, usize cap);

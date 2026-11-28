@@ -372,3 +372,30 @@ breaking: `.kim` first, then the JSON formats with Lua and the reload lines. As 
   notes page and passed when run again. A first try of P9 read `kim()`'s file from the
   prelude's own frame, and the demo caught it; `defs_test` now does (a script at
   `/assets/t/beside.lua` naming `kim("m.kimb", ...)`, at the top and in a handler).
+
+**Milestone 5, the CLI (P12): built Nov 28, 2026.** As above, and:
+
+- **Lines of any length.** A request's line grows to 64 KiB (a guard against a runaway, not a
+  path's limit); answers, failures' reasons and listings' names are as long as they are.
+- **`cat`** reads a file through its mount's `CliMountDesc::read`; a mount without one is a mount
+  of objects, and every node of it is refused as one, a directory of objects included (`cat
+  /krome/kromedemo`, `cat /ktables/game/ship`). On a TCP session the bytes are framed (`bytes N`,
+  the bytes, the status line); elsewhere they are hex lines.
+- **`/assets` and `/user`** are platform's, over the queue's mounts: `IoQueue::locate`,
+  `read_now` and `list_now` find, read and list as `read_asset` finds (one search, shared),
+  blocking, and marked as meant so the dev build's warning for a blocking call in a tick does
+  not fire for a person's request. A directory's listing is its mounts' merged by folded name,
+  the newest first; a mount's place is a directory in its parent.
+- **The asset views** list each record's absolute path without its `/`
+  (`/textures/assets/ui/a.png`); `cli_names` matches one.
+- **A frame is never dropped in part**: `bytes N` and the bytes are queued past the session's
+  64 KiB limit without waiting for the peer (`write_now` with no wait), so a big file does not
+  leave the client reading lines as bytes.
+- **Checked:** `cli_tests` (123: a directory and a pack merged, the newer's file shown; a mount
+  at a place of 4,992 bytes, its file listed, described and read at 5,000; a TCP session's
+  `#7 bytes 300` frame and the bytes byte for byte, and a 200 KiB one; a 6,000-byte request answered whole),
+  `krome_tests` (822: `cat` of a screen refused), and every other suite; linux-debug, linux-dev,
+  linux-ship, and linux-debug under `--sanitize address,undefined`. One ship run's font test
+  timed out waiting on its fallback face's read and passed on four reruns. kromedemo driven over
+  stdin: `print /assets`, `ls /assets/krome`, `print` and `cat /assets/krome/std.kimb` (5,787
+  bytes), `cat /krome/kromedemo` refused.

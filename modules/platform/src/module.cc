@@ -117,7 +117,11 @@ constinit const EventTypeDesc k_events[] = {
     KV_EVENT(SystemSleeping),
     KV_EVENT_EX(SystemWoke, k_woke_fields, 0),
 };
-constinit const CliMountDesc k_mounts[] = {{.path = "/dev", .list = platform_dev_list, .describe = platform_dev_describe}};
+constinit const CliMountDesc k_mounts[] = {
+    {.path = "/dev", .list = platform_dev_list, .describe = platform_dev_describe},
+    {.path = "/assets", .list = platform_assets_list, .describe = platform_assets_describe, .read = platform_assets_read},
+    {.path = "/user", .list = platform_user_list, .describe = platform_user_describe, .read = platform_user_read},
+};
 
 constinit const SystemDesc k_systems[] = {
     {.name = "platform.alerts", .phase = Phase::Input, .fn = platform_alerts, .writes = "*[Alertable].Alertable", .emits = "Alerted",

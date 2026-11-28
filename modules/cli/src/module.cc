@@ -88,18 +88,41 @@ void respond(Request& rq, const char* line) {
     if (rq.sink) { rq.sink(rq.user, line); return; }
     if (!rq.session) return; // cli_run with no sink: the line is discarded
     Session& s = *rq.session;
-    char out[kLineMax + 48];
-    int n = rq.id[0] ? format(out, sizeof out, "%s %s\n", rq.id, line) : format(out, sizeof out, "%s\n", line);
-    if (n < 0) return;
-    const char* send = out;
-    char esc[kLineMax * 4];
-    if (s.ascii) { cli_ascii_escape(out, esc, sizeof esc); send = esc; n = (int)strlen(esc); }
+    LocalPath out, esc; // a line of any length: a path's
+    if (rq.id[0]) out.setf("%s %s\n", rq.id, line);
+    else out.setf("%s\n", line);
+    const char* send = out.c_str();
+    usize n = out.len();
+    if (s.ascii) {
+        esc.reserve(cli_ascii_escape(out.c_str(), nullptr, 0));
+        n = cli_ascii_escape(out.c_str(), esc.data(), esc.capacity());
+        send = esc.c_str();
+    }
     if (s.is_stdin) { print("%s", send); print_flush(); return; }
     if (s.dropped && s.sock.out.len == 0) { s.sock.write_str("!dropped\n"); s.dropped = false; }
     if (!s.sock.write(send, (u32)n)) { s.dropped = true; ++rq.cli->dropped; }
 }
 
 void request_sink(void* user, const char* line) { respond(*(Request*)user, line); }
+
+// A node's bytes to a TCP session that is not ASCII (engine slice 15, P12): the line
+// `bytes N` (with the request's id), then the N bytes as they are; the status line follows.
+// The frame is never dropped in part, which would leave the client reading the next lines
+// as bytes: what the kernel does not take now is queued past the session's limit, a file's
+// worth, without waiting for the peer.
+void request_bytes(void* user, const void* data, usize n) {
+    Request& rq = *(Request*)user;
+    Session& s = *rq.session;
+    char head[96];
+    int hl = rq.id[0] ? format(head, sizeof head, "%s bytes %llu\n", rq.id, (unsigned long long)n) : format(head, sizeof head, "bytes %llu\n", (unsigned long long)n);
+    if (s.dropped) { s.sock.write_now("!dropped\n", 9, 0.0); s.dropped = false; }
+    s.sock.write_now(head, (u32)hl, 0.0);
+    for (usize at = 0; at < n;) { // write_now takes a u32
+        u32 k = n - at > 0x40000000u ? 0x40000000u : (u32)(n - at);
+        s.sock.write_now((const u8*)data + at, k, 0.0);
+        at += k;
+    }
+}
 
 // Splits a line into words; double quotes group words. Returns the count, at most kMaxArgs.
 u32 split(char* line, const char** words) {
@@ -145,9 +168,15 @@ const CliCommandDesc* match(CliState& cli, const char** words, u32 count, u32* c
 
 // Runs one request: parse, dispatch, frame the answer.
 bool run_request(Engine& e, CliState& cli, Request& rq, const char* text) {
-    char line[kLineMax];
-    if (rq.session && rq.session->ascii) cli_ascii_unescape(text, line, sizeof line);
-    else utf8_copy(line, sizeof line, text);
+    LocalPath held;
+    if (rq.session && rq.session->ascii) {
+        held.reserve(cli_ascii_unescape(text, nullptr, 0));
+        cli_ascii_unescape(text, held.data(), held.capacity());
+        held.n = (u32)strlen(held.c_str());
+    } else {
+        held.set(text);
+    }
+    char* line = held.data();
     const char* words[kMaxArgs];
     u32 n = split(line, words);
     rq.id[0] = 0;
@@ -158,6 +187,7 @@ bool run_request(Engine& e, CliState& cli, Request& rq, const char* text) {
     CliContext ctx;
     ctx.engine = &e;
     ctx.sink   = request_sink;
+    if (rq.session && !rq.session->is_stdin && !rq.session->ascii) ctx.bytes_sink = request_bytes; // else bytes are hex lines
     ctx.user   = &rq;
     ctx.cwd    = rq.session ? &rq.session->cwd : nullptr;
     if (first >= n) {
@@ -169,14 +199,15 @@ bool run_request(Engine& e, CliState& cli, Request& rq, const char* text) {
         else cmd->fn(ctx, Span<const char* const>(words + first + consumed, n - first - consumed));
     }
     if (ctx.failed) ++cli.failed;
-    char tail[256];
+    LocalPath tail;
     if (!rq.session) { // an external caller (cli_run): the status line is the result
-        if (ctx.failed && rq.sink) { format(tail, sizeof tail, "err: %s", ctx.error); rq.sink(rq.user, tail); }
+        if (ctx.failed && rq.sink) { tail.setf("err: %s", ctx.error.c_str()); rq.sink(rq.user, tail.c_str()); }
         return !ctx.failed;
     }
-    if (rq.id[0]) format(tail, sizeof tail, ctx.failed ? "err %s" : "ok", ctx.error);
-    else          format(tail, sizeof tail, ctx.failed ? "err: %s" : "ok", ctx.error);
-    respond(rq, tail);
+    if (!ctx.failed) tail.set("ok");
+    else if (rq.id[0]) tail.setf("err %s", ctx.error.c_str());
+    else tail.setf("err: %s", ctx.error.c_str());
+    respond(rq, tail.c_str());
     return !ctx.failed;
 }
 
@@ -186,21 +217,21 @@ void feed(Engine& e, CliState& cli, Session& s, const char* data, u32 len) {
         char c = data[i];
         if (c == '\n') {
             if (!s.overflow) {
-                s.line[s.line_len] = 0;
-                u32 l = s.line_len;
-                while (l && (s.line[l - 1] == '\r' || s.line[l - 1] == ' ')) s.line[--l] = 0;
+                u32 l = s.line.len();
+                while (l && (s.line.c_str()[l - 1] == '\r' || s.line.c_str()[l - 1] == ' ')) --l;
+                s.line.truncate(l);
                 if (l) {
                     Request rq{&s, nullptr, nullptr, {}, &cli};
-                    run_request(e, cli, rq, s.line);
+                    run_request(e, cli, rq, s.line.c_str());
                 }
             } else {
                 Request rq{&s, nullptr, nullptr, {}, &cli};
                 respond(rq, "err: line too long");
             }
-            s.line_len = 0;
+            s.line.clear();
             s.overflow = false;
-        } else if (s.line_len + 1 < kLineMax) {
-            s.line[s.line_len++] = c;
+        } else if (s.line.len() + 1 < kLineMax) {
+            s.line.append(c);
         } else {
             s.overflow = true;
         }
@@ -212,10 +243,9 @@ void feed(Engine& e, CliState& cli, Session& s, const char* data, u32 len) {
 void cli_help(CliContext& ctx, Span<const char* const>) {
     CliState* cli = state(*ctx.engine);
     for (const CliCommandDesc* c : cli->commands) ctx.print("%-16s %s", c->name, c->help ? c->help : "");
-    char line[512];
-    usize at = 0;
-    for (const CliMountDesc* m : cli->mounts) at += (usize)format(line + at, sizeof line - at, "%s%s", at ? " " : "", m->path);
-    ctx.print("the filesystem: ls, cd, pwd, print, patch over %s", line);
+    LocalPath line;
+    for (const CliMountDesc* m : cli->mounts) line.appendf("%s%s", line.empty() ? "" : " ", m->path);
+    ctx.print("the filesystem: ls, cd, pwd, print, cat, patch over %s", line.c_str());
 }
 
 void cli_quit(CliContext& ctx, Span<const char* const>) {
@@ -271,6 +301,7 @@ constinit const CliCommandDesc k_commands[] = {
     {.name = "cd",     .help = "[path]: change the session's working directory (/ by default)", .fn = cli_fs_cd},
     {.name = "pwd",    .help = "the working directory", .fn = cli_fs_pwd},
     {.name = "print",  .help = "<path>...: describe a node", .fn = cli_fs_print},
+    {.name = "cat",    .help = "<path>: a file's bytes (framed as `bytes N` on a TCP session, hex lines elsewhere)", .fn = cli_fs_cat},
     {.name = "patch",  .help = "<path> <value>...: set a node", .fn = cli_fs_patch},
 };
 
@@ -324,7 +355,7 @@ void cli_shutdown(Engine& e, ModuleInstance& self) {
     CliState* s = self.state_as<CliState>();
     if (!s) return;
     platform_unwatch(e, s);
-    for (Session& sess : s->sessions) { sess.sock.flush(); sess.sock.close(); sess.sock.out.free(); sess.cwd.free(); }
+    for (Session& sess : s->sessions) { sess.sock.flush(); sess.sock.close(); sess.sock.out.free(); sess.cwd.free(); sess.line.free(); }
     s->listener.close();
     KV_INFO("cli", "%llu requests, %llu failed, %llu lines dropped", (unsigned long long)s->requests,
             (unsigned long long)s->failed, (unsigned long long)s->dropped);
@@ -370,7 +401,7 @@ void cli_pump(TickContext& ctx) {
     u32 kept = 0;
     for (u32 i = 0; i < cli.session_count; ++i) {
         Session& s = cli.sessions[i];
-        if (!s.is_stdin && s.sock.closed) { s.sock.close(); s.sock.out.free(); s.cwd.free(); s = Session{}; s.sock.out.alloc = cli.commands.alloc; continue; }
+        if (!s.is_stdin && s.sock.closed) { s.sock.close(); s.sock.out.free(); s.cwd.free(); s.line.free(); s = Session{}; s.sock.out.alloc = cli.commands.alloc; continue; }
         if (kept != i) { cli.sessions[kept] = s; cli.sessions[i] = Session{}; cli.sessions[i].sock.out.alloc = cli.commands.alloc; }
         ++kept;
     }

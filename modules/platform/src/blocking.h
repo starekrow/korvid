@@ -18,8 +18,15 @@ struct BlockingCall {
     BlockingCall(const char* call, const char* what);
     ~BlockingCall();
 };
+// A blocking call that is meant, for as long as it runs: a person's request through the
+// CLI (IoQueue::read_now), answered in the frame it is made. The calls inside it do not warn.
+struct BlockingMeant {
+    BlockingMeant();
+    ~BlockingMeant();
+};
 #else
 struct BlockingCall { BlockingCall(const char*, const char*) {} };
+struct BlockingMeant { BlockingMeant() {} };
 #endif
 
 } // namespace kv

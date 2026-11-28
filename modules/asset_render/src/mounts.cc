@@ -29,7 +29,9 @@ void materials_list(CliContext& ctx, const char* dir, CliEmitFn emit, void* user
 }
 
 const MaterialAsset* material_at_path(Engine& e, const char* rel, Handle* out) {
-    Handle h = asset_material_find(e, rel);
+    LocalPath path; // listed without the '/' (CliTree::add)
+    path.setf("/%s", rel);
+    Handle h = asset_material_find(e, path.c_str());
     *out = h;
     return h.is_null() ? nullptr : asset_material(e, h);
 }
@@ -95,7 +97,7 @@ void textures_list(CliContext& ctx, const char* dir, CliEmitFn emit, void* user)
 bool textures_describe(CliContext& ctx, const char* rel) {
     AssetRenderState* s = asset_render_state(*ctx.engine);
     for (u32 i = 0; s && i < s->textures.len; ++i) {
-        if (!s->textures.is_alive(i) || strcmp(s->textures.items[i].path.c_str(), rel) != 0) continue;
+        if (!s->textures.is_alive(i) || !cli_names(s->textures.items[i].path.c_str(), rel)) continue;
         const TextureAsset& t = s->textures.items[i];
         ctx.print("%s: %s, %ux%u, renderer slot %u%s%s", t.path.c_str(), state_name(t.state), t.width, t.height, t.texture.index(),
                   t.error != AssetError::None ? ", error: " : "", t.error != AssetError::None ? asset_error_name(t.error) : "");

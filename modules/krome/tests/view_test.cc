@@ -203,6 +203,7 @@ void test_view(kv::TestCtx& c) {
     const char* nodes = cli(e, "ls /krome/kv/view");
     KV_CHECK(c, strstr(nodes, "save") && strstr(nodes, "hit 10,10 100x30 -> save") && strstr(nodes, "low"));
     KV_CHECK(c, strstr(cli(e, "print /krome/kv/view/off"), "disabled") != nullptr);
+    KV_CHECK(c, strstr(cli(e, "cat /krome/kv/view"), "/krome/kv/view is an object: print describes it") != nullptr); // P12
     const char* tree_text = cli(e, "print /krome/kv/view");
     if (!strstr(tree_text, "#0 box 0,0 800x600")) KV_ERROR("test", "print:\n%s", tree_text);
     KV_CHECK(c, strstr(tree_text, "#0 box 0,0 800x600") != nullptr && strstr(tree_text, "  #2 save hit 10,10") != nullptr);

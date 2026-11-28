@@ -174,6 +174,8 @@ BlockingCall::BlockingCall(const char* call, const char* what) {
             call, what ? "('" : "", what ? what : "", what ? "')" : "", unit->name());
 }
 BlockingCall::~BlockingCall() { --t_blocking_depth; }
+BlockingMeant::BlockingMeant() { ++t_blocking_depth; }
+BlockingMeant::~BlockingMeant() { --t_blocking_depth; }
 #endif
 
 } // namespace kv

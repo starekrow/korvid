@@ -908,6 +908,10 @@ void io_bundle_close() {
     g_bundle_state = 0;
 }
 
+namespace {
+bool read_entry_now(const IoMount& m, const PackEntry& pe, const char* name, IoBytes* out, Allocator* alloc, i32* err);
+} // namespace
+
 bool io_read_bundled(const char* name, IoBytes* out, Allocator* alloc, i32* err) {
     BlockingCall blocking("io_read_bundled", name);
     *out = IoBytes{};
@@ -927,6 +931,17 @@ bool io_read_bundled(const char* name, IoBytes* out, Allocator* alloc, i32* err)
     full.append(norm.c_str(), norm.len());
     const PackEntry* pe = pack_find(m->table, full.c_str());
     if (!pe) { *err = ENOENT; return false; }
+    return read_entry_now(*m, *pe, name, out, alloc, err);
+}
+
+namespace {
+
+// One entry of a mounted archive, read whole now, checked, NUL-ended past its size: for
+// io_read_bundled and IoQueue::read_now. Each failure is logged by `name`; *err says which
+// kind it was.
+bool read_entry_now(const IoMount& mount, const PackEntry& entry, const char* name, IoBytes* out, Allocator* alloc, i32* err) {
+    const IoMount* m = &mount; // as io_read_bundled had them
+    const PackEntry* pe = &entry;
     u64 at = 0;
     if ((pe->flags & PackEntryUnsupported) || !entry_data_at(*m, *pe, &at)) { *err = ENOTSUP; return false; }
     Allocator* a = alloc ? alloc : mem_general();
@@ -959,6 +974,8 @@ bool io_read_bundled(const char* name, IoBytes* out, Allocator* alloc, i32* err)
     return true;
 }
 
+} // namespace
+
 bool io_archive_entry(const char* archive, const char* name, u64* offset, u64* size, i32* err) {
     BlockingCall blocking("io_archive_entry", archive);
     IoMount m{};
@@ -972,67 +989,160 @@ bool io_archive_entry(const char* archive, const char* name, u64* offset, u64* s
     return ok;
 }
 
+namespace {
+
+// Where a tree path is a file, as read_asset and locate find it: the mounts the newest first,
+// a path under each one's place, whatever its case (P6). The mount's index, with `full` the
+// file (a directory's) or the pack and its entry (for logs) and *pe the entry; or -1 with
+// *err: ENOENT, or EACCES for a held directory's link out of it.
+i32 find_file(IoQueue& q, const char* tree, PathBuf& full, PackEntry** pe, i32* err) {
+    LocalPath real;
+    *pe = nullptr;
+    *err = ENOENT;
+    for (u32 i = q.mounts->len; i-- > 0;) {
+        IoMount& m = (*q.mounts)[i];
+        const char* rel = under(tree, m.at);
+        if (!rel) continue; // not under this mount's place
+        if (!m.is_pack) {
+            full.set(m.path.c_str(), m.path.len());
+            full.append(rel);
+            if (os_path_kind(full.c_str()) != OsPathKind::File && !find_folded(m, rel, full)) continue;
+            if (m.held) { // held to its directory: a link out of it is refused
+                if (!os_real_path(full.c_str(), real) || strncmp(real.c_str(), m.real.c_str(), m.real.len()) != 0) {
+                    KV_WARN("io", "'%s' is outside its mount %s (%s): refused", tree, m.at.c_str(), m.real.c_str());
+                    *err = EACCES;
+                    return -1;
+                }
+            }
+            *err = 0;
+            return (i32)i;
+        }
+        const char* in_archive = rel;
+        if (!m.prefix.empty()) { full.set(m.prefix.c_str(), m.prefix.len()); full.append(rel); in_archive = full.c_str(); }
+        PackEntry* found = const_cast<PackEntry*>(pack_find_folded(m.table, in_archive)); // whatever its case (P6)
+        if (!found) continue;
+        full.setf("%s:%s", m.path.c_str(), rel);
+        *pe = found;
+        *err = 0;
+        return (i32)i;
+    }
+    return -1;
+}
+
+} // namespace
+
 Handle IoQueue::read_asset(const IoRequest& req) {
-    LocalPath tree, full, real;
+    LocalPath tree, full;
     IoEntry e = entry_for(*this, req);
     if (io_tree_path(req.path, tree) != 0) {
         entry_set_path(e, req.path ? req.path : "(null)");
         e.fail_errno = EINVAL;
-    } else {
-        entry_set_path(e, tree.c_str());
-        e.fail_errno = ENOENT;
-        for (u32 i = mounts->len; i-- > 0;) {
-            IoMount& m = (*mounts)[i];
-            const char* rel = under(tree.c_str(), m.at);
-            if (!rel) continue; // not under this mount's place
-            if (!m.is_pack) {
-                full.set(m.path.c_str(), m.path.len());
-                full.append(rel);
-                if (os_path_kind(full.c_str()) != OsPathKind::File && !find_folded(m, rel, full)) continue;
-                if (m.held) { // held to its directory: a link out of it is refused
-                    if (!os_real_path(full.c_str(), real) || strncmp(real.c_str(), m.real.c_str(), m.real.len()) != 0) {
-                        KV_WARN("io", "'%s' is outside its mount %s (%s): refused", tree.c_str(), m.at.c_str(), m.real.c_str());
-                        e.fail_errno = EACCES;
-                        break;
-                    }
-                }
-                entry_set_path(e, full.c_str());
-                e.fail_errno = 0;
-                break;
-            }
-            const char* in_archive = rel;
-            if (!m.prefix.empty()) { full.set(m.prefix.c_str(), m.prefix.len()); full.append(rel); in_archive = full.c_str(); }
-            PackEntry* pe = const_cast<PackEntry*>(pack_find_folded(m.table, in_archive)); // whatever its case (P6)
-            if (!pe) continue;
-            full.setf("%s:%s", m.path.c_str(), rel); // the pack and its entry, for logs
-            entry_set_path(e, full.c_str());
-            if (pe->flags & PackEntryUnsupported) { e.fail_errno = ENOTSUP; break; }
-            if (!pe->data_offset) { // a plain zip: the local header says where the data is
-                u8 hdr[30];
-                u64 at = 0; usize need = 0;
-                ++header_reads;
-                if (!pread_all(m.fd, hdr, sizeof hdr, m.base + pe->header_offset)) { e.fail_errno = EIO; break; }
-                zip_local_data_offset(hdr, sizeof hdr, pe->header_offset, &at, &need);
-                if (!need) { e.fail_errno = EILSEQ; break; }
-                pe->data_offset = pe->header_offset + need;
-            }
-            e.ranged      = true;
-            e.fd_borrowed = true;
-            e.fd          = m.fd;
-            e.offset      = m.base + pe->data_offset;
-            e.length      = (usize)pe->csize;
-            e.size        = e.length;
-            e.method      = pe->method;
-            e.unpacked    = (usize)pe->size;
-            e.crc         = pe->crc;
-            e.check       = KV_DEV != 0;
-            e.fail_errno  = 0;
-            ++pack_reads;
-            break;
-        }
+        return queue_entry(*this, e);
     }
+    entry_set_path(e, tree.c_str());
+    PackEntry* pe = nullptr;
+    i32 err = 0;
+    i32 at = find_file(*this, tree.c_str(), full, &pe, &err);
+    e.fail_errno = err;
+    if (at < 0) return queue_entry(*this, e);
+    IoMount& m = (*mounts)[(u32)at];
+    entry_set_path(e, full.c_str());
+    if (!pe) return queue_entry(*this, e); // a directory's file, read as read_file reads one
+    if (pe->flags & PackEntryUnsupported) { e.fail_errno = ENOTSUP; return queue_entry(*this, e); }
+    if (!pe->data_offset) { // a plain zip: the local header says where the data is
+        u8 hdr[30];
+        u64 unused = 0; usize need = 0;
+        ++header_reads;
+        if (!pread_all(m.fd, hdr, sizeof hdr, m.base + pe->header_offset)) { e.fail_errno = EIO; return queue_entry(*this, e); }
+        zip_local_data_offset(hdr, sizeof hdr, pe->header_offset, &unused, &need);
+        if (!need) { e.fail_errno = EILSEQ; return queue_entry(*this, e); }
+        pe->data_offset = pe->header_offset + need;
+    }
+    e.ranged      = true;
+    e.fd_borrowed = true;
+    e.fd          = m.fd;
+    e.offset      = m.base + pe->data_offset;
+    e.length      = (usize)pe->csize;
+    e.size        = e.length;
+    e.method      = pe->method;
+    e.unpacked    = (usize)pe->size;
+    e.crc         = pe->crc;
+    e.check       = KV_DEV != 0;
+    ++pack_reads;
     return queue_entry(*this, e);
 }
+
+// ---- the tree as a person looks at it (the CLI) ---------------------------------------------------
+
+i32 IoQueue::locate(const char* path, u64* size, i32* err) {
+    BlockingMeant meant; // a person's request (the CLI)
+    i32 unused = 0;
+    if (!err) err = &unused;
+    LocalPath tree, full;
+    if (!mounts || io_tree_path(path, tree) != 0) { *err = EINVAL; return -1; }
+    PackEntry* pe = nullptr;
+    i32 at = find_file(*this, tree.c_str(), full, &pe, err);
+    if (at >= 0 && size) {
+        if (pe) *size = pe->size;
+        else { OsStat st; *size = os_path_stat(full.c_str(), &st) ? st.size : 0; }
+    }
+    return at;
+}
+
+bool IoQueue::read_now(const char* path, IoBytes* out, Allocator* alloc, i32* err) {
+    BlockingMeant meant; // a person's request (the CLI)
+    *out = IoBytes{};
+    i32 unused = 0;
+    if (!err) err = &unused;
+    LocalPath tree, full;
+    if (!mounts || io_tree_path(path, tree) != 0) { *err = EINVAL; return false; }
+    PackEntry* pe = nullptr;
+    i32 at = find_file(*this, tree.c_str(), full, &pe, err);
+    if (at < 0) return false;
+    if (!pe) return io_read_file(full.c_str(), out, alloc, err);
+    return read_entry_now((*mounts)[(u32)at], *pe, full.c_str(), out, alloc, err);
+}
+
+void IoQueue::list_now(u32 mount, const char* dir, void (*fn)(void* user, const char* name, u64 size), void* user) {
+    BlockingMeant meant; // a person's request (the CLI)
+    if (!mounts || mount >= mounts->len) return;
+    IoMount& m = (*mounts)[mount];
+    LocalPath tree, rel;
+    if (path_resolve("/", dir, tree) != PathError::None) return;
+    if (strcmp(tree.c_str(), m.at.c_str()) != 0) {
+        const char* r = under(tree.c_str(), m.at);
+        if (!r) return;
+        rel.set(r);
+        rel.append('/');
+    }
+    if (!m.is_pack) {
+        struct Each { void (*fn)(void*, const char*, u64); void* user; };
+        Each each{fn, user};
+        LocalPath full;
+        full.setf("%s%s", m.path.c_str(), rel.c_str());
+        os_dir_each_stat(full.c_str(), [](void* u, const char* name, const OsStat& st) {
+            Each& x = *(Each*)u;
+            if (st.kind == OsPathKind::Dir) { LocalPath d; d.setf("%s/", name); x.fn(x.user, d.c_str(), 0); }
+            else if (st.kind == OsPathKind::File) x.fn(x.user, name, st.size);
+        }, &each);
+        return;
+    }
+    LocalPath want, name;
+    want.setf("%s%s", m.prefix.c_str(), rel.c_str());
+    for (u32 i = 0; i < m.table.count; ++i) {
+        const PackEntry& pe = m.table.entries[i];
+        const char* n = m.table.names + pe.name_off;
+        if (pe.name_len < want.len() || strncmp(n, want.c_str(), want.len()) != 0) continue;
+        const char* rest = n + want.len();
+        if (!*rest) continue;
+        const char* slash = strchr(rest, '/');
+        if (slash) { name.set(rest, (usize)(slash - rest) + 1); fn(user, name.c_str(), 0); }
+        else fn(user, rest, pe.size);
+    }
+}
+
+const char* IoQueue::mount_place_of(u32 mount) const { return mounts && mount < mounts->len ? (*mounts)[mount].at.c_str() : nullptr; }
+const char* IoQueue::mount_source(u32 mount) const { return mounts && mount < mounts->len ? (*mounts)[mount].path.c_str() : nullptr; }
 
 namespace {
 
