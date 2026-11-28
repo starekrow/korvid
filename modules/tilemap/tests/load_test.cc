@@ -1,6 +1,7 @@
 // The pipeline without a renderer (no images, no materials; everything else the same):
 // a map and its external tileset read through the mounts into a scope; Ready waits for
 // both; an instance's rows; an instance goes when its owner dies and when its map retires.
+#include "korvid/core/path.h"
 #include "korvid/tilemap/module.h"
 #include "korvid/core/format.h"
 #include "korvid/tilemap/tilemap.h"
@@ -64,9 +65,9 @@ void test_tilemap_load(kv::TestCtx& c) {
     char root[512], path[600];
     // The fixtures go in a scratch directory mounted over the defaults, not beside the
     // executable: an iOS app's bundle is signed and read-only.
-    char scratch[400];
-    KV_CHECK(c, io_make_temp_dir("korvid-tilemap-test", scratch, sizeof scratch) && platform_io(e)->mount_dir(scratch));
-    format(root, sizeof root, "%s/tilemap_test", scratch);
+    LocalPath scratch;
+    KV_CHECK(c, io_make_temp_dir("korvid-tilemap-test", scratch) && platform_io(e)->mount_dir(scratch.c_str()));
+    format(root, sizeof root, "%s/tilemap_test", scratch.c_str());
     format(path, sizeof path, "%s/maps", root); io_make_dirs(path);
     format(path, sizeof path, "%s/tiles", root); io_make_dirs(path);
     format(path, sizeof path, "%s/maps/town.tmj", root);
@@ -178,5 +179,5 @@ void test_tilemap_load(kv::TestCtx& c) {
     KV_CHECK(c, tilemap_get(e, bad) == nullptr);
 
     engine_shutdown(e);
-    io_remove_tree(scratch);
+    io_remove_tree(scratch.c_str());
 }

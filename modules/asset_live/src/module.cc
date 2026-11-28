@@ -5,6 +5,7 @@
 #include "korvid/asset/reload.h"
 #include "korvid/core/engine.h"
 #include "korvid/core/format.h"
+#include "korvid/core/path.h"
 #include "korvid/core/log.h"
 #include "korvid/core/phase.h"
 #include "korvid/core/time.h"
@@ -24,13 +25,12 @@ struct LiveState {
     Engine*        e = nullptr;
     bool           off = false;
     u16            fixed_port = 0;          // KV_GOLDBERG=PORT
-    char           tree[KV_PLATFORM_PATH_MAX] = {};
+    PathBuf        tree;                      // the output tree goldberg watches, no trailing '/'; empty: none
     char           name[64] = "program";
     NetSocket      sock;
     bool           said_hello = false;
     f64            next_try = 0.0;
-    char           line[1024] = {};
-    u32            line_len = 0;
+    PathBuf        line;                      // the line coming in, of any length: it names a path
     bool           told_gone = false;
     bool           watched = false;          // an engine_add_watched_waker: its socket stated to the platform
     AssetLiveStats stats;
@@ -39,11 +39,11 @@ struct LiveState {
 // The port a watch on the program's tree wrote, or 0.
 u16 tree_port(const LiveState& s) {
     if (s.fixed_port) return s.fixed_port;
-    if (!s.tree[0]) return 0;
-    char path[KV_PLATFORM_PATH_MAX + 32];
-    format(path, sizeof path, "%s/.goldberg-port", s.tree);
+    if (s.tree.empty()) return 0;
+    LocalPath path;
+    path.setf("%s/.goldberg-port", s.tree.c_str());
     IoBytes b;
-    if (!io_read_file(path, &b)) return 0;
+    if (!io_read_file(path.c_str(), &b)) return 0;
     char text[16] = {};
     memcpy(text, b.data, b.size < sizeof text - 1 ? b.size : sizeof text - 1);
     b.free();
@@ -55,7 +55,7 @@ void drop(LiveState& s) {
     if (os_handle_open(s.sock.fd)) s.sock.close();
     s.sock = NetSocket{};
     s.said_hello = false;
-    s.line_len = 0;
+    s.line.clear();
     if (s.stats.connected) KV_INFO("asset_live", "goldberg went away: assets reload no more until it is back");
     s.stats.connected = false;
 }
@@ -105,12 +105,11 @@ bool live_poll(LiveState& s) {
         for (i32 i = 0; i < n; ++i) {
             char ch = buf[i];
             if (ch == '\n') {
-                s.line[s.line_len] = 0;
-                if (s.line_len && s.line[s.line_len - 1] == '\r') s.line[s.line_len - 1] = 0;
-                take_line(s, s.line);
-                s.line_len = 0;
-            } else if (s.line_len + 1 < sizeof s.line) {
-                s.line[s.line_len++] = ch;
+                if (s.line.len() && s.line.c_str()[s.line.len() - 1] == '\r') s.line.truncate(s.line.len() - 1);
+                take_line(s, s.line.data());
+                s.line.clear();
+            } else {
+                s.line.append(ch);
             }
         }
     }
@@ -152,14 +151,14 @@ bool live_startup(Engine& e, ModuleInstance& self) {
         else if (long p = strtol(env, nullptr, 10); p > 0 && p < 65536) s->fixed_port = (u16)p;
     }
     if (!s->off && !s->fixed_port) {
-        if (!platform_assets_dir(s->tree, sizeof s->tree)) s->tree[0] = 0;
+        if (!platform_assets_dir(s->tree)) s->tree.clear();
     }
     // Its name: the output tree's (build/assets/<program>), else "program".
-    if (s->tree[0]) {
-        usize n = strlen(s->tree);
-        while (n && (s->tree[n - 1] == '/' || s->tree[n - 1] == '\\')) s->tree[--n] = 0;
-        const char* slash = strrchr(s->tree, '/');
-        format(s->name, sizeof s->name, "%s", slash ? slash + 1 : s->tree);
+    if (!s->tree.empty()) {
+        u32 n = s->tree.len();
+        while (n && (s->tree.c_str()[n - 1] == '/' || s->tree.c_str()[n - 1] == '\\')) s->tree.truncate(--n);
+        const char* slash = strrchr(s->tree.c_str(), '/');
+        format(s->name, sizeof s->name, "%s", slash ? slash + 1 : s->tree.c_str());
     }
 #endif
     if (!s->off) { s->watched = true; engine_add_watched_waker(e, live_wake, s); } // what wakes it: live_watch
@@ -173,6 +172,8 @@ void live_shutdown(Engine& e, ModuleInstance& self) {
     if (s->watched) platform_unwatch(e, s);
     if (os_handle_open(s->sock.fd)) s->sock.close();
     s->sock.out.free();
+    s->tree.free();
+    s->line.free();
 }
 
 constinit const SystemDesc k_systems[] = {

@@ -5,6 +5,7 @@
 // over it. Its own root signature (post_fragment.slangh's registers): the push block at b0,
 // the world at t0 (a descriptor of the frame's in the shader-visible heap), the parameters
 // at t1 (the frame's upload buffer), a clamped linear sampler at s0.
+#include "korvid/core/path.h"
 #include "renderer_internal.h"
 #include "korvid/core/time.h"
 #include "korvid/core/format.h"
@@ -83,15 +84,15 @@ bool rb_post_set(Renderer* r, i32 layer, Name shader) {
     if (shader.is_null()) { post_destroy_target_later(r); return true; }
 
     if (!post_root(r)) { post_fail(r, "has no root signature"); return false; }
-    char file[96];
-    format(file, sizeof file, "%s.dxil.zip", name_str(shader));
+    LocalPath file;
+    file.setf("%s.dxil.zip", name_str(shader));
     if (r->io) { // asked of the I/O queue: the pass is off until both have come (rb_post_shader_landed)
         if (!p.vertex.data && p.read_vertex.is_null() && !rb_shader_ask(r, "post.dxil.zip", &p.read_vertex)) { post_fail(r, "has no vertex shader (post.dxil.zip)"); return false; }
-        if (!rb_shader_ask(r, file, &p.read_fragment)) { post_fail(r, "did not load"); return false; }
+        if (!rb_shader_ask(r, file.c_str(), &p.read_fragment)) { post_fail(r, "did not load"); return false; }
         return true;
     }
     if (!p.vertex.data && !rb_load_shader(r, "post.dxil.zip", "vs_post", &p.vertex)) { post_fail(r, "has no vertex shader (post.dxil.zip)"); return false; }
-    if (!rb_load_shader(r, file, "fs_main", &p.fragment)) { post_fail(r, "did not load"); return false; }
+    if (!rb_load_shader(r, file.c_str(), "fs_main", &p.fragment)) { post_fail(r, "did not load"); return false; }
     return rb_post_create_pipeline(r);
 }
 
@@ -102,12 +103,12 @@ bool rb_post_shader_landed(Renderer* r, const IoCompletion& c) {
     bool vertex = c.request == p.read_vertex;
     if (!vertex && c.request != p.read_fragment) return false;
     (vertex ? p.read_vertex : p.read_fragment) = Handle{};
-    char file[96];
-    if (vertex) format(file, sizeof file, "post.dxil.zip");
-    else format(file, sizeof file, "%s.dxil.zip", name_str(p.shader));
+    LocalPath file;
+    if (vertex) file.setf("post.dxil.zip");
+    else file.setf("%s.dxil.zip", name_str(p.shader));
     const char* entry = vertex ? "vs_post" : "fs_main";
-    if (c.status != IoStatus::Done) KV_ERROR("d3d12", "cannot read shader '%s': %s", file, c.status == IoStatus::Cancelled ? "cancelled" : os_error_text(c.error));
-    if (c.status != IoStatus::Done || !rb_shader_entries_from(file, c.bytes.data, c.bytes.size, &entry, vertex ? &p.vertex : &p.fragment, 1)) {
+    if (c.status != IoStatus::Done) KV_ERROR("d3d12", "cannot read shader '%s': %s", file.c_str(), c.status == IoStatus::Cancelled ? "cancelled" : os_error_text(c.error));
+    if (c.status != IoStatus::Done || !rb_shader_entries_from(file.c_str(), c.bytes.data, c.bytes.size, &entry, vertex ? &p.vertex : &p.fragment, 1)) {
         if (!p.shader.is_null() && !p.failed) post_fail(r, vertex ? "has no vertex shader (post.dxil.zip)" : "did not load");
         return true;
     }

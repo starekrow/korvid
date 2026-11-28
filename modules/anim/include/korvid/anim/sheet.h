@@ -30,7 +30,7 @@ struct AnimSheetClip { Name name; Handle clip; };           // "walk.down"
 struct AnimSheetSet  { Name set; Name variant; Handle clip; }; // walk / down
 
 struct AnimSheet {
-    char       path[KV_ASSET_PATH_MAX];
+    PathBuf    path;
     AssetState state = AssetState::Pending;
     AssetError error = AssetError::None;
     u32        refs  = 0;
@@ -58,13 +58,14 @@ Handle           anim_sheet_variant(Engine& e, Handle sheet, const char* set, co
 // the clips' own ("walk.down"). Its temporaries go on the thread's scratch: call it inside
 // a MemScope. False with the reason on a bad file.
 struct AnimSheetParsed {
-    char  texture[KV_ASSET_PATH_MAX];
+    PathBuf texture;             // on the parse's allocator
     vec2  cell_size;
     u32   cols = 0, rows = 0;
     Array<AnimClipDesc>  clips;  // name points into the parse's allocator
     Array<AnimSheetSet>  sets;   // clip is the index into clips, as a handle's bits
 };
-bool anim_sheet_parse_header(const char* text, usize len, char* texture, usize cap, const char** error);
+// The sheet's "texture", into `texture` (grown on `alloc`; null: the general allocator).
+bool anim_sheet_parse_header(const char* text, usize len, PathBuf& texture, const char** error, Allocator* alloc = nullptr);
 bool anim_sheet_parse(const char* text, usize len, u32 image_w, u32 image_h, Allocator* alloc, AnimSheetParsed& out, const char** error);
 
 } // namespace kv

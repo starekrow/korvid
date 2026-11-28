@@ -118,7 +118,8 @@ bool kbf_parse(const char* text, usize len, Allocator* strings, BitmapFontDesc& 
 Handle asset_load_bitmap_font(Engine& e, const char* name, const BitmapFontDesc& desc, f32 px);
 
 struct FontAsset {
-    char       path[KV_ASSET_PATH_MAX];      // as given to asset_load_font
+    PathBuf    path;                         // its identity (asset_path_key), or a bitmap font's name
+    PathBuf    key;                          // the table's: path@px, and the fallback list's and the set's hashes
     AssetState state = AssetState::Pending;
     AssetError error = AssetError::None;     // Decode for a file stb_truetype rejects
     Handle     texture;                      // render.texture: the first page, valid from load on (null without AssetFontPages)

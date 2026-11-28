@@ -1,4 +1,5 @@
 #include "korvid/pack/zip.h"
+#include "korvid/core/path.h"
 #include "korvid/core/sort.h"
 #include "korvid/core/array.h"
 #include "korvid/core/bytes.h"
@@ -67,11 +68,11 @@ void tally(PackTable& t) {
 
 // ---- paths -------------------------------------------------------------------------------------
 
-bool pack_normalize(const char* in, char* out, usize cap) {
-    if (!in || !cap) return false;
-    usize n = 0;
-    const char* p = in;
-    while (*p) {
+bool pack_normalize(const char* in, PathBuf& out) {
+    out.clear();
+    if (!in) return false;
+    if (in[0] == '/' || in[0] == '\\') return false; // absolute
+    for (const char* p = in; *p;) {
         // One segment: up to a separator.
         while (*p == '/' || *p == '\\') ++p;
         if (!*p) break;
@@ -79,16 +80,11 @@ bool pack_normalize(const char* in, char* out, usize cap) {
         while (*p && *p != '/' && *p != '\\') ++p;
         usize len = (usize)(p - seg);
         if (len == 1 && seg[0] == '.') continue;
-        if (len == 2 && seg[0] == '.' && seg[1] == '.') return false;
-        if (n && n + 1 >= cap) return false;
-        if (n) out[n++] = '/';
-        if (n + len >= cap) return false;
-        memcpy(out + n, seg, len);
-        n += len;
+        if (len == 2 && seg[0] == '.' && seg[1] == '.') { out.clear(); return false; }
+        if (out.len()) out.append('/');
+        out.append(seg, len);
     }
-    if (in[0] == '/' || in[0] == '\\') return false; // absolute
-    out[n] = 0;
-    return n > 0;
+    return out.len() > 0;
 }
 
 u64 pack_path_hash(const char* normalized) { return hash_str(normalized); }
@@ -145,6 +141,7 @@ bool zip_read_central(const u8* cd, usize cd_len, const ZipTail& tail, Allocator
     if (!entries || !names) { free_in(a, entries, sizeof(PackEntry) * (count ? count : 1)); free_in(a, names, cd_len + count + 1); return fail(error, "out of memory"); }
     usize at = 0, names_len = 0;
     u32 n = 0, skipped = 0;
+    LocalPath raw, normed;
     for (u32 i = 0; i < count; ++i) {
         if (at + 46 > cd_len || load_le32(cd + at) != kSigCentral) { free_in(a, entries, sizeof(PackEntry) * (count ? count : 1)); free_in(a, names, cd_len + count + 1); return fail(error, "bad central directory entry"); }
         const u8* h = cd + at;
@@ -170,13 +167,12 @@ bool zip_read_central(const u8* cd, usize cd_len, const ZipTail& tail, Allocator
             xa += 4 + sz;
         }
         at = next;
-        char raw[KV_PACK_PATH_MAX], norm[KV_PACK_PATH_MAX];
         bool dir = name_len && (h[46 + name_len - 1] == '/' || h[46 + name_len - 1] == '\\');
         if (dir) continue;
-        if (name_len == 0 || name_len >= sizeof raw) { ++skipped; continue; }
-        memcpy(raw, h + 46, name_len);
-        raw[name_len] = 0;
-        if (memchr(raw, 0, name_len) || !pack_normalize(raw, norm, sizeof norm)) { ++skipped; continue; }
+        if (name_len == 0 || memchr(h + 46, 0, name_len)) { ++skipped; continue; }
+        raw.set((const char*)h + 46, name_len);
+        if (!pack_normalize(raw.c_str(), normed)) { ++skipped; continue; }
+        const char* norm = normed.c_str();
         if (strcmp(norm, KV_PACK_INDEX_NAME) != 0 && strncmp(norm, ".kpak/", 6) == 0) { ++skipped; continue; } // reserved
         u16 flags = 0;
         if ((gp & 1) || (method != ZipStored && method != ZipDeflate)) flags |= PackEntryUnsupported;
@@ -345,11 +341,18 @@ void central_header(Out& o, const Planned& f) {
 bool kpak_write(Span<const PackWriteFile> files, bool (*write)(void*, const void*, usize), void* user, Allocator* scratch, const char** error) {
     u32 n = (u32)files.len;
     Planned* plan = (Planned*)alloc_in(scratch, sizeof(Planned) * (n + 1));
-    char* names = (char*)alloc_in(scratch, (usize)(n + 1) * KV_PACK_PATH_MAX);
+    // The names, normalized: no longer than as given, a NUL each.
+    usize all = 0;
+    for (u32 i = 0; i < n; ++i) all += (files[i].name ? strlen(files[i].name) : 0) + 1;
+    char* names = (char*)alloc_in(scratch, all + 1);
     if (!plan || !names) return fail(error, "out of memory");
+    LocalPath normed;
+    usize used = 0;
     for (u32 i = 0; i < n; ++i) {
-        char* nm = names + (usize)(i + 1) * KV_PACK_PATH_MAX;
-        if (!files[i].name || !pack_normalize(files[i].name, nm, KV_PACK_PATH_MAX)) return fail(error, "a name that does not normalize");
+        if (!files[i].name || !pack_normalize(files[i].name, normed)) return fail(error, "a name that does not normalize");
+        char* nm = names + used;
+        memcpy(nm, normed.c_str(), normed.len() + 1);
+        used += normed.len() + 1;
         if (strncmp(nm, ".kpak/", 6) == 0) return fail(error, "names under .kpak/ are reserved");
         if (!utf8_valid(nm, strlen(nm))) return fail(error, "a name that is not UTF-8");
         Planned& p = plan[i + 1];

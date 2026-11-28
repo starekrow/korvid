@@ -24,7 +24,7 @@ constexpr u32 kBitmapPageMax = 4096; // a page's side at most: an image of more 
 struct FontBitmap {
     u8     stage = 0;                    // 0 the .kbf being read, 1 the image, 2 made
     Handle io;
-    char   image[KV_ASSET_PATH_MAX] = {};
+    PathBuf image;                       // the image, resolved beside the .kbf
     u32    cell_w = 0, cell_h = 0, advance = 0;
     u32*   chars = nullptr;              // the cells' code points, in order
     u32    char_count = 0;
@@ -86,7 +86,7 @@ void fail_bitmap(Engine& e, AssetState_& s, Handle h, FontAsset& f, AssetError e
     f.error = err;
     if (f.bitmap) f.bitmap->io = Handle{};
     ++s.fonts_failed;
-    KV_WARN("asset", "bitmap font '%s' %gpx: %s%s%s", f.path, f.px, asset_error_name(err), detail ? ": " : "", detail ? detail : "");
+    KV_WARN("asset", "bitmap font '%s' %gpx: %s%s%s", f.path.c_str(), f.px, asset_error_name(err), detail ? ": " : "", detail ? detail : "");
     e.events.emit(AssetFailed{h, err});
 }
 
@@ -96,12 +96,11 @@ void fail_bitmap(Engine& e, AssetState_& s, Handle h, FontAsset& f, AssetError e
 // "." dropped, ".." taking one off, repeated separators folded. A ".." past the root is
 // Outside, not a path the queue refuses later. Without a base (a description given in code),
 // the name from the root.
-enum class KbfPath : u8 { Ok, Outside, Long, Empty };
-KbfPath kbf_image_path(const char* base, const char* rel, char* out, usize cap) {
+enum class KbfPath : u8 { Ok, Outside, Empty };
+KbfPath kbf_image_path(const char* base, const char* rel, PathBuf& out) {
     usize n = 0;
     if (base) for (usize i = 0; base[i]; ++i) if (base[i] == '/') n = i; // the directory, without its last '/'
-    if (n >= cap) return KbfPath::Long;
-    if (n) memcpy(out, base, n);
+    out.set(base, n);
     for (const char* p = rel; *p;) {
         while (*p == '/' || *p == '\\') ++p;
         if (!*p) break;
@@ -110,28 +109,25 @@ KbfPath kbf_image_path(const char* base, const char* rel, char* out, usize cap) 
         usize len = (usize)(p - seg);
         if (len == 1 && seg[0] == '.') continue;
         if (len == 2 && seg[0] == '.' && seg[1] == '.') {
-            if (!n) return KbfPath::Outside;
-            while (n && out[n - 1] != '/') --n;
-            if (n) --n;
+            u32 k = out.len();
+            if (!k) return KbfPath::Outside;
+            while (k && out.c_str()[k - 1] != '/') --k;
+            out.truncate(k ? k - 1 : 0);
             continue;
         }
-        if (n + (n ? 1 : 0) + len >= cap) return KbfPath::Long;
-        if (n) out[n++] = '/';
-        memcpy(out + n, seg, len);
-        n += len;
+        if (out.len()) out.append('/');
+        out.append(seg, len);
     }
-    out[n] = 0;
-    return n ? KbfPath::Ok : KbfPath::Empty;
+    return out.len() ? KbfPath::Ok : KbfPath::Empty;
 }
 
 bool describe(AssetState_& s, FontBitmap& b, const BitmapFontDesc& d, const char* base, const char** why) {
     if (!d.image || !*d.image) { *why = "it names no image"; return false; }
     if (!d.cell_w || !d.cell_h) { *why = "its cell has no size"; return false; }
     if (!d.chars || !*d.chars) { *why = "it names no characters"; return false; }
-    switch (kbf_image_path(base, d.image, b.image, sizeof b.image)) {
+    switch (kbf_image_path(base, d.image, b.image)) {
     case KbfPath::Ok: break;
     case KbfPath::Outside: *why = "its image's path is above the asset root"; return false;
-    case KbfPath::Long: *why = "its image's path is too long"; return false;
     case KbfPath::Empty: *why = "its image's path names no file"; return false;
     }
     b.cell_w = d.cell_w;
@@ -285,30 +281,31 @@ bool kbf_parse(const char* text, usize len, Allocator* strings, BitmapFontDesc& 
     return true;
 }
 
-Handle bitmap_font_load(Engine& e, AssetState_& s, const char* path, const BitmapFontDesc* desc, f32 px, Name key) {
-    if (const Handle* existing = s.font_by_key.find(key)) return *existing;
+Handle bitmap_font_load(Engine& e, AssetState_& s, const char* path, const BitmapFontDesc* desc, f32 px, const char* key) {
+    if (Handle existing = s.font_by_key.find(key, font_key_of, &s); !existing.is_null()) return existing;
     FontAsset f{};
-    strncpy(f.path, path, sizeof f.path - 1);
+    f.path.set(path, s.general);
+    f.key.set(key, s.general);
     f.px = px;
     f.state = AssetState::Pending;
     Handle h = s.fonts.create(f);
-    if (h.is_null()) return Handle{};
+    if (h.is_null()) { f.path.free(); f.key.free(); return Handle{}; }
     FontAsset* rec = s.fonts.get(h);
     FontBitmap* b = alloc_items<FontBitmap>(s.general, 1);
     *b = FontBitmap{};
     rec->bitmap = b;
     // The page's texture now, so the font's is valid from load on, as a strike's is.
     if (s.font_pages.create) {
-        char tname[KV_ASSET_PATH_MAX + 48];
-        format(tname, sizeof tname, "%s:page0", name_str(key));
-        if (!s.font_pages.create(s.font_pages.user, tname, &rec->texture, &rec->material)) rec->texture = rec->material = Handle{};
+        LocalPath tname;
+        tname.setf("%s:page0", key);
+        if (!s.font_pages.create(s.font_pages.user, tname.c_str(), &rec->texture, &rec->material)) rec->texture = rec->material = Handle{};
     }
-    s.font_by_key.set(key, h);
+    s.font_by_key.add(key, h);
     if (desc) {
         const char* why = nullptr;
         if (!describe(s, *b, *desc, nullptr, &why)) { fail_bitmap(e, s, h, *rec, AssetError::Decode, why); return h; }
         b->stage = 1;
-        submit(e, s, h, *b, b->image);
+        submit(e, s, h, *b, b->image.c_str());
     } else {
         submit(e, s, h, *b, path);
     }
@@ -326,7 +323,7 @@ bool bitmap_font_take(Engine& e, AssetState_& s, IoCompletion& c) {
         b->io = Handle{};
         if (IoQueue* io = platform_io(e)) io->reap(c.request);
         if (c.status != IoStatus::Done) {
-            fail_bitmap(e, s, h, f, c.not_found() ? AssetError::NotFound : AssetError::Read, b->stage == 0 ? "the .kbf" : b->image);
+            fail_bitmap(e, s, h, f, c.not_found() ? AssetError::NotFound : AssetError::Read, b->stage == 0 ? "the .kbf" : b->image.c_str());
             c.bytes.free();
             return true;
         }
@@ -336,7 +333,7 @@ bool bitmap_font_take(Engine& e, AssetState_& s, IoCompletion& c) {
             MemScope scope;
             BitmapFontDesc d;
             u32 line = 0;
-            bool ok = kbf_parse((const char*)c.bytes.data, c.bytes.size, mem_scratch(), d, &why, &line) && describe(s, *b, d, f.path, &why);
+            bool ok = kbf_parse((const char*)c.bytes.data, c.bytes.size, mem_scratch(), d, &why, &line) && describe(s, *b, d, f.path.c_str(), &why);
             c.bytes.free();
             if (!ok) {
                 char msg[160];
@@ -346,7 +343,7 @@ bool bitmap_font_take(Engine& e, AssetState_& s, IoCompletion& c) {
                 return true;
             }
             b->stage = 1;
-            submit(e, s, h, *b, b->image);
+            submit(e, s, h, *b, b->image.c_str());
             if (b->io.is_null()) fail_bitmap(e, s, h, f, AssetError::Read, "could not submit its image's read");
             return true;
         }
@@ -355,7 +352,7 @@ bool bitmap_font_take(Engine& e, AssetState_& s, IoCompletion& c) {
         if (!ok) { fail_bitmap(e, s, h, f, AssetError::Decode, why); return true; }
         f.state = AssetState::Ready;
         ++s.fonts_loaded;
-        KV_INFO("asset", "bitmap font '%s' %gpx ready: %u characters of %ux%u from '%s'", f.path, f.px, f.glyph_count, b->cell_w, b->cell_h, b->image);
+        KV_INFO("asset", "bitmap font '%s' %gpx ready: %u characters of %ux%u from '%s'", f.path.c_str(), f.px, f.glyph_count, b->cell_w, b->cell_h, b->image.c_str());
         e.events.emit(AssetReady{h});
         return true;
     }
@@ -375,6 +372,7 @@ void bitmap_font_free(Engine& e, AssetState_& s, FontAsset& f) {
     if (io && !b->io.is_null()) io->cancel(b->io);
     if (s.font_pages.destroy && !f.texture.is_null()) s.font_pages.destroy(s.font_pages.user, f.texture, f.material);
     free_in(s.general, b->chars, sizeof(u32) * b->char_count);
+    b->image.free();
     free_in(s.general, b->page, (usize)b->side * b->side * 4);
     free_in(s.general, f.codepoints, sizeof(u32) * b->char_count);
     if (f.glyphs) free_items(s.general, f.glyphs, b->char_count);
@@ -388,11 +386,10 @@ void bitmap_font_free(Engine& e, AssetState_& s, FontAsset& f) {
 Handle asset_load_bitmap_font(Engine& e, const char* name, const BitmapFontDesc& desc, f32 px) {
     AssetState_* s = asset_state(e);
     if (!s || !name) { KV_ERROR("asset", "cannot load bitmap font '%s': the asset module is not up", name ? name : "?"); return Handle{}; }
-    if (strlen(name) >= KV_ASSET_PATH_MAX) { KV_ERROR("asset", "name too long: '%s'", name); return Handle{}; }
     if (!(px >= 1.0f && px <= 1024.0f)) { KV_ERROR("asset", "bitmap font '%s': size %g is outside [1, 1024]", name, px); return Handle{}; }
-    char key[KV_ASSET_PATH_MAX + 32];
-    format(key, sizeof key, "%s@%g", name, px);
-    return asset_hold(*s, asset_scope_global(e), bitmap_font_load(e, *s, name, &desc, px, name_intern(key)));
+    LocalPath key;
+    key.setf("%s@%g", name, px);
+    return asset_hold(*s, asset_scope_global(e), bitmap_font_load(e, *s, name, &desc, px, key.c_str()));
 }
 
 } // namespace kv

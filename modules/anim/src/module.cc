@@ -25,10 +25,11 @@ namespace {
 AnimState_* state(Engine& e) { return anim_state(e); }
 
 void* clip_resolve(kv_handle h, void* ctx) { return ((AnimState_*)ctx)->clips.get(Handle{h}); }
-const char* clip_name_of(kv_handle h, void* ctx) { AnimClip* c = ((AnimState_*)ctx)->clips.get(Handle{h}); return c ? c->path : nullptr; }
+const char* clip_path_of(void* ctx, Handle h) { AnimClip* c = ((AnimState_*)ctx)->clips.get(h); return c ? c->path.c_str() : nullptr; }
+const char* clip_name_of(kv_handle h, void* ctx) { return clip_path_of(ctx, Handle{h}); }
 kv_handle clip_find_name(const char* name, void* ctx) {
-    const Handle* h = ((AnimState_*)ctx)->by_path.find(name_lookup(name));
-    return h ? h->bits : 0;
+    LocalPath k;
+    return ((AnimState_*)ctx)->by_path.find(asset_path_key(name, k), clip_path_of, ctx).bits;
 }
 
 // What a clip with no name is called: its content, hashed, so the same clip made in any
@@ -38,7 +39,7 @@ void derive_name(AnimClip& c) {
     h = hash_mix(h ^ hash_bytes(&c.duration, sizeof c.duration));
     for (const AnimTrack& t : c.tracks) h = hash_mix(h ^ (u64)t.channel ^ ((u64)t.interp << 8) ^ ((u64)t.count << 16));
     for (const AnimKey& k : c.keys) h = hash_mix(h ^ hash_bytes(&k.time, sizeof k.time) ^ hash_bytes(k.v, sizeof k.v) * 31 ^ k.event.hash);
-    format(c.path, sizeof c.path, "clip:%016llx", (unsigned long long)h);
+    c.path.setf("clip:%016llx", (unsigned long long)h);
 }
 
 // The asset module's view of a clip: its count, state, size and name; retirement frees it.
@@ -48,24 +49,24 @@ u64 clip_bytes(void* user, Handle h) {
     AnimClip* c = ((AnimState_*)user)->clips.get(h);
     return c ? (u64)c->keys.cap * sizeof(AnimKey) + (u64)c->tracks.cap * sizeof(AnimTrack) : 0;
 }
-const char* clip_path(void* user, Handle h) { AnimClip* c = ((AnimState_*)user)->clips.get(h); return c ? c->path : ""; }
+const char* clip_path(void* user, Handle h) { AnimClip* c = ((AnimState_*)user)->clips.get(h); return c ? c->path.c_str() : ""; }
 void clip_retire(Engine& e, void* user, Handle h) {
     AnimState_& s = *(AnimState_*)user;
     AnimClip* c = s.clips.get(h);
     if (!c) return;
     IoQueue* io = platform_io(e);
     if (io && !c->io.is_null()) io->cancel(c->io);
-    Name n = name_lookup(c->path);
-    if (const Handle* at = s.by_path.find(n); at && *at == h) s.by_path.remove(n);
+    s.by_path.remove(c->path.c_str(), h); // only if it is the one the name finds
     c->tracks.free();
     c->keys.free();
+    c->path.free();
     s.clips.destroy(h);
 }
 int clip_describe(kv_handle h, void* ctx, char* out, size_t cap) {
     AnimClip* c = ((AnimState_*)ctx)->clips.get(Handle{h});
     if (!c) return format(out, cap, "stale");
     const char* st = c->state == AssetState::Ready ? "ready" : c->state == AssetState::Failed ? "failed" : "pending";
-    return format(out, cap, "'%s' %s %.3fs %s, %u tracks, %u players", c->path, st, c->duration, anim_loop_name(c->loop), c->tracks.len, c->players);
+    return format(out, cap, "'%s' %s %.3fs %s, %u tracks, %u players", c->path.c_str(), st, c->duration, anim_loop_name(c->loop), c->tracks.len, c->players);
 }
 
 void fail_clip(Engine& e, AnimState_& s, Handle h, AnimClip& c, AssetError err, const char* detail) {
@@ -73,7 +74,7 @@ void fail_clip(Engine& e, AnimState_& s, Handle h, AnimClip& c, AssetError err, 
     c.error = err;
     c.io    = Handle{};
     ++s.failed;
-    KV_WARN("anim", "clip '%s': %s%s%s", c.path, asset_error_name(err), detail ? ": " : "", detail ? detail : "");
+    KV_WARN("anim", "clip '%s': %s%s%s", c.path.c_str(), asset_error_name(err), detail ? ": " : "", detail ? detail : "");
     e.events.emit(AssetFailed{h, err});
 }
 
@@ -108,14 +109,14 @@ void anim_pump(TickContext& ctx) {
             fail_clip(e, s, h, *clip, AssetError::Parse, detail);
             continue;
         }
-        char path[KV_ASSET_PATH_MAX];
-        memcpy(path, clip->path, sizeof path);
+        PathBuf path = clip->path; // the record's name stays; the parse's own goes
         u32 refs = clip->refs;
+        parsed.path.free();
         *clip = parsed;
-        memcpy(clip->path, path, sizeof path);
+        clip->path = path;
         clip->refs = refs;
         ++s.loaded;
-        KV_INFO("anim", "clip '%s' ready: %.3fs %s, %u tracks, %u keys", clip->path, clip->duration, anim_loop_name(clip->loop), clip->tracks.len, clip->keys.len);
+        KV_INFO("anim", "clip '%s' ready: %.3fs %s, %u tracks, %u keys", clip->path.c_str(), clip->duration, anim_loop_name(clip->loop), clip->tracks.len, clip->keys.len);
         e.events.emit(AssetReady{h});
     }
 }
@@ -270,6 +271,7 @@ void anim_shutdown(Engine& e, ModuleInstance& self) {
         AnimClip& c = s->clips.items[i];
         c.tracks.free();
         c.keys.free();
+        c.path.free();
     }
     KV_INFO("anim", "%u clips loaded, %u failed, %u created", s->loaded, s->failed, s->created);
     kv_handle_kind_unregister(s->kind);
@@ -288,16 +290,16 @@ void clips_list(CliContext& ctx, const char* dir, CliEmitFn emit, void* user) {
         const AnimClip& c = s->clips.items[i];
         char summary[96];
         format(summary, sizeof summary, "%s, %.3f s %s, %u tracks, %u players", clip_state_name(c.state), c.duration, anim_loop_name(c.loop), c.tracks.len, c.players);
-        if (!tree.add(c.path, false, summary)) return;
+        if (!tree.add(c.path.c_str(), false, summary)) return;
     }
 }
 
 bool clips_describe(CliContext& ctx, const char* rel) {
     AnimState_* s = state(*ctx.engine);
     for (u32 i = 0; s && i < s->clips.len; ++i) {
-        if (!s->clips.is_alive(i) || strcmp(s->clips.items[i].path, rel) != 0) continue;
+        if (!s->clips.is_alive(i) || strcmp(s->clips.items[i].path.c_str(), rel) != 0) continue;
         const AnimClip& c = s->clips.items[i];
-        ctx.print("%s: %s, %.3f s, %s, %u tracks, %u keys, %u players", c.path, clip_state_name(c.state), c.duration, anim_loop_name(c.loop), c.tracks.len, c.keys.len, c.players);
+        ctx.print("%s: %s, %.3f s, %s, %u tracks, %u keys, %u players", c.path.c_str(), clip_state_name(c.state), c.duration, anim_loop_name(c.loop), c.tracks.len, c.keys.len, c.players);
         for (const AnimTrack& t : c.tracks) {
             char line[512];
             usize at = (usize)format(line, sizeof line, "  %-8s %-6s", anim_channel_name(t.channel), t.interp == AnimInterp::Linear ? "linear" : "step");
@@ -349,16 +351,16 @@ Handle anim_create(Engine& e, const AnimClipDesc& desc) { return anim_create(e, 
 
 Handle anim_find(Engine& e, const char* name) {
     AnimState_* s = state(e);
-    char key_[KV_ASSET_PATH_MAX];
-    const Handle* h = s && name ? s->by_path.find(name_lookup(asset_path_key(name, key_))) : nullptr;
-    return h && s->clips.valid(*h) ? *h : Handle{};
+    LocalPath key_;
+    Handle h = s && name ? s->by_path.find(asset_path_key(name, key_), clip_path_of, s) : Handle{};
+    return s && s->clips.valid(h) ? h : Handle{};
 }
 
 namespace {
 
 // The scope's reference, as every load takes one; a null scope leaves it to the caller.
 Handle held(Engine& e, Handle scope, Handle h) {
-    if (!h.is_null() && !scope.is_null() && !asset_scope_add(e, scope, h)) KV_WARN("anim", "clip '%s': the scope is stale", anim_clip(e, h)->path);
+    if (!h.is_null() && !scope.is_null() && !asset_scope_add(e, scope, h)) KV_WARN("anim", "clip '%s': the scope is stale", anim_clip(e, h)->path.c_str());
     return h;
 }
 
@@ -368,18 +370,16 @@ Handle anim_load(Engine& e, const char* path, Handle scope) {
     AnimState_* s = state(e);
     IoQueue* io = platform_io(e);
     if (!s || !io || !path) { KV_ERROR("anim", "cannot load '%s': anim and platform must be up", path ? path : "?"); return Handle{}; }
-    if (strlen(path) >= KV_ASSET_PATH_MAX) { KV_ERROR("anim", "path too long: '%s'", path); return Handle{}; }
-    char key_[KV_ASSET_PATH_MAX];
+    LocalPath key_;
     path = asset_path_key(path, key_);
-    Name name = name_intern(path);
-    if (const Handle* existing = s->by_path.find(name)) return held(e, scope, *existing);
+    if (Handle existing = s->by_path.find(path, clip_path_of, s); !existing.is_null()) return held(e, scope, existing);
 
     AnimClip c{};
-    utf8_copy(c.path, sizeof c.path, path);
+    c.path.set(path, s->general);
     c.state = AssetState::Pending;
     Handle h = s->clips.create(c);
-    if (h.is_null()) return Handle{};
-    s->by_path.set(name, h);
+    if (h.is_null()) { c.path.free(); return Handle{}; }
+    s->by_path.add(path, h);
 
     IoRequest req;
     req.path  = path;
@@ -398,11 +398,11 @@ Handle anim_create(Engine& e, const AnimClipDesc& desc, Handle scope) {
     if (!s) { KV_ERROR("anim", "cannot create '%s': anim is not up", desc.name); return Handle{}; }
     AnimClip c;
     const char* why = nullptr;
-    if (!anim_build(desc, s->general, c, &why)) { KV_ERROR("anim", "clip '%s': %s", desc.name, why); c.tracks.free(); c.keys.free(); return Handle{}; }
-    if (!c.path[0]) derive_name(c);
+    if (!anim_build(desc, s->general, c, &why)) { KV_ERROR("anim", "clip '%s': %s", desc.name, why); c.tracks.free(); c.keys.free(); c.path.free(); return Handle{}; }
+    if (c.path.empty()) derive_name(c);
     Handle h = s->clips.create(c);
-    if (h.is_null()) { c.tracks.free(); c.keys.free(); return Handle{}; }
-    s->by_path.get_or_insert(name_intern(c.path), h); // the first live one keeps the name
+    if (h.is_null()) { c.tracks.free(); c.keys.free(); c.path.free(); return Handle{}; }
+    if (s->by_path.find(c.path.c_str(), clip_path_of, s).is_null()) s->by_path.add(c.path.c_str(), h); // the first live one keeps the name
     ++s->created;
     return held(e, scope, h);
 }

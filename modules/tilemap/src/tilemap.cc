@@ -38,7 +38,7 @@ struct Instance {
 struct TilemapState {
     Allocator*         general = nullptr;
     Pool<TilemapAsset> maps;
-    Map<Name, Handle>  by_path;
+    AssetPathIndex     by_path;
     Pool<Instance>     instances;
     u16                map_kind = 0, instance_kind = 0;
     u32                tile_ktable = 0, animtile_ktable = 0;
@@ -61,7 +61,7 @@ void fail_map(Engine& e, TilemapState& s, Handle h, TilemapAsset& m, AssetError 
     m.error = err;
     if (why) utf8_copy(m.error_text, sizeof m.error_text, why);
     ++s.failed;
-    KV_WARN("tilemap", "'%s': %s%s%s", m.path, asset_error_name(err), why ? ": " : "", why ? why : "");
+    KV_WARN("tilemap", "'%s': %s%s%s", m.path.c_str(), asset_error_name(err), why ? ": " : "", why ? why : "");
     e.events.emit(AssetFailed{h, err});
 }
 
@@ -86,7 +86,8 @@ void drop_contents(Engine& e, TilemapState& s, TilemapAsset& m) {
 
 u32*        kind_refs(void* user, Handle h) { TilemapAsset* m = ((TilemapState*)user)->maps.get(h); return m ? &m->refs : nullptr; }
 AssetState  kind_state(void* user, Handle h) { TilemapAsset* m = ((TilemapState*)user)->maps.get(h); return m ? m->state : AssetState::Failed; }
-const char* kind_path(void* user, Handle h) { TilemapAsset* m = ((TilemapState*)user)->maps.get(h); return m ? m->path : "?"; }
+const char* map_path_of(void* user, Handle h) { TilemapAsset* m = ((TilemapState*)user)->maps.get(h); return m ? m->path.c_str() : nullptr; }
+const char* kind_path(void* user, Handle h) { const char* p = map_path_of(user, h); return p ? p : "?"; }
 u64 kind_bytes(void* user, Handle h) {
     TilemapAsset* m = ((TilemapState*)user)->maps.get(h);
     Arena* a = m ? (Arena*)m->mem : nullptr;
@@ -97,8 +98,9 @@ void kind_retire(Engine& e, void* user, Handle h) {
     TilemapAsset* m = s.maps.get(h);
     if (!m) return;
     drop_contents(e, s, *m);
-    s.by_path.remove(name_intern(m->path));
-    KV_INFO("tilemap", "'%s' retired", m->path);
+    s.by_path.remove(m->path.c_str(), h);
+    KV_INFO("tilemap", "'%s' retired", m->path.c_str());
+    m->path.free();
     s.maps.destroy(h);
 }
 
@@ -107,7 +109,7 @@ int map_describe(kv_handle h, void* ctx, char* out, size_t cap) {
     TilemapAsset* m = ((TilemapState*)ctx)->maps.get(Handle{h});
     if (!m) return format(out, cap, "stale");
     const char* st = m->state == AssetState::Ready ? "ready" : m->state == AssetState::Failed ? "failed" : "pending";
-    return format(out, cap, "'%s' %s %ux%u of %ux%u, %u layers", m->path, st, m->width, m->height, m->tile_w, m->tile_h, m->layer_count);
+    return format(out, cap, "'%s' %s %ux%u of %ux%u, %u layers", m->path.c_str(), st, m->width, m->height, m->tile_w, m->tile_h, m->layer_count);
 }
 void* instance_resolve(kv_handle h, void* ctx) { return ((TilemapState*)ctx)->instances.get(Handle{h}); }
 int instance_describe(kv_handle h, void* ctx, char* out, size_t cap) {
@@ -150,10 +152,10 @@ void make_tile_clips(Engine& e, TilemapAsset& m) {
             AnimTrackDesc track;
             track.channel = AnimChannel::Uv;
             track.keys = Span<const AnimKey>(keys, tile.frames.count);
-            char name[KV_ASSET_PATH_MAX + 24];
-            format(name, sizeof name, "%s#tile%u", m.path, ts.first_gid + tile.local);
+            LocalPath name;
+            name.setf("%s#tile%u", m.path.c_str(), ts.first_gid + tile.local);
             AnimClipDesc d;
-            d.name = name;
+            d.name = name.c_str();
             d.duration = at;
             d.loop = AnimLoop::Loop;
             d.tracks = Span<const AnimTrackDesc>(&track, 1);
@@ -172,7 +174,7 @@ void advance(Engine& e, TilemapState& s, Handle h, TilemapAsset& m) {
         const BlobAsset* b = asset_blob(e, m.blob);
         if (!b || b->state == AssetState::Failed) { fail_map(e, s, h, m, b ? b->error : AssetError::Read, nullptr); return; }
         if (b->state != AssetState::Ready) return;
-        if (!tilemap_parse_map((const char*)b->data, b->size, m.path, &arena->a, m, why, sizeof why)) { fail_map(e, s, h, m, AssetError::Parse, why); return; }
+        if (!tilemap_parse_map((const char*)b->data, b->size, m.path.c_str(), &arena->a, m, why, sizeof why)) { fail_map(e, s, h, m, AssetError::Parse, why); return; }
         Deps* d = deps_of(m);
         if (m.tileset_count > KV_COUNTOF(d->tileset_blob)) { fail_map(e, s, h, m, AssetError::Parse, "more than 64 tilesets"); return; }
         for (u32 i = 0; i < m.tileset_count; ++i)
@@ -190,12 +192,10 @@ void advance(Engine& e, TilemapState& s, Handle h, TilemapAsset& m) {
         for (u32 i = 0; i < m.tileset_count; ++i) {
             if (m.tilesets[i].image) continue;
             const BlobAsset* b = asset_blob(e, d->tileset_blob[i]);
-            char base[KV_ASSET_PATH_MAX];
-            utf8_copy(base, sizeof base, m.tilesets[i].name);
-            if (!tilemap_parse_tileset((const char*)b->data, b->size, base, &arena->a, m, i, why, sizeof why)) {
-                char full[KV_ASSET_PATH_MAX + sizeof why + 4];
-                format(full, sizeof full, "%s: %s", base, why);
-                fail_map(e, s, h, m, AssetError::Parse, full);
+            LocalPath base(m.tilesets[i].name), full;
+            if (!tilemap_parse_tileset((const char*)b->data, b->size, base.c_str(), &arena->a, m, i, why, sizeof why)) {
+                full.setf("%s: %s", base.c_str(), why);
+                fail_map(e, s, h, m, AssetError::Parse, full.c_str());
                 return;
             }
         }
@@ -213,7 +213,7 @@ void advance(Engine& e, TilemapState& s, Handle h, TilemapAsset& m) {
         Renderer* r = renderer_get(e);
         for (u32 i = 0; i < m.tileset_count; ++i) {
             const TextureAsset* t = asset_texture(e, m.tilesets[i].texture);
-            if (!t || t->state == AssetState::Failed) KV_WARN("tilemap", "'%s': tileset image '%s' failed; its tiles show the placeholder", m.path, m.tilesets[i].image);
+            if (!t || t->state == AssetState::Failed) KV_WARN("tilemap", "'%s': tileset image '%s' failed; its tiles show the placeholder", m.path.c_str(), m.tilesets[i].image);
             if (r) {
                 MaterialDesc md;
                 md.texture = t ? t->texture : Handle{};
@@ -231,7 +231,7 @@ void advance(Engine& e, TilemapState& s, Handle h, TilemapAsset& m) {
         m.state = AssetState::Ready;
         m.stage = 3;
         ++s.loaded;
-        KV_INFO("tilemap", "'%s' ready: %ux%u of %ux%u px, %u layers, %u objects, %u tilesets, %u solid shapes, %llu KB", m.path, m.width, m.height,
+        KV_INFO("tilemap", "'%s' ready: %ux%u of %ux%u px, %u layers, %u objects, %u tilesets, %u solid shapes, %llu KB", m.path.c_str(), m.width, m.height,
                 m.tile_w, m.tile_h, m.layer_count, m.object_count, m.tileset_count, m.solid_rect_count, (unsigned long long)(arena->used / 1024));
         e.events.emit(AssetReady{h});
     }
@@ -293,7 +293,7 @@ void tilemap_shutdown(Engine& e, ModuleInstance& self) {
     for (u32 i = 0; i < s->instances.len; ++i)
         if (s->instances.is_alive(i)) free_in(s->general, s->instances.items[i].rows, sizeof(Handle) * (s->instances.items[i].row_count ? s->instances.items[i].row_count : 1));
     for (u32 i = 0; i < s->maps.len; ++i)
-        if (s->maps.is_alive(i)) drop_contents(e, *s, s->maps.items[i]);
+        if (s->maps.is_alive(i)) { drop_contents(e, *s, s->maps.items[i]); s->maps.items[i].path.free(); }
     KV_INFO("tilemap", "%u maps loaded, %u failed", s->loaded, s->failed);
     kv_handle_kind_unregister(s->map_kind);
     kv_handle_kind_unregister(s->instance_kind);
@@ -327,24 +327,21 @@ KV_MODULE_DEFINE(tilemap_module) = {
 Handle tilemap_load(Engine& e, const char* path, Handle scope) {
     TilemapState* s = state(e);
     if (!s || !path) { KV_ERROR("tilemap", "cannot load '%s': the module is not up", path ? path : "?"); return Handle{}; }
-    if (strlen(path) >= KV_ASSET_PATH_MAX) { KV_ERROR("tilemap", "path too long: '%s'", path); return Handle{}; }
-    char key_[KV_ASSET_PATH_MAX];
+    LocalPath key_;
     path = asset_path_key(path, key_);
-    Name name = name_intern(path);
-    Handle h;
-    if (const Handle* existing = s->by_path.find(name)) h = *existing;
-    else {
+    Handle h = s->by_path.find(path, map_path_of, s);
+    if (h.is_null()) {
         TilemapAsset m{};
-        utf8_copy(m.path, sizeof m.path, path);
         Arena* a = (Arena*)alloc_in(s->general, sizeof(Arena) + sizeof(Deps));
         if (!a) return Handle{};
         *a = Arena{};
         memset((void*)(a + 1), 0, sizeof(Deps));
         if (!arena_create(*a, kMapArena, "tilemap", s->general->tag)) { free_in(s->general, a, sizeof(Arena) + sizeof(Deps)); return Handle{}; }
         m.mem = a;
+        m.path.set(path, s->general);
         h = s->maps.create(m);
-        if (h.is_null()) { arena_destroy(*a); free_in(s->general, a, sizeof(Arena) + sizeof(Deps)); return Handle{}; }
-        s->by_path.set(name, h);
+        if (h.is_null()) { arena_destroy(*a); free_in(s->general, a, sizeof(Arena) + sizeof(Deps)); m.path.free(); return Handle{}; }
+        s->by_path.add(path, h);
         TilemapAsset* rec = s->maps.get(h);
         rec->blob = asset_load_blob(e, path, Handle{});
         asset_ref(e, rec->blob);
@@ -391,7 +388,7 @@ Handle spawn_tile(KTable& tiles, KTable* animtiles, const TilemapAsset& m, u32 g
     point2 c = tilemap_to_world(origin, (left + w * 0.5f) * scale, (bottom - h * 0.5f) * scale);
     const MapTile* info = tilemap_tile_info(m, gid);
     if (info && !info->clip.is_null()) {
-        if (!animtiles) { KV_WARN("tilemap", "'%s' has animated tiles: declare tilemap.animtile in the writes", m.path); return Handle{}; }
+        if (!animtiles) { KV_WARN("tilemap", "'%s' has animated tiles: declare tilemap.animtile in the writes", m.path.c_str()); return Handle{}; }
         return animtiles->spawn(transform2_at(c, D ? 1.57079633f : 0.0f), sp, anim_player(info->clip));
     }
     return tiles.spawn(transform2_at(c, D ? 1.57079633f : 0.0f), sp);
@@ -503,8 +500,8 @@ int tilemap_object_name(const TilemapAsset& m, const MapObject& o, char* out, us
             if (m.objects[i].name && !strcmp(m.objects[i].name, o.name)) ++same;
         if (same == 1) return format(out, cap, "%s", o.name);
     }
-    const char* stem = strrchr(m.path, '/');
-    stem = stem ? stem + 1 : m.path;
+    const char* stem = strrchr(m.path.c_str(), '/');
+    stem = stem ? stem + 1 : m.path.c_str();
     const char* dot = strrchr(stem, '.');
     int len = dot ? (int)(dot - stem) : (int)strlen(stem);
     return format(out, cap, "%.*s#%u", len, stem, o.id);

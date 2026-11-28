@@ -3,6 +3,7 @@
 // it ends cleanly; the tile hashes leave a tile undrawn exactly when its draws are as they
 // were (milestone 3). Called through the backend's namespace: render's dispatcher is the
 // program's, and this test links no other backend.
+#include "korvid/core/path.h"
 #include "../src/renderer_internal.h"
 #include "korvid/renderer-cpu/module.h"
 #include "korvid/render/ui.h"
@@ -37,9 +38,10 @@ void test_headless(TestCtx& c) {
     // A frame: the clear, as sRGB bytes (linear 0.5 is 188; 0.0 is 0; 1.0 is 255).
     RenderView v;
     v.clear_color = color{0.5f, 0.0f, 1.0f, 1.0f};
-    char dir[512], path[600];
-    KV_CHECK(c, io_make_temp_dir("kv-cpu-test", dir, sizeof dir));
-    snprintf(path, sizeof path, "%s/shot.ppm", dir);
+    char path[600];
+    LocalPath dir;
+    KV_CHECK(c, io_make_temp_dir("kv-cpu-test", dir));
+    snprintf(path, sizeof path, "%s/shot.ppm", dir.c_str());
     KV_CHECK(c, rb_cpu::renderer_screenshot(r, path));
     KV_CHECK(c, rb_cpu::renderer_render(r, v));
     KV_CHECK(c, r->target_width == 64 && r->target_height == 32);
@@ -55,7 +57,7 @@ void test_headless(TestCtx& c) {
         KV_CHECK(c, fread(rgb, 1, 3, f) == 3 && rgb[0] == 188 && rgb[1] == 0 && rgb[2] == 255);
         fclose(f);
     }
-    io_remove_tree(dir);
+    io_remove_tree(dir.c_str());
 
     // A resize takes at the next frame.
     rb_cpu::renderer_resize(r, 20, 10);

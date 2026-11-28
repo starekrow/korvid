@@ -3,12 +3,12 @@
 // which nothing outside the module has a use for.
 #pragma once
 #include "korvid/platform/io.h"
+#include "korvid/core/path.h"
 
 namespace kv {
 
 struct IoEntry {
-    char       path[256];     // the file, or "<pack>:<entry>" for a read from a pack; a longer one cut, for logs
-    char*      long_path;     // a path of 256 bytes or more, whole, from the entry's allocator; null: `path` is it
+    PathBuf    path;          // the file, or "<pack>:<entry>" for a read from a pack; on the entry's allocator past its inline bytes
     Allocator* alloc;
     IoPriority priority;
     IoStatus   status;
@@ -43,17 +43,18 @@ struct IoEntry {
 
 // Where read_asset looks: a directory, or a pack (a zip) whose table was read at mount.
 struct IoMount {
-    char      path[256] = {}; // the directory (with a trailing '/') or the pack file
+    PathBuf   path;        // the directory (with a trailing '/') or the pack file
     bool      is_pack = false;
     Handle    fd;          // the pack's file, open for the queue's life
     u64       base = 0;    // where the archive starts in that file (a pack inside another archive)
-    char      prefix[64] = {}; // only the archive's entries under this are seen, without it ("assets/")
+    PathBuf   prefix;      // only the archive's entries under this are seen, without it ("assets/")
     // A directory mounted at a logical prefix (mount_dir_at): only paths under `at` are
     // looked for in it, named without it, and each is held inside `real`, the directory with
     // its links resolved ('/' ended).
-    char      at[64] = {};
-    char      real[256] = {};
+    PathBuf   at;
+    PathBuf   real;
     PackTable table;
+    void free_paths() { path.free(); prefix.free(); at.free(); real.free(); }
 };
 
 // A request has finished: its completion onto its owner's list (or freed, for one a drain

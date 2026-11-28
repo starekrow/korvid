@@ -4,6 +4,7 @@
 // what they were; a texture may change size; a material may name another texture. Then what
 // else the asset module reaches through this module: the scopes' `scope load` by suffix, and a
 // font's glyph pages, which get renderer textures here and none without it.
+#include "korvid/core/path.h"
 #include "korvid/asset/font.h"
 #include "korvid/asset/module.h"
 #include "korvid/asset/reload.h"
@@ -48,11 +49,11 @@ constinit const HandlerDesc k_handlers[] = {
 };
 const ModuleDesc k_listener = {.name = "reload_listener", .handlers = k_handlers};
 
-char g_dir[400];
+PathBuf g_dir;
 
 bool write_file(const char* rel, const void* data, usize size) {
     char p[700];
-    format(p, sizeof p, "%s/%s", g_dir, rel);
+    format(p, sizeof p, "%s/%s", g_dir.c_str(), rel);
     return io_write_file(p, data, size);
 }
 bool write_text(const char* rel, const char* text) { return write_file(rel, text, strlen(text)); }
@@ -90,19 +91,19 @@ void quiet(Engine& e) { for (u32 i = 0; i < 20; ++i) { frame(e); time_sleep(0.00
 
 void test_asset_render(TestCtx& c) {
     c.begin("asset_render");
-    KV_CHECK(c, io_make_temp_dir("kv-asset-render-test", g_dir, sizeof g_dir));
+    KV_CHECK(c, io_make_temp_dir("kv-asset-render-test", g_dir));
     KV_CHECK(c, write_png("a.png", 2, 2, 255, 0, 0));
     KV_CHECK(c, write_png("b.png", 4, 4, 0, 255, 0));
     KV_CHECK(c, write_text("m.material.json", "{ \"texture\": \"a.png\", \"blend\": \"alpha\" }"));
     char from[700], to[700];
     test_source_path(from, sizeof from, "modules/dejavu/assets/DejaVuSans.ttf"); // module.lua's test_files
-    format(to, sizeof to, "%s/DejaVuSans.ttf", g_dir);
+    format(to, sizeof to, "%s/DejaVuSans.ttf", g_dir.c_str());
     KV_CHECK(c, io_copy_file(from, to));
 
     const ModuleDesc* const list[] = {&platform_module, &cli_module, &renderer_cpu_module, &asset_module, &asset_render_module, &k_listener};
     Engine e;
     KV_CHECK(c, engine_init(e, list));
-    KV_CHECK(c, platform_io(e)->mount_dir(g_dir));
+    KV_CHECK(c, platform_io(e)->mount_dir(g_dir.c_str()));
     RendererDesc rd;
     rd.backend = RendererBackend::Cpu;
     rd.width = 16;
@@ -146,7 +147,7 @@ void test_asset_render(TestCtx& c) {
     KV_CHECK(c, asset_reload(e, "a.png") == 1);
     KV_CHECK(c, until(e, [&] { return g_heard.failed_reload == 1; }));
     char gone[700];
-    format(gone, sizeof gone, "%s/a.png", g_dir);
+    format(gone, sizeof gone, "%s/a.png", g_dir.c_str());
     KV_CHECK(c, io_remove(gone));
     KV_CHECK(c, asset_reload(e, "a.png") == 1);
     KV_CHECK(c, until(e, [&] { return g_heard.failed_reload == 2; }));
@@ -157,7 +158,7 @@ void test_asset_render(TestCtx& c) {
     KV_CHECK(c, write_text("m.material.json", "{ \"texture\": \"b.png\", \"blend\": \"additive\" }"));
     KV_CHECK(c, asset_reload(e, "m.material.json") == 1);
     KV_CHECK(c, until(e, [&] { return g_heard.reloaded == 1 && g_heard.ready == 1; })); // the material, then b.png
-    KV_CHECK(c, m->generation == 1 && m->desc.blend == BlendMode::Additive && !strcmp(m->texture_path, "b.png"));
+    KV_CHECK(c, m->generation == 1 && m->desc.blend == BlendMode::Additive && !strcmp(m->texture_path.c_str(), "b.png"));
     const TextureAsset* tb = asset_texture(e, m->texture_asset);
     KV_CHECK(c, tb && tb->state == AssetState::Ready && tb->width == 4 && m->desc.texture == tb->texture);
     // a.png is still held by the global scope (it was loaded on its own): not retired.
@@ -208,5 +209,5 @@ void test_asset_render(TestCtx& c) {
     KV_CHECK(c, asset_texture(e, tex) == t && asset_refs(e, tex) == 1); // the global scope still holds it
 
     engine_shutdown(e);
-    io_remove_tree(g_dir);
+    io_remove_tree(g_dir.c_str());
 }

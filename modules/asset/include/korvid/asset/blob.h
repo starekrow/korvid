@@ -17,7 +17,7 @@
 namespace kv {
 
 struct BlobAsset {
-    char       path[KV_ASSET_PATH_MAX];
+    PathBuf    path;           // its identity (asset_path_key)
     AssetState state = AssetState::Pending;
     AssetError error = AssetError::None;
     Handle     io;

@@ -150,7 +150,7 @@ Header `korvid/asset_render/material.h`:
 | `asset_material_count(e)`, `asset_material_at(e, slot)`, `asset_material_handle_at(e, slot)` | functions | records by slot, for tools |
 | `asset_material_patch(e, h, desc)` | function | record and row together; the texture follows the path |
 | `asset_material_set_texture(e, h, path)` | function | loads the path and points the row at it |
-| `material_parse(text, len, desc, texture_path, cap, &error, &at)` | function | the file format |
+| `material_parse(text, len, desc, texture_path, &error, &at)` | function | the file format; `texture_path` a `PathBuf` |
 | `material_format(desc, texture_path, out, cap)` | function | the record as a file's text |
 
 The states, errors and events (`AssetState`, `AssetError`, `AssetReady`, `AssetFailed`,
@@ -187,8 +187,7 @@ What the module registers:
 - **Without the renderer, loads fail.** `asset_load_texture` and `asset_load_material`
   return null when no renderer is up (a tool, a test without one); the asset module's own
   kinds do not care.
-- **Limits.** 4096 texture records and 4096 material records per run; paths of 127
-  characters.
+- **Limits.** 4096 texture records and 4096 material records per run; paths of any length.
 
 ## Not in this module
 

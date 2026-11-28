@@ -134,6 +134,7 @@ void rc_free_pools(Renderer* r) {
     r->texture_kind = r->material_kind = 0;
     r->textures.free();
     r->texture_by_name.free();
+    r->shot_path.free();
     rw_free(r->world);
 }
 
@@ -589,8 +590,8 @@ bool renderer_check_sort(Renderer* r) {
 }
 
 bool renderer_screenshot(Renderer* r, const char* path) {
-    if (!r || !path || strlen(path) >= sizeof r->shot_path) return false;
-    kv::format(r->shot_path, sizeof r->shot_path, "%s", path);
+    if (!r || !path) return false;
+    r->shot_path.set(path, r->general);
     r->shot_pending = true;
     return true;
 }
@@ -620,7 +621,7 @@ bool rc_write_screenshot(Renderer* r) {
     const u8* px = (const u8*)rb_buffer_ptr(r->shot_buffer);
     if (!px) return false;
     IoFileWriter f;
-    if (!f.open(r->shot_path)) { KV_ERROR(KV_RB_NAME, "cannot write screenshot '%s'", r->shot_path); rb_buffer_retire(r, r->shot_buffer); return false; }
+    if (!f.open(r->shot_path.c_str())) { KV_ERROR(KV_RB_NAME, "cannot write screenshot '%s'", r->shot_path.c_str()); rb_buffer_retire(r, r->shot_buffer); return false; }
     f.print("P6\n%u %u\n255\n", r->shot_width, r->shot_height);
     usize pitch = r->shot_pitch ? r->shot_pitch : (usize)r->shot_width * 4;
     bool bgra = !r->shot_rgba;
@@ -635,8 +636,8 @@ bool rc_write_screenshot(Renderer* r) {
         }
         f.write(row, r->shot_width * 3);
     }
-    if (!f.close()) KV_ERROR(KV_RB_NAME, "screenshot '%s': write failed (errno %d)", r->shot_path, f.error);
-    else KV_INFO(KV_RB_NAME, "screenshot '%s' %ux%u", r->shot_path, r->shot_width, r->shot_height);
+    if (!f.close()) KV_ERROR(KV_RB_NAME, "screenshot '%s': write failed (errno %d)", r->shot_path.c_str(), f.error);
+    else KV_INFO(KV_RB_NAME, "screenshot '%s' %ux%u", r->shot_path.c_str(), r->shot_width, r->shot_height);
     rb_buffer_retire(r, r->shot_buffer);
     return true;
 }

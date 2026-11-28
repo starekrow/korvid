@@ -138,7 +138,8 @@ Names (`name.h`): interned strings compared as integers. Hashing (`hash.h`): one
 decoding (malformed bytes are U+FFFD, one at a time), encoding, validation and copies
 that truncate at a character boundary. A JSON reader (`json.h`) whose nodes and errors
 carry their line, and KBOR (`kbor.h`), the binary form of the same tree, with JSON text
-written back from either, glob matching for paths (`glob.h`: `*`, `?`, classes, `**`), SHA-256 for
+written back from either, a path of any length (`path.h`: `PathBuf`, inline to 128 bytes and on
+the heap past them), glob matching for paths (`glob.h`: `*`, `?`, classes, `**`), SHA-256 for
 content identity (`sha256.h`, apart from the table hash), the CLI registry (`cli.h`), a
 seeded PCG32 and a Mersenne Twister that draws Python's and std::mt19937's numbers
 (`random.h`), a test harness (`test.h`), a leveled log (`log.h`), and
@@ -313,7 +314,7 @@ Header `korvid/core/cli.h`, the filesystem side:
 | `CliMountDesc` | record | a module's piece of the CLI's tree: `path` ("/materials"), `list(ctx, dir, emit, user)`, `describe(ctx, rel)`, `patch(ctx, rel, values)` |
 | `CliEmitFn` | function type | `list` calls it per child; a name ending in `/` is a directory; returning false stops the listing |
 | `CliTree` | record | turns flat names with slashes into one directory's children, directories once: `add(full_name, container, summary)` |
-| `cli_resolve(ctx, arg, out, cap)` | function | a path against the session's working directory, normalized |
+| `cli_resolve(ctx, arg, out)` | function | a path of any length against the session's working directory (`CliContext::cwd`, a `PathBuf`), normalized into a `PathBuf` |
 | `cli_dots_to_slashes`, `cli_slashes_to_dots` | functions | engine names in the tree |
 | `schema_field_lane(f, row, lane, &v)`, `schema_field_set(f, row, lane, v)` | functions | (component.h) a field's lane as a double, and back |
 | `engine_hash_state(e)` | function | the hash of the sim: ktables, each module's drawn `ctx.rng()` stream, resources with field tables, waiting timers and next-tick events, the sim tick |
@@ -412,6 +413,8 @@ Header `korvid/core/utf8.h`, `json.h`, `kbor.h`, `base64.h`, `cli.h`, `random.h`
 | `kbor_parse(data, size, alloc, doc, info)`, `KborInfo`, `KborSummary` | function, records | KBOR ([docs/design/kbor.md](../../docs/design/kbor.md)) into the same tree as `json_parse`; one pass for a file with the summary, a count first for any other; `JsonType::Bytes` for byte strings |
 | `kbor_write(doc, out, summary)` | function | a tree as normalized KBOR: definite lengths, an index for every repeated key, the summary in front |
 | `base64_encode`, `base64_decode`, `base64_encoded_len`, `base64_decoded_max` | functions | RFC 4648; writes standard and padded, reads standard or URL-safe, padded or not |
+| `PathBuf` | record | a path of any length: 119 bytes and a NUL inline, the heap past them; `set`, `append`, `setf`, `appendf`, `truncate`, `c_str`, `len`, `free`. Plain data, moved by `memcpy`: `c_str` tests its capacity rather than keep a pointer into itself; only `free` gives the heap's bytes back |
+| `LocalPath` | record | a `PathBuf` freed at the end of its scope, for a function's own use |
 | `glob_match(pattern, path)`, `glob_match_path`, `glob_is_literal` | functions | `*`, `?`, `[...]`, `**` over paths; as a rule file means a pattern; no glob characters |
 | `Sha256`, `sha256(data, size, out)`, `sha256_hex(digest, out)` | record, functions | content identity, in pieces or at once; the digest as 64 hex characters |
 | `sort(base, count, size, compare[, ctx])` | function | a deterministic in-place sort: insertion for 16 or fewer, heapsort above |

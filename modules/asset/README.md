@@ -174,7 +174,7 @@ Header `korvid/asset/asset.h` (every kind's header includes it):
 | `AssetReloaded{asset}` | event | the asset was made again from its changed file: the same handle, new contents |
 | `asset_error_name(err)` | function | `"not found"`, `"decode error"`, ... |
 | `asset_path_key(path, out)` | function | an asset's identity: its path normalized (`a//b`, `./a/b`, `a\b` are `a/b`), so each spelling of one file is one asset |
-| `KV_ASSET_PATH_MAX` | constant | 128 bytes, NUL included |
+| `AssetPathIndex` | record | a kind's table by path, for a module that adds one: keyed by the path's hash, a hit checked against the record's own `PathBuf`; `find(key, key_of, user)`, `add`, `remove` |
 
 Textures and materials (`korvid/asset_render/texture.h`, `material.h`) are asset_render's.
 
@@ -279,9 +279,12 @@ they read the module's tables, which only the pumps write.
   last member settled, so a level that waits for it starts one tick after its last file.
 - **A scope still alive at shutdown is logged** by name with its member count, as the
   leak report does for memory.
-- **Paths are names.** `rocks/rock.png` and `rocks//rock.png` are two
-  assets to the name table even though they are one file.
-- **Limits.** Paths of 127 characters; 16 kinds of other modules.
+- **A path is its normalized form** (`asset_path_key`): `rocks/rock.png`, `./rocks//rock.png`
+  and `rocks\rock.png` are one asset, loaded once. Case still counts until engine slice 15's
+  milestone 3 folds it.
+- **Paths of any length.** A record's `path` is a `PathBuf`; no path is interned, and the
+  tables by path are keyed by its hash (`AssetPathIndex`).
+- **Limits.** 16 kinds of other modules.
 
 ## Not in this module
 

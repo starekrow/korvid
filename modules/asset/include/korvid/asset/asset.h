@@ -5,6 +5,8 @@
 // other module's that registers one (korvid/asset/scope.h, AssetKindDesc).
 #pragma once
 #include "korvid/core/handle.h"
+#include "korvid/core/map.h"
+#include "korvid/core/path.h"
 
 namespace kv {
 
@@ -14,13 +16,29 @@ struct Engine;
 // for good.
 enum class AssetState : u8 { Pending, Ready, Failed };
 
-constexpr u32 KV_ASSET_PATH_MAX = 128; // bytes, NUL included, for asset paths
-
 // An asset's identity: its path as the pack module normalizes it, so "a//b.png", "./a/b.png"
 // and "a\b.png" are "a/b.png" and one asset, loaded once. Returns `out`, or `path` itself when
-// it does not normalize (empty, "..", absolute, too long): such a path is its own identity, and
+// it does not normalize (empty, "..", absolute): such a path is its own identity, and
 // its read fails as it did. Every kind's load and find goes through it.
-const char* asset_path_key(const char* path, char (&out)[KV_ASSET_PATH_MAX]);
+const char* asset_path_key(const char* path, PathBuf& out);
+
+// A table of assets by path (or by any key a kind makes of one), of any length and never
+// interned: keyed by the key's 64-bit hash, a hit checked against the key the record keeps.
+// Two keys of one hash each take a slot of their own, the next free one of a few, so a find
+// looks at those few however many are in use. `key_of(user, h)` is the key the record for
+// `h` keeps, null when there is none.
+struct AssetPathIndex {
+    static constexpr u32 kProbes = 4;
+    Map<u64, Handle> by_hash;
+    void   init(Allocator* a) { by_hash.init(a); }
+    void   free() { by_hash.free(); }
+    Handle find(const char* key, const char* (*key_of)(void* user, Handle h), void* user) const;
+    // False (and logged) only when every slot of the key's hash is taken.
+    bool   add(const char* key, Handle h);
+    // The slot of `key` that holds `h`, emptied; nothing if none does.
+    void   remove(const char* key, Handle h);
+    u32    len() const { return by_hash.len(); }
+};
 
 // Why a load failed. NotFound and Read come from the I/O queue (Err::NotFound, anything else);
 // Decode is a file's decoder (PNG, TrueType, WAV, Ogg, kshape); Upload the renderer; Parse a

@@ -306,7 +306,7 @@ struct File {
 
 struct Bench {
     Options      o;
-    char         exe_dir[700] = {};
+    PathBuf      exe_dir;
     char         self[760] = {}, goldberg[760] = {};
     char         src[760] = {}, out[760] = {}, state[760] = {}, times[760] = {};
     Array<Class> classes{};
@@ -853,14 +853,14 @@ int bench(Options& o) {
     Bench b;
     b.o = o;
     if (!process_supported()) { printf("goldberg_heavy: this platform cannot start processes yet: nothing to measure\n"); return 0; }
-    if (!platform_exe_dir(b.exe_dir, sizeof b.exe_dir)) { fprintf(stderr, "goldberg_heavy: cannot find my own directory\n"); return 1; }
-    snprintf(b.self, sizeof b.self, "%sgoldberg_heavy%s", b.exe_dir, kExe);
-    snprintf(b.goldberg, sizeof b.goldberg, "%sgoldberg%s", b.exe_dir, kExe);
+    if (!platform_exe_dir(b.exe_dir)) { fprintf(stderr, "goldberg_heavy: cannot find my own directory\n"); return 1; }
+    snprintf(b.self, sizeof b.self, "%sgoldberg_heavy%s", b.exe_dir.c_str(), kExe);
+    snprintf(b.goldberg, sizeof b.goldberg, "%sgoldberg%s", b.exe_dir.c_str(), kExe);
     if (!io_is_file(b.goldberg)) { fprintf(stderr, "goldberg_heavy: no goldberg beside me (%s): build it\n", b.goldberg); return 1; }
     if (!b.o.dir[0]) {
         // build/<target>/bin/ -> build/<target>/bench/goldberg. Never the OS's temporary
         // directory, which is memory on some systems.
-        snprintf(b.o.dir, sizeof b.o.dir, "%s", b.exe_dir);
+        snprintf(b.o.dir, sizeof b.o.dir, "%s", b.exe_dir.c_str());
         usize n = strlen(b.o.dir);
         if (n >= 4 && !strcmp(b.o.dir + n - 4, "bin/")) b.o.dir[n - 4] = 0;
         usize m = strlen(b.o.dir);

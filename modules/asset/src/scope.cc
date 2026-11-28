@@ -52,11 +52,11 @@ u64 bytes_of(AssetState_& s, Handle h) {
 
 const char* path_of(AssetState_& s, Handle h) {
     u16 k = h.kind();
-    if (k == s.font_kind)          { if (FontAsset* f = s.fonts.get(h))         return f->path; }
-    else if (k == s.sound_kind)    { if (SoundAsset* d = s.sounds.get(h))       return d->path; }
-    else if (k == s.blob_kind)     { if (BlobAsset* b = s.blobs.get(h))         return b->path; }
-    else if (k == s.shape_kind)    { if (ShapeAsset* b = s.shapes.get(h))       return b->path; }
-    else if (k == s.stream_kind)   { if (StreamAsset* t = s.streams.get(h))     return t->path; }
+    if (k == s.font_kind)          { if (FontAsset* f = s.fonts.get(h))         return f->path.c_str(); }
+    else if (k == s.sound_kind)    { if (SoundAsset* d = s.sounds.get(h))       return d->path.c_str(); }
+    else if (k == s.blob_kind)     { if (BlobAsset* b = s.blobs.get(h))         return b->path.c_str(); }
+    else if (k == s.shape_kind)    { if (ShapeAsset* b = s.shapes.get(h))       return b->path.c_str(); }
+    else if (k == s.stream_kind)   { if (StreamAsset* t = s.streams.get(h))     return t->path.c_str(); }
     else if (const AssetKindDesc* x = external_kind(s, k)) { if (x->path && x->refs(x->user, h)) return x->path(x->user, h); }
     return "?";
 }

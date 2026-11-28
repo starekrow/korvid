@@ -114,29 +114,24 @@ struct WalkInto { FsWinRoot* root; const char* prefix; FsSink* sink; };
 // a sink.
 void walk_entry(void* user, const FsWalkEntry& e) {
     WalkInto* w = (WalkInto*)user;
-    char rel[KV_PLATFORM_PATH_MAX * 2];
-    usize pl = strlen(w->prefix);
-    if (pl + 1 + strlen(e.path) + 1 > sizeof rel) return;
-    if (pl) { memcpy(rel, w->prefix, pl); rel[pl] = '/'; memcpy(rel + pl + 1, e.path, strlen(e.path) + 1); }
-    else memcpy(rel, e.path, strlen(e.path) + 1);
+    LocalPath rel;
+    if (w->prefix[0]) rel.setf("%s/%s", w->prefix, e.path);
+    else rel.set(e.path);
     if (e.is_dir) {
-        add_dir(*w->root, rel);
-        if (w->sink) w->sink->emit(FsEventKind::DirAdded, w->root->id, rel, nullptr);
+        add_dir(*w->root, rel.c_str());
+        if (w->sink) w->sink->emit(FsEventKind::DirAdded, w->root->id, rel.c_str(), nullptr);
     } else if (w->sink) {
-        w->sink->emit(FsEventKind::Added, w->root->id, rel, nullptr);
+        w->sink->emit(FsEventKind::Added, w->root->id, rel.c_str(), nullptr);
     }
 }
 
 // Walks root/rel ("" for the root) and remembers its directories; with a sink, says what is there.
 void walk_under(FsWinRoot& r, const char* rel, FsSink* sink) {
-    char abs[KV_PLATFORM_PATH_MAX * 2];
-    usize dl = strlen(r.dir), rl = strlen(rel);
-    if (dl + 1 + rl + 1 > sizeof abs) return;
-    memcpy(abs, r.dir, dl);
-    if (rl) { abs[dl] = '/'; memcpy(abs + dl + 1, rel, rl + 1); }
-    else abs[dl] = 0;
+    LocalPath abs;
+    if (rel[0]) abs.setf("%s/%s", r.dir, rel);
+    else abs.set(r.dir);
     WalkInto w{&r, rel, sink};
-    fs_walk(abs, walk_entry, &w);
+    fs_walk(abs.c_str(), walk_entry, &w);
 }
 
 // Starts the next read. False if the OS will not (the root went, or the handle is bad).
@@ -203,24 +198,28 @@ void take(FsWinRoot& r, DWORD bytes, FsSink& sink) {
     for (;;) {
         const FILE_NOTIFY_INFORMATION* fi = (const FILE_NOTIFY_INFORMATION*)p;
         if ((const u8*)fi + sizeof(FILE_NOTIFY_INFORMATION) > end) return;
-        wchar_t wname[KV_WIDE_PATH_MAX];
+        // The name is not NUL-ended in the record: copied out, of any length, and ended.
         u32 wn = fi->FileNameLength / sizeof(wchar_t);
-        char rel[KV_PLATFORM_PATH_MAX * 2];
-        bool named = wn > 0 && wn < KV_WIDE_PATH_MAX;
-        if (named) {
-            memcpy(wname, fi->FileName, wn * sizeof(wchar_t));
-            wname[wn] = 0;
-            named = narrow(wname, rel, sizeof rel);
-            if (named) forward_slashes(rel);
+        LocalPath relbuf;
+        bool named = false;
+        if (wn > 0) {
+            wchar_t* wname = (wchar_t*)mem_alloc(((usize)wn + 1) * sizeof(wchar_t));
+            if (wname) {
+                memcpy(wname, fi->FileName, wn * sizeof(wchar_t));
+                wname[wn] = 0;
+                named = narrow(wname, relbuf, true);
+                mem_free(wname);
+            }
         }
+        const char* rel = relbuf.c_str();
         if (named) {
             switch (fi->Action) {
             case FILE_ACTION_ADDED:
             case FILE_ACTION_RENAMED_NEW_NAME: {
-                char abs[KV_PLATFORM_PATH_MAX * 2];
-                format(abs, sizeof abs, "%s/%s", r.dir, rel);
-                if (os_path_is_dir_link(abs)) break; // a link to a directory: not reported, not gone down (KR16)
-                OsPathKind k = os_path_kind(abs);
+                LocalPath abs;
+                abs.setf("%s/%s", r.dir, rel);
+                if (os_path_is_dir_link(abs.c_str())) break; // a link to a directory: not reported, not gone down (KR16)
+                OsPathKind k = os_path_kind(abs.c_str());
                 if (k == OsPathKind::Dir) {
                     add_dir(r, rel);
                     sink.emit(FsEventKind::DirAdded, r.id, rel, nullptr);

@@ -19,13 +19,13 @@
 // two paths never returns the wrong file.
 #pragma once
 #include "korvid/core/memory.h"
+#include "korvid/core/path.h"
 
 namespace kv {
 
 constexpr u32   KV_PACK_ALIGN      = 4096;
 constexpr usize KV_ZIP_TAIL_MAX    = 22 + 65535 + 20; // end record, the longest comment, the Zip64 locator
 constexpr usize KV_ZIP_LOCAL_MAX   = 30 + 65535 + 65535;
-constexpr usize KV_PACK_PATH_MAX   = 256;
 extern const char* const KV_PACK_INDEX_NAME; // ".kpak/index"
 
 enum ZipMethod : u16 { ZipStored = 0, ZipDeflate = 8 };
@@ -69,7 +69,9 @@ struct ZipTail {
 };
 
 // Paths.
-bool        pack_normalize(const char* in, char* out, usize cap);
+// `in` normalized into `out`, of any length; false (and `out` empty) for "..", an absolute
+// path, or one with no segments.
+bool        pack_normalize(const char* in, PathBuf& out);
 u64         pack_path_hash(const char* normalized);
 const char* pack_entry_name(const PackTable& t, const PackEntry& e);
 

@@ -33,7 +33,7 @@ int io_describe(kv_handle h, void* ctx, char* out, size_t cap) {
     if (!e) return format(out, cap, "stale");
     const char* st = e->status == IoStatus::Pending ? (e->in_flight ? "in flight" : "pending") :
                      e->status == IoStatus::Done ? "done" : e->status == IoStatus::Failed ? "failed" : "cancelled";
-    return format(out, cap, "%s '%s'", st, e->path);
+    return format(out, cap, "%s '%s'", st, e->path.c_str());
 }
 
 // Higher priority first, then submission order.
@@ -48,25 +48,15 @@ int compare_queued(const void* a, const void* b, void* ctx) {
 
 Allocator* entry_alloc(const IoEntry& e) { return e.alloc ? e.alloc : mem_general(); }
 
-// The path the OS is given: the whole one, wherever it is kept.
-const char* entry_file(const IoEntry& e) { return e.long_path ? e.long_path : e.path; }
+// The path the OS is given.
+const char* entry_file(const IoEntry& e) { return e.path.c_str(); }
 
-// The path into the entry: inline when it fits, else whole in a block of its own (and cut
-// inline, for logs). False with a log line if there is no memory for the block.
 bool entry_set_path(IoEntry& e, const char* path) {
-    usize n = strlen(path);
-    if (n < sizeof e.path) { memcpy(e.path, path, n + 1); return true; }
-    e.long_path = (char*)alloc_in(entry_alloc(e), n + 1);
-    if (!e.long_path) { KV_ERROR("io", "a path of %llu bytes: out of memory", (unsigned long long)n); return false; }
-    memcpy(e.long_path, path, n + 1);
-    utf8_copy(e.path, sizeof e.path, path);
+    e.path.set(path, entry_alloc(e));
     return true;
 }
 
-void entry_free_path(IoEntry& e) {
-    if (e.long_path) free_in(entry_alloc(e), e.long_path, strlen(e.long_path) + 1);
-    e.long_path = nullptr;
-}
+void entry_free_path(IoEntry& e) { e.path.free(); }
 
 IoOwned* owned_of(const IoQueue& q, const void* owner) {
     if (!owner || !q.owned) return nullptr;
@@ -144,7 +134,7 @@ void deliver(IoQueue& q, IoEntry& e, IoCompletion& c) {
         e.status = IoStatus::Failed; --q.reads_done; ++q.reads_failed;
     };
     if (e.ranged && !e.clip && b.size != e.length) { // the file ended inside the pack entry
-        KV_WARN("io", "'%s': %llu of %llu bytes", e.path, (unsigned long long)b.size, (unsigned long long)e.length);
+        KV_WARN("io", "'%s': %llu of %llu bytes", e.path.c_str(), (unsigned long long)b.size, (unsigned long long)e.length);
         fail(EIO);
         return;
     }
@@ -152,7 +142,7 @@ void deliver(IoQueue& q, IoEntry& e, IoCompletion& c) {
         u8* out = (u8*)alloc_in(a, e.unpacked + 1);
         InflateOut r = out ? inflate_raw(b.data, b.size, out, e.unpacked) : InflateOut{};
         if (!out || r.result != InflateResult::Ok || r.produced != e.unpacked) {
-            KV_WARN("io", "'%s': %s", e.path, out ? inflate_result_name(r.result) : "out of memory");
+            KV_WARN("io", "'%s': %s", e.path.c_str(), out ? inflate_result_name(r.result) : "out of memory");
             free_in(a, out, e.unpacked + 1);
             fail(EILSEQ);
             return;
@@ -162,7 +152,7 @@ void deliver(IoQueue& q, IoEntry& e, IoCompletion& c) {
         ++q.inflated;
     }
     if (e.check && crc32(0, b.data, b.size) != e.crc) {
-        KV_WARN("io", "'%s': CRC-32 mismatch", e.path);
+        KV_WARN("io", "'%s': CRC-32 mismatch", e.path.c_str());
         fail(EILSEQ);
         ++q.crc_failures;
         return;
@@ -498,7 +488,7 @@ void IoQueue::free() {
     for (const IoCompletion& c : completed) {
         IoEntry* e = entries->get(c.request);
         if (c.bytes.data) {
-            KV_WARN("io", "completion for '%s' was never reaped", e ? e->path : "?");
+            KV_WARN("io", "completion for '%s' was never reaped", e ? e->path.c_str() : "?");
             IoBytes b = c.bytes;
             b.free();
         }
@@ -507,7 +497,7 @@ void IoQueue::free() {
         for (const IoCompletion& c : o.done) {
             IoEntry* e = entries->get(c.request);
             if (c.bytes.data) {
-                KV_WARN("io", "completion for '%s' was never reaped", e ? e->path : "?");
+                KV_WARN("io", "completion for '%s' was never reaped", e ? e->path.c_str() : "?");
                 IoBytes b = c.bytes;
                 b.free();
             }
@@ -527,6 +517,7 @@ void IoQueue::free() {
     for (IoMount& m : *mounts) {
         if (os_handle_open(m.fd)) os_file_close(m.fd);
         pack_table_free(m.table, mounts->allocator());
+        m.free_paths();
     }
     mounts->free();
     mem_free(mounts);
@@ -602,7 +593,7 @@ Handle IoQueue::write_file(const IoWriteRequest& req) {
     e.write    = true;
     e.size     = req.size;
     e.buf      = (u8*)alloc_in(entry_alloc(e), req.size ? req.size : 1);
-    if (!e.buf) { KV_ERROR("io", "write of '%s': out of memory", e.path); entry_free_path(e); return Handle{}; }
+    if (!e.buf) { KV_ERROR("io", "write of '%s': out of memory", e.path.c_str()); entry_free_path(e); return Handle{}; }
     if (req.size) memcpy(e.buf, req.data, req.size);
     return queue_entry(*this, e);
 }
@@ -640,34 +631,29 @@ IoEntry entry_for(IoQueue& q, const IoRequest& req) {
 bool IoQueue::mount_dir(const char* dir, i32* err) {
     if (!dir || os_path_kind(dir) != OsPathKind::Dir) { KV_WARN("io", "mount: '%s' is not a directory", dir ? dir : "?"); if (err) *err = ENOTDIR; return false; }
     IoMount m{};
-    usize n = strlen(dir);
-    if (n + 2 > sizeof m.path) { KV_ERROR("io", "mount: path too long: '%s'", dir); if (err) *err = ENAMETOOLONG; return false; }
-    memcpy(m.path, dir, n + 1);
-    if (n && m.path[n - 1] != '/') { m.path[n] = '/'; m.path[n + 1] = 0; }
+    m.path.set(dir, mounts->allocator());
+    if (m.path.len() && m.path.c_str()[m.path.len() - 1] != '/') m.path.append('/');
     m.is_pack = false;
     mounts->push(m);
-    KV_INFO("io", "mounted directory %s", m.path);
+    KV_INFO("io", "mounted directory %s", m.path.c_str());
     return true;
 }
 
 bool IoQueue::mount_dir_at(const char* dir, const char* at, i32* err) {
-    usize an = at ? strlen(at) : 0;
-    if (!an || an + 2 > sizeof(IoMount::at)) { KV_ERROR("io", "mount: '%s' is not a prefix of 1 to 62 bytes", at ? at : "?"); if (err) *err = ENAMETOOLONG; return false; }
-    if (!mount_dir(dir, err)) return false;
-    IoMount& m = (*mounts)[mounts->len - 1];
-    memcpy(m.at, at, an + 1);
-    if (m.at[an - 1] != '/') { m.at[an] = '/'; m.at[an + 1] = 0; }
-    char real[sizeof m.real];
-    usize rn = 0;
-    if (!os_real_path(dir, real, sizeof real - 1) || (rn = strlen(real)) + 2 > sizeof real) {
-        KV_ERROR("io", "mount: '%s' has no real path to hold it to", dir);
-        mounts->pop();
-        if (err) *err = ENAMETOOLONG;
+    if (!at || !at[0]) { KV_ERROR("io", "mount: '%s' is not a prefix", at ? at : "?"); if (err) *err = EINVAL; return false; }
+    LocalPath real;
+    if (!os_real_path(dir, real)) {
+        KV_ERROR("io", "mount: '%s' has no real path to hold it to", dir ? dir : "?");
+        if (err) *err = os_path_kind(dir ? dir : "") == OsPathKind::Dir ? ENAMETOOLONG : ENOTDIR;
         return false;
     }
-    if (rn && real[rn - 1] != '/') { real[rn] = '/'; real[rn + 1] = 0; }
-    memcpy(m.real, real, strlen(real) + 1);
-    KV_INFO("io", "  at %s, held inside %s", m.at, m.real);
+    if (!mount_dir(dir, err)) return false;
+    IoMount& m = (*mounts)[mounts->len - 1];
+    m.at.set(at, mounts->allocator());
+    if (m.at.c_str()[m.at.len() - 1] != '/') m.at.append('/');
+    m.real.set(real.c_str(), mounts->allocator());
+    if (m.real.len() && m.real.c_str()[m.real.len() - 1] != '/') m.real.append('/');
+    KV_INFO("io", "  at %s, held inside %s", m.at.c_str(), m.real.c_str());
     return true;
 }
 
@@ -676,10 +662,11 @@ bool IoQueue::unmount_dir(const char* at) {
     usize an = strlen(at);
     for (u32 i = mounts->len; i-- > 0;) {
         IoMount& m = (*mounts)[i];
-        if (m.is_pack || !m.at[0]) continue;
-        usize mn = strlen(m.at);
-        if (!(mn == an || (mn == an + 1 && m.at[an] == '/')) || strncmp(m.at, at, an) != 0) continue;
-        KV_INFO("io", "unmounted directory %s (at %s)", m.path, m.at);
+        if (m.is_pack || m.at.empty()) continue;
+        usize mn = m.at.len();
+        if (!(mn == an || (mn == an + 1 && m.at.c_str()[an] == '/')) || strncmp(m.at.c_str(), at, an) != 0) continue;
+        KV_INFO("io", "unmounted directory %s (at %s)", m.path.c_str(), m.at.c_str());
+        m.free_paths();
         for (u32 j = i + 1; j < mounts->len; ++j) (*mounts)[j - 1] = (*mounts)[j];
         mounts->pop();
         return true;
@@ -693,12 +680,10 @@ namespace {
 // table into `m`, allocating from `a`. What a mount is, without a queue to hold it:
 // mount_pack_at pushes it, io_read_bundled and io_archive_entry use it as it is.
 // *werr (if given) is the errno of a failure: the OS's for a file that cannot be opened or
-// read, EILSEQ for one that is not a usable zip, ENAMETOOLONG for a path or prefix past a mount's.
+// read, EILSEQ for one that is not a usable zip.
 bool archive_open(IoMount& m, Allocator* a, const char* path, u64 base, u64 span, const char* prefix, bool quiet = false, i32* werr = nullptr) {
-    if (prefix && strlen(prefix) >= sizeof m.prefix) { KV_ERROR("io", "mount: prefix too long: '%s'", prefix); if (werr) *werr = ENAMETOOLONG; return false; }
-    if (prefix) memcpy(m.prefix, prefix, strlen(prefix) + 1);
     m.base = base;
-    if (!path || strlen(path) >= sizeof m.path) { KV_ERROR("io", "mount: bad pack path"); if (werr) *werr = path ? ENAMETOOLONG : ENOENT; return false; }
+    if (!path) { KV_ERROR("io", "mount: no pack path"); if (werr) *werr = ENOENT; return false; }
     i32 err = 0;
     Handle fd = os_file_open(path, false, &err);
     if (!os_handle_open(fd)) { KV_WARN("io", "mount: cannot open '%s': %s", path, os_error_text(err)); if (werr) *werr = err; return false; }
@@ -714,6 +699,7 @@ bool archive_open(IoMount& m, Allocator* a, const char* path, u64 base, u64 span
         os_file_close(fd);
         return false;
     };
+    // The prefix last, after every failure: a mount that failed keeps nothing.
     u64 size = 0;
     if (!os_file_size(fd, &size, &err)) return give_up(os_error_text(err));
     // An archive inside the file: every offset below is the archive's own, read at base.
@@ -764,7 +750,8 @@ bool archive_open(IoMount& m, Allocator* a, const char* path, u64 base, u64 span
             buf = nullptr; buf_len = 0;
         }
     }
-    memcpy(m.path, path, strlen(path) + 1);
+    m.path.set(path, a);
+    if (prefix) m.prefix.set(prefix, a);
     m.is_pack = true;
     m.fd = fd;
     const PackTable& t = m.table;
@@ -773,8 +760,8 @@ bool archive_open(IoMount& m, Allocator* a, const char* path, u64 base, u64 span
         format(names, sizeof names, "; names: %u skipped (unsafe or empty), %u duplicated (the last kept), %u not UTF-8 (kept as bytes)",
                  t.skipped, t.duplicates, t.not_utf8);
     char where[160] = "";
-    if (base || m.prefix[0])
-        format(where, sizeof where, " (%s%s%s%s)", m.prefix[0] ? "under " : "", m.prefix, base && m.prefix[0] ? ", " : "", base ? "an archive inside it" : "");
+    if (base || !m.prefix.empty())
+        format(where, sizeof where, " (%s%.100s%s%s)", !m.prefix.empty() ? "under " : "", m.prefix.c_str(), base && !m.prefix.empty() ? ", " : "", base ? "an archive inside it" : "");
     if (!quiet)
         KV_INFO("io", "mounted pack %s%s: %u entries, %s, %u deflated, %u unaligned, %u unsupported%s", path, where, t.count, index_note,
                 t.deflated, t.unaligned, t.unsupported, names);
@@ -783,6 +770,7 @@ bool archive_open(IoMount& m, Allocator* a, const char* path, u64 base, u64 span
 
 void archive_close(IoMount& m, Allocator* a) {
     pack_table_free(m.table, a);
+    m.free_paths();
     if (os_handle_open(m.fd)) os_file_close(m.fd);
     m.fd = Handle{};
 }
@@ -840,18 +828,18 @@ bool io_read_bundled(const char* name, IoBytes* out, Allocator* alloc, i32* err)
     i32 unused = 0;
     if (!err) err = &unused;
     if (!os_bundle_archive()) {
-        char path[KV_PLATFORM_PATH_MAX + 256];
-        char base[KV_PLATFORM_PATH_MAX];
-        if (!os_base_path(base, sizeof base)) base[0] = 0;
-        format(path, sizeof path, "%s%s", base, name);
-        return io_read_file(path, out, alloc, err);
+        LocalPath path;
+        if (!os_base_path(path)) path.clear();
+        path.append(name);
+        return io_read_file(path.c_str(), out, alloc, err);
     }
     IoMount* m = bundle_mount();
-    char norm[KV_PACK_PATH_MAX], full[sizeof m->prefix + KV_PACK_PATH_MAX];
+    LocalPath norm, full;
     if (!m) { *err = EIO; return false; }
-    if (!pack_normalize(name, norm, sizeof norm)) { *err = EINVAL; return false; }
-    format(full, sizeof full, "%s%s", m->prefix, norm);
-    const PackEntry* pe = pack_find(m->table, full);
+    if (!pack_normalize(name, norm)) { *err = EINVAL; return false; }
+    full.set(m->prefix.c_str());
+    full.append(norm.c_str(), norm.len());
+    const PackEntry* pe = pack_find(m->table, full.c_str());
     if (!pe) { *err = ENOENT; return false; }
     u64 at = 0;
     if ((pe->flags & PackEntryUnsupported) || !entry_data_at(*m, *pe, &at)) { *err = ENOTSUP; return false; }
@@ -889,8 +877,8 @@ bool io_archive_entry(const char* archive, const char* name, u64* offset, u64* s
     BlockingCall blocking("io_archive_entry", archive);
     IoMount m{};
     if (!archive_open(m, mem_general(), archive, 0, 0, nullptr, true, err)) return false;
-    char norm[KV_PACK_PATH_MAX];
-    const PackEntry* pe = pack_normalize(name, norm, sizeof norm) ? pack_find(m.table, norm) : nullptr;
+    LocalPath norm;
+    const PackEntry* pe = pack_normalize(name, norm) ? pack_find(m.table, norm.c_str()) : nullptr;
     bool ok = pe && pe->method == ZipStored && pe->csize == pe->size && entry_data_at(m, *pe, offset);
     if (ok) *size = pe->size;
     else if (err) *err = pe ? EINVAL : ENOENT; // deflated, or not there
@@ -899,46 +887,43 @@ bool io_archive_entry(const char* archive, const char* name, u64* offset, u64* s
 }
 
 Handle IoQueue::read_asset(const IoRequest& req) {
-    char norm[KV_PACK_PATH_MAX];
+    LocalPath norm, full, real;
     IoEntry e = entry_for(*this, req);
-    if (!req.path || !pack_normalize(req.path, norm, sizeof norm)) {
-        utf8_copy(e.path, sizeof e.path, req.path ? req.path : "(null)");
+    if (!req.path || !pack_normalize(req.path, norm)) {
+        entry_set_path(e, req.path ? req.path : "(null)");
         e.fail_errno = EINVAL;
     } else {
-        utf8_copy(e.path, sizeof e.path, norm);
+        entry_set_path(e, norm.c_str());
         e.fail_errno = ENOENT;
         for (u32 i = mounts->len; i-- > 0;) {
             IoMount& m = (*mounts)[i];
             if (!m.is_pack) {
-                const char* rel = norm;
-                usize an = strlen(m.at);
+                const char* rel = norm.c_str();
+                usize an = m.at.len();
                 if (an) { // at a prefix: only what is under it, named without it
-                    if (strncmp(norm, m.at, an) != 0) continue;
-                    rel = norm + an;
+                    if (strncmp(rel, m.at.c_str(), an) != 0) continue;
+                    rel += an;
                 }
-                char full[sizeof m.path + KV_PACK_PATH_MAX];
-                int n = format(full, sizeof full, "%s%s", m.path, rel);
-                if (n < 0 || (usize)n >= sizeof full || os_path_kind(full) != OsPathKind::File) continue;
+                full.set(m.path.c_str(), m.path.len());
+                full.append(rel);
+                if (os_path_kind(full.c_str()) != OsPathKind::File) continue;
                 if (an) { // held to its directory: a link out of it is refused
-                    char real[sizeof m.path + KV_PACK_PATH_MAX];
-                    if (!os_real_path(full, real, sizeof real) || strncmp(real, m.real, strlen(m.real)) != 0) {
-                        KV_WARN("io", "'%s' is outside its mount %s (%s): refused", norm, m.at, m.real);
+                    if (!os_real_path(full.c_str(), real) || strncmp(real.c_str(), m.real.c_str(), m.real.len()) != 0) {
+                        KV_WARN("io", "'%s' is outside its mount %s (%s): refused", norm.c_str(), m.at.c_str(), m.real.c_str());
                         e.fail_errno = EACCES;
                         break;
                     }
                 }
-                if (!entry_set_path(e, full)) { e.fail_errno = ENOMEM; break; }
+                entry_set_path(e, full.c_str());
                 e.fail_errno = 0;
                 break;
             }
-            const char* in_archive = norm;
-            char prefixed[sizeof m.prefix + KV_PACK_PATH_MAX];
-            if (m.prefix[0]) { format(prefixed, sizeof prefixed, "%s%s", m.prefix, norm); in_archive = prefixed; }
+            const char* in_archive = norm.c_str();
+            if (!m.prefix.empty()) { full.set(m.prefix.c_str(), m.prefix.len()); full.append(norm.c_str(), norm.len()); in_archive = full.c_str(); }
             PackEntry* pe = const_cast<PackEntry*>(pack_find(m.table, in_archive));
             if (!pe) continue;
-            char where[sizeof m.path + KV_PACK_PATH_MAX + 2];
-            format(where, sizeof where, "%s:%s", m.path, norm);
-            utf8_copy(e.path, sizeof e.path, where); // for logs only: a long one is cut
+            full.setf("%s:%s", m.path.c_str(), norm.c_str()); // the pack and its entry, for logs
+            entry_set_path(e, full.c_str());
             if (pe->flags & PackEntryUnsupported) { e.fail_errno = ENOTSUP; break; }
             if (!pe->data_offset) { // a plain zip: the local header says where the data is
                 u8 hdr[30];
@@ -985,27 +970,28 @@ void collect_entry(void* user, const char* name, const OsStat& st) {
     ((Array<ListEntry>*)user)->push(ListEntry{copy, st});
 }
 
-i32 walk(char* full, usize root_len, usize len, usize cap, bool (*fn)(void*, const char*, const IoStat&), void* user, bool* stop, i32* err = nullptr) {
+i32 walk(PathBuf& full, usize root_len, bool (*fn)(void*, const char*, const IoStat&), void* user, bool* stop, i32* err = nullptr) {
     Array<ListEntry> entries;
     i32 why = 0;
-    if (!os_dir_each_stat(full, collect_entry, &entries, &why)) { entries.free(); if (err) *err = why ? why : EIO; return -1; }
+    if (!os_dir_each_stat(full.c_str(), collect_entry, &entries, &why)) { entries.free(); if (err) *err = why ? why : EIO; return -1; }
     if (entries.len > 1) kv::sort(entries.data, entries.len, sizeof(ListEntry), compare_entries);
     i32 count = 0;
+    u32 len = full.len();
     for (const ListEntry& e : entries) {
         usize n = strlen(e.name);
-        if (!*stop && len + 1 + n < cap) {
-            full[len] = '/';
-            memcpy(full + len + 1, e.name, n + 1);
-            if (e.st.kind == OsPathKind::Dir) { i32 sub = walk(full, root_len, len + 1 + n, cap, fn, user, stop); if (sub > 0) count += sub; }
+        if (!*stop) {
+            full.append('/');
+            full.append(e.name, n);
+            if (e.st.kind == OsPathKind::Dir) { i32 sub = walk(full, root_len, fn, user, stop); if (sub > 0) count += sub; }
             else if (e.st.kind == OsPathKind::File) {
                 ++count;
                 IoStat st;
                 st.kind     = IoKind::File;
                 st.size     = e.st.size;
                 st.mtime_ns = e.st.mtime_ns;
-                if (!fn(user, full + root_len + 1, st)) *stop = true;
+                if (!fn(user, full.c_str() + root_len + 1, st)) *stop = true;
             }
-            full[len] = 0;
+            full.truncate(len);
         }
         free_in(mem_general(), e.name, n + 1);
     }
@@ -1020,13 +1006,12 @@ bool name_only(void* user, const char* relative, const IoStat&) { NameOnly* c = 
 
 i32 io_list_files_stat(const char* dir, bool (*fn)(void* user, const char* relative, const IoStat& st), void* user, i32* err) {
     BlockingCall blocking("io_list_files", dir);
-    char full[1024];
     usize n = dir ? strlen(dir) : 0;
-    if (!n || n >= sizeof full) { if (err) *err = n ? ENAMETOOLONG : ENOENT; return -1; }
-    memcpy(full, dir, n + 1);
-    while (n > 1 && full[n - 1] == '/') full[--n] = 0;
+    if (!n) { if (err) *err = ENOENT; return -1; }
+    LocalPath full(dir);
+    while (n > 1 && full.c_str()[n - 1] == '/') full.truncate((u32)--n);
     bool stop = false;
-    return walk(full, n, n, sizeof full, fn, user, &stop, err);
+    return walk(full, n, fn, user, &stop, err);
 }
 
 i32 io_list_files(const char* dir, bool (*fn)(void* user, const char* relative), void* user, i32* err) {
@@ -1247,14 +1232,11 @@ bool io_remove_tree(const char* path, i32* err) {
     return ok;
 }
 
-bool io_temp_dir(char* out, u32 cap, i32* err) {
-    if (!out || !cap) { if (err) *err = EINVAL; return false; }
-    return os_temp_dir(out, cap, err);
-}
+bool io_temp_dir(PathBuf& out, i32* err) { return os_temp_dir(out, err); }
 
-bool io_make_temp_dir(const char* prefix, char* out, u32 cap, i32* err) {
-    if (!prefix || !out || !cap) { if (err) *err = EINVAL; return false; }
-    return os_make_temp_dir(prefix, out, cap, err);
+bool io_make_temp_dir(const char* prefix, PathBuf& out, i32* err) {
+    if (!prefix) { if (err) *err = EINVAL; return false; }
+    return os_make_temp_dir(prefix, out, err);
 }
 
 bool IoQueue::cancel(Handle request) {

@@ -514,9 +514,9 @@ void make_env(KromeModule& s, KromeScreen& sc, bool keep = false) {
 // (logged) when it would not load or raised.
 bool run_chunk(KromeModule& s, KromeScreen& sc, const char* source, usize len, const char* chunk) {
     lua_State* L = s.L;
-    char name[300];
-    format(name, sizeof name, "@%s", chunk);
-    if (luaL_loadbufferx(L, source, len, name, "t") != LUA_OK) {
+    LocalPath name;
+    name.setf("@%s", chunk);
+    if (luaL_loadbufferx(L, source, len, name.c_str(), "t") != LUA_OK) {
         KV_ERROR("krome", "%s", lua_tostring(L, -1));
         lua_pop(L, 1);
         ++s.script_errors;
@@ -1418,9 +1418,9 @@ bool krome_lua_prelude(KromeModule& s, const char* source, usize len, const char
     lua_State* L = s.L;
     if (!L) return false;
     ensure_behaviour_tables(s);
-    char name[300];
-    format(name, sizeof name, "@%s", chunk);
-    if (luaL_loadbufferx(L, source, len, name, "t") != LUA_OK) {
+    LocalPath name;
+    name.setf("@%s", chunk);
+    if (luaL_loadbufferx(L, source, len, name.c_str(), "t") != LUA_OK) {
         krome_error(s, chunk, 0, nullptr, 0, "%s", lua_tostring(L, -1));
         lua_pop(L, 1);
         return false;

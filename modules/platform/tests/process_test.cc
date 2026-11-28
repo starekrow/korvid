@@ -1,3 +1,4 @@
+#include "korvid/core/path.h"
 #include "korvid/platform/process.h"
 #include "korvid/platform/io.h"
 #include "korvid/core/array.h"
@@ -66,13 +67,13 @@ void test_process(kv::TestCtx& c) {
     p.close();
 
     // The working directory and the environment: added to the parent's, and over it.
-    char dir[512];
-    KV_CHECK(c, io_make_temp_dir("kv-process", dir, sizeof dir));
+    LocalPath dir;
+    KV_CHECK(c, io_make_temp_dir("kv-process", dir));
     out.len = err.len = 0;
     const char* env[] = {"KV_TEST_ONE=1", "KV_TEST_TWO=two words", "PATH=/usr/bin:/bin"};
-    KV_CHECK(c, sh(p, "basename \"$PWD\"; echo \"$KV_TEST_ONE/$KV_TEST_TWO/$PATH\"; test -n \"$HOME\" && echo home", dir, Span<const char* const>(env, 3)));
+    KV_CHECK(c, sh(p, "basename \"$PWD\"; echo \"$KV_TEST_ONE/$KV_TEST_TWO/$PATH\"; test -n \"$HOME\" && echo home", dir.c_str(), Span<const char* const>(env, 3)));
     KV_CHECK(c, run_out(p, out, err) && p.code == 0);
-    const char* base = strrchr(dir, '/') + 1;
+    const char* base = strrchr(dir.c_str(), '/') + 1;
     KV_CHECK(c, strncmp(out.data, base, strlen(base)) == 0 && strstr(out.data, "\n1/two words//usr/bin:/bin\n") && strstr(out.data, "home\n"));
     p.close();
 
@@ -106,7 +107,7 @@ void test_process(kv::TestCtx& c) {
 
     // Killed, with what it started.
     char marker[600];
-    snprintf(marker, sizeof marker, "%s/alive", dir);
+    snprintf(marker, sizeof marker, "%s/alive", dir.c_str());
     char script[900];
     snprintf(script, sizeof script, "(sleep 0.4; echo x > '%s') & sleep 30", marker);
     KV_CHECK(c, sh(p, script) && p.running());
@@ -130,7 +131,7 @@ void test_process(kv::TestCtx& c) {
     // the line's last quote unless it is asked with /s, which shell does), an & inside its
     // argument.
     char bat[600], bat_line[900];
-    snprintf(bat, sizeof bat, "%s/args.bat", dir);
+    snprintf(bat, sizeof bat, "%s/args.bat", dir.c_str());
     const char* args_bat = "@echo off\r\necho 1=%1 2=%2\r\n";
     KV_CHECK(c, io_write_file(bat, args_bat, strlen(args_bat)));
     snprintf(bat_line, sizeof bat_line, "\"%s\" \"salt & pepper\" \"two\"", bat);
@@ -152,7 +153,7 @@ void test_process(kv::TestCtx& c) {
         ProcessDesc sd;
         const char* envs[] = {"KV_SHELL_TEST=from the parent"};
         sd.env = Span<const char* const>(envs, 1);
-        sd.cwd = dir;
+        sd.cwd = dir.c_str();
         out.len = err.len = 0;
 #if defined(_WIN32)
         KV_CHECK(c, p.shell("echo %KV_SHELL_TEST%", sd) && run_out(p, out, err) && strcmp(out.data, "from the parent\r\n") == 0);
@@ -189,5 +190,5 @@ void test_process(kv::TestCtx& c) {
 
     out.free();
     err.free();
-    io_remove_tree(dir);
+    io_remove_tree(dir.c_str());
 }

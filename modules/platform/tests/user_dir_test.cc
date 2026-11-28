@@ -3,6 +3,7 @@
 // defaults under $HOME otherwise, a relative one ignored as the spec says. On macOS,
 // settings and data together in ~/Library/Application Support, the cache in ~/Library/Caches.
 // On Windows, settings and data in %APPDATA%, the cache in %LOCALAPPDATA%, in cache/.
+#include "korvid/core/path.h"
 #include "korvid/platform/io.h"
 #include "korvid/platform/module.h"
 #include "korvid/core/engine.h"
@@ -21,27 +22,29 @@ void test_user_dirs(kv::TestCtx& c) {
 #if defined(__ANDROID__)
     // An app's are its files and cache directories; a program under adb's shell (a test)
     // has no app, and they are under TMPDIR (paths_android.cc).
-    char root[200], want[400];
-    KV_CHECK(c, io_make_temp_dir("korvid-dirs", root, sizeof root));
+    char want[400];
+    LocalPath root;
+    KV_CHECK(c, io_make_temp_dir("korvid-dirs", root));
     char tmp_copy[512] = {};
     if (const char* t = getenv("TMPDIR")) format(tmp_copy, sizeof tmp_copy, "%s", t);
-    setenv("TMPDIR", root, 1);
+    setenv("TMPDIR", root.c_str(), 1);
     {
         const ModuleDesc* const list[] = {&platform_module};
         Engine e;
         KV_CHECK(c, engine_init(e, list));
-        format(want, sizeof want, "%s/Org/App/", root);
+        format(want, sizeof want, "%s/Org/App/", root.c_str());
         KV_CHECK(c, !strcmp(platform_user_dir(e, UserDir::Settings, "Org", "App"), want) && io_is_dir(want));
         KV_CHECK(c, !strcmp(platform_user_dir(e, UserDir::Data, "Org", "App"), want));
-        format(want, sizeof want, "%s/cache/Org/App/", root);
+        format(want, sizeof want, "%s/cache/Org/App/", root.c_str());
         KV_CHECK(c, !strcmp(platform_user_dir(e, UserDir::Cache, "Org", "App"), want) && io_is_dir(want));
         engine_shutdown(e);
     }
     if (tmp_copy[0]) setenv("TMPDIR", tmp_copy, 1); else unsetenv("TMPDIR");
-    KV_CHECK(c, io_remove_tree(root));
+    KV_CHECK(c, io_remove_tree(root.c_str()));
 #elif defined(__linux__)
-    char root[200], want[400];
-    KV_CHECK(c, io_make_temp_dir("korvid-dirs", root, sizeof root));
+    char want[400];
+    LocalPath root;
+    KV_CHECK(c, io_make_temp_dir("korvid-dirs", root));
     const char* saved_home = getenv("HOME");
     char home_copy[512] = {};
     if (saved_home) format(home_copy, sizeof home_copy, "%s", saved_home);
@@ -54,67 +57,70 @@ void test_user_dirs(kv::TestCtx& c) {
     // Each set: those places.
     {
         char p[300];
-        format(p, sizeof p, "%s/conf", root); setenv("XDG_CONFIG_HOME", p, 1);
-        format(p, sizeof p, "%s/data", root); setenv("XDG_DATA_HOME", p, 1);
-        format(p, sizeof p, "%s/cache", root); setenv("XDG_CACHE_HOME", p, 1);
+        format(p, sizeof p, "%s/conf", root.c_str()); setenv("XDG_CONFIG_HOME", p, 1);
+        format(p, sizeof p, "%s/data", root.c_str()); setenv("XDG_DATA_HOME", p, 1);
+        format(p, sizeof p, "%s/cache", root.c_str()); setenv("XDG_CACHE_HOME", p, 1);
         Engine e;
         KV_CHECK(c, engine_init(e, list));
-        format(want, sizeof want, "%s/conf/Org/App/", root);
+        format(want, sizeof want, "%s/conf/Org/App/", root.c_str());
         KV_CHECK(c, !strcmp(platform_user_dir(e, UserDir::Settings, "Org", "App"), want) && io_is_dir(want));
-        format(want, sizeof want, "%s/data/Org/App/", root);
+        format(want, sizeof want, "%s/data/Org/App/", root.c_str());
         KV_CHECK(c, !strcmp(platform_user_dir(e, UserDir::Data, "Org", "App"), want) && io_is_dir(want));
         KV_CHECK(c, !strcmp(platform_user_dir(e, UserDir::Data, "Org", "App"), want)); // the data directory
-        format(want, sizeof want, "%s/cache/Org/App/", root);
+        format(want, sizeof want, "%s/cache/Org/App/", root.c_str());
         KV_CHECK(c, !strcmp(platform_user_dir(e, UserDir::Cache, "Org", "App"), want) && io_is_dir(want));
         engine_shutdown(e);
-        // With no engine (KR44): the same places, and a buffer too small is refused.
-        char at[400];
-        format(want, sizeof want, "%s/conf/Org/Early/", root);
-        KV_CHECK(c, platform_user_dir_at(UserDir::Settings, "Org", "Early", at, sizeof at) && !strcmp(at, want) && io_is_dir(want));
-        format(want, sizeof want, "%s/cache/Org/Early/", root);
-        KV_CHECK(c, platform_user_dir_at(UserDir::Cache, "Org", "Early", at, sizeof at) && !strcmp(at, want));
-        char tiny[8];
-        KV_CHECK(c, !platform_user_dir_at(UserDir::Data, "Org", "Early", tiny, sizeof tiny) && tiny[0] == 0);
+        // With no engine (KR44): the same places, and one past any fixed buffer: an org of six
+        // directories of 100 bytes each (engine slice 15, P2).
+        LocalPath at;
+        format(want, sizeof want, "%s/conf/Org/Early/", root.c_str());
+        KV_CHECK(c, platform_user_dir_at(UserDir::Settings, "Org", "Early", at) && !strcmp(at.c_str(), want) && io_is_dir(want));
+        format(want, sizeof want, "%s/cache/Org/Early/", root.c_str());
+        KV_CHECK(c, platform_user_dir_at(UserDir::Cache, "Org", "Early", at) && !strcmp(at.c_str(), want));
+        LocalPath org, deep;
+        for (u32 i = 0; i < 6; ++i) { if (i) org.append('/'); for (u32 k = 0; k < 100; ++k) org.append((char)('a' + i)); }
+        KV_CHECK(c, platform_user_dir_at(UserDir::Data, org.c_str(), "Early", deep) && deep.len() == root.len() + strlen("/data/") + org.len() + strlen("/Early/") && io_is_dir(deep.c_str()));
     }
     // None set, or one relative: the defaults under $HOME.
     {
-        setenv("HOME", root, 1);
+        setenv("HOME", root.c_str(), 1);
         unsetenv("XDG_CONFIG_HOME");
         unsetenv("XDG_DATA_HOME");
         setenv("XDG_CACHE_HOME", "relative/cache", 1);
         Engine e;
         KV_CHECK(c, engine_init(e, list));
-        format(want, sizeof want, "%s/.config/Org/App/", root);
+        format(want, sizeof want, "%s/.config/Org/App/", root.c_str());
         KV_CHECK(c, !strcmp(platform_user_dir(e, UserDir::Settings, "Org", "App"), want) && io_is_dir(want));
-        format(want, sizeof want, "%s/.local/share/Org/App/", root);
+        format(want, sizeof want, "%s/.local/share/Org/App/", root.c_str());
         KV_CHECK(c, !strcmp(platform_user_dir(e, UserDir::Data, "Org", "App"), want));
-        format(want, sizeof want, "%s/.cache/Org/App/", root);
+        format(want, sizeof want, "%s/.cache/Org/App/", root.c_str());
         KV_CHECK(c, !strcmp(platform_user_dir(e, UserDir::Cache, "Org", "App"), want) && io_is_dir(want));
         engine_shutdown(e);
     }
     if (home_copy[0]) setenv("HOME", home_copy, 1);
     for (u32 i = 0; i < 3; ++i) { if (had[i]) setenv(vars[i], saved[i], 1); else unsetenv(vars[i]); }
-    KV_CHECK(c, io_remove_tree(root));
+    KV_CHECK(c, io_remove_tree(root.c_str()));
 #elif defined(__APPLE__) && TARGET_OS_OSX
-    char root[200], want[400];
-    KV_CHECK(c, io_make_temp_dir("korvid-dirs", root, sizeof root));
+    char want[400];
+    LocalPath root;
+    KV_CHECK(c, io_make_temp_dir("korvid-dirs", root));
     char home_copy[512] = {};
     if (const char* h = getenv("HOME")) format(home_copy, sizeof home_copy, "%s", h);
-    setenv("HOME", root, 1);
+    setenv("HOME", root.c_str(), 1);
     {
         const ModuleDesc* const list[] = {&platform_module};
         Engine e;
         KV_CHECK(c, engine_init(e, list));
-        format(want, sizeof want, "%s/Library/Application Support/Org/App/", root);
+        format(want, sizeof want, "%s/Library/Application Support/Org/App/", root.c_str());
         KV_CHECK(c, !strcmp(platform_user_dir(e, UserDir::Settings, "Org", "App"), want) && io_is_dir(want));
         KV_CHECK(c, !strcmp(platform_user_dir(e, UserDir::Data, "Org", "App"), want));
         KV_CHECK(c, !strcmp(platform_user_dir(e, UserDir::Data, "Org", "App"), want)); // the data directory
-        format(want, sizeof want, "%s/Library/Caches/Org/App/", root);
+        format(want, sizeof want, "%s/Library/Caches/Org/App/", root.c_str());
         KV_CHECK(c, !strcmp(platform_user_dir(e, UserDir::Cache, "Org", "App"), want) && io_is_dir(want));
         engine_shutdown(e);
     }
     if (home_copy[0]) setenv("HOME", home_copy, 1); else unsetenv("HOME");
-    KV_CHECK(c, io_remove_tree(root));
+    KV_CHECK(c, io_remove_tree(root.c_str()));
 #elif defined(_WIN32)
     // The known folders are the user's own (no variable moves them), so the test makes its
     // directories there, under an org of its own, and takes them away after.

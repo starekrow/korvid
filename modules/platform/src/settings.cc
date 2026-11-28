@@ -9,6 +9,7 @@
 #include "korvid/core/arena.h"
 #include "korvid/core/engine.h"
 #include "korvid/core/format.h"
+#include "korvid/core/path.h"
 #include "korvid/core/json.h"
 #include "korvid/core/log.h"
 #include "korvid/core/memory.h"
@@ -168,7 +169,7 @@ void set_field(const JsonDoc& doc, const FieldDesc& f, u8* row, const JsonValue&
 } // namespace
 
 struct SettingsStore {
-    char         dir[KV_PLATFORM_PATH_MAX];
+    PathBuf      dir;                    // the directory, '/' ended
     Array<SettingsEntry> entries;
     OsMutex      m;
     OsCond       wake, done;
@@ -243,10 +244,11 @@ bool write_all(const char* path, const void* data, usize size, i32* err) {
 
 // The file written again with `changes` over what it holds now, under the lock.
 bool write_merged(SettingsStore* s, Span<const Entry> changes) {
-    char path[KV_PLATFORM_PATH_MAX + 32], tmp[KV_PLATFORM_PATH_MAX + 32], lock_path[KV_PLATFORM_PATH_MAX + 32];
-    format(path, sizeof path, "%ssettings.json", s->dir);
-    format(tmp, sizeof tmp, "%ssettings.json.tmp", s->dir);
-    format(lock_path, sizeof lock_path, "%ssettings.lock", s->dir);
+    LocalPath path_, tmp_, lock_;
+    path_.setf("%ssettings.json", s->dir.c_str());
+    tmp_.setf("%ssettings.json.tmp", s->dir.c_str());
+    lock_.setf("%ssettings.lock", s->dir.c_str());
+    const char *path = path_.c_str(), *tmp = tmp_.c_str(), *lock_path = lock_.c_str();
     i32 err = 0;
     Handle lock = os_file_lock(lock_path, &err);
     if (!os_handle_open(lock)) { KV_WARN("settings", "cannot lock %s (errno %d)", lock_path, err); return false; }
@@ -282,7 +284,7 @@ bool write_merged(SettingsStore* s, Span<const Entry> changes) {
     if (ok && s->stall == 2) time_sleep(60.0);
 #endif
     if (ok && !os_rename(tmp, path)) { ok = false; err = errno; } // a refused rename says why
-    if (ok) os_dir_sync(s->dir);
+    if (ok) os_dir_sync(s->dir.c_str());
     else KV_WARN("settings", "cannot write %s (errno %d)", path, err);
     bytes.free();
     arena_destroy(ar);
@@ -351,15 +353,17 @@ SettingsStore* settings_open_dir(const char* dir, i32* err) {
     if (!dir || !dir[0] || !io_make_dirs(dir)) { if (err) *err = ENOENT; return nullptr; }
     SettingsStore* s = new (mem_alloc(sizeof(SettingsStore))) SettingsStore{};
     usize n = strlen(dir);
-    format(s->dir, sizeof s->dir, n && dir[n - 1] == '/' ? "%s" : "%s/", dir);
+    s->dir.set(dir);
+    if (!n || dir[n - 1] != '/') s->dir.append('/');
     os_mutex_init(&s->m);
     os_cond_init(&s->wake);
     os_cond_init(&s->done);
 #if KV_DEV
     if (const char* stall = getenv("KORVID_SETTINGS_STALL")) s->stall = !strcmp(stall, "write") ? 1 : !strcmp(stall, "rename") ? 2 : 0;
 #endif
-    char path[KV_PLATFORM_PATH_MAX + 32];
-    format(path, sizeof path, "%ssettings.json", s->dir);
+    LocalPath path_;
+    path_.setf("%ssettings.json", s->dir.c_str());
+    const char* path = path_.c_str();
     IoBytes bytes;
     if (io_read_file(path, &bytes)) {
         Arena ar;
@@ -393,6 +397,7 @@ void settings_close(SettingsStore* s) {
     if (s->started) os_thread_join(&s->writer);
     for (Entry& e : s->entries) { mem_free(e.key); free_value(e); }
     s->entries.free();
+    s->dir.free();
     os_cond_destroy(&s->wake);
     os_cond_destroy(&s->done);
     os_mutex_destroy(&s->m);

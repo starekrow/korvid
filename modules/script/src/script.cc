@@ -54,9 +54,12 @@ int fs_mkdir(lua_State* L) { lua_pushboolean(L, io_make_dirs(luaL_checkstring(L,
 int fs_remove(lua_State* L) { lua_pushboolean(L, io_remove(luaL_checkstring(L, 1))); return 1; }
 int fs_remove_tree(lua_State* L) { lua_pushboolean(L, io_remove_tree(luaL_checkstring(L, 1))); return 1; }
 int fs_temp_dir(lua_State* L) {
-    char out[512];
-    if (!io_make_temp_dir(luaL_optstring(L, 1, "kvscript"), out, sizeof out)) return luaL_error(L, "fs: cannot make a temporary directory");
-    lua_pushstring(L, out);
+    // A PathBuf, freed by hand: luaL_error does not return, so nothing may be left to a scope.
+    PathBuf out;
+    bool made = io_make_temp_dir(luaL_optstring(L, 1, "kvscript"), out);
+    if (made) lua_pushstring(L, out.c_str());
+    out.free();
+    if (!made) return luaL_error(L, "fs: cannot make a temporary directory");
     return 1;
 }
 struct ListState { lua_State* L; lua_Integer n; };

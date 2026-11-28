@@ -97,14 +97,12 @@ OsPathKind os_path_kind(const char* path) {
     return OsPathKind::Other;
 }
 
-bool os_real_path(const char* path, char* out, u32 cap) {
+bool os_real_path(const char* path, PathBuf& out) {
     char* r = realpath(path, nullptr); // any length the OS allows
     if (!r) return false;
-    usize n = strlen(r);
-    bool ok = n < cap;
-    if (ok) memcpy(out, r, n + 1);
+    out.set(r);
     free(r);
-    return ok;
+    return true;
 }
 
 bool os_path_is_dir_link(const char* path) {
@@ -170,7 +168,13 @@ bool os_path_is_remote(const char* path) {
 
 bool os_rename(const char* from, const char* to, i32* err) { return rename(from, to) == 0 || os_fail(err, errno); }
 
-bool os_current_dir(char* out, u32 cap, i32* err) { return getcwd(out, cap) != nullptr || os_fail(err, errno); }
+bool os_current_dir(PathBuf& out, i32* err) {
+    char* d = getcwd(nullptr, 0); // any length (glibc, musl, bionic and macOS allocate it)
+    if (!d) return os_fail(err, errno);
+    out.set(d);
+    free(d);
+    return true;
+}
 
 bool os_dir_each(const char* dir, void (*fn)(void* user, const char* name), void* user, i32* err) {
     DIR* d = opendir(dir);
@@ -187,11 +191,10 @@ namespace {
 struct EachStat { const char* dir; void (*fn)(void*, const char*, const OsStat&); void* user; };
 void each_stat_one(void* user, const char* name) {
     EachStat* c = (EachStat*)user;
-    char path[4096];
-    int n = format(path, sizeof path, "%s/%s", c->dir, name);
-    if (n < 0 || (usize)n >= sizeof path) return;
+    LocalPath path;
+    path.setf("%s/%s", c->dir, name);
     OsStat st;
-    if (os_path_stat(path, &st)) c->fn(c->user, name, st);
+    if (os_path_stat(path.c_str(), &st)) c->fn(c->user, name, st);
 }
 } // namespace
 
@@ -260,23 +263,19 @@ bool os_remove_dir(const char* path, i32* err) {
 }
 
 // $TMPDIR, or /tmp: none at the end.
-bool os_temp_dir(char* out, u32 cap, i32* err) {
+bool os_temp_dir(PathBuf& out, i32*) {
     const char* tmp = getenv("TMPDIR");
     if (!tmp || !tmp[0]) tmp = "/tmp";
     usize n = strlen(tmp);
     while (n > 1 && tmp[n - 1] == '/') --n;
-    int len = format(out, cap, "%.*s", (int)n, tmp);
-    return (len > 0 && (u32)len < cap) || os_fail(err, ENAMETOOLONG);
+    out.set(tmp, n);
+    return true;
 }
 
-bool os_make_temp_dir(const char* prefix, char* out, u32 cap, i32* err) {
-    const char* tmp = getenv("TMPDIR");
-    if (!tmp || !tmp[0]) tmp = "/tmp";
-    usize n = strlen(tmp);
-    while (n > 1 && tmp[n - 1] == '/') --n;
-    int len = format(out, cap, "%.*s/%s-XXXXXX", (int)n, tmp, prefix);
-    if (len <= 0 || (u32)len >= cap) return os_fail(err, ENAMETOOLONG);
-    return mkdtemp(out) != nullptr || os_fail(err, errno);
+bool os_make_temp_dir(const char* prefix, PathBuf& out, i32* err) {
+    if (!os_temp_dir(out, err)) return false;
+    out.appendf("/%s-XXXXXX", prefix);
+    return mkdtemp(out.data()) != nullptr || os_fail(err, errno);
 }
 
 } // namespace kv

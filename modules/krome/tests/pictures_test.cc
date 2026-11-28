@@ -1,6 +1,7 @@
 // Pictures (docs/PRDs/Krome-Slice-7-PRD.md): what Krome draws of an image besides the whole
 // of it. Regions of a sheet, a look's per state, measured as the region; `pixel`, the flag
 // that inherits; a node's state looks written in .kim among its children.
+#include "korvid/core/path.h"
 #include "korvid/krome/krome.h"
 #include "../src/internal.h"
 #include "korvid/asset/module.h"
@@ -374,11 +375,12 @@ bool write_digits(const char* dir) {
 
 void test_bitmap_fonts(TestCtx& c) {
     c.begin("krome pictures: bitmap fonts");
-    char dir[400], sub[500];
-    KV_CHECK(c, io_make_temp_dir("kv-krome-bitmap", dir, sizeof dir));
-    format(sub, sizeof sub, "%s/bm", dir);
+    char sub[500];
+    LocalPath dir;
+    KV_CHECK(c, io_make_temp_dir("kv-krome-bitmap", dir));
+    format(sub, sizeof sub, "%s/bm", dir.c_str());
     io_make_dirs(sub);
-    KV_CHECK(c, write_digits(dir));
+    KV_CHECK(c, write_digits(dir.c_str()));
     const char* text =
         "script \"t/f.lua\"\n"
         "font digits { image=\"bm/digits.png\" cell=3,5 chars=\"0123456789:\" }\n"
@@ -416,7 +418,7 @@ void test_bitmap_fonts(TestCtx& c) {
     const ModuleDesc* const list[] = {&platform_module, &platform_hid_module, &asset_module, &krome_module};
     Engine e;
     KV_CHECK(c, engine_init(e, list));
-    KV_CHECK(c, platform_io(e)->mount_dir(dir));
+    KV_CHECK(c, platform_io(e)->mount_dir(dir.c_str()));
     KromeModule& s = *krome_state(e);
     krome_viewport(e, 400, 300, 1.0f);
     krome_provide(e, "t/f.kimb", k.data, k.len);
@@ -451,7 +453,7 @@ void test_bitmap_fonts(TestCtx& c) {
     l.free();
     k.free();
     engine_shutdown(e);
-    io_remove_tree(dir);
+    io_remove_tree(dir.c_str());
 }
 
 // A look computed from the pixels (KR34): its properties; a hover's gain eased by a

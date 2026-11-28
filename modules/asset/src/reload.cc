@@ -49,14 +49,13 @@ void asset_reload_unchanged(const char* path) { KV_DEBUG_LOG("asset", "'%s' read
 namespace {
 
 template <class R>
-u32 reread_by_path(Engine& e, AssetState_& s, Pool<R>& pool, Map<Name, Handle>& by_path, const char* path) {
-    char key_[KV_ASSET_PATH_MAX];
+u32 reread_by_path(Engine& e, AssetState_& s, Pool<R>& pool, AssetPathIndex& by_path, const char* path) {
+    LocalPath key_;
     path = asset_path_key(path, key_);
-    Name n = name_lookup(path);
-    if (n.hash == 0) return 0;
-    const Handle* h = by_path.find(n);
-    R* r = h ? pool.get(*h) : nullptr;
-    return r && asset_reread(e, s.general, *h, asset_reread_of(*r)) ? 1 : 0;
+    struct Of { static const char* path(void* p, Handle h) { R* r = ((Pool<R>*)p)->get(h); return r ? r->path.c_str() : nullptr; } };
+    Handle h = by_path.find(path, Of::path, &pool);
+    R* r = pool.get(h);
+    return r && asset_reread(e, s.general, h, asset_reread_of(*r)) ? 1 : 0;
 }
 
 template <class R>
@@ -77,9 +76,9 @@ u32 asset_reload(Engine& e, const char* path) {
     // A shape is loaded by its source's name and kept by its cook's: x.svg is x.kshape.
     usize len = strlen(path);
     if (len > 4 && !strcmp(path + len - 4, ".svg")) {
-        char cooked[KV_ASSET_PATH_MAX + 8];
-        format(cooked, sizeof cooked, "%.*s.kshape", (int)(len - 4), path);
-        n += reread_by_path(e, *s, s->shapes, s->shape_by_path, cooked);
+        LocalPath cooked;
+        cooked.setf("%.*s.kshape", (int)(len - 4), path);
+        n += reread_by_path(e, *s, s->shapes, s->shape_by_path, cooked.c_str());
     }
     for (u32 i = 0; i < s->external_count; ++i)
         if (s->external[i].reload) n += s->external[i].reload(e, s->external[i].user, path);

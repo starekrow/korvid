@@ -89,7 +89,7 @@ struct MapTileset {
 };
 
 struct TilemapAsset {
-    char        path[KV_ASSET_PATH_MAX];
+    PathBuf     path;
     AssetState  state = AssetState::Pending;
     AssetError  error = AssetError::None;
     u32         refs  = 0;
@@ -208,6 +208,6 @@ bool tilemap_parse_map(const char* json, usize len, const char* base, Allocator*
 bool tilemap_parse_tileset(const char* json, usize len, const char* base, Allocator* alloc, TilemapAsset& map, u32 index, char* error, usize cap);
 // Joins a path relative to the file `base` names, resolving "." and "..": ("a/b/map.tmj",
 // "../t/x.tsj") is "a/t/x.tsj". False if it climbs out of the root.
-bool tilemap_resolve(const char* base, const char* rel, char* out, usize cap);
+bool tilemap_resolve(const char* base, const char* rel, PathBuf& out);
 
 } // namespace kv

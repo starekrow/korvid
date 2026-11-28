@@ -29,7 +29,7 @@ u32 anim_channel_lanes(AnimChannel c) { return (u32)c < (u32)AnimChannel::Count 
 
 bool anim_build(const AnimClipDesc& desc, Allocator* alloc, AnimClip& out, const char** error) {
     out = AnimClip{};
-    strncpy(out.path, desc.name ? desc.name : "", sizeof out.path - 1);
+    out.path.set(desc.name ? desc.name : "", alloc);
     out.tracks.alloc = out.keys.alloc = alloc;
     out.loop = desc.loop;
     f32 last = 0.0f;

@@ -208,8 +208,8 @@ void test_anim(kv::TestCtx& c) {
     AnimClipDesc anon = slide_d;
     anon.name = "";
     Handle a1 = anim_create(e, anon), a2 = anim_create(e, anon);
-    KV_CHECK(c, a1 != a2 && !strcmp(anim_clip(e, a1)->path, anim_clip(e, a2)->path) && !strncmp(anim_clip(e, a1)->path, "clip:", 5));
-    KV_CHECK(c, anim_find(e, anim_clip(e, a1)->path) == a1); // the first keeps the name
+    KV_CHECK(c, a1 != a2 && !strcmp(anim_clip(e, a1)->path.c_str(), anim_clip(e, a2)->path.c_str()) && !strncmp(anim_clip(e, a1)->path.c_str(), "clip:", 5));
+    KV_CHECK(c, anim_find(e, anim_clip(e, a1)->path.c_str()) == a1); // the first keeps the name
 
     // ---- write, then parse: the same clip, key for key ---------------------------------
     {
@@ -278,7 +278,7 @@ void test_anim(kv::TestCtx& c) {
         why = nullptr;
         MemScope scope;
         KV_CHECK(c, anim_sheet_parse(sheet, strlen(sheet), 64, 112, mem_scratch(), p, &why));
-        KV_CHECK(c, !strcmp(p.texture, "t/hero.png") && p.cols == 4 && p.rows == 7 && p.cell_size.x == 16 && p.clips.len == 4 && p.sets.len == 1);
+        KV_CHECK(c, !strcmp(p.texture.c_str(), "t/hero.png") && p.cols == 4 && p.rows == 7 && p.cell_size.x == 16 && p.clips.len == 4 && p.sets.len == 1);
         const AnimClipDesc& wd = p.clips[0];
         KV_CHECK(c, !strcmp(wd.name, "walk.down") && wd.loop == AnimLoop::Loop && near(wd.duration, 1.0f) && wd.tracks.len == 1 && wd.tracks[0].keys.len == 4);
         KV_CHECK(c, near(wd.tracks[0].keys[2].time, 0.5f) && near(wd.tracks[0].keys[2].v[0], 0.25f) && near(wd.tracks[0].keys[2].v[1], 2.0f / 7.0f) && near(wd.tracks[0].keys[2].v[2], 0.25f));

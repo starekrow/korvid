@@ -104,7 +104,7 @@ bool sound_decode_ogg(const void* bytes, usize size, Allocator* alloc, SoundAsse
     f32 more[256];
     bool past_end = got == total && stb_vorbis_get_samples_float_interleaved(v, (int)channels, more, (int)KV_COUNTOF(more)) > 0;
     stb_vorbis_close(v);
-    const char* name = out.path[0] ? out.path : "(unnamed)";
+    const char* name = !out.path.empty() ? out.path.c_str() : "(unnamed)";
     if (got < total) { // the samples were allocated for `total` frames, as they are freed: silence the rest
         memset(samples + (usize)got * channels, 0, (usize)(total - got) * channels * sizeof(f32));
         KV_WARN("asset", "sound '%s': Ogg Vorbis stops decoding at frame %u of %u: the file is corrupt or cut short; the rest is silence", name, got, total);
@@ -128,16 +128,17 @@ bool sound_decode(const void* bytes, usize size, Allocator* alloc, SoundAsset& o
 namespace {
 
 void* sound_resolve(kv_handle h, void* ctx) { return ((AssetState_*)ctx)->sounds.get(Handle{h}); }
-const char* sound_name_of(kv_handle h, void* ctx) { auto* a = ((AssetState_*)ctx)->sounds.get(Handle{h}); return a ? a->path : nullptr; }
+const char* sound_path_of(void* ctx, Handle h) { auto* a = ((AssetState_*)ctx)->sounds.get(h); return a ? a->path.c_str() : nullptr; }
+const char* sound_name_of(kv_handle h, void* ctx) { return sound_path_of(ctx, Handle{h}); }
 kv_handle sound_find_name(const char* name, void* ctx) {
-    const Handle* h = ((AssetState_*)ctx)->sound_by_path.find(name_lookup(name));
-    return h ? h->bits : 0;
+    LocalPath k;
+    return ((AssetState_*)ctx)->sound_by_path.find(asset_path_key(name, k), sound_path_of, ctx).bits;
 }
 int sound_describe(kv_handle h, void* ctx, char* out, size_t cap) {
     SoundAsset* s = ((AssetState_*)ctx)->sounds.get(Handle{h});
     if (!s) return format(out, cap, "stale");
     const char* st = s->state == AssetState::Ready ? "ready" : s->state == AssetState::Failed ? "failed" : "pending";
-    return format(out, cap, "'%s' %s %u Hz x%u %.2fs", s->path, st, s->rate, s->channels, s->seconds());
+    return format(out, cap, "'%s' %s %u Hz x%u %.2fs", s->path.c_str(), st, s->rate, s->channels, s->seconds());
 }
 
 void fail_sound(Engine& e, AssetState_& s, Handle h, SoundAsset& snd, AssetError err, const char* detail) {
@@ -145,7 +146,7 @@ void fail_sound(Engine& e, AssetState_& s, Handle h, SoundAsset& snd, AssetError
     snd.error = err;
     snd.io    = Handle{};
     ++s.sounds_failed;
-    KV_WARN("asset", "sound '%s': %s%s%s", snd.path, asset_error_name(err), detail ? ": " : "", detail ? detail : "");
+    KV_WARN("asset", "sound '%s': %s%s%s", snd.path.c_str(), asset_error_name(err), detail ? ": " : "", detail ? detail : "");
     e.events.emit(AssetFailed{h, err});
 }
 
@@ -169,6 +170,7 @@ void asset_sounds_shutdown(Engine& e, AssetState_& s) {
         SoundAsset& snd = s.sounds.items[i];
         if (io && !snd.io.is_null()) io->cancel(snd.io);
         free_in(s.general, snd.samples, (usize)snd.frames * snd.channels * sizeof(f32));
+        snd.path.free();
     }
     KV_INFO("asset", "%u sounds loaded, %u failed", s.sounds_loaded, s.sounds_failed);
     kv_handle_kind_unregister(s.sound_kind);
@@ -201,7 +203,7 @@ void asset_sounds_pump(TickContext& ctx) {
         if (!ok) { fail_sound(e, s, h, *snd, AssetError::Decode, why); continue; }
         snd->state = AssetState::Ready;
         ++s.sounds_loaded;
-        KV_INFO("asset", "sound '%s' ready: %u Hz x%u, %.2f s", snd->path, snd->rate, snd->channels, snd->seconds());
+        KV_INFO("asset", "sound '%s' ready: %u Hz x%u, %.2f s", snd->path.c_str(), snd->rate, snd->channels, snd->seconds());
         e.events.emit(AssetReady{h});
     }
 }
@@ -220,8 +222,9 @@ void sound_retire(Engine& e, AssetState_& s, Handle h) {
     IoQueue* io = platform_io(e);
     if (io && !snd->io.is_null()) io->cancel(snd->io);
     asset_bury_samples(s, snd->samples, (usize)snd->frames * snd->channels * sizeof(f32));
-    s.sound_by_path.remove(name_intern(snd->path));
-    KV_INFO("asset", "sound '%s' retired", snd->path);
+    s.sound_by_path.remove(snd->path.c_str(), h);
+    KV_INFO("asset", "sound '%s' retired", snd->path.c_str());
+    snd->path.free();
     s.sounds.destroy(h); // stale from here; the samples go when the mixer says
 }
 
@@ -229,18 +232,16 @@ Handle sound_load(Engine& e, AssetState_& st, const char* path) {
     AssetState_* s = &st;
     IoQueue* io = platform_io(e);
     if (!io || !path) { KV_ERROR("asset", "cannot load sound '%s': asset and platform must be up", path ? path : "?"); return Handle{}; }
-    if (strlen(path) >= KV_ASSET_PATH_MAX) { KV_ERROR("asset", "path too long: '%s'", path); return Handle{}; }
-    char key_[KV_ASSET_PATH_MAX];
+    LocalPath key_;
     path = asset_path_key(path, key_);
-    Name name = name_intern(path);
-    if (const Handle* existing = s->sound_by_path.find(name)) return *existing;
+    if (Handle existing = s->sound_by_path.find(path, sound_path_of, s); !existing.is_null()) return existing;
 
     SoundAsset snd{};
-    utf8_copy(snd.path, sizeof snd.path, path);
+    snd.path.set(path, s->general);
     snd.state = AssetState::Pending;
     Handle h = s->sounds.create(snd);
-    if (h.is_null()) return Handle{};
-    s->sound_by_path.set(name, h);
+    if (h.is_null()) { snd.path.free(); return Handle{}; }
+    s->sound_by_path.add(path, h);
 
     IoRequest req;
     req.path  = path;

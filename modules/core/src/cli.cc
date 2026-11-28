@@ -51,35 +51,29 @@ bool cli_arg_u32(CliContext& ctx, const char* arg, const char* what, u32* out) {
 
 namespace kv {
 
-bool cli_resolve(CliContext& ctx, const char* arg, char* out, usize cap) {
-    if (cap < 2) return false;
+bool cli_resolve(CliContext& ctx, const char* arg, PathBuf& out) {
     // "@name[/rest]": the named entity's row under /ktables.
-    char named[KV_CLI_PATH_MAX];
+    LocalPath named;
     if (arg && arg[0] == '@') {
         const char* slash = strchr(arg, '/');
-        char name[KV_CLI_PATH_MAX];
-        usize nl = slash ? (usize)(slash - arg - 1) : strlen(arg + 1);
-        if (nl >= sizeof name) { ctx.fail("name too long"); return false; }
-        memcpy(name, arg + 1, nl);
-        name[nl] = 0;
-        Handle h = engine_entity_find(*ctx.engine, name);
+        LocalPath name;
+        name.set(arg + 1, slash ? (usize)(slash - arg - 1) : strlen(arg + 1));
+        Handle h = engine_entity_find(*ctx.engine, name.c_str());
         KTable* t = h.is_null() ? nullptr : engine_ktable_of(*ctx.engine, h);
-        if (!t) { ctx.fail("nothing is called '%s'", name); return false; }
+        if (!t) { ctx.fail("nothing is called '%s'", name.c_str()); return false; }
         char ktable[KV_KTABLE_NAME_MAX];
         usize i = 0;
         for (; t->name[i] && i + 1 < sizeof ktable; ++i) ktable[i] = t->name[i] == '.' ? '/' : t->name[i];
         ktable[i] = 0;
-        format(named, sizeof named, "/ktables/%s/%u%s", ktable, h.index(), slash ? slash : "");
-        arg = named;
+        named.setf("/ktables/%s/%u%s", ktable, h.index(), slash ? slash : "");
+        arg = named.c_str();
     }
-    const char* base = arg && arg[0] == '/' ? "" : (ctx.cwd ? ctx.cwd : "/");
-    char joined[2 * KV_CLI_PATH_MAX];
-    int n = format(joined, sizeof joined, "%s/%s", base, arg ? arg : "");
-    if (n < 0 || (usize)n >= sizeof joined) { ctx.fail("path too long"); return false; }
-    // Walk the components, applying "." and "..", building `out` in place.
-    usize len = 0;
-    out[len++] = '/';
-    const char* p = joined;
+    const char* base = arg && arg[0] == '/' ? "" : (ctx.cwd && !ctx.cwd->empty() ? ctx.cwd->c_str() : "/");
+    LocalPath joined;
+    joined.setf("%s/%s", base, arg ? arg : "");
+    // Walk the components, applying "." and ".." (clamped at the root, as a shell's are).
+    out.set("/");
+    const char* p = joined.c_str();
     while (*p) {
         while (*p == '/') ++p;
         if (!*p) break;
@@ -88,17 +82,15 @@ bool cli_resolve(CliContext& ctx, const char* arg, char* out, usize cap) {
         usize clen = (usize)(p - start);
         if (clen == 1 && start[0] == '.') continue;
         if (clen == 2 && start[0] == '.' && start[1] == '.') {
-            while (len > 1 && out[len - 1] != '/') --len; // drop the last component
-            if (len > 1) --len;                           // and its slash
-            if (len == 0) len = 1;
+            u32 len = out.len();
+            while (len > 1 && out.c_str()[len - 1] != '/') --len; // drop the last component
+            if (len > 1) --len;                                    // and its slash
+            out.truncate(len ? len : 1);
             continue;
         }
-        if (len > 1) { if (len + 1 >= cap) { ctx.fail("path too long"); return false; } out[len++] = '/'; }
-        if (len + clen >= cap) { ctx.fail("path too long"); return false; }
-        memcpy(out + len, start, clen);
-        len += clen;
+        if (out.len() > 1) out.append('/');
+        out.append(start, clen);
     }
-    out[len] = 0;
     return true;
 }
 
@@ -110,16 +102,14 @@ bool CliTree::add(const char* full_name, bool container, const char* summary) {
     if (!*rest) return true;
     const char* slash = strchr(rest, '/');
     if (!slash && !container) { more = emit(user, rest, summary ? summary : ""); return more; }
-    // A directory: the first component, once.
-    char name[48];
-    usize clen = slash ? (usize)(slash - rest) : strlen(rest);
-    if (clen >= sizeof name - 1) clen = sizeof name - 2;
-    memcpy(name, rest, clen);
-    name[clen] = '/';
-    name[clen + 1] = 0;
-    for (u32 i = 0; i < seen_count; ++i) if (strcmp(seen[i], name) == 0) return true;
-    if (seen_count < 64) strcpy(seen[seen_count++], name);
-    more = emit(user, name, slash ? "" : (summary ? summary : ""));
+    // A directory: the first component, whole, once.
+    LocalPath name;
+    name.set(rest, slash ? (usize)(slash - rest) : strlen(rest));
+    name.append('/');
+    for (u32 at = 0; at < seen.len; at += (u32)strlen(seen.data + at) + 1)
+        if (strcmp(seen.data + at, name.c_str()) == 0) return true;
+    memcpy(seen.push_n(name.len() + 1), name.c_str(), name.len() + 1);
+    more = emit(user, name.c_str(), slash ? "" : (summary ? summary : ""));
     return more;
 }
 

@@ -4,6 +4,7 @@
 // begins with one triangle through the game's post shader, and the layers above draw over
 // it. One target serves both frames in flight: commands on one queue run in submission
 // order, and the barrier that opens a frame's world waits for the last frame's reads.
+#include "korvid/core/path.h"
 #include "renderer_internal.h"
 #include "korvid/core/time.h"
 #include "korvid/core/format.h"
@@ -118,9 +119,9 @@ bool rb_post_set(Renderer* r, i32 layer, Name shader) {
 
     if (!post_layout(r)) { post_fail(r, "has no layout"); return false; }
     if (!p.vertex && !rb_load_shader(r, "post.spv", &p.vertex)) { post_fail(r, "has no vertex shader (post.spv)"); return false; }
-    char file[96];
-    format(file, sizeof file, "%s.spv", name_str(shader));
-    if (!rb_load_shader(r, file, &p.module)) { post_fail(r, "did not load"); return false; }
+    LocalPath file;
+    file.setf("%s.spv", name_str(shader));
+    if (!rb_load_shader(r, file.c_str(), &p.module)) { post_fail(r, "did not load"); return false; }
     return rb_post_create_pipeline(r);
 }
 

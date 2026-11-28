@@ -4,6 +4,7 @@
 // nodes where they belong; a list moves its focus with the move action (with repeat) and
 // emits select and cancel; a reveal runs at its rate, honours pauses, completes on confirm
 // and says so; model values feed meters; a scroll clamps; a holding screen holds the sim.
+#include "korvid/core/path.h"
 #include "korvid/sprite_ui/module.h"
 #include "../src/sprite_ui_internal.h"
 #include "korvid/core/format.h"
@@ -86,9 +87,9 @@ void test_ui(kv::TestCtx& c) {
     char root[512], path[600];
     // The fixtures go in a scratch directory mounted over the defaults, not beside the
     // executable: an iOS app's bundle is signed and read-only.
-    char scratch[400];
-    KV_CHECK(c, io_make_temp_dir("korvid-sprite-ui-test", scratch, sizeof scratch) && platform_io(e)->mount_dir(scratch));
-    format(root, sizeof root, "%s/spui_test", scratch);
+    LocalPath scratch;
+    KV_CHECK(c, io_make_temp_dir("korvid-sprite-ui-test", scratch) && platform_io(e)->mount_dir(scratch.c_str()));
+    format(root, sizeof root, "%s/spui_test", scratch.c_str());
     io_make_dirs(root);
     format(path, sizeof path, "%s/test.spui.json", root);
     KV_CHECK(c, put(path, k_doc));
@@ -265,5 +266,5 @@ void test_ui(kv::TestCtx& c) {
     frames(2);
     KV_CHECK(c, !spui_ready(e, doc));
     engine_shutdown(e);
-    io_remove_tree(scratch);
+    io_remove_tree(scratch.c_str());
 }

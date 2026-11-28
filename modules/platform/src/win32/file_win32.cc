@@ -123,7 +123,7 @@ bool os_path_is_dir_link(const char* path) {
 }
 
 // The handle's final path: links and junctions resolved, without the \\?\ prefix.
-bool os_real_path(const char* path, char* out, u32 cap) {
+bool os_real_path(const char* path, PathBuf& out) {
     WidePath wp;
     if (!wp.set(path)) return false;
     HANDLE h = CreateFileW(wp.w, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
@@ -136,9 +136,7 @@ bool os_real_path(const char* path, char* out, u32 cap) {
     const wchar_t* w = buf;
     if (!wcsncmp(w, L"\\\\?\\UNC\\", 8)) { buf[6] = L'\\'; w = buf + 6; } // \\?\UNC\server: \\server
     else if (!wcsncmp(w, L"\\\\?\\", 4)) w += 4;
-    if (!narrow(w, out, (int)cap)) return false;
-    for (char* p = out; *p; ++p) if (*p == '\\') *p = '/';
-    return true;
+    return narrow(w, out, true);
 }
 
 OsPathKind os_path_kind(const char* path) {
@@ -267,13 +265,15 @@ bool os_rename(const char* from, const char* to, i32* err) {
     }
 }
 
-bool os_current_dir(char* out, u32 cap, i32* err) {
-    wchar_t w[KV_WIDE_PATH_MAX];
-    DWORD n = GetCurrentDirectoryW(KV_WIDE_PATH_MAX, w);
-    if (n == 0) return os_fail(err, fail_errno());
-    if (n >= (DWORD)KV_WIDE_PATH_MAX || !narrow(w, out, (int)cap)) return os_fail(err, ENAMETOOLONG);
-    forward_slashes(out);
-    return true;
+bool os_current_dir(PathBuf& out, i32* err) {
+    DWORD need = GetCurrentDirectoryW(0, nullptr); // its length, the NUL included
+    if (need == 0) return os_fail(err, fail_errno());
+    wchar_t* w = (wchar_t*)HeapAlloc(GetProcessHeap(), 0, (SIZE_T)need * sizeof(wchar_t));
+    if (!w) return os_fail(err, ENOMEM);
+    DWORD n = GetCurrentDirectoryW(need, w);
+    bool ok = n && n < need && narrow(w, out, true);
+    HeapFree(GetProcessHeap(), 0, w);
+    return ok || os_fail(err, n ? ENAMETOOLONG : fail_errno());
 }
 
 bool os_dir_each(const char* dir, void (*fn)(void* user, const char* name), void* user, i32* err) {
@@ -308,8 +308,9 @@ bool os_dir_each_stat(const char* dir, void (*fn)(void* user, const char* name, 
         if (!narrow(fd.cFileName, name, (int)sizeof name)) continue;
         OsStat st;
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) {
-            char path[KV_WIDE_PATH_MAX * 3];
-            if (format(path, sizeof path, "%s/%s", dir, name) >= (int)sizeof path || !os_path_stat(path, &st)) continue;
+            LocalPath path;
+            path.setf("%s/%s", dir, name);
+            if (!os_path_stat(path.c_str(), &st)) continue;
         } else {
             st.kind = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? OsPathKind::Dir
                     : (fd.dwFileAttributes & FILE_ATTRIBUTE_DEVICE) ? OsPathKind::Other : OsPathKind::File;
@@ -405,7 +406,7 @@ bool os_remove_dir(const char* path, i32* err) {
 
 // The user's temporary directory (GetTempPath2W where Windows has it, which keeps a SYSTEM
 // process's files private), in its long form, '/' separated, none at the end.
-bool os_temp_dir(char* out, u32 cap, i32* err) {
+bool os_temp_dir(PathBuf& out, i32* err) {
     wchar_t tmp[MAX_PATH + 1];
     typedef DWORD(WINAPI * TempPath2)(DWORD, LPWSTR);
     static TempPath2 temp_path2 = (TempPath2)(void*)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "GetTempPath2W");
@@ -415,25 +416,22 @@ bool os_temp_dir(char* out, u32 cap, i32* err) {
     wchar_t full[KV_WIDE_PATH_MAX];
     DWORD m = GetLongPathNameW(tmp, full, KV_WIDE_PATH_MAX);
     if (m == 0 || m >= (DWORD)KV_WIDE_PATH_MAX) wcscpy_s(full, tmp);
-    if (!narrow(full, out, (int)cap)) return os_fail(err, ENAMETOOLONG);
-    forward_slashes(out);
-    usize len = strlen(out);
-    while (len > 1 && out[len - 1] == '/') out[--len] = 0;
+    if (!narrow(full, out, true)) return os_fail(err, EILSEQ);
+    while (out.len() > 1 && out.c_str()[out.len() - 1] == '/') out.truncate(out.len() - 1);
     return true;
 }
 
 // Under the temporary directory, named prefix-<pid>-<n>; CreateDirectoryW failing on a
 // name that exists makes the choice race-free, as mkdtemp's is.
-bool os_make_temp_dir(const char* prefix, char* out, u32 cap, i32* err) {
-    char base[KV_WIDE_PATH_MAX * 3];
-    if (!os_temp_dir(base, (u32)sizeof base, err)) return false;
+bool os_make_temp_dir(const char* prefix, PathBuf& out, i32* err) {
+    LocalPath base;
+    if (!os_temp_dir(base, err)) return false;
     static u32 counter = 0;
     for (u32 attempt = 0; attempt < 1000; ++attempt) {
-        int k = kv::format(out, cap, "%s/%s-%lu-%u", base, prefix, (unsigned long)GetCurrentProcessId(), ++counter);
-        if (k <= 0 || (u32)k >= cap) return os_fail(err, ENAMETOOLONG);
-        wchar_t w[KV_WIDE_PATH_MAX];
-        if (!widen(out, w, KV_WIDE_PATH_MAX, err)) return false;
-        if (CreateDirectoryW(w, nullptr)) return true;
+        out.setf("%s/%s-%lu-%u", base.c_str(), prefix, (unsigned long)GetCurrentProcessId(), ++counter);
+        WidePath w;
+        if (!w.set(out.c_str(), err)) return false;
+        if (CreateDirectoryW(w.w, nullptr)) return true;
         if (GetLastError() != ERROR_ALREADY_EXISTS) return os_fail(err, fail_errno());
     }
     return os_fail(err, EEXIST);

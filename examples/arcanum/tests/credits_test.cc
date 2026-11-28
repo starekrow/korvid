@@ -1,5 +1,6 @@
 // The credits screen shows everyone CREDITS.md names: every **name** on a "By" line of
 // CREDITS.md is in credits.json, and so are the lines the project requires.
+#include "korvid/core/path.h"
 #include "korvid/core/memory.h"
 #include "korvid/core/format.h"
 #include "korvid/platform/io.h"
@@ -12,10 +13,10 @@ namespace {
 
 // A cooked asset of this module, from the test's own output tree: <assets>/arcanum/<name>.
 char* slurp(const char* name) {
-    char assets[1024];
-    if (!kv::platform_assets_dir(assets, sizeof assets)) return nullptr;
+    kv::LocalPath assets;
+    if (!kv::platform_assets_dir(assets)) return nullptr;
     char path[1200];
-    kv::format(path, sizeof path, "%s/arcanum/%s", assets, name);
+    kv::format(path, sizeof path, "%s/arcanum/%s", assets.c_str(), name);
     kv::IoBytes file;
     if (!kv::io_read_file(path, &file)) return nullptr;
     char* text = (char*)malloc(file.size + 1); // the caller's to free

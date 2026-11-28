@@ -2,6 +2,7 @@
 // level comes up; a switch keeps what both levels load (one read) and retires the rest;
 // the old level's children go with its root; no sim tick runs while the level loads;
 // reload reads the files again; a request mid-transition waits; the CLI's commands.
+#include "korvid/core/path.h"
 #include "korvid/level/level.h"
 #include "korvid/core/format.h"
 #include "korvid/level/module.h"
@@ -93,12 +94,12 @@ void test_level(kv::TestCtx& c) {
     char dir[512];
     // The fixtures go in a scratch directory mounted over the defaults, not beside the
     // executable: an iOS app's bundle is signed and read-only.
-    char scratch[400];
-    KV_CHECK(c, io_make_temp_dir("korvid-level-test", scratch, sizeof scratch) && platform_io(e)->mount_dir(scratch));
-    format(dir, sizeof dir, "%s/level_test", scratch);
+    LocalPath scratch;
+    KV_CHECK(c, io_make_temp_dir("korvid-level-test", scratch) && platform_io(e)->mount_dir(scratch.c_str()));
+    format(dir, sizeof dir, "%s/level_test", scratch.c_str());
     io_make_dirs(dir);
     KV_CHECK(c, write(dir, "town.map", "town v1") && write(dir, "field.map", "field v1") && write(dir, "shared.bin", "shared"));
-    // The scratch mount is the directory these went into.
+    // The scratch.c_str() mount is the directory these went into.
 
     const LevelDesc levels[] = {{"town", "level_test/town.map", 1}, {"field", "level_test/field.map", 2}};
     LevelConfig cfg;
@@ -205,5 +206,5 @@ void test_level(kv::TestCtx& c) {
     w.free();
 
     engine_shutdown(e);
-    io_remove_tree(scratch);
+    io_remove_tree(scratch.c_str());
 }

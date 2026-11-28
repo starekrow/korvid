@@ -23,8 +23,8 @@ void materials_list(CliContext& ctx, const char* dir, CliEmitFn emit, void* user
         const MaterialAsset* m = asset_material_at(e, i);
         if (!m) continue;
         char summary[200];
-        format(summary, sizeof summary, "%s, %s, row %u, texture '%s'", state_name(m->state), blend_mode_name(m->desc.blend), m->material.index(), m->texture_path);
-        if (!tree.add(m->path, false, summary)) return;
+        format(summary, sizeof summary, "%s, %s, row %u, texture '%s'", state_name(m->state), blend_mode_name(m->desc.blend), m->material.index(), m->texture_path.c_str());
+        if (!tree.add(m->path.c_str(), false, summary)) return;
     }
 }
 
@@ -39,7 +39,7 @@ bool materials_describe(CliContext& ctx, const char* rel) {
     const MaterialAsset* m = material_at_path(*ctx.engine, rel, &h);
     if (!m) return false;
     char text[512];
-    material_format(m->desc, m->texture_path, text, sizeof text);
+    material_format(m->desc, m->texture_path.c_str(), text, sizeof text);
     ctx.print("%s", text);
     ctx.print("state %s, row %u, texture slot %u%s%s", state_name(m->state), m->material.index(),
               renderer_texture_slot(renderer_get(*ctx.engine), m->desc.texture),
@@ -88,16 +88,16 @@ void textures_list(CliContext& ctx, const char* dir, CliEmitFn emit, void* user)
         const TextureAsset& t = s->textures.items[i];
         char summary[96];
         format(summary, sizeof summary, "%s, %ux%u, slot %u", state_name(t.state), t.width, t.height, t.texture.index());
-        if (!tree.add(t.path, false, summary)) return;
+        if (!tree.add(t.path.c_str(), false, summary)) return;
     }
 }
 
 bool textures_describe(CliContext& ctx, const char* rel) {
     AssetRenderState* s = asset_render_state(*ctx.engine);
     for (u32 i = 0; s && i < s->textures.len; ++i) {
-        if (!s->textures.is_alive(i) || strcmp(s->textures.items[i].path, rel) != 0) continue;
+        if (!s->textures.is_alive(i) || strcmp(s->textures.items[i].path.c_str(), rel) != 0) continue;
         const TextureAsset& t = s->textures.items[i];
-        ctx.print("%s: %s, %ux%u, renderer slot %u%s%s", t.path, state_name(t.state), t.width, t.height, t.texture.index(),
+        ctx.print("%s: %s, %ux%u, renderer slot %u%s%s", t.path.c_str(), state_name(t.state), t.width, t.height, t.texture.index(),
                   t.error != AssetError::None ? ", error: " : "", t.error != AssetError::None ? asset_error_name(t.error) : "");
         return true;
     }

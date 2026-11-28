@@ -22,7 +22,7 @@ struct Engine;
 // A texture asset's record, read through asset_texture. Owned by the module; copy what
 // you keep, the pointer is valid until the next load or shutdown.
 struct TextureAsset {
-    char       path[128];          // as given to asset_load_texture
+    PathBuf    path;               // its identity (asset_path_key)
     AssetState state   = AssetState::Pending;
     AssetError error   = AssetError::None;
     Handle     texture;            // the renderer's texture handle: valid from load on, the placeholder until Ready
@@ -36,7 +36,7 @@ struct TextureAsset {
 
 // Starts loading the asset <path> as a PNG (8-bit samples, any color type, no
 // interlace). Returns the asset handle at once, or null if the renderer, the platform or
-// asset_render is not up, the path is too long (127 characters), or the tables are full.
+// asset_render is not up, or the tables are full.
 // The same path returns the same handle; a second call never starts a second read. The
 // scope (asset.scope) takes a reference; without one, the global scope does.
 Handle              asset_load_texture(Engine& e, const char* path, Handle scope);

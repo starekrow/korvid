@@ -16,14 +16,13 @@ namespace kv {
 
 // ---- the format ---------------------------------------------------------------------------
 
-bool anim_sheet_parse_header(const char* text, usize len, char* texture, usize cap, const char** error) {
+bool anim_sheet_parse_header(const char* text, usize len, PathBuf& texture, const char** error, Allocator* alloc) {
     MemScope scope;
     JsonDoc doc;
     if (!json_parse(text, len, mem_scratch(), doc)) { *error = doc.error; return false; }
     const char* t = json_string(json_get(doc, doc.root(), "texture"), nullptr);
     if (!t || !t[0]) { *error = "a sheet names its texture"; return false; }
-    if (strlen(t) >= cap) { *error = "texture path too long"; return false; }
-    utf8_copy(texture, cap, t);
+    texture.set(t, alloc);
     return true;
 }
 
@@ -36,7 +35,7 @@ bool anim_sheet_parse(const char* text, usize len, u32 image_w, u32 image_h, All
     if (!json_parse(text, len, mem_scratch(), doc)) { *error = doc.error; return false; }
     const JsonValue& root = doc.root();
     if (!root.is_object()) { *error = "a sheet is one object"; return false; }
-    if (!anim_sheet_parse_header(text, len, out.texture, sizeof out.texture, error)) return false;
+    if (!anim_sheet_parse_header(text, len, out.texture, error, alloc)) return false;
     if (!image_w || !image_h) { *error = "the texture has no size"; return false; }
 
     // The cut: a cell size in pixels, or a grid that divides the image.
@@ -158,21 +157,22 @@ bool anim_sheet_parse(const char* text, usize len, u32 image_w, u32 image_h, All
 namespace {
 
 void* sheet_resolve(kv_handle h, void* ctx) { return ((AnimState_*)ctx)->sheets.get(Handle{h}); }
-const char* sheet_name_of(kv_handle h, void* ctx) { AnimSheet* s = ((AnimState_*)ctx)->sheets.get(Handle{h}); return s ? s->path : nullptr; }
+const char* sheet_path_of(void* ctx, Handle h) { AnimSheet* s = ((AnimState_*)ctx)->sheets.get(h); return s ? s->path.c_str() : nullptr; }
+const char* sheet_name_of(kv_handle h, void* ctx) { return sheet_path_of(ctx, Handle{h}); }
 kv_handle sheet_find_name(const char* name, void* ctx) {
-    const Handle* h = ((AnimState_*)ctx)->sheet_by_path.find(name_lookup(name));
-    return h ? h->bits : 0;
+    LocalPath k;
+    return ((AnimState_*)ctx)->sheet_by_path.find(asset_path_key(name, k), sheet_path_of, ctx).bits;
 }
 int sheet_describe(kv_handle h, void* ctx, char* out, size_t cap) {
     AnimSheet* s = ((AnimState_*)ctx)->sheets.get(Handle{h});
     if (!s) return format(out, cap, "stale");
     const char* st = s->state == AssetState::Ready ? "ready" : s->state == AssetState::Failed ? "failed" : "pending";
-    return format(out, cap, "'%s' %s, %ux%u cells of %gx%g, %u clips, %u sets", s->path, st, s->cols, s->rows, s->cell_size.x, s->cell_size.y, s->clips.len, s->sets.len);
+    return format(out, cap, "'%s' %s, %ux%u cells of %gx%g, %u clips, %u sets", s->path.c_str(), st, s->cols, s->rows, s->cell_size.x, s->cell_size.y, s->clips.len, s->sets.len);
 }
 
 u32* sheet_refs(void* user, Handle h) { AnimSheet* s = ((AnimState_*)user)->sheets.get(h); return s ? &s->refs : nullptr; }
 AssetState sheet_state(void* user, Handle h) { AnimSheet* s = ((AnimState_*)user)->sheets.get(h); return s ? s->state : AssetState::Failed; }
-const char* sheet_path(void* user, Handle h) { AnimSheet* s = ((AnimState_*)user)->sheets.get(h); return s ? s->path : ""; }
+const char* sheet_path(void* user, Handle h) { AnimSheet* s = ((AnimState_*)user)->sheets.get(h); return s ? s->path.c_str() : ""; }
 
 // Lets go of everything the sheet holds.
 void release(Engine& e, AnimSheet& sh) {
@@ -190,7 +190,8 @@ void sheet_retire(Engine& e, void* user, Handle h) {
     AnimSheet* sh = s.sheets.get(h);
     if (!sh) return;
     release(e, *sh);
-    s.sheet_by_path.remove(name_lookup(sh->path));
+    s.sheet_by_path.remove(sh->path.c_str(), h);
+    sh->path.free();
     s.sheets.destroy(h);
 }
 
@@ -199,7 +200,7 @@ void fail_sheet(Engine& e, AnimState_& s, Handle h, AnimSheet& sh, AssetError er
     sh.error = err;
     utf8_copy(sh.error_text, sizeof sh.error_text, why ? why : "");
     ++s.sheets_failed;
-    KV_WARN("anim", "sheet '%s': %s%s%s", sh.path, asset_error_name(err), why ? ": " : "", why ? why : "");
+    KV_WARN("anim", "sheet '%s': %s%s%s", sh.path.c_str(), asset_error_name(err), why ? ": " : "", why ? why : "");
     e.events.emit(AssetFailed{h, err});
 }
 
@@ -209,10 +210,10 @@ void advance(Engine& e, AnimState_& s, Handle h, AnimSheet& sh) {
     if (!b || b->state == AssetState::Pending) return;
     if (b->state == AssetState::Failed) { fail_sheet(e, s, h, sh, b->error, "the file"); return; }
     if (sh.texture.is_null()) {
-        char texture[KV_ASSET_PATH_MAX];
+        LocalPath texture;
         const char* why = nullptr;
-        if (!anim_sheet_parse_header((const char*)b->data, b->size, texture, sizeof texture, &why)) { fail_sheet(e, s, h, sh, AssetError::Parse, why); return; }
-        sh.texture = asset_load_texture(e, texture, Handle{});
+        if (!anim_sheet_parse_header((const char*)b->data, b->size, texture, &why)) { fail_sheet(e, s, h, sh, AssetError::Parse, why); return; }
+        sh.texture = asset_load_texture(e, texture.c_str(), Handle{});
         asset_ref(e, sh.texture);
         sh.material_asset = asset_material_for_texture(e, sh.texture, BlendMode::Alpha, TextureFilter::Nearest, Handle{});
         asset_ref(e, sh.material_asset);
@@ -230,11 +231,10 @@ void advance(Engine& e, AnimState_& s, Handle h, AnimSheet& sh) {
     sh.cols = parsed.cols;
     sh.rows = parsed.rows;
     for (AnimClipDesc& d : parsed.clips) {
-        char name[2 * KV_ASSET_PATH_MAX];
+        LocalPath name;
         Name local = name_intern(d.name);
-        int n = format(name, sizeof name, "%s#%s", sh.path, d.name);
-        if (n < 0 || n >= (int)KV_ASSET_PATH_MAX) { fail_sheet(e, s, h, sh, AssetError::Parse, "a clip's full name is too long"); return; }
-        d.name = name;
+        name.setf("%s#%s", sh.path.c_str(), d.name);
+        d.name = name.c_str();
         Handle clip = anim_create(e, d, Handle{}); // held by the sheet
         asset_ref(e, clip);
         sh.clips.push(AnimSheetClip{local, clip});
@@ -244,7 +244,7 @@ void advance(Engine& e, AnimState_& s, Handle h, AnimSheet& sh) {
     sh.blob = Handle{};
     sh.state = AssetState::Ready;
     ++s.sheets_loaded;
-    KV_INFO("anim", "sheet '%s' ready: %ux%u cells of %gx%g, %u clips, %u sets", sh.path, sh.cols, sh.rows, sh.cell_size.x, sh.cell_size.y, sh.clips.len, sh.sets.len);
+    KV_INFO("anim", "sheet '%s' ready: %ux%u cells of %gx%g, %u clips, %u sets", sh.path.c_str(), sh.cols, sh.rows, sh.cell_size.x, sh.cell_size.y, sh.clips.len, sh.sets.len);
     e.events.emit(AssetReady{h});
 }
 
@@ -268,7 +268,7 @@ bool anim_sheets_init(Engine& e, AnimState_& s, Allocator* general, MemTag tag) 
 void anim_sheets_shutdown(Engine& e, AnimState_& s) {
     asset_kind_unregister(e, s.sheet_kind);
     for (u32 i = 0; i < s.sheets.len; ++i)
-        if (s.sheets.is_alive(i)) { s.sheets.items[i].clips.free(); s.sheets.items[i].sets.free(); }
+        if (s.sheets.is_alive(i)) { s.sheets.items[i].clips.free(); s.sheets.items[i].sets.free(); s.sheets.items[i].path.free(); }
     KV_INFO("anim", "%u sheets loaded, %u failed", s.sheets_loaded, s.sheets_failed);
     kv_handle_kind_unregister(s.sheet_kind);
     s.sheet_by_path.free();
@@ -285,19 +285,16 @@ void anim_sheets_pump(Engine& e, AnimState_& s) {
 Handle anim_sheet_load(Engine& e, const char* path, Handle scope) {
     AnimState_* s = anim_state(e);
     if (!s || !path) { KV_ERROR("anim", "cannot load sheet '%s': anim is not up", path ? path : "?"); return Handle{}; }
-    if (strlen(path) >= KV_ASSET_PATH_MAX) { KV_ERROR("anim", "path too long: '%s'", path); return Handle{}; }
-    char key_[KV_ASSET_PATH_MAX];
+    LocalPath key_;
     path = asset_path_key(path, key_);
-    Name name = name_intern(path);
-    Handle h;
-    if (const Handle* existing = s->sheet_by_path.find(name)) h = *existing;
-    else {
+    Handle h = s->sheet_by_path.find(path, sheet_path_of, s);
+    if (h.is_null()) {
         AnimSheet sh{};
-        utf8_copy(sh.path, sizeof sh.path, path);
+        sh.path.set(path, s->general);
         sh.clips.alloc = sh.sets.alloc = s->general;
         h = s->sheets.create(sh);
-        if (h.is_null()) return h;
-        s->sheet_by_path.set(name, h);
+        if (h.is_null()) { sh.path.free(); return h; }
+        s->sheet_by_path.add(path, h);
         AnimSheet* rec = s->sheets.get(h);
         rec->blob = asset_load_blob(e, path, Handle{});
         asset_ref(e, rec->blob);

@@ -3,6 +3,7 @@
 // reload does), and once read again from a file through the asset module. What survives: the
 // model, the scrolls, the theme. A reload that does not check keeps the screen as it was, says
 // why in the strip, and keeps the old reading alive until it is fixed.
+#include "korvid/core/path.h"
 #include "korvid/krome/krome.h"
 #include "../src/internal.h"
 #include "korvid/asset/module.h"
@@ -86,12 +87,12 @@ return { model = { count = 0, extra = "new" }, on = { bump = function() model.co
 )lua";
 const char* k_script_bad = "return { on = { bump = function() model.count = ";
 
-char g_dir[400];
+PathBuf g_dir;
 
 bool write_kimb(const char* rel, const char* json) {
     Array<u8> k{};
     char p[700], d[700];
-    format(p, sizeof p, "%s/%s", g_dir, rel);
+    format(p, sizeof p, "%s/%s", g_dir.c_str(), rel);
     format(d, sizeof d, "%s", p);
     if (char* slash = strrchr(d, '/')) { *slash = 0; io_make_dirs(d); }
     bool ok = kbor_of(json, k) && io_write_file(p, k.data, k.len);
@@ -104,11 +105,11 @@ bool write_kimb(const char* rel, const char* json) {
 void test_reload(kv::TestCtx& c) {
     using namespace kv;
     c.begin("krome reload");
-    KV_CHECK(c, io_make_temp_dir("kv-krome-reload", g_dir, sizeof g_dir));
+    KV_CHECK(c, io_make_temp_dir("kv-krome-reload", g_dir));
     const ModuleDesc* const list[] = {&platform_module, &platform_hid_module, &asset_module, &krome_module};
     Engine e;
     KV_CHECK(c, engine_init(e, list));
-    KV_CHECK(c, platform_io(e)->mount_dir(g_dir));
+    KV_CHECK(c, platform_io(e)->mount_dir(g_dir.c_str()));
     KromeModule& s = *krome_state(e);
     krome_viewport(e, 400, 300, 1.0f);
 
@@ -301,5 +302,5 @@ void test_reload(kv::TestCtx& c) {
     KV_CHECK(c, strip_up(s));
 #endif
     engine_shutdown(e);
-    io_remove_tree(g_dir);
+    io_remove_tree(g_dir.c_str());
 }

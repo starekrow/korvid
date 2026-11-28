@@ -15,6 +15,7 @@
 // The buses are opened on the thread when first wanted; one that cannot be reached is tried
 // again after kRetry, with the reason in the state.
 #include "../power_internal.h"
+#include "../os_paths.h"
 #include "korvid/core/format.h"
 #include "korvid/core/log.h"
 #include "korvid/core/memory.h"
@@ -97,12 +98,8 @@ namespace power_linux {
 
 // The program's name for the OS's list of who holds what: its executable's.
 void app_name(char* out, u32 cap) {
-    char path[512];
-    ssize_t n = readlink("/proc/self/exe", path, sizeof path - 1);
-    if (n <= 0) return;
-    path[n] = 0;
-    const char* base = strrchr(path, '/');
-    format(out, cap, "%s", base ? base + 1 : path);
+    LocalPath name;
+    if (os_exe_name(name)) format(out, cap, "%s", name.c_str());
 }
 
 DbusConnection* bus(OsPower* p, bool system, char* why, u32 cap) {

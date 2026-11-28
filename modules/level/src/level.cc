@@ -16,7 +16,7 @@ namespace kv {
 
 namespace {
 
-struct Entry { char name[KV_LEVEL_NAME_MAX]; char map[128]; u64 user; };
+struct Entry { char name[KV_LEVEL_NAME_MAX]; PathBuf map; u64 user; };
 
 struct Request {
     bool            pending = false;
@@ -234,9 +234,9 @@ void level_run(TickContext& ctx) {
             if (s.reload && s.ticks_in_state < 2) break; // let one asset pump run between release and load
             const Entry& lv = s.levels[s.now.level];
             s.new_scope = asset_scope_create(e, lv.name);
-            s.new_map   = s.load ? s.load(e, lv.map, s.new_scope) : asset_load_blob(e, lv.map, s.new_scope);
+            s.new_map   = s.load ? s.load(e, lv.map.c_str(), s.new_scope) : asset_load_blob(e, lv.map.c_str(), s.new_scope);
             ctx.emit(LevelLoading{s.now.level, s.new_scope});
-            KV_INFO("level", "loading '%s' from '%s'", lv.name, lv.map);
+            KV_INFO("level", "loading '%s' from '%s'", lv.name, lv.map.c_str());
             break;
         }
         if (asset_scope_progress(e, s.new_scope).pending) break;
@@ -292,7 +292,7 @@ void cmd_list(CliContext& ctx, Span<const char* const>) {
     LevelState_* s = state(*ctx.engine);
     if (!s) { ctx.fail("the level module is not up"); return; }
     for (u32 i = 0; i < s->count; ++i)
-        ctx.print("%s%-20s %s", i == s->current ? "* " : "  ", s->levels[i].name, s->levels[i].map);
+        ctx.print("%s%-20s %s", i == s->current ? "* " : "  ", s->levels[i].name, s->levels[i].map.c_str());
     ctx.print("state %s", state_name(s->state));
 }
 
@@ -321,7 +321,7 @@ bool level_startup(Engine& e, ModuleInstance& self) {
 void level_shutdown(Engine& e, ModuleInstance& self) {
     LevelState_* s = self.state_as<LevelState_>();
     if (!s) return;
-    for (u32 i = 0; i < KV_LEVELS; ++i) { s->record[i].free(); s->built[i].free(); }
+    for (u32 i = 0; i < KV_LEVELS; ++i) { s->record[i].free(); s->built[i].free(); s->levels[i].map.free(); }
     if (!s->new_scope.is_null()) asset_scope_release(e, s->new_scope);
     if (!s->scope.is_null()) asset_scope_release(e, s->scope);
 }
@@ -366,7 +366,7 @@ bool level_catalog(Engine& e, const LevelConfig& config) {
     for (const LevelDesc& d : config.levels) {
         Entry& en = s->levels[s->count++];
         utf8_copy(en.name, sizeof en.name, d.name);
-        utf8_copy(en.map, sizeof en.map, d.map);
+        en.map.set(d.map);
         en.user = d.user;
     }
     s->load = config.load;

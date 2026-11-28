@@ -220,3 +220,48 @@ Draft.
   bitmap font each loaded by three spellings and found once; a `.kbf` image through `..`,
   and one above the root. linux-debug, linux-dev, linux-ship, and linux-debug under
   `--sanitize address,undefined`; `tools/doccheck.sh` reports nothing new.
+
+**Milestone 2, any length (P2), the engine's modules: built Nov 28, 2026.** The tools
+(goldberg, kimc, kvimagetool, kbor, kvscript) are the milestone's second part. As above, and:
+
+- **`PathBuf`** (`korvid/core/path.h`) is 128 bytes: 119 and a NUL inline, the heap past them.
+  `c_str()` tests the capacity on each read, so a record holding one stays plain data in a
+  `Pool`, an `Array` or a `Map`'s values. **`LocalPath`** is one freed at the end of its scope:
+  what a function's `char path[N]` became. A function called from Lua frees its own by hand,
+  since `luaL_error` does not return.
+- **The four constants are gone**, and every buffer they sized. `pack_normalize`,
+  `cli_resolve`, `tilemap_resolve`, `material_parse`, `anim_sheet_parse_header`,
+  `platform_exe_dir`, `platform_assets_dir`, `platform_user_dir_at`, `io_make_temp_dir`,
+  `io_temp_dir` and `io_current_dir` fill a `PathBuf`; the OS layer under them
+  (`os_real_path`, `os_base_path`, `os_exe_name`, `os_user_dir`, `os_current_dir`, the temp
+  directories) asks the OS for the length and grows to it. `IoMount`'s four arrays and
+  `mount_dir_at`'s 63-byte prefix are `PathBuf`s; `IoEntry`'s inline-or-heap pair is one.
+- **No path is interned.** Each kind's table by path is an `AssetPathIndex` (asset.h): the
+  path's 64-bit hash, a hit compared with the record's own `PathBuf`, two paths of one hash
+  each taking the next of four slots. A font's table key ("path@px", and the fallback list's
+  and the set's hashes) is kept on its record (`FontAsset::key`). Two names that embed a path
+  are still interned, as they were: a Krome screen's ("file#screen") and an inline font's.
+- **Found on the way:** `io_list_files` and `fs_walk` skipped, without a word, any entry
+  whose path passed 1,024 bytes; the CLI's tree cut a directory's name at 46 bytes and
+  forgot the 65th; asset_live dropped the end of a `changed` line past 1,023 bytes; a
+  stream decoder's path (for its warning) now lives at the end of its own memory, since the
+  record can go first. A kpack `@list` was kept across runs, so a second run with one was
+  refused.
+- **Not changed:** OS limits said as the OS's (Windows' `GetModuleFileNameW` buffer, macOS's
+  `F_GETPATH`), `sun_path`, D-Bus object paths, Krome's model paths (bindings, not files),
+  and the tests' own buffers for paths they build under a temporary directory.
+- **Checked:** `core_tests` (`path_test`: inline, the heap, 5,000 bytes, moved by `memcpy`
+  inline and on the heap, its own bytes taken), `pack_tests` (a 5,000-byte name
+  normalized), `platform_tests` (`mount_test`'s long paths: a logical path of 5,000 bytes
+  through a directory at a 4,986-byte prefix and from a pack, `io_list_files` 3,800 bytes
+  down; `user_dir_test`: 600 bytes of org), `asset_tests` (`long_path_test`: a blob of a
+  5,000-byte path, one asset by two spellings, reloaded by either), `tilemap_tests` (a map
+  4,999 bytes down), `cli_tests` (5,000 bytes of `..`). linux-debug, linux-dev, linux-ship,
+  and linux-debug under `--sanitize address,undefined`; render-gate on Vulkan and the CPU
+  renderer; `tools/doccheck.sh` reports nothing new. android-dev builds; the Windows and
+  macOS halves are written, not built.
+- **What stops the second part:** goldberg's records (`GbFile`, `GbEvent`, `GbBerg`,
+  `GbStep`) are KTable components whose paths are `char[200]` schema fields, in tables of up
+  to 262,144 rows. A `PathBuf` cannot be a component's field (rows are copied and dropped
+  without a free, and the schema has no such type), so how a table row holds a path of any
+  length is to be decided first.

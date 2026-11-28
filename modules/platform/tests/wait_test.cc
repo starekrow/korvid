@@ -3,6 +3,7 @@
 // and a wake from another thread ends it about when it is sent. Each counted. A socket
 // given to watch wakes it when something arrives, again while that is unread, and no more
 // once it is forgotten.
+#include "korvid/core/path.h"
 #include "korvid/platform/module.h"
 #include "korvid/core/engine.h"
 #include "korvid/core/os_thread.h"
@@ -122,9 +123,10 @@ void test_wait(kv::TestCtx& c) {
         // A handle knows what it names, and a watch takes each kind as this OS can. A
         // real file (a lock's) and a real child's pipes: every handle here is one the
         // platform issued, as any holder's is.
-        char lock_dir[256], lock_path[400];
-        KV_CHECK(c, io_make_temp_dir("kv-wait-kinds", lock_dir, sizeof lock_dir));
-        format(lock_path, sizeof lock_path, "%s/a.lock", lock_dir);
+        char lock_path[400];
+        LocalPath lock_dir;
+        KV_CHECK(c, io_make_temp_dir("kv-wait-kinds", lock_dir));
+        format(lock_path, sizeof lock_path, "%s/a.lock", lock_dir.c_str());
         Handle none, file;
         KV_CHECK(c, io_lock_file(lock_path, "wait_test", &file));
         KV_CHECK(c, !os_handle_open(none) && os_handle_kind(none) == OsKind::None);
@@ -203,7 +205,7 @@ void test_wait(kv::TestCtx& c) {
             KV_CHECK(c, again.count == 0 && again.due == 0.0);
             platform_unwatch(e, &owner);
         }
-        io_remove_tree(lock_dir);
+        io_remove_tree(lock_dir.c_str());
 
         // A queue's task wakes the loop as it finishes: no poll for it.
         IoQueue q;

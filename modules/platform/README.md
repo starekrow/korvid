@@ -297,11 +297,12 @@ io_uring it is one `IORING_OP_STATX`; where the ring has no stat (Windows, Apple
 it runs on the task workers, and under `--io sync`, or with no workers started, at the
 pump.
 
-**Paths have no limit of the queue's.** One of 256 bytes or more is copied into a block
-from the request's allocator and freed with the request; a path the OS refuses (past
-4,096 bytes on Linux, or a name past 255) fails at the pump with the OS's error. On
-Windows a path past `MAX_PATH` is opened under the `\\?\` prefix. Mounts are the
-exception: a mount's own path is at most 255 bytes.
+**Paths have no limit of the queue's.** A request's path is a `PathBuf` (core `path.h`):
+inline to 119 bytes, past that on the request's allocator, freed with the request; a path
+the OS refuses (past 4,096 bytes on Linux, or a name past 255) fails at the pump with the
+OS's error. On Windows a path past `MAX_PATH` is opened under the `\\?\` prefix. A mount's
+directory, its prefix and a logical path are of any length too: a logical path of 5,000
+bytes reads from a directory mounted at a long prefix and from a pack.
 
 **Assets go through mounts.** `read_asset(IoRequest{path = "rocks/rock.png"})`
 takes a logical path, normalizes it (`a//b`, `./a` and backslashes are `a/b`; `..` and
@@ -335,7 +336,7 @@ lists one directory without its subdirectories, for a walk that picks its own or
 links marked, hidden entries with `IoListHidden`, sizes and times with `IoListSizes`
 (without them, POSIX asks nothing of a file), and a reason when it fails. A name comes
 back as the OS gave it, UTF-8 or not, and opens the same file.
-`io_make_temp_dir(prefix, ...)` makes a fresh directory under the OS's temporary one, and
+`io_make_temp_dir(prefix, out)` makes a fresh directory under the OS's temporary one, and
 `io_remove_tree(path)` removes a directory and all under it (a link inside goes as a link,
 never followed): a test's scratch, made and cleaned up.
 
@@ -369,9 +370,9 @@ Header `korvid/platform/paths.h`:
 | name | kind | what |
 |---|---|---|
 | `platform_user_dir(engine, which, org, app)`, `UserDir` | function, enum | `Settings`, `Data` or `Cache`: where each OS keeps that kind, created on first use, trailing separator |
-| `platform_user_dir_at(which, org, app, out, cap)` | function | the same directory with no engine, for settings read before one starts (KR44) |
-| `platform_base_dir(engine)`, `platform_exe_dir(out, cap)` | functions | the executable's directory with a trailing separator; assets live beneath it. The second asks the OS, for code with no engine |
-| `platform_assets_dir(out, cap)` | function | the program's loose assets, no trailing separator |
+| `platform_user_dir_at(which, org, app, out)` | function | the same directory with no engine, for settings read before one starts (KR44) |
+| `platform_base_dir(engine)`, `platform_exe_dir(out)` | functions | the executable's directory with a trailing separator; assets live beneath it. The second asks the OS, for code with no engine |
+| `platform_assets_dir(out)` | function | the program's loose assets, no trailing separator |
 
 Header `korvid/platform/os_handle.h`:
 

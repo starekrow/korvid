@@ -14,16 +14,17 @@ namespace kv {
 namespace {
 
 void* shape_resolve(kv_handle h, void* ctx) { return ((AssetState_*)ctx)->shapes.get(Handle{h}); }
-const char* shape_name_of(kv_handle h, void* ctx) { auto* a = ((AssetState_*)ctx)->shapes.get(Handle{h}); return a ? a->path : nullptr; }
+const char* shape_path_of(void* ctx, Handle h) { auto* a = ((AssetState_*)ctx)->shapes.get(h); return a ? a->path.c_str() : nullptr; }
+const char* shape_name_of(kv_handle h, void* ctx) { return shape_path_of(ctx, Handle{h}); }
 kv_handle shape_find_name(const char* name, void* ctx) {
-    const Handle* h = ((AssetState_*)ctx)->shape_by_path.find(name_lookup(name));
-    return h ? h->bits : 0;
+    LocalPath k;
+    return ((AssetState_*)ctx)->shape_by_path.find(asset_path_key(name, k), shape_path_of, ctx).bits;
 }
 int shape_describe(kv_handle h, void* ctx, char* out, size_t cap) {
     ShapeAsset* b = ((AssetState_*)ctx)->shapes.get(Handle{h});
     if (!b) return format(out, cap, "stale");
     const char* st = b->state == AssetState::Ready ? "ready" : b->state == AssetState::Failed ? "failed" : "pending";
-    return format(out, cap, "'%s' %s, %u nodes", b->path, st, b->shape.nodes.len);
+    return format(out, cap, "'%s' %s, %u nodes", b->path.c_str(), st, b->shape.nodes.len);
 }
 
 void fail_shape(Engine& e, AssetState_& s, Handle h, ShapeAsset& b, AssetError err) {
@@ -31,7 +32,7 @@ void fail_shape(Engine& e, AssetState_& s, Handle h, ShapeAsset& b, AssetError e
     b.error = err;
     b.io    = Handle{};
     ++s.shapes_failed;
-    KV_WARN("asset", "'%s': %s", b.path, asset_error_name(err));
+    KV_WARN("asset", "'%s': %s", b.path.c_str(), asset_error_name(err));
     e.events.emit(AssetFailed{h, err});
 }
 
@@ -42,12 +43,12 @@ void land(Engine& e, AssetState_& s, Handle h, ShapeAsset& b, IoCompletion c) {
     b.reread = false;
     if (c.status != IoStatus::Done) {
         AssetError err = c.not_found() ? AssetError::NotFound : AssetError::Read;
-        if (re) asset_reload_failed(e, h, b.path, err, nullptr);
+        if (re) asset_reload_failed(e, h, b.path.c_str(), err, nullptr);
         else fail_shape(e, s, h, b, err);
         return;
     }
     u64 hash = hash_bytes(c.bytes.data, c.bytes.size);
-    if (re && hash == b.hash) { c.bytes.free(); asset_reload_unchanged(b.path); return; }
+    if (re && hash == b.hash) { c.bytes.free(); asset_reload_unchanged(b.path.c_str()); return; }
     // The file read into a shape; the read's buffer goes back at once.
     PathShape fresh;
     fresh.init(s.general);
@@ -56,8 +57,8 @@ void land(Engine& e, AssetState_& s, Handle h, ShapeAsset& b, IoCompletion c) {
     c.bytes.free();
     if (!ok) {
         fresh.free();
-        if (re) { asset_reload_failed(e, h, b.path, AssetError::Decode, why); return; }
-        KV_WARN("asset", "'%s': %s", b.path, why);
+        if (re) { asset_reload_failed(e, h, b.path.c_str(), AssetError::Decode, why); return; }
+        KV_WARN("asset", "'%s': %s", b.path.c_str(), why);
         fail_shape(e, s, h, b, AssetError::Decode);
         return;
     }
@@ -65,10 +66,10 @@ void land(Engine& e, AssetState_& s, Handle h, ShapeAsset& b, IoCompletion c) {
     b.shape = fresh;
     b.one_colour = b.shape.one_colour();
     b.hash = hash;
-    if (re) { asset_reloaded(e, h, b.path, b.generation); return; }
+    if (re) { asset_reloaded(e, h, b.path.c_str(), b.generation); return; }
     b.state = AssetState::Ready;
     ++s.shapes_loaded;
-    KV_INFO("asset", "'%s' ready: %u nodes%s", b.path, b.shape.nodes.len, b.one_colour ? ", one colour" : "");
+    KV_INFO("asset", "'%s' ready: %u nodes%s", b.path.c_str(), b.shape.nodes.len, b.one_colour ? ", one colour" : "");
     e.events.emit(AssetReady{h});
 }
 
@@ -92,6 +93,7 @@ void asset_shapes_shutdown(Engine& e, AssetState_& s) {
         ShapeAsset& b = s.shapes.items[i];
         if (io && !b.io.is_null()) io->cancel(b.io);
         b.shape.free();
+        b.path.free();
     }
     if (s.shapes_loaded || s.shapes_failed) KV_INFO("asset", "%u shapes loaded, %u failed", s.shapes_loaded, s.shapes_failed);
     kv_handle_kind_unregister(s.shape_kind);
@@ -123,21 +125,18 @@ Handle shape_load(Engine& e, AssetState_& s, const char* source) {
     IoQueue* io = platform_io(e);
     if (!io || !source) { KV_ERROR("asset", "cannot load '%s': asset and platform must be up", source ? source : "?"); return Handle{}; }
     // The source's cook: x.svg is x.kshape.
-    char cooked[KV_ASSET_PATH_MAX + 8];
+    LocalPath cooked;
     usize sl = strlen(source);
-    if (sl > 4 && !strcmp(source + sl - 4, ".svg")) format(cooked, sizeof cooked, "%.*s.kshape", (int)(sl - 4), source);
-    else format(cooked, sizeof cooked, "%s", source);
-    const char* path = cooked;
-    if (strlen(path) >= KV_ASSET_PATH_MAX) { KV_ERROR("asset", "path too long: '%s'", path); return Handle{}; }
-    char key_[KV_ASSET_PATH_MAX];
-    path = asset_path_key(path, key_);
-    Name name = name_intern(path);
-    if (const Handle* existing = s.shape_by_path.find(name)) return *existing;
+    if (sl > 4 && !strcmp(source + sl - 4, ".svg")) cooked.setf("%.*s.kshape", (int)(sl - 4), source);
+    else cooked.set(source);
+    LocalPath key_;
+    const char* path = asset_path_key(cooked.c_str(), key_);
+    if (Handle existing = s.shape_by_path.find(path, shape_path_of, &s); !existing.is_null()) return existing;
     ShapeAsset b{};
-    memcpy(b.path, path, strlen(path) + 1); // checked shorter than KV_ASSET_PATH_MAX above
+    b.path.set(path, s.general);
     Handle h = s.shapes.create(b);
-    if (h.is_null()) return Handle{};
-    s.shape_by_path.set(name, h);
+    if (h.is_null()) { b.path.free(); return Handle{}; }
+    s.shape_by_path.add(path, h);
     IoRequest req;
     req.path  = path;
     req.alloc = s.general;
@@ -156,8 +155,9 @@ void shape_retire(Engine& e, AssetState_& s, Handle h) {
     IoQueue* io = platform_io(e);
     if (io && !b->io.is_null()) io->cancel(b->io);
     b->shape.free();
-    s.shape_by_path.remove(name_intern(b->path));
-    KV_INFO("asset", "'%s' retired", b->path);
+    s.shape_by_path.remove(b->path.c_str(), h);
+    KV_INFO("asset", "'%s' retired", b->path.c_str());
+    b->path.free();
     s.shapes.destroy(h);
 }
 

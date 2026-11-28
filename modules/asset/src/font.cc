@@ -22,6 +22,8 @@
 
 namespace kv {
 
+const char* font_key_of(void* ctx, Handle h) { auto* f = ((AssetState_*)ctx)->fonts.get(h); return f ? f->key.c_str() : nullptr; }
+
 namespace {
 
 constexpr u32 kMissing = ~0u;     // in a strike's index: no face has it
@@ -29,23 +31,15 @@ constexpr u32 kBlock   = 256;     // glyphs to a block
 
 void* font_resolve(kv_handle h, void* ctx) { return ((AssetState_*)ctx)->fonts.get(Handle{h}); }
 // A font's name is its key, "path@px" (and the fallback list's or the set's hash when given).
-const char* font_name_of(kv_handle h, void* ctx) {
-    AssetState_& s = *(AssetState_*)ctx;
-    for (u32 i = 0; i < s.font_by_key.len(); ++i)
-        if (s.font_by_key.values[i].bits == h) return name_str(s.font_by_key.keys[i]);
-    return nullptr;
-}
-kv_handle font_find_name(const char* name, void* ctx) {
-    const Handle* h = ((AssetState_*)ctx)->font_by_key.find(name_lookup(name));
-    return h ? h->bits : 0;
-}
+const char* font_name_of(kv_handle h, void* ctx) { return font_key_of(ctx, Handle{h}); }
+kv_handle font_find_name(const char* name, void* ctx) { return ((AssetState_*)ctx)->font_by_key.find(name, font_key_of, ctx).bits; }
 int font_describe(kv_handle h, void* ctx, char* out, size_t cap) {
     FontAsset* f = ((AssetState_*)ctx)->fonts.get(Handle{h});
     if (!f) return format(out, cap, "stale");
     const char* st = f->state == AssetState::Ready ? "ready" : f->state == AssetState::Failed ? "failed" : "pending";
     u32 glyphs = 0, pages = 0;
     font_counts(*f, &glyphs, &pages);
-    return format(out, cap, "'%s' %gpx %s, %u glyphs in %u pages", f->path, f->px, st, glyphs, pages);
+    return format(out, cap, "'%s' %gpx %s, %u glyphs in %u pages", f->path.c_str(), f->px, st, glyphs, pages);
 }
 
 void fail_font(Engine& e, AssetState_& s, Handle h, FontAsset& f, AssetError err, const char* detail) {
@@ -53,17 +47,17 @@ void fail_font(Engine& e, AssetState_& s, Handle h, FontAsset& f, AssetError err
     f.error = err;
     f.io    = Handle{};
     ++s.fonts_failed;
-    KV_WARN("asset", "font '%s' %gpx: %s%s%s", f.path, f.px, asset_error_name(err), detail ? ": " : "", detail ? detail : "");
+    KV_WARN("asset", "font '%s' %gpx: %s%s%s", f.path.c_str(), f.px, asset_error_name(err), detail ? ": " : "", detail ? detail : "");
     e.events.emit(AssetFailed{h, err});
 }
 
 // ---- faces -------------------------------------------------------------------------------------
 
 FontFace* face_for(Engine& e, AssetState_& s, const char* path, u64 user) {
-    for (FontFace* f : s.faces) if (!strcmp(f->path, path)) { ++f->refs; return f; }
+    for (FontFace* f : s.faces) if (!strcmp(f->path.c_str(), path)) { ++f->refs; return f; }
     FontFace* f = alloc_items<FontFace>(s.general, 1);
     *f = FontFace{};
-    strncpy(f->path, path, sizeof f->path - 1);
+    f->path.set(path, s.general);
     f->refs = 1;
     s.faces.push(f);
     IoQueue* io = platform_io(e);
@@ -85,6 +79,7 @@ void face_release(Engine& e, AssetState_& s, FontFace* f) {
     free_in(s.general, f->info, sizeof(stbtt_fontinfo));
     for (u32 i = 0; i < s.faces.len; ++i)
         if (s.faces[i] == f) { s.faces[i] = s.faces[s.faces.len - 1]; --s.faces.len; break; }
+    f->path.free();
     free_items(s.general, f, 1);
 }
 
@@ -98,7 +93,7 @@ bool face_take(AssetState_& s, FontFace& f, u8* data, usize size) {
     if (!stbtt_InitFont(info, data, stbtt_GetFontOffsetForIndex(data, 0))) {
         free_items(s.general, info, 1);
         f.failed = true;
-        KV_WARN("asset", "font file '%s': not a TrueType font", f.path);
+        KV_WARN("asset", "font file '%s': not a TrueType font", f.path.c_str());
         return false;
     }
     f.info = info;
@@ -116,9 +111,9 @@ FontPage* new_page(FontStrike& st, const char* name) {
     // White everywhere and clear: a glyph's edge blends toward white, never black.
     for (usize i = 0; i < bytes; i += 4) { p.rgba[i] = p.rgba[i + 1] = p.rgba[i + 2] = 255; p.rgba[i + 3] = 0; }
     if (st.drawn && st.drawn->create) {
-        char tname[KV_ASSET_PATH_MAX + 48];
-        format(tname, sizeof tname, "%s:page%u", name, st.pages.len);
-        if (!st.drawn->create(st.drawn->user, tname, &p.texture, &p.material)) p.texture = p.material = Handle{};
+        LocalPath tname;
+        tname.setf("%s:page%u", name, st.pages.len);
+        if (!st.drawn->create(st.drawn->user, tname.c_str(), &p.texture, &p.material)) p.texture = p.material = Handle{};
     }
     p.dirty_x0 = p.dirty_y0 = 0;
     p.dirty_x1 = p.dirty_y1 = KV_FONT_PAGE; // the first upload is the whole page
@@ -184,7 +179,7 @@ u32 make_locked(const FontAsset& f, FontStrike& st, u32 cp, u32 quarter) {
         u32 w = (u32)(x1 - x0), h = (u32)(y1 - y0);
         if (x1 > x0 && y1 > y0) {
             u32 px = 0, py = 0;
-            FontPage* page = place(st, f.path, w, h, &px, &py);
+            FontPage* page = place(st, f.path.c_str(), w, h, &px, &py);
             if (page) {
                 MemScope scope;
                 u8* cov = (u8*)alloc_in(mem_scratch(), (usize)w * h, 1);
@@ -214,7 +209,7 @@ u32 make_locked(const FontAsset& f, FontStrike& st, u32 cp, u32 quarter) {
     }
     if (pending) return 0;
     st.index.set(key, kMissing);
-    if (f.misses++ == 0) KV_WARN("asset", "font '%s' %gpx: no face has U+%04X", f.path, f.px, cp);
+    if (f.misses++ == 0) KV_WARN("asset", "font '%s' %gpx: no face has U+%04X", f.path.c_str(), f.px, cp);
     return kMissing;
 }
 
@@ -364,6 +359,8 @@ void asset_fonts_shutdown(Engine& e, AssetState_& s) {
         free_strike(e, s, f);
         bitmap_font_free(e, s, f);
         free_in(s.general, f.ranges, sizeof(FontRange) * f.range_count);
+        f.path.free();
+        f.key.free();
     }
     while (s.faces.len) { s.faces[0]->refs = 1; face_release(e, s, s.faces[0]); }
     s.faces.free();
@@ -398,7 +395,7 @@ void asset_fonts_pump(TickContext& ctx) {
             face->io = Handle{};
             face->failed = true;
             face->missing = c.not_found();
-            KV_WARN("asset", "font file '%s': %s", face->path, face->missing ? "not found" : "could not be read");
+            KV_WARN("asset", "font file '%s': %s", face->path.c_str(), face->missing ? "not found" : "could not be read");
             c.bytes.free();
         } else if (!face_take(s, *face, (u8*)c.bytes.data, c.bytes.size)) {
             c.bytes.free();
@@ -428,7 +425,7 @@ void asset_fonts_pump(TickContext& ctx) {
             if (!build_strike(s, f, &why)) { fail_font(e, s, h, f, AssetError::Decode, why); continue; }
             f.state = AssetState::Ready;
             ++s.fonts_loaded;
-            KV_INFO("asset", "font '%s' %gpx ready: %u faces, line %.0f, %u kerning pairs, in %.1f ms", f.path, f.px, st->face_count,
+            KV_INFO("asset", "font '%s' %gpx ready: %u faces, line %.0f, %u kerning pairs, in %.1f ms", f.path.c_str(), f.px, st->face_count,
                     f.line_height, f.kern_count, f.build_seconds * 1e3);
             e.events.emit(AssetReady{h});
         } else if (f.state == AssetState::Ready && landed) {
@@ -516,9 +513,10 @@ void font_retire(Engine& e, AssetState_& s, Handle h) {
     free_strike(e, s, *f);
     bitmap_font_free(e, s, *f);
     free_in(s.general, f->ranges, sizeof(FontRange) * f->range_count);
-    for (u32 i = 0; i < s.font_by_key.len(); ++i)
-        if (s.font_by_key.values[i] == h) { s.font_by_key.remove(s.font_by_key.keys[i]); break; }
-    KV_INFO("asset", "font '%s' %gpx retired", f->path, f->px);
+    s.font_by_key.remove(f->key.c_str(), h);
+    KV_INFO("asset", "font '%s' %gpx retired", f->path.c_str(), f->px);
+    f->path.free();
+    f->key.free();
     s.fonts.destroy(h);
 }
 
@@ -527,16 +525,15 @@ Handle font_load(Engine& e, AssetState_& st, const char* path, const FontDesc& d
     IoQueue* io = platform_io(e);
     f32 px = desc.px;
     if (!io || !path) { KV_ERROR("asset", "cannot load font '%s': asset and platform must be up", path ? path : "?"); return Handle{}; }
-    if (strlen(path) >= KV_ASSET_PATH_MAX) { KV_ERROR("asset", "path too long: '%s'", path); return Handle{}; }
-    char key_[KV_ASSET_PATH_MAX];
+    LocalPath key_;
     path = asset_path_key(path, key_);
     if (!(px >= 4.0f && px <= 256.0f)) { KV_ERROR("asset", "font '%s': size %g is outside [4, 256]", path, px); return Handle{}; }
     // A bitmap font: its .kbf read, then its image (bitmap_font.cc). Its key is a strike's.
     usize plen = strlen(path);
     if (plen > 4 && !strcmp(path + plen - 4, ".kbf")) {
-        char bkey[KV_ASSET_PATH_MAX + 32];
-        format(bkey, sizeof bkey, "%s@%g", path, px);
-        return bitmap_font_load(e, *s, path, nullptr, px, name_intern(bkey));
+        LocalPath bkey;
+        bkey.setf("%s@%g", path, px);
+        return bitmap_font_load(e, *s, path, nullptr, px, bkey.c_str());
     }
 
     // What is made at load, merged: sorted by first, overlapping and adjacent ranges joined.
@@ -562,19 +559,19 @@ Handle font_load(Engine& e, AssetState_& st, const char* path, const FontDesc& d
     else for (const char* p : s->fallback) if (nf < KV_FONT_MAX_FALLBACK && strcmp(p, path)) fallback[nf++] = p;
 
     // The key: path and size, then the fallback list and the set when there are any.
-    char key[KV_ASSET_PATH_MAX + 64];
-    i32 kn = format(key, sizeof key, "%s@%g", path, px);
+    LocalPath key;
+    key.setf("%s@%g", path, px);
     if (nf) {
         u64 h = 0;
         for (u32 i = 0; i < nf; ++i) h = hash_mix(h ^ hash_bytes(fallback[i], strlen(fallback[i])));
-        kn += format(key + kn, sizeof key - (usize)kn, "+%08llx", (unsigned long long)(h & 0xffffffffull));
+        key.appendf("+%08llx", (unsigned long long)(h & 0xffffffffull));
     }
-    if (m) format(key + kn, sizeof key - (usize)kn, "#%016llx", (unsigned long long)hash_bytes(merged, sizeof(FontRange) * m));
-    Name name = name_intern(key);
-    if (const Handle* existing = s->font_by_key.find(name)) return *existing;
+    if (m) key.appendf("#%016llx", (unsigned long long)hash_bytes(merged, sizeof(FontRange) * m));
+    if (Handle existing = s->font_by_key.find(key.c_str(), font_key_of, s); !existing.is_null()) return existing;
 
     FontAsset f{};
-    utf8_copy(f.path, sizeof f.path, path);
+    f.path.set(path, s->general);
+    f.key.set(key.c_str(), s->general);
     f.px    = px;
     f.state = AssetState::Pending;
     if (m) {
@@ -583,7 +580,7 @@ Handle font_load(Engine& e, AssetState_& st, const char* path, const FontDesc& d
         f.range_count = m;
     }
     Handle h = s->fonts.create(f);
-    if (h.is_null()) { free_in(s->general, f.ranges, sizeof(FontRange) * m); return Handle{}; }
+    if (h.is_null()) { free_in(s->general, f.ranges, sizeof(FontRange) * m); f.path.free(); f.key.free(); return Handle{}; }
     FontAsset* rec = s->fonts.get(h);
     FontStrike* strike = alloc_items<FontStrike>(s->general, 1);
     *strike = FontStrike{};
@@ -598,9 +595,9 @@ Handle font_load(Engine& e, AssetState_& st, const char* path, const FontDesc& d
     for (u32 i = 0; i < nf; ++i) strike->faces[strike->face_count++] = face_for(e, *s, fallback[i], h.bits);
     rec->strike = strike;
     // The first page now, so the font's texture is valid from load on.
-    if (FontPage* p = new_page(*strike, key)) { rec->texture = p->texture; rec->material = p->material; }
+    if (FontPage* p = new_page(*strike, key.c_str())) { rec->texture = p->texture; rec->material = p->material; }
     rec->atlas_width = rec->atlas_height = KV_FONT_PAGE;
-    s->font_by_key.set(name, h);
+    s->font_by_key.add(key.c_str(), h);
     // A face read before (another size of the same file) is already in: ready next pump.
     return h;
 }
@@ -649,7 +646,7 @@ const Glyph* font_glyph_or_replacement(const FontAsset& f, u32 cp) {
     if (f.state != AssetState::Ready) return nullptr;
     if (f.strike) return font_strike_glyph(f, cp, 0, true);
     if (const Glyph* g = font_glyph(f, cp)) return g;
-    if (f.misses++ == 0) KV_WARN("asset", "font '%s' %gpx has no glyph for U+%04X%s", f.path, f.px, cp, f.replacement ? "; drawing U+FFFD" : "");
+    if (f.misses++ == 0) KV_WARN("asset", "font '%s' %gpx has no glyph for U+%04X%s", f.path.c_str(), f.px, cp, f.replacement ? "; drawing U+FFFD" : "");
     return f.replacement ? &f.glyphs[f.replacement - 1] : nullptr;
 }
 

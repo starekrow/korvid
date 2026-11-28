@@ -74,24 +74,24 @@ int name_cmp(const void* a, const void* b, void* ctx) {
     return strcmp(t + ((const NameStat*)a)->at, t + ((const NameStat*)b)->at);
 }
 
-void walk_in(char* abs, u32 abs_len, u32 abs_cap, u32 rel_at, void (*fn)(void*, const FsWalkEntry&), void* user, u32 depth) {
+void walk_in(PathBuf& abs, u32 rel_at, void (*fn)(void*, const FsWalkEntry&), void* user, u32 depth) {
     if (depth > 64) return;
     Names names{};
-    if (!os_dir_list(abs, true, fsw_collect_name, &names, nullptr)) { names.text.free(); names.list.free(); return; }
+    u32 abs_len = abs.len();
+    if (!os_dir_list(abs.c_str(), true, fsw_collect_name, &names, nullptr)) { names.text.free(); names.list.free(); return; }
     NameCmp cmp{names.text.data};
     sort(names.list.data, names.list.len, sizeof(NameStat), name_cmp, &cmp);
     for (u32 i = 0; i < names.list.len; ++i) {
         const NameStat& ns = names.list.data[i];
         const char* name = names.text.data + ns.at;
         u32 nl = (u32)strlen(name);
-        if (abs_len + 1 + nl + 1 > abs_cap) continue; // too deep a path to name: not seen
         if (ns.st.kind != OsPathKind::File && ns.st.kind != OsPathKind::Dir) continue;
-        abs[abs_len] = '/';
-        memcpy(abs + abs_len + 1, name, nl + 1);
-        FsWalkEntry e{abs + rel_at, ns.st.kind == OsPathKind::Dir, ns.st.size, ns.st.mtime_ns};
+        abs.append('/');
+        abs.append(name, nl);
+        FsWalkEntry e{abs.c_str() + rel_at, ns.st.kind == OsPathKind::Dir, ns.st.size, ns.st.mtime_ns};
         fn(user, e);
-        if (e.is_dir) walk_in(abs, abs_len + 1 + nl, abs_cap, rel_at, fn, user, depth + 1);
-        abs[abs_len] = 0;
+        if (e.is_dir) walk_in(abs, rel_at, fn, user, depth + 1);
+        abs.truncate(abs_len);
     }
     names.text.free();
     names.list.free();
@@ -100,13 +100,11 @@ void walk_in(char* abs, u32 abs_len, u32 abs_cap, u32 rel_at, void (*fn)(void*, 
 } // namespace
 
 void fs_walk(const char* dir, void (*fn)(void* user, const FsWalkEntry& e), void* user) {
-    char abs[KV_PLATFORM_PATH_MAX * 2];
     u32 n = (u32)strlen(dir);
     while (n > 1 && dir[n - 1] == '/') --n;
-    if (n + 2 > sizeof abs) return;
-    memcpy(abs, dir, n);
-    abs[n] = 0;
-    walk_in(abs, n, (u32)sizeof abs, n + 1, fn, user, 0);
+    LocalPath abs;
+    abs.set(dir, n);
+    walk_in(abs, n + 1, fn, user, 0);
 }
 
 // ---- the polling backend -------------------------------------------------------------

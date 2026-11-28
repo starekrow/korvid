@@ -39,10 +39,15 @@ void test_tilemap_parse(kv::TestCtx& c) {
     char err[200] = {};
 
     // Paths.
-    char path[128];
-    KV_CHECK(c, tilemap_resolve("a/b/map.tmj", "../t/x.tsj", path, sizeof path) && strcmp(path, "a/t/x.tsj") == 0);
-    KV_CHECK(c, tilemap_resolve("map.tmj", "./x.png", path, sizeof path) && strcmp(path, "x.png") == 0);
-    KV_CHECK(c, !tilemap_resolve("a/map.tmj", "../../x.png", path, sizeof path));
+    LocalPath path;
+    KV_CHECK(c, tilemap_resolve("a/b/map.tmj", "../t/x.tsj", path) && strcmp(path.c_str(), "a/t/x.tsj") == 0);
+    KV_CHECK(c, tilemap_resolve("map.tmj", "./x.png", path) && strcmp(path.c_str(), "x.png") == 0);
+    KV_CHECK(c, !tilemap_resolve("a/map.tmj", "../../x.png", path));
+    // Any length: a map 4,999 bytes down (engine slice 15, P2).
+    LocalPath deep;
+    for (u32 i = 0; deep.len() < 4990; ++i) deep.appendf("d%04u/", i);
+    deep.append("map.tmj");
+    KV_CHECK(c, tilemap_resolve(deep.c_str(), "../x/t.tsj", path) && path.len() == deep.len() - strlen("d0831/map.tmj") + strlen("x/t.tsj"));
 
     TilemapAsset m;
     KV_CHECK(c, parse(k_map, m, ar, err, sizeof err));

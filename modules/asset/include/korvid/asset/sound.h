@@ -14,7 +14,7 @@
 namespace kv {
 
 struct SoundAsset {
-    char       path[KV_ASSET_PATH_MAX];
+    PathBuf    path;
     AssetState state = AssetState::Pending;
     AssetError error = AssetError::None;     // Decode for a file neither reader accepts
     Handle     io;

@@ -9,7 +9,7 @@
 //   in io.h) do not: a path, joined with one ("%s/maps/town.tmj").
 // Paths are UTF-8 with '/' separators on every OS.
 #pragma once
-#include "korvid/core/types.h"
+#include "korvid/core/path.h"
 
 namespace kv {
 
@@ -21,13 +21,13 @@ struct Engine;
 const char* platform_base_dir(Engine& e);
 // The same, asked of the OS directly, for code with no engine (a test). False if the OS
 // will not say.
-bool        platform_exe_dir(char* out, u32 cap);
+bool        platform_exe_dir(PathBuf& out);
 // Where this program's loose assets are, with no trailing separator: the output tree
 // goldberg cooked for it, named by <exe>.assets beside the executable (one line, which
 // kormake writes), or assets/ beside the executable when there is no such file (a
 // packaged program). Without an engine: for tools, and tests that read a file directly.
 // False if neither is a directory.
-bool        platform_assets_dir(char* out, u32 cap);
+bool        platform_assets_dir(PathBuf& out);
 
 // The three places a program keeps what is its user's (KR24), each under <org>/<app>/,
 // created if need be, with a trailing separator; "" if the OS has none.
@@ -47,8 +47,8 @@ enum class UserDir : u8 { Settings, Data, Cache };
 const char* platform_user_dir(Engine& e, UserDir which, const char* org, const char* app);
 // The same directory with no engine (KR44), into `out`: for a program that reads its own
 // settings before it starts one (the window's size and place). Created if need be, as
-// above; org and app as above. False if the OS has none or it does not fit. On Android,
+// above; org and app as above. False (and `out` empty) if the OS has none. On Android,
 // valid once platform_android_app has run, which it has before the program's main.
-bool        platform_user_dir_at(UserDir which, const char* org, const char* app, char* out, u32 cap);
+bool        platform_user_dir_at(UserDir which, const char* org, const char* app, PathBuf& out);
 
 } // namespace kv

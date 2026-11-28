@@ -1,3 +1,4 @@
+#include "korvid/core/path.h"
 #include "korvid/platform/fs_watch.h"
 #include "korvid/platform/io.h"
 #include "korvid/core/atomic.h"
@@ -61,14 +62,15 @@ bool write_text(const char* dir, const char* rel, const char* text) {
 }
 
 void run(TestCtx& c, FsWatchBackend backend, const char* expect_name) {
-    char dir[512], path[1024], path2[1024];
-    KV_CHECK(c, io_make_temp_dir("kv-fswatch", dir, sizeof dir));
-    snprintf(path, sizeof path, "%s/ships", dir);
-    KV_CHECK(c, io_make_dirs(path) && write_text(dir, "a.png", "a") && write_text(dir, "ships/big.png", "big"));
+    char path[1024], path2[1024];
+    LocalPath dir;
+    KV_CHECK(c, io_make_temp_dir("kv-fswatch", dir));
+    snprintf(path, sizeof path, "%s/ships", dir.c_str());
+    KV_CHECK(c, io_make_dirs(path) && write_text(dir.c_str(), "a.png", "a") && write_text(dir.c_str(), "ships/big.png", "big"));
 
     FsWatcher w;
     KV_CHECK(c, w.open(backend, 0.01) && w.is_open() && strcmp(w.backend_name(), expect_name) == 0);
-    u32 root = w.add_root(dir);
+    u32 root = w.add_root(dir.c_str());
     KV_CHECK(c, root != ~0u && w.add_root("/no/such/directory/anywhere") == ~0u);
 
     // What was there when the root was added is not news.
@@ -77,53 +79,53 @@ void run(TestCtx& c, FsWatchBackend backend, const char* expect_name) {
     KV_CHECK(c, h.at.len == 0);
 
     // A new file, at the top and below.
-    KV_CHECK(c, write_text(dir, "b.png", "b") && wait_for(w, h, "added b.png"));
-    KV_CHECK(c, write_text(dir, "ships/small.png", "s") && wait_for(w, h, "added ships/small.png"));
+    KV_CHECK(c, write_text(dir.c_str(), "b.png", "b") && wait_for(w, h, "added b.png"));
+    KV_CHECK(c, write_text(dir.c_str(), "ships/small.png", "s") && wait_for(w, h, "added ships/small.png"));
 
     // A write to an existing file. (A different size, so the polling backend cannot miss
     // it inside one tick of the file system's clock.)
     h.clear();
-    KV_CHECK(c, write_text(dir, "a.png", "a longer a") && wait_for(w, h, "changed a.png"));
+    KV_CHECK(c, write_text(dir.c_str(), "a.png", "a longer a") && wait_for(w, h, "changed a.png"));
     KV_CHECK(c, !h.has("added a.png") && !h.has("removed a.png"));
 
     // A removal.
-    snprintf(path, sizeof path, "%s/b.png", dir);
+    snprintf(path, sizeof path, "%s/b.png", dir.c_str());
     KV_CHECK(c, io_remove(path) && wait_for(w, h, "removed b.png"));
 
     // A rename is a removal and an arrival; a rename onto a file that exists is an arrival
     // at least (the editor's write-a-temp-then-rename). io_rename, not the C library's:
     // Windows' rename() will not replace a file that is there.
-    snprintf(path, sizeof path, "%s/a.png", dir);
-    snprintf(path2, sizeof path2, "%s/c.png", dir);
+    snprintf(path, sizeof path, "%s/a.png", dir.c_str());
+    snprintf(path2, sizeof path2, "%s/c.png", dir.c_str());
     KV_CHECK(c, io_rename(path, path2) && wait_for(w, h, "removed a.png") && wait_for(w, h, "added c.png"));
     h.clear();
-    KV_CHECK(c, write_text(dir, "c.png.tmp", "the new c, longer"));
-    snprintf(path, sizeof path, "%s/c.png.tmp", dir);
+    KV_CHECK(c, write_text(dir.c_str(), "c.png.tmp", "the new c, longer"));
+    snprintf(path, sizeof path, "%s/c.png.tmp", dir.c_str());
     KV_CHECK(c, io_rename(path, path2));
     drain(w, h);
     KV_CHECK(c, h.has("added c.png") || h.has("changed c.png"));
 
     // A new directory is seen, watched, and what is already in it reported.
     h.clear();
-    snprintf(path, sizeof path, "%s/bosses/one", dir);
-    KV_CHECK(c, io_make_dirs(path) && write_text(dir, "bosses/one/eye.png", "e"));
+    snprintf(path, sizeof path, "%s/bosses/one", dir.c_str());
+    KV_CHECK(c, io_make_dirs(path) && write_text(dir.c_str(), "bosses/one/eye.png", "e"));
     KV_CHECK(c, wait_for(w, h, "added bosses/one/eye.png") && h.has("dir-added bosses") && h.has("dir-added bosses/one"));
     KV_CHECK(c, h.find("dir-added bosses") < h.find("dir-added bosses/one") && h.find("dir-added bosses/one") < h.find("added bosses/one/eye.png"));
     // And a file made in it afterwards.
-    KV_CHECK(c, write_text(dir, "bosses/one/jaw.png", "j") && wait_for(w, h, "added bosses/one/jaw.png"));
+    KV_CHECK(c, write_text(dir.c_str(), "bosses/one/jaw.png", "j") && wait_for(w, h, "added bosses/one/jaw.png"));
 
     // A directory moved away is one event; a file made where it was is not confused by it.
     h.clear();
-    char elsewhere[512];
-    KV_CHECK(c, io_make_temp_dir("kv-fswatch-out", elsewhere, sizeof elsewhere));
-    snprintf(path, sizeof path, "%s/bosses", dir);
-    snprintf(path2, sizeof path2, "%s/bosses", elsewhere);
+    LocalPath elsewhere;
+    KV_CHECK(c, io_make_temp_dir("kv-fswatch-out", elsewhere));
+    snprintf(path, sizeof path, "%s/bosses", dir.c_str());
+    snprintf(path2, sizeof path2, "%s/bosses", elsewhere.c_str());
     KV_CHECK(c, rename(path, path2) == 0 && wait_for(w, h, "dir-removed bosses"));
     drain(w, h);
     KV_CHECK(c, !h.has("removed bosses/one/eye.png") && !h.has("dir-removed bosses/one"));
     // What happens in it now is none of this root's business.
     h.clear();
-    KV_CHECK(c, write_text(elsewhere, "bosses/one/eye.png", "changed elsewhere"));
+    KV_CHECK(c, write_text(elsewhere.c_str(), "bosses/one/eye.png", "changed elsewhere"));
     drain(w, h);
     KV_CHECK(c, h.at.len == 0);
     // Moved back: it is new again, with its contents.
@@ -131,7 +133,7 @@ void run(TestCtx& c, FsWatchBackend backend, const char* expect_name) {
 
     // A tree removed.
     h.clear();
-    snprintf(path, sizeof path, "%s/ships", dir);
+    snprintf(path, sizeof path, "%s/ships", dir.c_str());
     KV_CHECK(c, io_remove_tree(path) && wait_for(w, h, "dir-removed ships"));
 
     // Many changes at once: none lost, repeats folded within a poll.
@@ -139,7 +141,7 @@ void run(TestCtx& c, FsWatchBackend backend, const char* expect_name) {
     for (u32 i = 0; i < 200; ++i) {
         char name[32];
         snprintf(name, sizeof name, "many-%03u.txt", i);
-        KV_CHECK(c, write_text(dir, name, "x"));
+        KV_CHECK(c, write_text(dir.c_str(), name, "x"));
     }
     KV_CHECK(c, wait_for(w, h, "added many-199.txt") && h.has("added many-000.txt") && h.has("added many-100.txt"));
     u32 dup = 0;
@@ -147,16 +149,16 @@ void run(TestCtx& c, FsWatchBackend backend, const char* expect_name) {
     KV_CHECK(c, dup == 1);
 
     // A second root has its own id, and removing a root silences it.
-    u32 second = w.add_root(elsewhere);
+    u32 second = w.add_root(elsewhere.c_str());
     KV_CHECK(c, second != ~0u && second != root);
     w.remove_root(root);
     h.clear();
-    KV_CHECK(c, write_text(dir, "after.txt", "x") && write_text(elsewhere, "here.txt", "x") && wait_for(w, h, "added here.txt"));
+    KV_CHECK(c, write_text(dir.c_str(), "after.txt", "x") && write_text(elsewhere.c_str(), "here.txt", "x") && wait_for(w, h, "added here.txt"));
     drain(w, h);
     KV_CHECK(c, !h.has("added after.txt"));
     bool right_root = true;
     w.poll(true);
-    KV_CHECK(c, write_text(elsewhere, "again.txt", "x"));
+    KV_CHECK(c, write_text(elsewhere.c_str(), "again.txt", "x"));
     for (u32 i = 0; i < 2000; ++i) {
         Span<const FsEvent> evs = w.poll(true);
         if (evs.len) { for (const FsEvent& e : evs) if (e.root != second) right_root = false; break; }
@@ -167,15 +169,16 @@ void run(TestCtx& c, FsWatchBackend backend, const char* expect_name) {
     h.free();
     w.close();
     KV_CHECK(c, !w.is_open() && w.poll().len == 0);
-    io_remove_tree(dir);
-    io_remove_tree(elsewhere);
+    io_remove_tree(dir.c_str());
+    io_remove_tree(elsewhere.c_str());
 }
 
 // KR12: what a share is, and a root polled under a native watcher.
 void run_shares(TestCtx& c) {
-    char dir[512], other[512];
-    KV_CHECK(c, io_make_temp_dir("kv-fswatch-share", dir, sizeof dir) && io_make_temp_dir("kv-fswatch-local", other, sizeof other));
-    KV_CHECK(c, !io_path_is_remote(dir) && !io_path_is_remote("") && !io_path_is_remote("/no/such/place/at/all"));
+    LocalPath other;
+    LocalPath dir;
+    KV_CHECK(c, io_make_temp_dir("kv-fswatch-share", dir) && io_make_temp_dir("kv-fswatch-local", other));
+    KV_CHECK(c, !io_path_is_remote(dir.c_str()) && !io_path_is_remote("") && !io_path_is_remote("/no/such/place/at/all"));
 #if defined(__linux__)
     // The desktop's document portal, where there is one, is a FUSE mount: remote, and
     // polled by an Auto watcher without being told.
@@ -199,29 +202,29 @@ void run_shares(TestCtx& c) {
     // A root polled by name beside one watched natively: both report, each by its own means.
     FsWatcher w;
     KV_CHECK(c, w.open(FsWatchBackend::Auto, 0.01));
-    u32 polled = w.add_root(dir, FsWatchBackend::Poll);
-    u32 native = w.add_root(other);
+    u32 polled = w.add_root(dir.c_str(), FsWatchBackend::Poll);
+    u32 native = w.add_root(other.c_str());
     KV_CHECK(c, polled != ~0u && native != ~0u && polled != native);
     KV_CHECK(c, w.root_backend(polled) == FsWatchBackend::Poll);
     KV_CHECK(c, w.root_backend(native) == (fs_watch_has_native() ? FsWatchBackend::Native : FsWatchBackend::Poll));
     KV_CHECK(c, w.root_backend(9999) == FsWatchBackend::Auto);
-    u32 insisted = w.add_root(dir, FsWatchBackend::Native); // fails where there is no native backend
+    u32 insisted = w.add_root(dir.c_str(), FsWatchBackend::Native); // fails where there is no native backend
     KV_CHECK(c, (insisted == ~0u) == !fs_watch_has_native());
     if (insisted != ~0u) w.remove_root(insisted);
     Heard h;
-    KV_CHECK(c, write_text(dir, "song.flac", "s") && write_text(other, "cover.jpg", "c"));
+    KV_CHECK(c, write_text(dir.c_str(), "song.flac", "s") && write_text(other.c_str(), "cover.jpg", "c"));
     KV_CHECK(c, wait_for(w, h, "added song.flac") && wait_for(w, h, "added cover.jpg"));
     w.remove_root(polled);
     w.remove_root(native);
     KV_CHECK(c, w.root_backend(polled) == FsWatchBackend::Auto && w.root_backend(native) == FsWatchBackend::Auto);
     h.clear();
-    KV_CHECK(c, write_text(dir, "late.flac", "l"));
+    KV_CHECK(c, write_text(dir.c_str(), "late.flac", "l"));
     drain(w, h);
     KV_CHECK(c, !h.has("added late.flac"));
     h.free();
     w.close();
-    io_remove_tree(dir);
-    io_remove_tree(other);
+    io_remove_tree(dir.c_str());
+    io_remove_tree(other.c_str());
 }
 
 #if !defined(_WIN32)
@@ -230,36 +233,38 @@ void run_shares(TestCtx& c) {
 // is reported once, by its own path; one written outside is not reported; no link to a
 // directory is reported or gone down.
 void run_links(TestCtx& c, FsWatchBackend backend) {
-    char dir[512], outside[512], path[1024], target[1024];
-    KV_CHECK(c, io_make_temp_dir("kv-fswatch-links", dir, sizeof dir) && io_make_temp_dir("kv-fswatch-out", outside, sizeof outside));
-    snprintf(path, sizeof path, "%s/sub", dir);
+    char path[1024], target[1024];
+    LocalPath outside;
+    LocalPath dir;
+    KV_CHECK(c, io_make_temp_dir("kv-fswatch-links", dir) && io_make_temp_dir("kv-fswatch-out", outside));
+    snprintf(path, sizeof path, "%s/sub", dir.c_str());
     KV_CHECK(c, io_make_dirs(path));
-    snprintf(path, sizeof path, "%s/loop", dir);
-    KV_CHECK(c, symlink(dir, path) == 0);
-    snprintf(path, sizeof path, "%s/sub/out", dir);
-    KV_CHECK(c, symlink(outside, path) == 0);
-    KV_CHECK(c, write_text(outside, "kept.txt", "k"));
-    snprintf(target, sizeof target, "%s/kept.txt", outside);
-    snprintf(path, sizeof path, "%s/file-link", dir);
+    snprintf(path, sizeof path, "%s/loop", dir.c_str());
+    KV_CHECK(c, symlink(dir.c_str(), path) == 0);
+    snprintf(path, sizeof path, "%s/sub/out", dir.c_str());
+    KV_CHECK(c, symlink(outside.c_str(), path) == 0);
+    KV_CHECK(c, write_text(outside.c_str(), "kept.txt", "k"));
+    snprintf(target, sizeof target, "%s/kept.txt", outside.c_str());
+    snprintf(path, sizeof path, "%s/file-link", dir.c_str());
     KV_CHECK(c, symlink(target, path) == 0);
 
     FsWatcher w;
     KV_CHECK(c, w.open(backend, 0.01));
-    KV_CHECK(c, w.add_root(dir) != ~0u);
+    KV_CHECK(c, w.add_root(dir.c_str()) != ~0u);
     Heard h;
     drain(w, h);
-    snprintf(path, sizeof path, "%s/sub/late-loop", dir);
-    KV_CHECK(c, symlink(dir, path) == 0);
-    KV_CHECK(c, write_text(dir, "growing.flac", "g") && write_text(outside, "far.flac", "f"));
+    snprintf(path, sizeof path, "%s/sub/late-loop", dir.c_str());
+    KV_CHECK(c, symlink(dir.c_str(), path) == 0);
+    KV_CHECK(c, write_text(dir.c_str(), "growing.flac", "g") && write_text(outside.c_str(), "far.flac", "f"));
     KV_CHECK(c, wait_for(w, h, "added growing.flac"));
-    KV_CHECK(c, write_text(dir, "sub/marker.txt", "m") && wait_for(w, h, "added sub/marker.txt"));
+    KV_CHECK(c, write_text(dir.c_str(), "sub/marker.txt", "m") && wait_for(w, h, "added sub/marker.txt"));
     drain(w, h);
     KV_CHECK(c, !h.mentions("loop") && !h.mentions("out") && !h.mentions("far.flac"));
     KV_CHECK(c, h.find("added growing.flac") >= 0 && !h.mentions("/growing.flac"));
     h.free();
     w.close();
-    io_remove_tree(dir);
-    io_remove_tree(outside);
+    io_remove_tree(dir.c_str());
+    io_remove_tree(outside.c_str());
 }
 #endif
 
@@ -275,13 +280,13 @@ bool wake_until(u32* calls, u32 want) {
 }
 
 void run_wake(TestCtx& c) {
-    char dir[256];
-    KV_CHECK(c, io_make_temp_dir("kv-fswatch-wake", dir, sizeof dir));
+    LocalPath dir;
+    KV_CHECK(c, io_make_temp_dir("kv-fswatch-wake", dir));
     FsWatcher w;
-    KV_CHECK(c, w.open(FsWatchBackend::Native) && w.add_root(dir) != ~0u);
+    KV_CHECK(c, w.open(FsWatchBackend::Native) && w.add_root(dir.c_str()) != ~0u);
     {
         char gone[300];
-        format(gone, sizeof gone, "%s/not-here", dir);
+        format(gone, sizeof gone, "%s/not-here", dir.c_str());
         i32 err = 0;
         KV_CHECK(c, w.add_root(gone, FsWatchBackend::Auto, &err) == ~0u && err == ENOENT);
     }
@@ -293,26 +298,26 @@ void run_wake(TestCtx& c) {
         KV_CHECK(c, w.set_wake(wake_bump, &calls));
         KV_CHECK(c, w.due() == 0.0);                // a wake, no polled root: nothing to ask for
         KV_CHECK(c, atomic_load(&calls, MO_ACQUIRE) == 0);
-        KV_CHECK(c, write_text(dir, "a.txt", "a"));
+        KV_CHECK(c, write_text(dir.c_str(), "a.txt", "a"));
         KV_CHECK(c, wake_until(&calls, 1));
-        KV_CHECK(c, write_text(dir, "b.txt", "b")); // not polled yet: no second call
+        KV_CHECK(c, write_text(dir.c_str(), "b.txt", "b")); // not polled yet: no second call
         time_sleep(w.lateness() + 0.1);
         KV_CHECK(c, atomic_load(&calls, MO_ACQUIRE) == 1);
         Heard h;
         drain(w, h);
         KV_CHECK(c, h.has("added a.txt") && h.has("added b.txt"));
-        KV_CHECK(c, write_text(dir, "c.txt", "c")); // polled: the next news calls again
+        KV_CHECK(c, write_text(dir.c_str(), "c.txt", "c")); // polled: the next news calls again
         KV_CHECK(c, wake_until(&calls, 2));
         drain(w, h);
         KV_CHECK(c, w.set_wake(nullptr, nullptr) == false && w.due() > 0.0);
         u32 had = atomic_load(&calls, MO_ACQUIRE);
-        KV_CHECK(c, write_text(dir, "d.txt", "d"));
+        KV_CHECK(c, write_text(dir.c_str(), "d.txt", "d"));
         time_sleep(w.lateness() + 0.1);
         KV_CHECK(c, atomic_load(&calls, MO_ACQUIRE) == had); // cleared: never called
         h.free();
     }
     w.close();
-    io_remove_tree(dir);
+    io_remove_tree(dir.c_str());
 }
 
 } // namespace

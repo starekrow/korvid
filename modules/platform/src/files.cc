@@ -103,7 +103,7 @@ bool io_rename(const char* from, const char* to, i32* err) {
 
 bool io_path_is_remote(const char* path) { return path && path[0] && os_path_is_remote(path); }
 
-bool io_current_dir(char* out, u32 cap, i32* err) { return os_current_dir(out, cap, err); }
+bool io_current_dir(PathBuf& out, i32* err) { return os_current_dir(out, err); }
 
 bool io_is_file(const char* path) {
     BlockingCall blocking("io_is_file", path);

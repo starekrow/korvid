@@ -2,6 +2,7 @@
 // file's order at equal distances; names resolve; what is not a stage says why. The boss
 // files: the carrier parses whole, its paths and bays' formations join the stage's, and
 // what is not a boss says why.
+#include "korvid/core/path.h"
 #include "../src/stage_data.cc"
 #include "../src/boss_data.cc"
 #include "korvid/core/test.h"
@@ -16,10 +17,10 @@ namespace {
 
 // A cooked asset of this module, from the test's own output tree.
 char* slurp(const char* name, kv::usize* len) {
-    char assets[1024];
-    if (!kv::platform_assets_dir(assets, sizeof assets)) return nullptr;
+    kv::LocalPath assets;
+    if (!kv::platform_assets_dir(assets)) return nullptr;
     char path[1200];
-    kv::format(path, sizeof path, "%s/arcfire/%s", assets, name);
+    kv::format(path, sizeof path, "%s/arcfire/%s", assets.c_str(), name);
     kv::IoBytes file;
     if (!kv::io_read_file(path, &file)) return nullptr;
     char* text = (char*)malloc(file.size + 1); // the caller's to free

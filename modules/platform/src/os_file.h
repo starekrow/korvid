@@ -2,6 +2,7 @@
 // win32/file_win32.cc). Paths are UTF-8 with '/' separators. Errors are errno values on
 // every platform: they are what IoCompletion::error carries and what os_error_text describes.
 #pragma once
+#include "korvid/core/path.h"
 #include "korvid/platform/io.h"
 #include "os_handle_table.h"
 #include "os_err.h"
@@ -36,8 +37,8 @@ using OsPathKind = IoKind;
 // What a path names, following links.
 OsPathKind os_path_kind(const char* path);
 // The path with every link resolved and nothing relative left, '/' separated: what is really
-// there. False where it does not exist or does not fit.
-bool os_real_path(const char* path, char* out, u32 cap);
+// there. False where it does not exist.
+bool os_real_path(const char* path, PathBuf& out);
 // Whether path is itself a symbolic link (a junction too, on Windows) that reaches a
 // directory: what a recursive watch does not go down (KR16).
 bool os_path_is_dir_link(const char* path);
@@ -55,7 +56,7 @@ bool os_path_is_remote(const char* path);
 // Renames a file over whatever is at `to`.
 bool os_rename(const char* from, const char* to, i32* err = nullptr);
 // The working directory, '/' separated.
-bool os_current_dir(char* out, u32 cap, i32* err = nullptr);
+bool os_current_dir(PathBuf& out, i32* err = nullptr);
 // Calls fn with each entry's name in dir, '.' and '..' left out, in no particular order.
 // False if dir cannot be read.
 bool os_dir_each(const char* dir, void (*fn)(void* user, const char* name), void* user, i32* err = nullptr);
@@ -82,8 +83,8 @@ bool os_remove(const char* path, i32* err = nullptr);
 bool os_remove_dir(const char* path, i32* err = nullptr);
 // A new, empty directory under the OS's temporary directory whose name starts with
 // prefix; its path, with '/' separators and none at the end, in out.
-bool os_make_temp_dir(const char* prefix, char* out, u32 cap, i32* err = nullptr);
+bool os_make_temp_dir(const char* prefix, PathBuf& out, i32* err = nullptr);
 // The OS's temporary directory itself: its path, '/' separators, none at the end.
-bool os_temp_dir(char* out, u32 cap, i32* err = nullptr);
+bool os_temp_dir(PathBuf& out, i32* err = nullptr);
 
 } // namespace kv

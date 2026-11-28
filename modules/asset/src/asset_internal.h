@@ -30,7 +30,7 @@ struct AssetScope_ {
 
 // A font file, read once and kept for its strikes (and the strikes it is a fallback of).
 struct FontFace {
-    char  path[KV_ASSET_PATH_MAX];
+    PathBuf path;
     u8*   data = nullptr;
     usize size = 0;
     void* info = nullptr;  // stbtt_fontinfo, once read
@@ -70,17 +70,17 @@ struct AssetGrave { u64 ticket; void* ptr; usize bytes; };
 
 struct AssetState_ {
     Pool<FontAsset>     fonts;
-    Map<Name, Handle>   font_by_key;      // interned "path@px" -> font asset
+    AssetPathIndex      font_by_key;      // "path@px" (FontAsset::key) -> font asset
     Array<FontFace*>    faces;            // every font file read, by path
     Array<char*>        fallback;         // the engine's fallback list (asset_set_font_fallback)
     Pool<SoundAsset>    sounds;
-    Map<Name, Handle>   sound_by_path;
+    AssetPathIndex      sound_by_path;
     Pool<StreamAsset>   streams;
-    Map<Name, Handle>   stream_by_path;
+    AssetPathIndex      stream_by_path;
     Pool<BlobAsset>     blobs;
-    Map<Name, Handle>   blob_by_path;
+    AssetPathIndex      blob_by_path;
     Pool<ShapeAsset>    shapes;
-    Map<Name, Handle>   shape_by_path;
+    AssetPathIndex      shape_by_path;
     Pool<AssetScope_>   scopes;
     Handle              global_scope;
     Array<Handle>       dying;            // reached zero references; retired at the next pump if still there
@@ -136,7 +136,8 @@ Handle font_load(Engine& e, AssetState_& s, const char* path, const FontDesc& de
 // Bitmap fonts (bitmap_font.cc): a .kbf at `path` read (desc null), or the description given,
 // as a font at px keyed `key`; an I/O completion of one taken (true when it was one's); its
 // page uploaded once; its memory freed. A completion taken is reaped.
-Handle bitmap_font_load(Engine& e, AssetState_& s, const char* path, const BitmapFontDesc* desc, f32 px, Name key);
+Handle bitmap_font_load(Engine& e, AssetState_& s, const char* path, const BitmapFontDesc* desc, f32 px, const char* key);
+const char* font_key_of(void* ctx, Handle h);
 bool   bitmap_font_take(Engine& e, AssetState_& s, IoCompletion& c);
 void   bitmap_font_flush(AssetState_& s, FontAsset& f);
 void   bitmap_font_free(Engine& e, AssetState_& s, FontAsset& f);

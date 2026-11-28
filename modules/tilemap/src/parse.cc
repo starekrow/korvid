@@ -257,8 +257,8 @@ int compare_tiles(const void* a, const void* b) {
 bool parse_tileset_body(Parse& p, TilemapAsset& m, u32 index, const JsonValue& ts) {
     const char* image = json_string(json_get(*p.doc, ts, "image"), nullptr);
     if (!image) return p.fail("tileset '%s' has no single image (image collections are not supported)", json_string(json_get(*p.doc, ts, "name"), "?"));
-    char resolved[KV_ASSET_PATH_MAX];
-    if (!tilemap_resolve(p.base, image, resolved, sizeof resolved)) return p.fail("tileset image '%s' is outside the asset root", image);
+    LocalPath resolved;
+    if (!tilemap_resolve(p.base, image, resolved)) return p.fail("tileset image '%s' is outside the asset root", image);
     MapRange props;
     if (!parse_props(p, m, json_get(*p.doc, ts, "properties"), &props)) return false;
     u32 tiles_first = m.tile_count;
@@ -298,7 +298,7 @@ bool parse_tileset_body(Parse& p, TilemapAsset& m, u32 index, const JsonValue& t
     if (m.tile_count - tiles_first > 1) kv::sort(m.tiles + tiles_first, m.tile_count - tiles_first, sizeof(MapTile), compare_tiles);
     MapTileset& t = m.tilesets[index];
     if (!t.name || !t.name[0] || t.image == nullptr) t.name = dup(p.a, json_string(json_get(*p.doc, ts, "name"), ""));
-    t.image    = dup(p.a, resolved);
+    t.image    = dup(p.a, resolved.c_str());
     t.count    = (u32)json_number(json_get(*p.doc, ts, "tilecount"), 0);
     t.columns  = (u32)json_number(json_get(*p.doc, ts, "columns"), 0);
     t.tile_w   = (u32)json_number(json_get(*p.doc, ts, "tilewidth"), 0);
@@ -322,34 +322,26 @@ bool parse_json(Parse& p, const char* json, usize len, JsonDoc& doc) {
 
 } // namespace
 
-bool tilemap_resolve(const char* base, const char* rel, char* out, usize cap) {
-    char joined[512];
+bool tilemap_resolve(const char* base, const char* rel, PathBuf& out) {
+    // The base's directory, then rel's segments onto it: "." dropped, ".." taking one off.
     const char* slash = base ? strrchr(base, '/') : nullptr;
-    int n = slash ? format(joined, sizeof joined, "%.*s/%s", (int)(slash - base), base, rel) : format(joined, sizeof joined, "%s", rel);
-    if (n < 0 || (usize)n >= sizeof joined) return false;
-    // Resolve "..": segments onto a stack.
-    char segs[64][128];
-    u32 depth = 0;
-    for (char* p = joined; *(p += strspn(p, "/\\"));) {
-        char* tok = p;           // a segment, ended in place at its separator
-        p += strcspn(p, "/\\");
-        if (*p) *p++ = 0;
-        if (!strcmp(tok, ".")) continue;
-        if (!strcmp(tok, "..")) { if (!depth) return false; --depth; continue; }
-        if (depth >= 64 || strlen(tok) >= sizeof segs[0]) return false;
-        strcpy(segs[depth++], tok);
+    out.set(base, slash ? (usize)(slash - base) : 0);
+    for (const char* p = rel; *(p += strspn(p, "/\\"));) {
+        const char* tok = p;
+        usize len = strcspn(p, "/\\");
+        p += len;
+        if (len == 1 && tok[0] == '.') continue;
+        if (len == 2 && tok[0] == '.' && tok[1] == '.') {
+            u32 k = out.len();
+            if (!k) { out.clear(); return false; }
+            while (k && out.c_str()[k - 1] != '/') --k;
+            out.truncate(k ? k - 1 : 0);
+            continue;
+        }
+        if (out.len()) out.append('/');
+        out.append(tok, len);
     }
-    usize at = 0;
-    for (u32 i = 0; i < depth; ++i) {
-        usize l = strlen(segs[i]);
-        if (at + l + 2 > cap) return false;
-        if (i) out[at++] = '/';
-        memcpy(out + at, segs[i], l);
-        at += l;
-    }
-    if (!at) return false;
-    out[at] = 0;
-    return true;
+    return !out.empty();
 }
 
 bool tilemap_parse_map(const char* json, usize len, const char* base, Allocator* alloc, TilemapAsset& m, char* error, usize cap) {
@@ -373,10 +365,10 @@ bool tilemap_parse_map(const char* json, usize len, const char* base, Allocator*
         MapTileset& t = append(alloc, m.tilesets, m.tileset_count);
         t.first_gid = (u32)json_number(json_get(doc, *ts, "firstgid"), 1);
         if (const char* src = json_string(json_get(doc, *ts, "source"), nullptr)) {
-            char resolved[KV_ASSET_PATH_MAX];
-            if (!tilemap_resolve(base, src, resolved, sizeof resolved)) return p.fail("tileset '%s' is outside the asset root", src);
+            LocalPath resolved;
+            if (!tilemap_resolve(base, src, resolved)) return p.fail("tileset '%s' is outside the asset root", src);
             if (strstr(src, ".tsx")) return p.fail("tileset '%s' is TSX (XML); export it as JSON (.tsj)", src);
-            m.tilesets[index].name = dup(alloc, resolved); // filled by tilemap_parse_tileset once read
+            m.tilesets[index].name = dup(alloc, resolved.c_str()); // filled by tilemap_parse_tileset once read
             m.tilesets[index].image = nullptr;
         } else if (!parse_tileset_body(p, m, index, *ts)) {
             return false;

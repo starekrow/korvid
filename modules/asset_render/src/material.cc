@@ -21,7 +21,7 @@ namespace kv {
 
 // ---- the file format ------------------------------------------------------------------------
 
-bool material_parse(const char* text, usize len, MaterialDesc& desc, char* texture_path, usize cap,
+bool material_parse(const char* text, usize len, MaterialDesc& desc, PathBuf& texture_path,
                     const char** error, u32* error_at) {
     MemScope scope;
     JsonDoc doc;
@@ -31,8 +31,7 @@ bool material_parse(const char* text, usize len, MaterialDesc& desc, char* textu
     for (const JsonValue* m = json_first(doc, root); m; m = json_next(doc, *m)) {
         if (strcmp(m->key, "texture") == 0) {
             if (!m->is_string()) { *error = "texture must be a path string"; *error_at = 0; return false; }
-            if (m->len() >= cap) { *error = "texture path too long"; *error_at = 0; return false; }
-            memcpy(texture_path, m->str(), m->len() + 1);
+            texture_path.set(m->str(), m->len());
         } else if (strcmp(m->key, "blend") == 0) {
             if (!m->is_string() || !blend_mode_parse(m->str(), &desc.blend)) { *error = "blend must be opaque, alpha or additive"; *error_at = 0; return false; }
         } else if (strcmp(m->key, "tint") == 0) {
@@ -71,16 +70,17 @@ int material_format(const MaterialDesc& desc, const char* texture_path, char* ou
 namespace {
 
 void* material_resolve(kv_handle h, void* ctx) { return ((AssetRenderState*)ctx)->materials.get(Handle{h}); }
-const char* material_name_of(kv_handle h, void* ctx) { auto* a = ((AssetRenderState*)ctx)->materials.get(Handle{h}); return a ? a->path : nullptr; }
+const char* material_path_of(void* ctx, Handle h) { auto* a = ((AssetRenderState*)ctx)->materials.get(h); return a ? a->path.c_str() : nullptr; }
+const char* material_name_of(kv_handle h, void* ctx) { return material_path_of(ctx, Handle{h}); }
 kv_handle material_find_name(const char* name, void* ctx) {
-    const Handle* h = ((AssetRenderState*)ctx)->material_by_path.find(name_lookup(name));
-    return h ? h->bits : 0;
+    LocalPath k;
+    return ((AssetRenderState*)ctx)->material_by_path.find(asset_path_key(name, k), material_path_of, ctx).bits;
 }
 int material_describe(kv_handle h, void* ctx, char* out, size_t cap) {
     MaterialAsset* m = ((AssetRenderState*)ctx)->materials.get(Handle{h});
     if (!m) return format(out, cap, "stale");
     const char* st = m->state == AssetState::Ready ? "ready" : m->state == AssetState::Failed ? "failed" : "pending";
-    return format(out, cap, "'%s' %s %s texture '%s'", m->path, st, blend_mode_name(m->desc.blend), m->texture_path);
+    return format(out, cap, "'%s' %s %s texture '%s'", m->path.c_str(), st, blend_mode_name(m->desc.blend), m->texture_path.c_str());
 }
 
 Handle material_load(Engine& e, AssetRenderState& st, const char* path); // below: no scope, refs untouched
@@ -90,7 +90,7 @@ void fail_material(Engine& e, AssetRenderState& s, Handle h, MaterialAsset& m, A
     m.error = err;
     m.io    = Handle{};
     ++s.materials_failed;
-    KV_WARN("asset_render", "material '%s': %s%s%s", m.path, asset_error_name(err), detail ? ": " : "", detail ? detail : "");
+    KV_WARN("asset_render", "material '%s': %s%s%s", m.path.c_str(), asset_error_name(err), detail ? ": " : "", detail ? detail : "");
     e.events.emit(AssetFailed{h, err});
 }
 
@@ -99,11 +99,11 @@ void fail_material(Engine& e, AssetRenderState& s, Handle h, MaterialAsset& m, A
 // renderer texture. Empty path: the default texture.
 void bind_texture(Engine& e, AssetRenderState& s, MaterialAsset& m, const char* path) {
     Handle old = m.texture_asset;
-    utf8_copy(m.texture_path, sizeof m.texture_path, path ? path : "");
+    m.texture_path.set(path ? path : "", s.general);
     m.texture_asset = Handle{};
     m.desc.texture  = Handle{};
-    if (m.texture_path[0]) {
-        m.texture_asset = texture_load(e, s, m.texture_path);
+    if (!m.texture_path.empty()) {
+        m.texture_asset = texture_load(e, s, m.texture_path.c_str());
         asset_ref(e, m.texture_asset);
         if (const TextureAsset* t = asset_texture(e, m.texture_asset)) m.desc.texture = t->texture;
     }
@@ -113,7 +113,7 @@ void bind_texture(Engine& e, AssetRenderState& s, MaterialAsset& m, const char* 
 
 u32* material_kind_refs(void* user, Handle h) { MaterialAsset* m = ((AssetRenderState*)user)->materials.get(h); return m ? &m->refs : nullptr; }
 AssetState material_kind_state(void* user, Handle h) { MaterialAsset* m = ((AssetRenderState*)user)->materials.get(h); return m ? m->state : AssetState::Failed; }
-const char* material_kind_path(void* user, Handle h) { MaterialAsset* m = ((AssetRenderState*)user)->materials.get(h); return m ? m->path : nullptr; }
+const char* material_kind_path(void* user, Handle h) { return material_path_of(user, h); }
 Handle material_kind_load(Engine& e, void*, const char* path, Handle scope) { return asset_load_material(e, path, scope); }
 
 void material_kind_retire(Engine& e, void* user, Handle h) {
@@ -124,8 +124,10 @@ void material_kind_retire(Engine& e, void* user, Handle h) {
     if (io && !m->io.is_null()) io->cancel(m->io);
     if (Renderer* r = renderer_get(e)) renderer_material_destroy(r, m->material);
     asset_unref(e, m->texture_asset);
-    s.material_by_path.remove(name_intern(m->path));
-    KV_INFO("asset_render", "material '%s' retired", m->path);
+    s.material_by_path.remove(m->path.c_str(), h);
+    KV_INFO("asset_render", "material '%s' retired", m->path.c_str());
+    m->path.free();
+    m->texture_path.free();
     s.materials.destroy(h);
 }
 
@@ -139,12 +141,11 @@ u32 material_kind_reload(Engine& e, void* user, const char* path) {
             if (s.materials.is_alive(i) && asset_reread(e, s.general, s.materials.handle_at(i), asset_reread_of(s.materials.items[i]))) ++n;
         return n;
     }
-    char key_[KV_ASSET_PATH_MAX];
+    LocalPath key_;
     path = asset_path_key(path, key_);
-    Name name = name_lookup(path);
-    const Handle* h = name.hash ? s.material_by_path.find(name) : nullptr;
-    MaterialAsset* m = h ? s.materials.get(*h) : nullptr;
-    return m && asset_reread(e, s.general, *h, asset_reread_of(*m)) ? 1 : 0;
+    Handle h = s.material_by_path.find(path, material_path_of, &s);
+    MaterialAsset* m = s.materials.get(h);
+    return m && asset_reread(e, s.general, h, asset_reread_of(*m)) ? 1 : 0;
 }
 
 } // namespace
@@ -168,8 +169,12 @@ bool asset_materials_init(Engine& e, AssetRenderState& s, ModuleInstance& self) 
 void asset_materials_shutdown(Engine& e, AssetRenderState& s) {
     asset_kind_unregister(e, s.material_kind);
     IoQueue* io = platform_io(e);
-    for (u32 i = 0; i < s.materials.len; ++i)
-        if (s.materials.is_alive(i) && io && !s.materials.items[i].io.is_null()) io->cancel(s.materials.items[i].io);
+    for (u32 i = 0; i < s.materials.len; ++i) {
+        if (!s.materials.is_alive(i)) continue;
+        if (io && !s.materials.items[i].io.is_null()) io->cancel(s.materials.items[i].io);
+        s.materials.items[i].path.free();
+        s.materials.items[i].texture_path.free();
+    }
     KV_INFO("asset_render", "%u materials loaded, %u failed", s.materials_loaded, s.materials_failed);
     kv_handle_kind_unregister(s.material_kind);
     s.material_by_path.free();
@@ -196,7 +201,7 @@ void asset_materials_pump(TickContext& ctx) {
         m->reread = false;
         if (c.status != IoStatus::Done) {
             AssetError err = c.not_found() ? AssetError::NotFound : AssetError::Read;
-            if (re) asset_reload_failed(e, h, m->path, err, nullptr);
+            if (re) asset_reload_failed(e, h, m->path.c_str(), err, nullptr);
             else fail_material(e, s, h, *m, err, nullptr);
             asset_reread_after(e, s.general, h, asset_reread_of(*m));
             continue;
@@ -204,20 +209,20 @@ void asset_materials_pump(TickContext& ctx) {
         u64 hash = hash_bytes(c.bytes.data, c.bytes.size);
         if (re && hash == m->hash) {
             c.bytes.free();
-            asset_reload_unchanged(m->path);
+            asset_reload_unchanged(m->path.c_str());
             asset_reread_after(e, s.general, h, asset_reread_of(*m));
             continue;
         }
         MaterialDesc desc;
-        char texture_path[KV_ASSET_PATH_MAX] = {};
+        LocalPath texture_path;
         const char* why = nullptr;
         u32 at = 0;
-        bool ok = material_parse((const char*)c.bytes.data, c.bytes.size, desc, texture_path, sizeof texture_path, &why, &at);
+        bool ok = material_parse((const char*)c.bytes.data, c.bytes.size, desc, texture_path, &why, &at);
         c.bytes.free();
         if (!ok) {
             char detail[160];
             format(detail, sizeof detail, "%s (byte %u)", why, at);
-            if (re) asset_reload_failed(e, h, m->path, AssetError::Parse, detail);
+            if (re) asset_reload_failed(e, h, m->path.c_str(), AssetError::Parse, detail);
             else fail_material(e, s, h, *m, AssetError::Parse, detail);
             asset_reread_after(e, s.general, h, asset_reread_of(*m));
             continue;
@@ -226,8 +231,8 @@ void asset_materials_pump(TickContext& ctx) {
         m->hash = hash;
         // Sets the row. A first load is Ready when its texture is (below); a reload's row is
         // the new look at once, its texture's placeholder until a new path's file lands.
-        bind_texture(e, s, *m, texture_path);
-        if (re) asset_reloaded(e, h, m->path, m->generation);
+        bind_texture(e, s, *m, texture_path.c_str());
+        if (re) asset_reloaded(e, h, m->path.c_str(), m->generation);
         asset_reread_after(e, s.general, h, asset_reread_of(*m));
     }
     // Parsed and waiting: Ready when the texture is, or at once without one.
@@ -238,10 +243,10 @@ void asset_materials_pump(TickContext& ctx) {
         const TextureAsset* t = m.texture_asset.is_null() ? nullptr : asset_texture(e, m.texture_asset);
         if (t && t->state == AssetState::Pending) continue;
         Handle h = s.materials.handle_at(i);
-        if (t && t->state == AssetState::Failed) { fail_material(e, s, h, m, t->error, m.texture_path); continue; }
+        if (t && t->state == AssetState::Failed) { fail_material(e, s, h, m, t->error, m.texture_path.c_str()); continue; }
         m.state = AssetState::Ready;
         ++s.materials_loaded;
-        KV_INFO("asset_render", "material '%s' ready: %s, texture '%s'", m.path, blend_mode_name(m.desc.blend), m.texture_path);
+        KV_INFO("asset_render", "material '%s' ready: %s, texture '%s'", m.path.c_str(), blend_mode_name(m.desc.blend), m.texture_path.c_str());
         e.events.emit(AssetReady{h});
     }
 }
@@ -261,23 +266,21 @@ Handle material_load(Engine& e, AssetRenderState& st, const char* path) {
     Renderer* r = renderer_get(e);
     IoQueue* io = platform_io(e);
     if (!r || !io || !path) { KV_ERROR("asset_render", "cannot load material '%s': asset_render, the renderer and the platform must be up", path ? path : "?"); return Handle{}; }
-    if (strlen(path) >= KV_ASSET_PATH_MAX) { KV_ERROR("asset_render", "path too long: '%s'", path); return Handle{}; }
 
-    char key_[KV_ASSET_PATH_MAX];
+    LocalPath key_;
     path = asset_path_key(path, key_);
-    Name name = name_intern(path);
-    if (const Handle* existing = s->material_by_path.find(name)) return *existing;
+    if (Handle existing = s->material_by_path.find(path, material_path_of, s); !existing.is_null()) return existing;
 
     MaterialAsset m{};
-    utf8_copy(m.path, sizeof m.path, path);
+    m.path.set(path, s->general);
     m.state    = AssetState::Pending;
     MaterialDesc first = m.desc;
     first.name = path; // the renderer's row is called what the file is
     m.material = renderer_material_create(r, first); // the placeholder look, until the file says otherwise
-    if (m.material.is_null()) return Handle{};
+    if (m.material.is_null()) { m.path.free(); return Handle{}; }
     Handle h = s->materials.create(m);
-    if (h.is_null()) { renderer_material_destroy(r, m.material); return Handle{}; }
-    s->material_by_path.set(name, h);
+    if (h.is_null()) { renderer_material_destroy(r, m.material); m.path.free(); return Handle{}; }
+    s->material_by_path.add(path, h);
 
     IoRequest req;
     req.path  = path;
@@ -298,24 +301,23 @@ Handle asset_material_for_texture(Engine& e, Handle texture_asset, BlendMode ble
     Renderer* r = renderer_get(e);
     const TextureAsset* t = s ? asset_texture(e, texture_asset) : nullptr;
     if (!t || !r) { KV_ERROR("asset_render", "asset_material_for_texture: %s", !t ? "not a texture asset" : "no renderer"); return Handle{}; }
-    char path[KV_ASSET_PATH_MAX];
-    int n = format(path, sizeof path, "%s:%s%s", t->path, blend_mode_name(blend), filter == TextureFilter::Linear ? ":linear" : "");
-    if (n < 0 || (usize)n >= sizeof path) { KV_ERROR("asset_render", "material name too long for '%s'", t->path); return Handle{}; }
-    Name name = name_intern(path);
-    if (const Handle* existing = s->material_by_path.find(name)) return asset_hold(e, scope, *existing);
+    LocalPath name;
+    name.setf("%s:%s%s", t->path.c_str(), blend_mode_name(blend), filter == TextureFilter::Linear ? ":linear" : "");
+    const char* path = name.c_str();
+    if (Handle existing = s->material_by_path.find(path, material_path_of, s); !existing.is_null()) return asset_hold(e, scope, existing);
     MaterialAsset m{};
-    utf8_copy(m.path, sizeof m.path, path);
+    m.path.set(path, s->general);
     m.state = AssetState::Pending; // Ready with its texture, in the pump
     m.desc.blend  = blend;
     m.desc.filter = filter;
     MaterialDesc first = m.desc;
     first.name = path;
     m.material = renderer_material_create(r, first);
-    if (m.material.is_null()) return Handle{};
+    if (m.material.is_null()) { m.path.free(); return Handle{}; }
     Handle h = s->materials.create(m);
-    if (h.is_null()) { renderer_material_destroy(r, m.material); return Handle{}; }
-    s->material_by_path.set(name, h);
-    bind_texture(e, *s, *s->materials.get(h), t->path); // holds the texture, points the row at it
+    if (h.is_null()) { renderer_material_destroy(r, m.material); m.path.free(); return Handle{}; }
+    s->material_by_path.add(path, h);
+    bind_texture(e, *s, *s->materials.get(h), t->path.c_str()); // holds the texture, points the row at it
     return asset_hold(e, scope, h);
 }
 
@@ -327,12 +329,9 @@ const MaterialAsset* asset_material(Engine& e, Handle asset) {
 Handle asset_material_find(Engine& e, const char* path) {
     AssetRenderState* s = asset_render_state(e);
     if (!s || !path) return Handle{};
-    char key_[KV_ASSET_PATH_MAX];
+    LocalPath key_;
     path = asset_path_key(path, key_);
-    Name name = name_lookup(path);
-    if (name.is_null()) return Handle{};
-    const Handle* h = s->material_by_path.find(name);
-    return h ? *h : Handle{};
+    return s->material_by_path.find(path, material_path_of, s);
 }
 
 u32 asset_material_count(Engine& e) {
@@ -363,7 +362,7 @@ bool asset_material_patch(Engine& e, Handle asset, const MaterialDesc& desc) {
 bool asset_material_set_texture(Engine& e, Handle asset, const char* texture_path) {
     AssetRenderState* s = asset_render_state(e);
     MaterialAsset* m = s ? s->materials.get(asset) : nullptr;
-    if (!m || (texture_path && strlen(texture_path) >= KV_ASSET_PATH_MAX)) return false;
+    if (!m) return false;
     bind_texture(e, *s, *m, texture_path);
     return true;
 }

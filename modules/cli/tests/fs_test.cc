@@ -115,6 +115,23 @@ void test_cli_fs(kv::TestCtx& c) {
     KV_CHECK(c, run("print /ktables/game/ship") && o.has("1 live of 8") && o.has("Health (prev)"));
     KV_CHECK(c, run("help") && o.has("the filesystem"));
 
+    // Any length (engine slice 15, P2): 5,000 bytes of segments walked back up by as many
+    // "..", and a name of 300 bytes kept whole.
+    {
+        CliContext ctx;
+        ctx.engine = &e;
+        LocalPath arg, out, cwd;
+        cwd.set("/ktables");
+        ctx.cwd = &cwd;
+        for (u32 i = 0; i < 500; ++i) arg.append("seg00000/");
+        for (u32 i = 0; i < 500; ++i) arg.append("../");
+        arg.append("game");
+        KV_CHECK(c, arg.len() > 5000 && cli_resolve(ctx, arg.c_str(), out) && !strcmp(out.c_str(), "/ktables/game"));
+        arg.set("/x/");
+        for (u32 i = 0; i < 300; ++i) arg.append('n');
+        KV_CHECK(c, cli_resolve(ctx, arg.c_str(), out) && out.len() == 303);
+    }
+
     // No sink: the lines are discarded, and the result is still the request's.
     KV_CHECK(c, cli_run(e, "print /ktables/game/ship", nullptr, nullptr));
     KV_CHECK(c, cli_run(e, "help", nullptr, nullptr));

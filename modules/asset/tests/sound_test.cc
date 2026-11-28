@@ -87,10 +87,11 @@ void test_sound(kv::TestCtx& c) {
             const usize cuts[] = {file.size / 2, file.size - 3};
             for (usize cut : cuts) {
                 SoundAsset t{};
-                strcpy(t.path, "cut.ogg");
+                t.path.set("cut.ogg");
                 why = nullptr;
                 bool cut_ok = sound_decode(file.data, cut, mem_general(), t, &why);
                 KV_CHECK(c, cut_ok ? t.frames < o.frames : why != nullptr);
+                t.path.free();
                 if (cut_ok) free_in(mem_general(), t.samples, (usize)t.frames * t.channels * 4);
             }
         }

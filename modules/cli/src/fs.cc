@@ -67,13 +67,11 @@ Node classify(CliContext& ctx, CliState& cli, const char* path) {
     if (!m) return Node::None;
     if (!rel[0]) return Node::Dir;
     // Ask the parent directory for the last component.
-    char parent[KV_CLI_PATH_MAX];
     const char* last = strrchr(rel, '/');
-    usize plen = last ? (usize)(last - rel) + 1 : 0; // includes the slash
-    memcpy(parent, rel, plen);
-    parent[plen] = 0;
+    LocalPath parent;
+    parent.set(rel, last ? (usize)(last - rel) + 1 : 0); // includes the slash
     Probe p{last ? last + 1 : rel, Node::None};
-    m->list(ctx, parent, probe_emit, &p);
+    m->list(ctx, parent.c_str(), probe_emit, &p);
     return p.found;
 }
 
@@ -91,9 +89,9 @@ void list_dir(CliContext& ctx, CliState& cli, const char* path, u32 cap) {
         const char* rel = nullptr;
         const CliMountDesc* m = mount_of(cli, path, &rel);
         if (!m) { ctx.fail("no such path: %s", path); return; }
-        char dir[KV_CLI_PATH_MAX];
-        format(dir, sizeof dir, "%s%s", rel, rel[0] ? "/" : "");
-        m->list(ctx, dir, collect_emit, &col);
+        LocalPath dir;
+        dir.setf("%s%s", rel, rel[0] ? "/" : "");
+        m->list(ctx, dir.c_str(), collect_emit, &col);
     }
     if (entries.len > 1) kv::sort(entries.data, entries.len, sizeof(Entry), entry_compare);
     u32 width = 0;
@@ -121,46 +119,46 @@ void cli_fs_ls(CliContext& ctx, Span<const char* const> args) {
         else if (target) { ctx.fail("usage: ls [-n N] [path]"); return; }
         else target = args[i];
     }
-    char path[KV_CLI_PATH_MAX];
-    if (!cli_resolve(ctx, target ? target : ".", path, sizeof path)) return;
-    Node n = classify(ctx, cli, path);
-    if (n == Node::None) { ctx.fail("no such path: %s", path); return; }
+    LocalPath path;
+    if (!cli_resolve(ctx, target ? target : ".", path)) return;
+    Node n = classify(ctx, cli, path.c_str());
+    if (n == Node::None) { ctx.fail("no such path: %s", path.c_str()); return; }
     if (n == Node::Leaf) { cli_fs_print(ctx, Span<const char* const>(&target, 1)); return; }
-    list_dir(ctx, cli, path, cap);
+    list_dir(ctx, cli, path.c_str(), cap);
 }
 
 void cli_fs_cd(CliContext& ctx, Span<const char* const> args) {
     CliState& cli = *cli_state(*ctx.engine);
     if (args.len > 1) { ctx.fail("usage: cd [path]"); return; }
     if (!ctx.cwd) { ctx.fail("no session to change directory in"); return; }
-    char path[KV_CLI_PATH_MAX];
-    if (!cli_resolve(ctx, args.len ? args[0] : "/", path, sizeof path)) return;
-    Node n = classify(ctx, cli, path);
-    if (n == Node::None) { ctx.fail("no such path: %s", path); return; }
-    if (n == Node::Leaf) { ctx.fail("not a directory: %s", path); return; }
-    format(ctx.cwd, KV_CLI_PATH_MAX, "%s", path); // resolved into a buffer of the same size: it fits
-    ctx.print("%s", ctx.cwd);
+    LocalPath path;
+    if (!cli_resolve(ctx, args.len ? args[0] : "/", path)) return;
+    Node n = classify(ctx, cli, path.c_str());
+    if (n == Node::None) { ctx.fail("no such path: %s", path.c_str()); return; }
+    if (n == Node::Leaf) { ctx.fail("not a directory: %s", path.c_str()); return; }
+    ctx.cwd->set(path.c_str(), path.len());
+    ctx.print("%s", ctx.cwd->c_str());
 }
 
 void cli_fs_pwd(CliContext& ctx, Span<const char* const>) {
-    ctx.print("%s", ctx.cwd ? ctx.cwd : "/");
+    ctx.print("%s", ctx.cwd && !ctx.cwd->empty() ? ctx.cwd->c_str() : "/");
 }
 
 void cli_fs_print(CliContext& ctx, Span<const char* const> args) {
     CliState& cli = *cli_state(*ctx.engine);
     if (args.len == 0) { ctx.fail("usage: print <path>..."); return; }
     for (const char* arg : args) {
-        char path[KV_CLI_PATH_MAX];
-        if (!cli_resolve(ctx, arg, path, sizeof path)) return;
-        if (strcmp(path, "/") == 0) { list_dir(ctx, cli, path, 200); continue; }
+        LocalPath path;
+        if (!cli_resolve(ctx, arg, path)) return;
+        if (strcmp(path.c_str(), "/") == 0) { list_dir(ctx, cli, path.c_str(), 200); continue; }
         const char* rel = nullptr;
-        const CliMountDesc* m = mount_of(cli, path, &rel);
-        if (!m) { ctx.fail("no such path: %s", path); return; }
+        const CliMountDesc* m = mount_of(cli, path.c_str(), &rel);
+        if (!m) { ctx.fail("no such path: %s", path.c_str()); return; }
         if (m->describe && m->describe(ctx, rel)) continue;
         if (ctx.failed) return;
-        Node n = classify(ctx, cli, path);
-        if (n == Node::Dir) { list_dir(ctx, cli, path, 200); continue; }
-        ctx.fail("no such path: %s", path);
+        Node n = classify(ctx, cli, path.c_str());
+        if (n == Node::Dir) { list_dir(ctx, cli, path.c_str(), 200); continue; }
+        ctx.fail("no such path: %s", path.c_str());
         return;
     }
 }
@@ -168,13 +166,13 @@ void cli_fs_print(CliContext& ctx, Span<const char* const> args) {
 void cli_fs_patch(CliContext& ctx, Span<const char* const> args) {
     CliState& cli = *cli_state(*ctx.engine);
     if (args.len < 2) { ctx.fail("usage: patch <path> <value>..."); return; }
-    char path[KV_CLI_PATH_MAX];
-    if (!cli_resolve(ctx, args[0], path, sizeof path)) return;
+    LocalPath path;
+    if (!cli_resolve(ctx, args[0], path)) return;
     const char* rel = nullptr;
-    const CliMountDesc* m = mount_of(cli, path, &rel);
-    if (!m) { ctx.fail("no such path: %s", path); return; }
+    const CliMountDesc* m = mount_of(cli, path.c_str(), &rel);
+    if (!m) { ctx.fail("no such path: %s", path.c_str()); return; }
     if (!m->patch) { ctx.fail("%s is read-only", m->path); return; }
-    if (!m->patch(ctx, rel, Span<const char* const>(args.data + 1, args.len - 1)) && !ctx.failed) ctx.fail("cannot patch %s", path);
+    if (!m->patch(ctx, rel, Span<const char* const>(args.data + 1, args.len - 1)) && !ctx.failed) ctx.fail("cannot patch %s", path.c_str());
 }
 
 } // namespace kv

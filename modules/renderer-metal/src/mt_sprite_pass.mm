@@ -9,6 +9,7 @@
 //     sample are declared resident for the pass (rb_use_textures).
 // Barriers are gone: a serial compute encoder runs its dispatches in order with their
 // writes visible to the next, and Metal tracks hazards between encoders and command buffers.
+#include "korvid/core/path.h"
 #include "renderer_internal.h"
 #include "korvid/core/arena.h"
 #include "korvid/platform/io.h"
@@ -31,16 +32,16 @@ namespace kv { namespace KV_RB_NS {
 // renderer_internal.h are checked against it, so a header that moved a declaration (and so
 // renumbered every buffer after it) fails here by name instead of drawing garbage.
 bool rb_check_bindings(Renderer* r, const char* lib, const MtExpected* want, u32 count) {
-    char path[1024];
-    kv::format(path, sizeof path, "%sshaders/%s.metallib.json", r->base_path, lib);
-    if (!kv::io_is_file(path)) { KV_WARN("metal", "no reflection for '%s' (%s): bindings unchecked", lib, path); return true; }
+    kv::LocalPath path;
+    path.setf("%sshaders/%s.metallib.json", r->base_path, lib);
+    if (!kv::io_is_file(path.c_str())) { KV_WARN("metal", "no reflection for '%s' (%s): bindings unchecked", lib, path.c_str()); return true; }
     MemScope scope; // the text and the document, both in scratch, go with it
     kv::IoBytes file;
-    bool read = kv::io_read_file(path, &file, mem_scratch()) && file.size > 0;
+    bool read = kv::io_read_file(path.c_str(), &file, mem_scratch()) && file.size > 0;
     const char* text = (const char*)file.data;
     usize len = file.size;
     JsonDoc doc;
-    if (!read || !json_parse(text, len, mem_scratch(), doc)) { KV_WARN("metal", "cannot read the reflection '%s'", path); return true; }
+    if (!read || !json_parse(text, len, mem_scratch(), doc)) { KV_WARN("metal", "cannot read the reflection '%s'", path.c_str()); return true; }
     const JsonValue* params = json_get(doc, doc.root(), "parameters");
     bool ok = true;
     for (u32 i = 0; i < count; ++i) {
@@ -65,13 +66,13 @@ bool rb_check_bindings(Renderer* r, const char* lib, const MtExpected* want, u32
 
 // Reads <exe dir>/shaders/<name>.metallib. Compiled by the build; nothing compiles here.
 bool rb_load_library(Renderer* r, const char* name, id<MTLLibrary>* out) {
-    char path[1024];
-    kv::format(path, sizeof path, "%sshaders/%s.metallib", r->base_path, name);
+    kv::LocalPath path;
+    path.setf("%sshaders/%s.metallib", r->base_path, name);
     @autoreleasepool {
         NSError* err = nil;
-        *out = [r->device newLibraryWithURL:[NSURL fileURLWithPath:@(path)] error:&err];
+        *out = [r->device newLibraryWithURL:[NSURL fileURLWithPath:@(path.c_str())] error:&err];
         if (!*out) {
-            KV_ERROR("metal", "cannot load shader library '%s': %s", path, err ? err.localizedDescription.UTF8String : "?");
+            KV_ERROR("metal", "cannot load shader library '%s': %s", path.c_str(), err ? err.localizedDescription.UTF8String : "?");
             return false;
         }
     }

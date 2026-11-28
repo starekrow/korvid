@@ -1,3 +1,4 @@
+#include "korvid/core/path.h"
 #include "korvid/script/script.h"
 #include "korvid/core/engine.h"
 #include "korvid/core/memory.h"
@@ -101,9 +102,9 @@ void test_script(TestCtx& c) {
     script_open_kv(L);
     lua_setglobal(L, "kv");
 
-    char dir[512];
-    KV_CHECK(c, io_make_temp_dir("kv-script", dir, sizeof dir));
-    lua_pushstring(L, dir);
+    LocalPath dir;
+    KV_CHECK(c, io_make_temp_dir("kv-script", dir));
+    lua_pushstring(L, dir.c_str());
     lua_setglobal(L, "DIR");
 
     // kv.fs
@@ -154,7 +155,7 @@ void test_script(TestCtx& c) {
     LUA_CHECK(c, L, "kv.fs.write(DIR .. '/not.zip', 'not a zip at all') return not pcall(kv.zip.open, DIR .. '/not.zip')");
 
     lua_close(L);
-    io_remove_tree(dir);
+    io_remove_tree(dir.c_str());
 }
 
 void test_script_ktable(TestCtx& c) {

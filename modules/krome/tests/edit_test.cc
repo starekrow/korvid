@@ -2,6 +2,7 @@
 // and keys through the platform's events, the binding both ways, submit, change and blur,
 // many lines, the clipboard, read-only, undo, a double press, and the focus kept across a
 // rebuild. DejaVu Sans is copied to a mounted directory: a caret needs real glyphs.
+#include "korvid/core/path.h"
 #include "korvid/krome/krome.h"
 #include "../src/internal.h"
 #include "korvid/asset/module.h"
@@ -88,17 +89,18 @@ bool clip_is(Engine& e, const char* want) {
 void test_edit(kv::TestCtx& c) {
     using namespace kv;
     c.begin("krome edit");
-    char dir[400], src[700], dst[700];
-    KV_CHECK(c, io_make_temp_dir("kv-krome-edit", dir, sizeof dir));
+    char src[700], dst[700];
+    LocalPath dir;
+    KV_CHECK(c, io_make_temp_dir("kv-krome-edit", dir));
     test_source_path(src, sizeof src, "modules/dejavu/assets/DejaVuSans.ttf"); // module.lua's test_files
-    format(dst, sizeof dst, "%s/dejavu", dir);
+    format(dst, sizeof dst, "%s/dejavu", dir.c_str());
     io_make_dirs(dst);
-    format(dst, sizeof dst, "%s/dejavu/DejaVuSans.ttf", dir);
+    format(dst, sizeof dst, "%s/dejavu/DejaVuSans.ttf", dir.c_str());
     KV_CHECK(c, io_copy_file(src, dst));
     const ModuleDesc* const list[] = {&platform_module, &platform_hid_module, &asset_module, &krome_module};
     Engine e;
     KV_CHECK(c, engine_init(e, list));
-    KV_CHECK(c, platform_io(e)->mount_dir(dir));
+    KV_CHECK(c, platform_io(e)->mount_dir(dir.c_str()));
     KromeModule* s = krome_state(e);
     krome_viewport(e, 400, 300, 1.0f);
     Name sc = krome_open_source(e, "t/edit", k_screen);
@@ -221,5 +223,5 @@ void test_edit(kv::TestCtx& c) {
     krome_close(e, sc);
     KV_CHECK(c, s->focus.node == KROME_NONE);
     engine_shutdown(e);
-    io_remove_tree(dir);
+    io_remove_tree(dir.c_str());
 }

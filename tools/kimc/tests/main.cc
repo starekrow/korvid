@@ -2,6 +2,7 @@
 // as a command line runs it, and what it wrote read back. The language's own tests are
 // kim's (modules/kim/tests); these are the tool's: its verbs, its exit status, errors on
 // stderr as file:line:col.
+#include "korvid/core/path.h"
 #include "korvid/core/array.h"
 #include "korvid/core/json.h"
 #include "korvid/core/kbor.h"
@@ -20,14 +21,14 @@ namespace {
 
 using namespace kv;
 
-char g_dir[512];
+PathBuf g_dir;
 Array<char> g_out, g_err;
 
 const char* path(const char* rel) {
     static char p[4][1024];
     static u32 next = 0;
     char* out = p[next++ % 4];
-    snprintf(out, sizeof p[0], "%s/%s", g_dir, rel);
+    snprintf(out, sizeof p[0], "%s/%s", g_dir.c_str(), rel);
     return out;
 }
 
@@ -47,18 +48,17 @@ bool read(const char* rel) {
 
 // The kimc beside this test, run with these words: its exit status, and its two streams.
 int run_words(const char* const* words, u32 n) {
-    char exe[700];
-    if (!platform_exe_dir(exe, sizeof exe)) return -100;
-    usize len = strlen(exe);
-    snprintf(exe + len, sizeof exe - len, "kimc");
+    LocalPath exe;
+    if (!platform_exe_dir(exe)) return -100;
+    exe.appendf("kimc");
     const char* argv[8];
-    argv[0] = exe;
+    argv[0] = exe.c_str();
     for (u32 i = 0; i < n; ++i) argv[i + 1] = words[i];
     ProcessDesc d;
     d.argv = Span<const char* const>(argv, n + 1);
     Process p;
     g_out.len = g_err.len = 0;
-    if (!p.spawn(d)) { KV_ERROR("test", "cannot run %s: %s", exe, p.error); return -101; }
+    if (!p.spawn(d)) { KV_ERROR("test", "cannot run %s: %s", exe.c_str(), p.error); return -101; }
     bool out_open = true, err_open = true;
     char buf[4096];
     f64 start = time_now();
@@ -149,11 +149,11 @@ void test_failures(TestCtx& c) {
 int main() {
     TestCtx c;
     if (!process_supported()) { KV_INFO("test", "kimc: no processes here; skipped"); return 0; }
-    if (!io_make_temp_dir("kv-kimc", g_dir, sizeof g_dir)) { KV_ERROR("test", "no temporary directory"); return 1; }
+    if (!io_make_temp_dir("kv-kimc", g_dir)) { KV_ERROR("test", "no temporary directory"); return 1; }
     test_compile(c);
     test_check(c);
     test_failures(c);
-    io_remove_tree(g_dir);
+    io_remove_tree(g_dir.c_str());
     g_out.free();
     g_err.free();
     g_file.free();

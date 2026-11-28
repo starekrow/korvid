@@ -1,5 +1,6 @@
 // sockit2m: the jobs, the working set, and the module whose systems step the jobs
 // inside the engine's tick.
+#include "korvid/core/path.h"
 #include "torture.h"
 #include "korvid/core/os_error.h"
 #include "korvid/sockit2m/module.h"
@@ -42,17 +43,17 @@ f64 PumpClock::percentile_ms(f64 p) const {
 // disk's, not the queue's.
 
 bool make_work_dir() {
-    char base[480];
-    if (g_opt.dir) format(base, sizeof base, "%s", g_opt.dir);
-    else if (platform_exe_dir(base, sizeof base)) {
-        usize n = strlen(base);
-        if (n > 1 && (base[n - 1] == '/' || base[n - 1] == '\\')) base[n - 1] = 0; // joined with '/' below
+    LocalPath base;
+    if (g_opt.dir) base.setf("%s", g_opt.dir);
+    else if (platform_exe_dir(base)) {
+        usize n = base.len();
+        if (n > 1 && (base.c_str()[n - 1] == '/' || base.c_str()[n - 1] == '\\')) base.truncate((u32)n - 1); // joined with '/' below
     } else {
-        format(base, sizeof base, ".");
+        base.setf(".");
     }
-    format(g_work_dir, sizeof g_work_dir, "%s/sockit2m-XXXXXX", base);
+    format(g_work_dir, sizeof g_work_dir, "%s/sockit2m-XXXXXX", base.c_str());
     i32 err = 0;
-    if (!workset_make_unique_dir(g_work_dir, &err)) { KV_ERROR("sockit2m", "cannot create a working directory under '%s': %s", base, os_error_text(err)); return false; }
+    if (!workset_make_unique_dir(g_work_dir, &err)) { KV_ERROR("sockit2m", "cannot create a working directory under '%s': %s", base.c_str(), os_error_text(err)); return false; }
     return true;
 }
 

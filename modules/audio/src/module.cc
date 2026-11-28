@@ -410,7 +410,7 @@ void audio_extract(TickContext& ctx) {
             const StreamAsset* st = asset_stream(e, v.play.sound);
             finish = v.stopped || !st || st->state == AssetState::Failed || !s.device;
             ready  = !finish && st->state == AssetState::Ready;
-            if (ready && !start_stream(s, v, i, *st, &start)) { KV_WARN("audio", "stream '%s' will not decode", st->path); finish = true; ready = false; }
+            if (ready && !start_stream(s, v, i, *st, &start)) { KV_WARN("audio", "stream '%s' will not decode", st->path.c_str()); finish = true; ready = false; }
         } else {
             const SoundAsset* snd = asset_sound(e, v.play.sound);
             finish = v.stopped || !snd || snd->state == AssetState::Failed || !s.device;
@@ -536,9 +536,10 @@ void voices_list(CliContext& ctx, const char* dir, CliEmitFn emit, void* user) {
     for (u32 i = 0; i < KV_AUDIO_VOICES; ++i) {
         const VoiceRec& v = s->cmds.voices[i];
         if (!v.used) continue;
-        char name[16], summary[256], sound[KV_ASSET_PATH_MAX] = "?";
+        char name[16], summary[256];
         format(name, sizeof name, "%u", i);
-        if (const SoundAsset* snd = asset_sound(*ctx.engine, v.play.sound)) format(sound, sizeof sound, "%s", snd->path);
+        const char* sound = "?";
+        if (const SoundAsset* snd = asset_sound(*ctx.engine, v.play.sound)) sound = snd->path.c_str();
         format(summary, sizeof summary, "%s %s, vol %.2f, pitch %.2f, pan %.2f%s%s", v.started ? "playing" : "waiting", sound, v.play.volume, v.play.pitch, v.play.pan,
                  v.play.loop ? ", loop" : "", v.play.pause_with_sim ? "" : ", plays through pause");
         if (!emit(user, name, summary)) return;

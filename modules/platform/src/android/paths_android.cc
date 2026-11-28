@@ -18,8 +18,11 @@ namespace kv {
 
 namespace {
 
-char g_package[512];
-char g_internal[512];
+// The package's path and the files directory, each any length; set once, before main.
+constinit PathBuf g_package_buf;
+constinit PathBuf g_internal_buf;
+const char* g_package = "";
+const char* g_internal = "";
 pthread_mutex_t g_fg_lock = PTHREAD_MUTEX_INITIALIZER;
 void (*g_fg_listener)(bool) = nullptr;
 bool g_foreground = true;
@@ -27,8 +30,10 @@ bool g_foreground = true;
 } // namespace
 
 void platform_android_app(const char* package, const char* internal) {
-    format(g_package, sizeof g_package, "%s", package ? package : "");
-    format(g_internal, sizeof g_internal, "%s", internal ? internal : "");
+    g_package_buf.set(package);
+    g_internal_buf.set(internal);
+    g_package = g_package_buf.c_str(); // read again after each set: the bytes may have moved to the heap
+    g_internal = g_internal_buf.c_str();
 }
 
 void platform_android_foreground(bool foreground) {
@@ -49,42 +54,49 @@ void platform_android_on_foreground(void (*fn)(bool foreground)) {
 
 const char* os_bundle_archive() { return g_package[0] ? g_package : nullptr; }
 
-bool os_base_path(char* out, u32 cap) {
-    if (cap < 2 || g_package[0]) return false; // an app has no directory of its own files
-    ssize_t n = readlink("/proc/self/exe", out, cap - 1);
-    if (n <= 0 || (size_t)n >= cap - 1) return false;
-    out[n] = 0;
-    char* slash = strrchr(out, '/');
+namespace {
+
+// The executable's own path, whole: readlink into a buffer that grows until it fits.
+bool exe_path(PathBuf& out) {
+    for (usize cap = KV_PATHBUF_INLINE;; cap *= 2) {
+        out.reserve(cap);
+        ssize_t n = readlink("/proc/self/exe", out.data(), out.capacity() - 1);
+        if (n <= 0) { out.clear(); return false; }
+        if ((usize)n < out.capacity() - 1) { out.data()[n] = 0; out.n = (u32)n; return true; }
+    }
+}
+
+} // namespace
+
+bool os_base_path(PathBuf& out) {
+    if (g_package[0] || !exe_path(out)) return false; // an app has no directory of its own files
+    const char* slash = strrchr(out.c_str(), '/');
     if (!slash) return false;
-    slash[1] = 0;
+    out.truncate((u32)(slash - out.c_str()) + 1);
     return true;
 }
 
-bool os_exe_name(char* out, u32 cap) {
+bool os_exe_name(PathBuf& out) {
     if (g_package[0]) return false; // an app: its files are in its package
-    char path[4096];
-    ssize_t n = readlink("/proc/self/exe", path, sizeof path - 1);
-    if (n <= 0) return false;
-    path[n] = 0;
-    const char* slash = strrchr(path, '/');
-    const char* name = slash ? slash + 1 : path;
-    if (!name[0] || strlen(name) >= cap) return false;
-    memcpy(out, name, strlen(name) + 1);
+    LocalPath path;
+    if (!exe_path(path)) return false;
+    const char* slash = strrchr(path.c_str(), '/');
+    const char* name = slash ? slash + 1 : path.c_str();
+    if (!name[0]) return false;
+    out.set(name);
     return true;
 }
 
 // Settings and data in the app's files directory (getFilesDir, internalDataPath); a cache in
 // its cache directory beside it (getCacheDir: <data>/cache), which Android may empty.
-bool os_user_dir(UserDir which, const char* org, const char* app, char* out, u32 cap) {
+bool os_user_dir(UserDir which, const char* org, const char* app, PathBuf& out) {
     const char* root = g_internal[0] ? g_internal : getenv("TMPDIR");
     if (!root || !root[0]) { KV_WARN("platform", "no preference path: not an app, and TMPDIR is not set"); return false; }
-    int n;
     const char* slash = g_internal[0] ? strrchr(g_internal, '/') : nullptr;
-    if (which == UserDir::Cache && slash) n = format(out, cap, "%.*s/cache/%s/%s/", (int)(slash - g_internal), g_internal, org, app);
-    else if (which == UserDir::Cache) n = format(out, cap, "%s/cache/%s/%s/", root, org, app);
-    else n = format(out, cap, "%s/%s/%s/", root, org, app);
-    if (n <= 0 || (u32)n >= cap) { KV_WARN("platform", "no preference path: too long"); return false; }
-    if (!io_make_dirs(out)) { KV_WARN("platform", "no preference path: cannot create %s", out); return false; }
+    if (which == UserDir::Cache && slash) out.setf("%.*s/cache/%s/%s/", (int)(slash - g_internal), g_internal, org, app);
+    else if (which == UserDir::Cache) out.setf("%s/cache/%s/%s/", root, org, app);
+    else out.setf("%s/%s/%s/", root, org, app);
+    if (!io_make_dirs(out.c_str())) { KV_WARN("platform", "no preference path: cannot create %s", out.c_str()); return false; }
     return true;
 }
 

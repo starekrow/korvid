@@ -46,7 +46,7 @@ struct AssetReread {
     bool*       reread;
     bool*       again;
 };
-template <class R> AssetReread asset_reread_of(R& r) { return AssetReread{r.path, &r.state, &r.io, &r.reread, &r.again}; }
+template <class R> AssetReread asset_reread_of(R& r) { return AssetReread{r.path.c_str(), &r.state, &r.io, &r.reread, &r.again}; }
 // Reads the record's file again into `alloc`. A read already out sets `again`; a Ready
 // record's read is a reload (`reread`); any other is a load from the start (a Failed record
 // goes back to Pending). False if nothing could be submitted.

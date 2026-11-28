@@ -557,9 +557,9 @@ Name krome_open(Engine& e, const char* script, i32 layer, u32 window) {
 Name krome_open(Engine& e, const char* file, const char* screen, i32 layer, u32 window) {
     KromeModule* s = krome_state(e);
     if (!s || !file || !screen || window >= KV_WINDOWS) return Name{};
-    char name[400];
-    format(name, sizeof name, "%s#%s", file, screen);
-    Name n = name_intern(name);
+    LocalPath name;
+    name.setf("%s#%s", file, screen);
+    Name n = name_intern(name.c_str());
     KromeScreen* sc = new_screen(*s, n, layer);
     sc->window = (u8)window;
     sc->doc = krome_doc(*s, name_intern(file), false);

@@ -23,22 +23,23 @@ const char* const k_type_names[(u32)SpuiType::Count] = {"box", "panel", "image",
 const char* const k_point_names[9] = {"center", "topleft", "top", "topright", "left", "right", "bottomleft", "bottom", "bottomright"};
 
 void* doc_resolve(kv_handle h, void* ctx) { return ((SpuiState_*)ctx)->docs.get(Handle{h}); }
-const char* doc_name_of(kv_handle h, void* ctx) { SpuiDoc* d = ((SpuiState_*)ctx)->docs.get(Handle{h}); return d ? d->path : nullptr; }
+const char* doc_path_of(void* ctx, Handle h) { SpuiDoc* d = ((SpuiState_*)ctx)->docs.get(h); return d ? d->path.c_str() : nullptr; }
+const char* doc_name_of(kv_handle h, void* ctx) { return doc_path_of(ctx, Handle{h}); }
 kv_handle doc_find_name(const char* name, void* ctx) {
-    const Handle* h = ((SpuiState_*)ctx)->doc_by_path.find(name_lookup(name));
-    return h ? h->bits : 0;
+    LocalPath k;
+    return ((SpuiState_*)ctx)->doc_by_path.find(asset_path_key(name, k), doc_path_of, ctx).bits;
 }
 int doc_describe(kv_handle h, void* ctx, char* out, size_t cap) {
     SpuiDoc* d = ((SpuiState_*)ctx)->docs.get(Handle{h});
     if (!d) return format(out, cap, "stale");
-    return format(out, cap, "'%s' %s, %u frames, %u images, %u sounds", d->path,
+    return format(out, cap, "'%s' %s, %u frames, %u images, %u sounds", d->path.c_str(),
                     d->state == AssetState::Ready ? "ready" : d->state == AssetState::Failed ? "failed" : "pending",
                     d->frames.len, d->images.len, d->sounds.len);
 }
 
 u32* doc_refs(void* user, Handle h) { SpuiDoc* d = ((SpuiState_*)user)->docs.get(h); return d ? &d->refs : nullptr; }
 AssetState doc_state(void* user, Handle h) { SpuiDoc* d = ((SpuiState_*)user)->docs.get(h); return d ? d->state : AssetState::Failed; }
-const char* doc_path(void* user, Handle h) { SpuiDoc* d = ((SpuiState_*)user)->docs.get(h); return d ? d->path : ""; }
+const char* doc_path(void* user, Handle h) { const char* p = doc_path_of(user, h); return p ? p : ""; }
 
 // What a document holds: its file, its pictures, its sounds and its fonts.
 void drop_style(Engine& e, SpuiDoc& d) {
@@ -57,7 +58,9 @@ void doc_retire(Engine& e, void* user, Handle h) {
     drop_style(e, *d);
     asset_unref(e, d->blob);
     d->frames.free(); d->images.free(); d->colors.free(); d->sounds.free(); d->fonts.free();
-    s.doc_by_path.remove(name_lookup(d->path));
+    s.doc_by_path.remove(d->path.c_str(), h);
+    d->path.free();
+    d->font_path.free();
     s.docs.destroy(h);
 }
 
@@ -80,7 +83,7 @@ bool parse_style(Engine& e, SpuiDoc& d, const JsonDoc& doc, const char** why) {
     const JsonValue* style = json_get(doc, root, "style");
     if (!style || !style->is_object()) { *why = "a document has a style"; return false; }
     const char* font = json_string(json_get(doc, *style, "font"), KV_DEJAVU_SANS);
-    utf8_copy(d.font_path, sizeof d.font_path, font);
+    d.font_path.set(font);
     d.font_px = (f32)json_number(json_get(doc, *style, "size"), 16.0);
     d.line = (f32)json_number(json_get(doc, *style, "line"), 0.0);
     d.space = (f32)json_number(json_get(doc, *style, "space"), 0.0);
@@ -134,13 +137,13 @@ void fail_doc(Engine& e, Handle h, SpuiDoc& d, AssetError err, const char* why) 
     d.state = AssetState::Failed;
     d.error = err;
     utf8_copy(d.error_text, sizeof d.error_text, why ? why : "");
-    KV_WARN("sprite_ui", "'%s': %s%s%s", d.path, asset_error_name(err), why ? ": " : "", why ? why : "");
+    KV_WARN("sprite_ui", "'%s': %s%s%s", d.path.c_str(), asset_error_name(err), why ? ": " : "", why ? why : "");
     e.events.emit(AssetFailed{h, err});
 }
 
 void advance(Engine& e, Handle h, SpuiDoc& d) {
     if (d.blob.is_null()) { // reloading: the old bytes retired at this tick's first pump
-        d.blob = asset_load_blob(e, d.path, Handle{});
+        d.blob = asset_load_blob(e, d.path.c_str(), Handle{});
         asset_ref(e, d.blob);
     }
     const BlobAsset* b = asset_blob(e, d.blob);
@@ -158,7 +161,7 @@ void advance(Engine& e, Handle h, SpuiDoc& d) {
     for (const SpuiImage& i : d.images) if (const TextureAsset* t = asset_texture(e, i.texture); t && t->state == AssetState::Pending) return;
     for (const SpuiSound& u : d.sounds) if (const SoundAsset* a = asset_sound(e, u.sound); a && a->state == AssetState::Pending) return;
     d.state = AssetState::Ready;
-    KV_INFO("sprite_ui", "'%s' ready: %u frames, %u images, %u colors, %u sounds", d.path, d.frames.len, d.images.len, d.colors.len, d.sounds.len);
+    KV_INFO("sprite_ui", "'%s' ready: %u frames, %u images, %u colors, %u sounds", d.path.c_str(), d.frames.len, d.images.len, d.colors.len, d.sounds.len);
     e.events.emit(AssetReady{h});
 }
 
@@ -306,7 +309,7 @@ const FontAsset* spui_doc_font(Engine& e, SpuiState_& s, SpuiDoc& d, u32 px) {
     for (const SpuiFont& f : d.fonts) if (f.px == px) return asset_font(e, f.font);
     FontDesc fd;
     fd.px = (f32)px;
-    SpuiFont f{px, asset_load_font(e, d.font_path, fd, Handle{})};
+    SpuiFont f{px, asset_load_font(e, d.font_path.c_str(), fd, Handle{})};
     asset_ref(e, f.font);
     d.fonts.push(f);
     return asset_font(e, f.font);
@@ -373,7 +376,7 @@ bool spui_build_from_doc(Engine& e, SpuiState_& s, SpuiScreen& sc) {
     if (!json_parse((const char*)b->data, b->size, mem_scratch(), doc)) return false;
     const JsonValue* screens = json_get(doc, doc.root(), "screens");
     const JsonValue* root = screens ? json_get(doc, *screens, sc.name) : nullptr;
-    if (!root || !root->is_object()) { KV_WARN("sprite_ui", "'%s' has no screen '%s'", d->path, sc.name); return false; }
+    if (!root || !root->is_object()) { KV_WARN("sprite_ui", "'%s' has no screen '%s'", d->path.c_str(), sc.name); return false; }
     return build(e, s, sc, doc, *root, KV_SPUI_NONE);
 }
 
@@ -398,6 +401,8 @@ void spui_docs_shutdown(Engine& e, SpuiState_& s) {
         if (!s.docs.is_alive(i)) continue;
         SpuiDoc& d = s.docs.items[i];
         d.frames.free(); d.images.free(); d.colors.free(); d.sounds.free(); d.fonts.free();
+        d.path.free();
+        d.font_path.free();
     }
     kv_handle_kind_unregister(s.doc_kind);
     s.doc_by_path.free();
@@ -411,19 +416,17 @@ void spui_docs_pump(Engine& e, SpuiState_& s) {
 
 Handle spui_load(Engine& e, const char* path, Handle scope) {
     SpuiState_* s = spui_state(e);
-    if (!s || !path || strlen(path) >= KV_SPUI_PATH_MAX) { KV_ERROR("sprite_ui", "cannot load '%s'", path ? path : "?"); return Handle{}; }
-    char key_[KV_ASSET_PATH_MAX];
+    if (!s || !path) { KV_ERROR("sprite_ui", "cannot load '%s'", path ? path : "?"); return Handle{}; }
+    LocalPath key_;
     path = asset_path_key(path, key_);
-    Name name = name_intern(path);
-    Handle h;
-    if (const Handle* existing = s->doc_by_path.find(name)) h = *existing;
-    else {
+    Handle h = s->doc_by_path.find(path, doc_path_of, s);
+    if (h.is_null()) {
         SpuiDoc d{};
-        utf8_copy(d.path, sizeof d.path, path);
+        d.path.set(path, s->general);
         d.frames.alloc = d.images.alloc = d.colors.alloc = d.sounds.alloc = d.fonts.alloc = s->general;
         h = s->docs.create(d);
-        if (h.is_null()) return h;
-        s->doc_by_path.set(name, h);
+        if (h.is_null()) { d.path.free(); return h; }
+        s->doc_by_path.add(path, h);
         SpuiDoc* rec = s->docs.get(h);
         rec->blob = asset_load_blob(e, path, Handle{});
         asset_ref(e, rec->blob);

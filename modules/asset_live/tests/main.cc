@@ -3,6 +3,7 @@
 // on-demand loop asks (engine_wake) as well as the Input phase's pump; the stand-in going away is
 // noticed, and a new one is found again. KV_GOLDBERG=off connects to nothing. A ship build
 // connects to nothing whatever KV_GOLDBERG says: asset_live is off there.
+#include "korvid/core/path.h"
 #include "korvid/asset/blob.h"
 #include "korvid/asset/module.h"
 #include "korvid/asset_live/module.h"
@@ -61,9 +62,10 @@ struct Goldberg {
 int main() {
     TestCtx c;
     c.begin("asset_live");
-    char dir[400], path[600];
-    KV_CHECK(c, io_make_temp_dir("kv-asset-live", dir, sizeof dir));
-    format(path, sizeof path, "%s/doc.txt", dir);
+    char path[600];
+    LocalPath dir;
+    KV_CHECK(c, io_make_temp_dir("kv-asset-live", dir));
+    format(path, sizeof path, "%s/doc.txt", dir.c_str());
     KV_CHECK(c, io_write_file(path, "one", 3));
 
     Goldberg g;
@@ -75,7 +77,7 @@ int main() {
         const ModuleDesc* const list[] = {&platform_module, &asset_module, &asset_live_module};
         Engine e;
         KV_CHECK(c, engine_init(e, list));
-        KV_CHECK(c, platform_io(e)->mount_dir(dir));
+        KV_CHECK(c, platform_io(e)->mount_dir(dir.c_str()));
         Handle doc = asset_load_blob(e, "doc.txt");
         KV_CHECK(c, until(e, [&] { const BlobAsset* b = asset_blob(e, doc); return b && b->state == AssetState::Ready; }));
 
@@ -127,7 +129,7 @@ int main() {
     }
     set_goldberg(nullptr);
     g.free();
-    io_remove_tree(dir);
+    io_remove_tree(dir.c_str());
     int rc = test_report(c, "asset_live_tests");
     names_shutdown();
     mem_shutdown();

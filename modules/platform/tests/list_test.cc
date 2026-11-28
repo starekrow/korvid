@@ -1,3 +1,4 @@
+#include "korvid/core/path.h"
 #include "korvid/platform/io.h"
 #include "korvid/core/format.h"
 #include "korvid/core/test.h"
@@ -69,9 +70,10 @@ void test_wtf8(kv::TestCtx& c) {
 void test_io_list_dir(kv::TestCtx& c) {
     using namespace kv;
     c.begin("io_list_dir");
-    char dir[200], path[400];
-    KV_CHECK(c, io_make_temp_dir("korvid-list", dir, sizeof dir));
-    auto at = [&](const char* name) { format(path, sizeof path, "%s/%s", dir, name); return path; };
+    char path[400];
+    LocalPath dir;
+    KV_CHECK(c, io_make_temp_dir("korvid-list", dir));
+    auto at = [&](const char* name) { format(path, sizeof path, "%s/%s", dir.c_str(), name); return path; };
     KV_CHECK(c, io_write_file(at("a.txt"), "abc", 3));
     KV_CHECK(c, io_write_file(at(".hidden"), "h", 1));
     KV_CHECK(c, io_make_dirs(at("b/deeper")));
@@ -100,7 +102,7 @@ void test_io_list_dir(kv::TestCtx& c) {
     // Kinds only: the hidden entry left out, b's own entries not listed, links marked.
     Seen s1;
     i32 err = -1;
-    KV_CHECK(c, io_list_dir(dir, 0, seen_one, &s1, &err));
+    KV_CHECK(c, io_list_dir(dir.c_str(), 0, seen_one, &s1, &err));
     // Bytewise order puts the odd name (0xED or 0xFF first) after every ASCII one.
     const char* want1 = links ? "a.txt:f b:d link-a:lf link-b:ld link-gone:ln ?:f " : "a.txt:f b:d ?:f ";
     char want1_here[80];
@@ -111,7 +113,7 @@ void test_io_list_dir(kv::TestCtx& c) {
 
     // Hidden entries and sizes.
     Seen s2;
-    KV_CHECK(c, io_list_dir(dir, IoListHidden | IoListSizes, seen_one, &s2));
+    KV_CHECK(c, io_list_dir(dir.c_str(), IoListHidden | IoListSizes, seen_one, &s2));
     KV_CHECK(c, strncmp(s2.text, ".hidden:fh a.txt:f ", 19) == 0);
     IoStat st;
     KV_CHECK(c, io_stat_file(at("a.txt"), &st) && s2.a_size == 3 && s2.a_mtime == st.mtime_ns);
@@ -120,7 +122,7 @@ void test_io_list_dir(kv::TestCtx& c) {
     // The odd name, joined to the directory, opens the same file through the queue.
     if (odd_made) {
         struct Odd { char name[64] = {}; bool utf8 = true; } o;
-        KV_CHECK(c, io_list_dir(dir, 0, [](void* user, const IoDirEntry& e) {
+        KV_CHECK(c, io_list_dir(dir.c_str(), 0, [](void* user, const IoDirEntry& e) {
             Odd* got = (Odd*)user;
             if (!e.utf8) { format(got->name, sizeof got->name, "%s", e.name); got->utf8 = false; }
             return true;
@@ -143,7 +145,7 @@ void test_io_list_dir(kv::TestCtx& c) {
     // A stop is not a failure.
     Seen s3;
     s3.stop_after = 1;
-    KV_CHECK(c, io_list_dir(dir, 0, seen_one, &s3) && s3.count == 1);
+    KV_CHECK(c, io_list_dir(dir.c_str(), 0, seen_one, &s3) && s3.count == 1);
 
     // An empty directory lists nothing; failures say why.
     Seen s4;
@@ -162,5 +164,5 @@ void test_io_list_dir(kv::TestCtx& c) {
         chmod(at("b"), 0755);
     }
 #endif
-    KV_CHECK(c, io_remove_tree(dir));
+    KV_CHECK(c, io_remove_tree(dir.c_str()));
 }

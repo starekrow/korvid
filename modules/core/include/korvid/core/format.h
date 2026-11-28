@@ -20,11 +20,13 @@ namespace kv {
 
 // snprintf's contract: at most `cap` bytes written, the last a NUL (when cap > 0); returns
 // the length the whole text would have had, or a negative number for a bad format. A
-// result of `cap` or more means the text was cut (from modules/core/src/cli.cc):
+// result of `cap` or more means the text was cut:
 //
-//   char joined[2 * KV_CLI_PATH_MAX];
-//   int n = format(joined, sizeof joined, "%s/%s", base, arg ? arg : "");
-//   if (n < 0 || (usize)n >= sizeof joined) { ctx.fail("path too long"); return false; }
+//   char line[160];
+//   int n = format(line, sizeof line, "%s: %s", what, why);
+//   if (n < 0 || (usize)n >= sizeof line) utf8_trim(line); // a cut line, said whole enough
+//
+// A path is never formatted into a fixed buffer: PathBuf::setf (path.h) grows to it.
 //
 // A cut can fall inside a UTF-8 sequence; utf8_trim (utf8.h) shortens it to a whole one.
 i32  format(char* out, usize cap, const char* fmt, ...) KV_PRINTF(3, 4);

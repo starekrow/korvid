@@ -1,5 +1,6 @@
 // Krome's Lua: screens as scripts, the model, events both ways, the trace, and the state hash
 // with Krome running against the same run without it.
+#include "korvid/core/path.h"
 #include "korvid/krome/krome.h"
 #include "../src/internal.h"
 #include "korvid/core/engine.h"
@@ -170,9 +171,10 @@ void test_lua(kv::TestCtx& c) {
     KV_CHECK(c, krome_tree(e, bare) == nullptr);
 
     // A screen from an asset, read through the I/O queue.
-    char scratch[400], dir[500], path[600];
-    KV_CHECK(c, io_make_temp_dir("korvid-krome-test", scratch, sizeof scratch) && platform_io(e)->mount_dir(scratch));
-    format(dir, sizeof dir, "%s/kt", scratch);
+    char dir[500], path[600];
+    LocalPath scratch;
+    KV_CHECK(c, io_make_temp_dir("korvid-krome-test", scratch) && platform_io(e)->mount_dir(scratch.c_str()));
+    format(dir, sizeof dir, "%s/kt", scratch.c_str());
     io_make_dirs(dir);
     format(path, sizeof path, "%s/screen.lua", dir);
     const char* script = "return col { text 'from a file' }";
@@ -189,7 +191,7 @@ void test_lua(kv::TestCtx& c) {
     }
     KV_CHECK(c, !krome_ready(e, missing) && krome_screen(*s, missing)->failed);
     engine_shutdown(e);
-    io_remove_tree(scratch);
+    io_remove_tree(scratch.c_str());
 
     // Cosmetic: a run with Krome pressing and setting hashes as the same run without it.
     u64 a = run_hash(true, 40), b = run_hash(false, 40);

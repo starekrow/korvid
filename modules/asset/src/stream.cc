@@ -23,7 +23,7 @@ struct StreamDecoder {
     u32         channels;
     u64         at, frames;    // the next frame decoded; the stream's length, from the probe
     bool        warned;        // a stop before the end is logged once per decoder
-    char        path[KV_ASSET_PATH_MAX];
+    const char* path;          // a copy, at the end of the decoder's own memory (the record may go first)
     f32         scratch[4096]; // a decoded block before it is made stereo
 };
 
@@ -57,11 +57,14 @@ bool stream_loop_from_comments(const char* const* comments, u32 count, u64 frame
 }
 
 StreamDecoder* stream_decoder_open(const StreamAsset& st, void* memory, usize memory_size) {
-    if (!st.bytes || memory_size < sizeof(StreamDecoder) + 64 * 1024) return nullptr;
+    usize pn = st.path.len() + 1;
+    if (!st.bytes || memory_size < sizeof(StreamDecoder) + 64 * 1024 + pn) return nullptr;
     StreamDecoder* d = (StreamDecoder*)memory;
+    char* path = (char*)memory + memory_size - pn;
+    memcpy(path, st.path.c_str(), pn);
     stb_vorbis_alloc work;
     work.alloc_buffer = (char*)memory + sizeof(StreamDecoder);
-    work.alloc_buffer_length_in_bytes = (int)(memory_size - sizeof(StreamDecoder));
+    work.alloc_buffer_length_in_bytes = (int)(memory_size - sizeof(StreamDecoder) - pn);
     int err = 0;
     d->v = stb_vorbis_open_memory(st.bytes, (int)st.size, &err, &work);
     if (!d->v) return nullptr;
@@ -69,7 +72,7 @@ StreamDecoder* stream_decoder_open(const StreamAsset& st, void* memory, usize me
     d->at = 0;
     d->frames = st.frames;
     d->warned = false;
-    memcpy(d->path, st.path, sizeof d->path);
+    d->path = path;
     return d;
 }
 
@@ -114,23 +117,24 @@ void stream_decoder_close(StreamDecoder* d) {
 namespace {
 
 void* stream_resolve(kv_handle h, void* ctx) { return ((AssetState_*)ctx)->streams.get(Handle{h}); }
-const char* stream_name_of(kv_handle h, void* ctx) { auto* a = ((AssetState_*)ctx)->streams.get(Handle{h}); return a ? a->path : nullptr; }
+const char* stream_path_of(void* ctx, Handle h) { auto* a = ((AssetState_*)ctx)->streams.get(h); return a ? a->path.c_str() : nullptr; }
+const char* stream_name_of(kv_handle h, void* ctx) { return stream_path_of(ctx, Handle{h}); }
 kv_handle stream_find_name(const char* name, void* ctx) {
-    const Handle* h = ((AssetState_*)ctx)->stream_by_path.find(name_lookup(name));
-    return h ? h->bits : 0;
+    LocalPath k;
+    return ((AssetState_*)ctx)->stream_by_path.find(asset_path_key(name, k), stream_path_of, ctx).bits;
 }
 int stream_describe(kv_handle h, void* ctx, char* out, size_t cap) {
     StreamAsset* s = ((AssetState_*)ctx)->streams.get(Handle{h});
     if (!s) return format(out, cap, "stale");
     const char* st = s->state == AssetState::Ready ? "ready" : s->state == AssetState::Failed ? "failed" : "pending";
-    return format(out, cap, "'%s' %s %u Hz x%u %.1fs%s", s->path, st, s->rate, s->channels, s->seconds(), s->loop_tagged ? " loop-tagged" : "");
+    return format(out, cap, "'%s' %s %u Hz x%u %.1fs%s", s->path.c_str(), st, s->rate, s->channels, s->seconds(), s->loop_tagged ? " loop-tagged" : "");
 }
 
 void fail_stream(Engine& e, AssetState_& s, Handle h, StreamAsset& st, AssetError err, const char* why) {
     st.state = AssetState::Failed;
     st.error = err;
     st.io    = Handle{};
-    KV_WARN("asset", "stream '%s': %s%s%s", st.path, asset_error_name(err), why ? ": " : "", why ? why : "");
+    KV_WARN("asset", "stream '%s': %s%s%s", st.path.c_str(), asset_error_name(err), why ? ": " : "", why ? why : "");
     e.events.emit(AssetFailed{h, err});
     (void)s;
 }
@@ -177,6 +181,7 @@ void asset_streams_shutdown(Engine& e, AssetState_& s) {
         StreamAsset& st = s.streams.items[i];
         if (io && !st.io.is_null()) io->cancel(st.io);
         free_in(s.general, st.bytes, st.size + 1);
+        st.path.free();
     }
     kv_handle_kind_unregister(s.stream_kind);
     s.stream_by_path.free();
@@ -203,7 +208,7 @@ void asset_streams_pump(TickContext& ctx) {
         const char* why = nullptr;
         if (!probe(*st, &why)) { free_in(s.general, st->bytes, st->size + 1); st->bytes = nullptr; st->size = 0; fail_stream(e, s, h, *st, AssetError::Decode, why); continue; }
         st->state = AssetState::Ready;
-        KV_INFO("asset", "stream '%s' ready: %u Hz x%u, %.1f s, %llu KB compressed%s", st->path, st->rate, st->channels, st->seconds(),
+        KV_INFO("asset", "stream '%s' ready: %u Hz x%u, %.1f s, %llu KB compressed%s", st->path.c_str(), st->rate, st->channels, st->seconds(),
                 (unsigned long long)(st->size / 1024), st->loop_tagged ? ", loop points tagged" : "");
         e.events.emit(AssetReady{h});
     }
@@ -212,16 +217,14 @@ void asset_streams_pump(TickContext& ctx) {
 Handle stream_load(Engine& e, AssetState_& s, const char* path) {
     IoQueue* io = platform_io(e);
     if (!io || !path) { KV_ERROR("asset", "cannot load stream '%s': asset and platform must be up", path ? path : "?"); return Handle{}; }
-    if (strlen(path) >= KV_ASSET_PATH_MAX) { KV_ERROR("asset", "path too long: '%s'", path); return Handle{}; }
-    char key_[KV_ASSET_PATH_MAX];
+    LocalPath key_;
     path = asset_path_key(path, key_);
-    Name name = name_intern(path);
-    if (const Handle* existing = s.stream_by_path.find(name)) return *existing;
+    if (Handle existing = s.stream_by_path.find(path, stream_path_of, &s); !existing.is_null()) return existing;
     StreamAsset st{};
-    utf8_copy(st.path, sizeof st.path, path);
+    st.path.set(path, s.general);
     Handle h = s.streams.create(st);
-    if (h.is_null()) return Handle{};
-    s.stream_by_path.set(name, h);
+    if (h.is_null()) { st.path.free(); return Handle{}; }
+    s.stream_by_path.add(path, h);
     IoRequest req;
     req.path  = path;
     req.alloc = s.general;
@@ -240,8 +243,9 @@ void stream_retire(Engine& e, AssetState_& s, Handle h) {
     IoQueue* io = platform_io(e);
     if (io && !st->io.is_null()) io->cancel(st->io);
     free_in(s.general, st->bytes, st->size + 1); // nothing decodes it: voices hold references
-    s.stream_by_path.remove(name_intern(st->path));
-    KV_INFO("asset", "stream '%s' retired", st->path);
+    s.stream_by_path.remove(st->path.c_str(), h);
+    KV_INFO("asset", "stream '%s' retired", st->path.c_str());
+    st->path.free();
     s.streams.destroy(h);
 }
 

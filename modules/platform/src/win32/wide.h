@@ -4,7 +4,7 @@
 // Strings cross as WTF-8 (wtf8.h), UTF-8 that can also carry a lone surrogate, so a file
 // whose UTF-16 name is not valid Unicode lists and opens like any other.
 #pragma once
-#include "korvid/core/types.h"
+#include "korvid/core/path.h"
 #include "../wtf8.h"
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -51,6 +51,18 @@ inline bool widen(const char* s, wchar_t* out, int cap, i32* err = nullptr) {
 // surrogate. False if it does not fit.
 inline bool narrow(const wchar_t* w, char* out, int cap) {
     return wtf8_from_utf16((const u16*)w, out, cap) > 0;
+}
+
+// The same, into a PathBuf grown to it, '/' for every '\\' when `slashes`.
+inline bool narrow(const wchar_t* w, PathBuf& out, bool slashes = false) {
+    int need = wtf8_from_utf16((const u16*)w, nullptr, 0); // the NUL included
+    if (need <= 0) return false;
+    out.clear();
+    out.reserve((usize)need - 1);
+    if (wtf8_from_utf16((const u16*)w, out.data(), (int)out.capacity()) <= 0) return false;
+    out.n = (u32)need - 1;
+    if (slashes) for (char* p = out.data(); *p; ++p) if (*p == '\\') *p = '/';
+    return true;
 }
 
 // A path as Win32's file calls take it, of any length: widened, and past MAX_PATH made

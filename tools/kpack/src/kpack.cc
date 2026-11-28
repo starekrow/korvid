@@ -15,6 +15,8 @@
 #include <stdarg.h>
 #include <string.h>
 
+#include "korvid/core/path.h"
+
 namespace kv {
 
 namespace {
@@ -23,8 +25,8 @@ enum class Op : u8 { None, Pack, Verify, Extract, Repack };
 enum class Stage : u8 { Idle, Walk, ReadList, Read, Write, Done };
 
 struct Item {
-    char   name[KV_PACK_PATH_MAX]; // the logical name in the pack
-    char   path[1100];             // what to read: a file (pack), or the name again (from a mount)
+    PathBuf name;                  // the logical name in the pack
+    PathBuf path;                  // what to read: a file (pack), or the name again (from a mount)
     Handle io;
     u8*    data = nullptr;
     usize  size = 0;
@@ -37,7 +39,7 @@ struct KpackState {
     Allocator*  general = nullptr;
     Op          op      = Op::None;
     Stage       stage   = Stage::Idle;
-    char        out[512] = {}, root[512] = {}, list[512] = {}, source[512] = {};
+    PathBuf     out, root, list, source;
     Array<Item> items;
     Array<u8>   archive;
     Handle      list_read, write_req;
@@ -57,8 +59,9 @@ void say(const char* fmt, ...) {
 }
 
 void reset(KpackState& s) {
-    for (Item& it : s.items) free_in(s.general, it.data, it.size + 1);
+    for (Item& it : s.items) { free_in(s.general, it.data, it.size + 1); it.name.free(); it.path.free(); }
     s.items.clear();
+    s.list.clear(); // a run's own: the next may name another
     s.archive.free();
     s.op = Op::None; s.stage = Stage::Idle;
     s.submitted = s.completed = s.failures = s.writes_out = 0;
@@ -79,14 +82,13 @@ bool busy(CliContext& ctx, KpackState* s) {
 
 // Adds a file of the staged tree: the name is the path below `root`.
 bool add_file(KpackState& s, const char* path) {
-    usize rl = strlen(s.root);
+    usize rl = s.root.len();
     const char* rel = path;
-    if (rl && strncmp(path, s.root, rl) == 0 && (path[rl] == '/' || s.root[rl - 1] == '/')) rel = path + rl + (path[rl] == '/' ? 1 : 0);
+    if (rl && strncmp(path, s.root.c_str(), rl) == 0 && (path[rl] == '/' || s.root.c_str()[rl - 1] == '/')) rel = path + rl + (path[rl] == '/' ? 1 : 0);
     Item it{};
-    if (!pack_normalize(rel, it.name, sizeof it.name)) { KV_ERROR("kpack", "'%s' is not a usable name under '%s'", path, s.root); return false; }
-    int n = path[0] == '/' || rl == 0 || rel != path ? format(it.path, sizeof it.path, "%s", path)
-                                                     : format(it.path, sizeof it.path, "%s/%s", s.root, path);
-    if (n < 0 || (usize)n >= sizeof it.path) { KV_ERROR("kpack", "path too long: '%s'", path); return false; }
+    if (!pack_normalize(rel, it.name)) { KV_ERROR("kpack", "'%s' is not a usable name under '%s'", path, s.root.c_str()); it.name.free(); return false; }
+    if (path[0] == '/' || rl == 0 || rel != path) it.path.set(path);
+    else it.path.setf("%s/%s", s.root.c_str(), path);
     s.items.push(it);
     return true;
 }
@@ -94,9 +96,8 @@ bool add_file(KpackState& s, const char* path) {
 bool add_listed(void* user, const char* relative) {
     KpackState& s = *(KpackState*)user;
     Item it{};
-    if (!pack_normalize(relative, it.name, sizeof it.name)) return true; // not a usable name: skipped
-    int n = format(it.path, sizeof it.path, "%s/%s", s.root, relative);
-    if (n < 0 || (usize)n >= sizeof it.path) return true; // too long to read: skipped
+    if (!pack_normalize(relative, it.name)) { it.name.free(); return true; } // not a usable name: skipped
+    it.path.setf("%s/%s", s.root.c_str(), relative);
     s.items.push(it);
     return true;
 }
@@ -110,13 +111,13 @@ bool items_from_pack(CliContext& ctx, KpackState& s, const char* path) {
         const char* name = pack_entry_name(t, t.entries[i]);
         if (strncmp(name, ".kpak/", 6) == 0) continue;
         Item it{};
-        format(it.name, sizeof it.name, "%s", name);
-        format(it.path, sizeof it.path, "%s", name);
+        it.name.set(name);
+        it.path.set(name);
         it.crc = t.entries[i].crc;
         it.from_mount = true;
         s.items.push(it);
     }
-    format(s.source, sizeof s.source, "%s", path);
+    s.source.set(path);
     return true;
 }
 
@@ -127,16 +128,15 @@ void cmd_pack(CliContext& ctx, Span<const char* const> args) {
     KpackState* s = state(*ctx.engine);
     if (busy(ctx, s)) return;
     if (args.len < 2) { ctx.fail("kpack pack <out.kpak> <root dir> [file | @listfile]...: no files means every file under root"); return; }
-    format(s->out, sizeof s->out, "%s", args[0]);
-    format(s->root, sizeof s->root, "%s", args[1]);
-    usize rl = strlen(s->root);
-    while (rl > 1 && s->root[rl - 1] == '/') s->root[--rl] = 0;
+    s->out.set(args[0]);
+    s->root.set(args[1]);
+    while (s->root.len() > 1 && s->root.c_str()[s->root.len() - 1] == '/') s->root.truncate(s->root.len() - 1);
     s->op = Op::Pack;
     s->stage = args.len == 2 ? Stage::Walk : Stage::Read;
     for (u32 i = 2; i < args.len; ++i) {
         if (args[i][0] == '@') {
-            if (s->list[0]) { ctx.fail("one @listfile per run"); reset(*s); return; }
-            format(s->list, sizeof s->list, "%s", args[i] + 1);
+            if (!s->list.empty()) { ctx.fail("one @listfile per run"); reset(*s); return; }
+            s->list.set(args[i] + 1);
             s->stage = Stage::ReadList;
         } else if (!add_file(*s, args[i])) { ctx.fail("bad file name '%s'", args[i]); reset(*s); return; }
     }
@@ -168,7 +168,7 @@ void start_readback(CliContext& ctx, Op op, Span<const char* const> args, u32 wa
     if (busy(ctx, s)) return;
     if (args.len != want) { ctx.fail("%s", usage); return; }
     if (!items_from_pack(ctx, *s, args[0])) { reset(*s); return; }
-    if (want > 1) format(s->out, sizeof s->out, "%s", args[1]);
+    if (want > 1) s->out.set(args[1]);
     s->op = op;
     s->stage = Stage::Read;
 }
@@ -200,21 +200,21 @@ void write_archive(Engine& e, KpackState& s) {
     IoQueue& io = *platform_io(e);
     Array<PackWriteFile> files;
     files.alloc = s.general;
-    for (const Item& it : s.items) files.push(PackWriteFile{it.name, it.data, it.size});
+    for (const Item& it : s.items) files.push(PackWriteFile{it.name.c_str(), it.data, it.size});
     MemScope scope;
     const char* why = nullptr;
     s.archive.alloc = s.general;
     bool ok = kpak_write(files.span(), collect, &s.archive, mem_scratch(), &why);
     files.free();
-    if (!ok) { KV_ERROR("kpack", "%s: %s", s.out, why); finish(e, s, 1); return; }
+    if (!ok) { KV_ERROR("kpack", "%s: %s", s.out.c_str(), why); finish(e, s, 1); return; }
     IoWriteRequest w;
-    w.path = s.out;
+    w.path = s.out.c_str();
     w.data = s.archive.data;
     w.size = s.archive.len;
     w.alloc = s.general;
     w.user = 1;
     s.write_req = io.write_file(w);
-    if (s.write_req.is_null()) { KV_ERROR("kpack", "cannot write '%s'", s.out); finish(e, s, 1); return; }
+    if (s.write_req.is_null()) { KV_ERROR("kpack", "cannot write '%s'", s.out.c_str()); finish(e, s, 1); return; }
     s.stage = Stage::Write;
 }
 
@@ -222,12 +222,13 @@ void write_archive(Engine& e, KpackState& s) {
 void on_read(Engine& e, KpackState& s, Item& it) {
     IoQueue& io = *platform_io(e);
     if (s.op == Op::Verify) {
-        if (crc32(0, it.data, it.size) != it.crc) { KV_ERROR("kpack", "%s: CRC-32 mismatch", it.name); ++s.failures; }
+        if (crc32(0, it.data, it.size) != it.crc) { KV_ERROR("kpack", "%s: CRC-32 mismatch", it.name.c_str()); ++s.failures; }
         free_in(s.general, it.data, it.size + 1);
         it.data = nullptr;
     } else if (s.op == Op::Extract) {
-        char path[1024];
-        format(path, sizeof path, "%s/%s", s.out, it.name);
+        LocalPath full;
+        full.setf("%s/%s", s.out.c_str(), it.name.c_str());
+        char* path = full.data();
         if (char* slash = strrchr(path, '/')) { *slash = 0; io_make_dirs(path); *slash = '/'; }
         IoWriteRequest w;
         w.path = path; w.data = it.data; w.size = it.size; w.alloc = s.general; w.user = 2;
@@ -246,21 +247,21 @@ void kpack_pump(TickContext& ctx) {
     if (s.op == Op::None || !io) return;
 
     if (s.stage == Stage::Walk) {
-        if (io_list_files(s.root, add_listed, &s) < 0) { KV_ERROR("kpack", "cannot read '%s'", s.root); finish(e, s, 1); return; }
+        if (io_list_files(s.root.c_str(), add_listed, &s) < 0) { KV_ERROR("kpack", "cannot read '%s'", s.root.c_str()); finish(e, s, 1); return; }
         s.stage = Stage::Read;
     }
     if (s.stage == Stage::ReadList) {
         if (s.list_read.is_null()) {
             IoRequest r;
-            r.path = s.list; r.alloc = s.general; r.user = 3;
+            r.path = s.list.c_str(); r.alloc = s.general; r.user = 3;
             s.list_read = io->read_file(r);
-            if (s.list_read.is_null()) { KV_ERROR("kpack", "cannot read '%s'", s.list); finish(e, s, 1); return; }
+            if (s.list_read.is_null()) { KV_ERROR("kpack", "cannot read '%s'", s.list.c_str()); finish(e, s, 1); return; }
         }
         for (const IoCompletion& c : io->completions()) {
             if (c.request != s.list_read) continue;
             IoCompletion done = c;
             io->reap(done.request);
-            if (done.status != IoStatus::Done) { KV_ERROR("kpack", "cannot read '%s'", s.list); finish(e, s, 1); return; }
+            if (done.status != IoStatus::Done) { KV_ERROR("kpack", "cannot read '%s'", s.list.c_str()); finish(e, s, 1); return; }
             // Whitespace-separated paths, as Ninja writes a response file.
             char* text = (char*)done.bytes.data;
             bool ok = true;
@@ -269,11 +270,9 @@ void kpack_pump(TickContext& ctx) {
                 usize start = at;
                 while (at < done.bytes.size && !(text[at] == ' ' || text[at] == '\n' || text[at] == '\t' || text[at] == '\r')) ++at;
                 if (at == start) break;
-                char path[512];
-                usize n = at - start < sizeof path - 1 ? at - start : sizeof path - 1;
-                memcpy(path, text + start, n);
-                path[n] = 0;
-                ok = add_file(s, path);
+                LocalPath path;
+                path.set(text + start, at - start);
+                ok = add_file(s, path.c_str());
             }
             done.bytes.free();
             if (!ok) { finish(e, s, 1); return; }
@@ -292,7 +291,7 @@ void kpack_pump(TickContext& ctx) {
             // the on-disk pack above, which reorganizes this loop anyway.
             for (Item& it : s.items) {
                 IoRequest r;
-                r.path = it.path; r.alloc = s.general; r.user = 4;
+                r.path = it.path.c_str(); r.alloc = s.general; r.user = 4;
                 it.io = it.from_mount ? io->read_asset(r) : io->read_file(r);
                 if (it.io.is_null()) { it.done = it.failed = true; ++s.failures; ++s.completed; }
             }
@@ -307,7 +306,7 @@ void kpack_pump(TickContext& ctx) {
             io->reap(c.request);
             it->done = true;
             ++s.completed;
-            if (c.status != IoStatus::Done) { KV_ERROR("kpack", "cannot read '%s' (errno %d)", it->path, c.error); it->failed = true; ++s.failures; continue; }
+            if (c.status != IoStatus::Done) { KV_ERROR("kpack", "cannot read '%s' (errno %d)", it->path.c_str(), c.error); it->failed = true; ++s.failures; continue; }
             it->data = c.bytes.data;
             it->size = c.bytes.size;
             s.bytes += c.bytes.size;
@@ -333,13 +332,13 @@ void kpack_pump(TickContext& ctx) {
         if (!s.write_req.is_null() || s.writes_out) return;
         switch (s.op) {
         case Op::Pack: case Op::Repack:
-            if (!s.failures) say("%s: %u files, %llu bytes in, %u bytes out", s.out, s.items.len, (unsigned long long)s.bytes, s.archive.len);
+            if (!s.failures) say("%s: %u files, %llu bytes in, %u bytes out", s.out.c_str(), s.items.len, (unsigned long long)s.bytes, s.archive.len);
             break;
         case Op::Verify:
-            say("%s: %u entries, %llu bytes, %u bad", s.source, s.items.len, (unsigned long long)s.bytes, s.failures);
+            say("%s: %u entries, %llu bytes, %u bad", s.source.c_str(), s.items.len, (unsigned long long)s.bytes, s.failures);
             break;
         case Op::Extract:
-            say("%s: %u files into %s", s.source, s.items.len, s.out);
+            say("%s: %u files into %s", s.source.c_str(), s.items.len, s.out.c_str());
             break;
         default: break;
         }
@@ -361,6 +360,7 @@ void kpack_shutdown(Engine&, ModuleInstance& self) {
     if (!s) return;
     reset(*s);
     s->items.free();
+    s->out.free(); s->root.free(); s->list.free(); s->source.free();
 }
 
 constinit const CliCommandDesc k_commands[] = {

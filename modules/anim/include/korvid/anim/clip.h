@@ -77,7 +77,7 @@ struct AnimTrack {
 };
 
 struct AnimClip {
-    char            path[KV_ASSET_PATH_MAX]; // the file, or the descriptor's name: what the clip is called
+    PathBuf         path;                     // the file, or the descriptor's name: what the clip is called
     AssetState      state = AssetState::Pending;
     AssetError      error = AssetError::None;
     Handle          io;                       // the pending read while loading

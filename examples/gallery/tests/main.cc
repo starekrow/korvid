@@ -6,6 +6,7 @@
 // post pass), every other scene as before. The scenes are the gallery's own: its source is
 // built in here, and its shaders' generated modules are linked (kormake's shader_cpu rule).
 #define main gallery_main
+#include "korvid/core/path.h"
 #include "../src/main.cc"
 #undef main
 #include "korvid/core/test.h"
@@ -87,16 +88,16 @@ kv::Span<const kv::ModuleDesc* const> kv_module_list() {
 int main() {
     TestCtx c;
     c.begin("gallery on the CPU, headless");
-    char dir[512];
-    KV_CHECK(c, io_make_temp_dir("kv-gallery-cpu", dir, sizeof dir));
+    LocalPath dir;
+    KV_CHECK(c, io_make_temp_dir("kv-gallery-cpu", dir));
     char a0[] = "gallery", a1[] = "--headless", a2[] = "--out", a3[] = "--cpu-shaders", a4[] = "none";
-    char* argv[] = {a0, a1, a2, dir, nullptr};
+    char* argv[] = {a0, a1, a2, dir.data(), nullptr};
     KV_CHECK(c, run(4, argv) == 0);
     // Every scene the CPU draws, exactly as before, and within the tolerance of the GPU's.
     const char* const all[] = {"blends", "transform", "filter", "sort", "interpolate_0", "interpolate_50", "interpolate_90", "camera", "shaders", "ui"};
-    for (const char* s : all) KV_CHECK(c, compare(dir, "cpu", s, 0, 0.0));
-    for (const char* s : all) KV_CHECK(c, compare(dir, "vulkan", s, 8, 0.005));
-    io_remove_tree(dir);
+    for (const char* s : all) KV_CHECK(c, compare(dir.c_str(), "cpu", s, 0, 0.0));
+    for (const char* s : all) KV_CHECK(c, compare(dir.c_str(), "vulkan", s, 8, 0.005));
+    io_remove_tree(dir.c_str());
     // Every other set of kernels this build has and this CPU runs: the same bytes.
     const rb_cpu::CpuRasterPath* paths[4];
     u32 npaths = rb_cpu::cpu_raster_paths(paths, 4);
@@ -105,20 +106,20 @@ int main() {
         if (paths[p] == &first) continue;
         rb_cpu::cpu_raster_use(*paths[p]);
         KV_INFO("test", "the gallery on the %s kernels", paths[p]->name);
-        KV_CHECK(c, io_make_temp_dir("kv-gallery-cpu-path", dir, sizeof dir));
+        KV_CHECK(c, io_make_temp_dir("kv-gallery-cpu-path", dir));
         KV_CHECK(c, run(4, argv) == 0);
-        for (const char* s : all) KV_CHECK(c, compare(dir, "cpu", s, 0, 0.0));
-        io_remove_tree(dir);
+        for (const char* s : all) KV_CHECK(c, compare(dir.c_str(), "cpu", s, 0, 0.0));
+        io_remove_tree(dir.c_str());
     }
     rb_cpu::cpu_raster_use(first);
     // The fast path: no game shader runs.
-    KV_CHECK(c, io_make_temp_dir("kv-gallery-cpu-none", dir, sizeof dir));
-    char* argv_none[] = {a0, a1, a3, a4, a2, dir, nullptr};
+    KV_CHECK(c, io_make_temp_dir("kv-gallery-cpu-none", dir));
+    char* argv_none[] = {a0, a1, a3, a4, a2, dir.data(), nullptr};
     KV_CHECK(c, run(6, argv_none) == 0);
-    KV_CHECK(c, compare(dir, "cpu-none", "shaders", 0, 0.0));
+    KV_CHECK(c, compare(dir.c_str(), "cpu-none", "shaders", 0, 0.0));
     for (const char* s : all)
-        if (strcmp(s, "shaders")) KV_CHECK(c, compare(dir, "cpu", s, 0, 0.0));
-    io_remove_tree(dir);
+        if (strcmp(s, "shaders")) KV_CHECK(c, compare(dir.c_str(), "cpu", s, 0, 0.0));
+    io_remove_tree(dir.c_str());
     names_shutdown();
     mem_shutdown();
     return test_report(c, "gallery_tests");

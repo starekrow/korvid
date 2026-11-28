@@ -21,7 +21,7 @@ struct Session {
     u32       line_len = 0;
     bool      overflow = false; // the current line passed kLineMax: dropped at its end
     bool      dropped  = false; // output was dropped: say so once it drains
-    char      cwd[KV_CLI_PATH_MAX] = "/";
+    PathBuf   cwd;              // the working directory; empty: "/"
 };
 
 struct CliState {

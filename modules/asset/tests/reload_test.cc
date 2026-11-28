@@ -2,6 +2,7 @@
 // Changed, they rebind under the same handle and say so; unchanged, nothing happens; broken,
 // they keep what they were; a failed load loads when its file appears. Textures and materials
 // reload in asset_render's tests.
+#include "korvid/core/path.h"
 #include "korvid/asset/blob.h"
 #include "korvid/asset/module.h"
 #include "korvid/asset/reload.h"
@@ -40,11 +41,11 @@ constinit const HandlerDesc k_handlers[] = {
 };
 const ModuleDesc k_listener = {.name = "reload_listener", .handlers = k_handlers};
 
-char g_dir[400];
+PathBuf g_dir;
 
 bool write_file(const char* rel, const void* data, usize size) {
     char p[700];
-    format(p, sizeof p, "%s/%s", g_dir, rel);
+    format(p, sizeof p, "%s/%s", g_dir.c_str(), rel);
     return io_write_file(p, data, size);
 }
 bool write_text(const char* rel, const char* text) { return write_file(rel, text, strlen(text)); }
@@ -82,14 +83,14 @@ void quiet(Engine& e) { for (u32 i = 0; i < 20; ++i) { frame(e); time_sleep(0.00
 
 void test_reload(TestCtx& c) {
     c.begin("reload");
-    KV_CHECK(c, io_make_temp_dir("kv-reload-test", g_dir, sizeof g_dir));
+    KV_CHECK(c, io_make_temp_dir("kv-reload-test", g_dir));
     KV_CHECK(c, write_text("doc.txt", "one"));
     KV_CHECK(c, write_shape("tri.kshape", 10));
 
     const ModuleDesc* const list[] = {&platform_module, &asset_module, &k_listener};
     Engine e;
     KV_CHECK(c, engine_init(e, list));
-    KV_CHECK(c, platform_io(e)->mount_dir(g_dir));
+    KV_CHECK(c, platform_io(e)->mount_dir(g_dir.c_str()));
 
     Handle blob = asset_load_blob(e, "doc.txt");
     Handle shape = asset_load_shape(e, "tri.svg");
@@ -135,7 +136,7 @@ void test_reload(TestCtx& c) {
     // A blob whose file went: kept, Ready throughout.
     g_heard = Heard{};
     char gone[700];
-    format(gone, sizeof gone, "%s/doc.txt", g_dir);
+    format(gone, sizeof gone, "%s/doc.txt", g_dir.c_str());
     KV_CHECK(c, io_remove(gone));
     KV_CHECK(c, asset_reload(e, "doc.txt") == 1);
     KV_CHECK(c, until(e, [&] { return g_heard.failed_reload == 1; }));
@@ -169,5 +170,5 @@ void test_reload(TestCtx& c) {
     KV_CHECK(c, g_heard.reloaded == 0);
 
     engine_shutdown(e);
-    io_remove_tree(g_dir);
+    io_remove_tree(g_dir.c_str());
 }

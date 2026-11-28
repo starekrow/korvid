@@ -38,8 +38,8 @@ zip epoch (1980-01-01), every name is flagged UTF-8, so the same files make the 
 bytes. A name that does not normalize, a name given twice, a name under `.kpak/`, and two
 names that share a path hash are refused.
 
-**Paths.** `pack_normalize` makes `a//b`, `./a` and `a\b` into `a/b` and refuses `..`,
-absolute paths and empty names. Lookups hash the normalized path with core's fixed
+**Paths.** `pack_normalize(in, out)` makes `a//b`, `./a` and `a\b` into `a/b`, of any
+length, into a `PathBuf`, and refuses `..`, absolute paths and empty names. Lookups hash the normalized path with core's fixed
 64-bit hash and compare the name, so a hash shared by two paths never answers wrong.
 
 ## The index
@@ -64,7 +64,7 @@ Header `korvid/pack/zip.h`:
 | `zip_find_end`, `zip_read_zip64_end`, `zip_read_central`, `kpak_read_index`, `zip_local_data_offset` | functions | the reading steps |
 | `pack_table_free` | function | a table's two allocations |
 | `PackWriteFile`, `kpak_write(files, write, user, scratch, &error)` | record, function | a whole pack, through a write callback |
-| `KV_PACK_ALIGN`, `KV_ZIP_TAIL_MAX`, `KV_PACK_PATH_MAX`, `KV_PACK_INDEX_NAME` | constants | 4096, the tail to read, 256-byte names, `.kpak/index` |
+| `KV_PACK_ALIGN`, `KV_ZIP_TAIL_MAX`, `KV_PACK_INDEX_NAME` | constants | 4096, the tail to read, `.kpak/index` |
 
 Not an engine module: no state, nothing registered.
 

@@ -159,7 +159,7 @@ bool run_request(Engine& e, CliState& cli, Request& rq, const char* text) {
     ctx.engine = &e;
     ctx.sink   = request_sink;
     ctx.user   = &rq;
-    ctx.cwd    = rq.session ? rq.session->cwd : nullptr;
+    ctx.cwd    = rq.session ? &rq.session->cwd : nullptr;
     if (first >= n) {
         ctx.fail("empty request");
     } else {
@@ -324,7 +324,7 @@ void cli_shutdown(Engine& e, ModuleInstance& self) {
     CliState* s = self.state_as<CliState>();
     if (!s) return;
     platform_unwatch(e, s);
-    for (Session& sess : s->sessions) { sess.sock.flush(); sess.sock.close(); sess.sock.out.free(); }
+    for (Session& sess : s->sessions) { sess.sock.flush(); sess.sock.close(); sess.sock.out.free(); sess.cwd.free(); }
     s->listener.close();
     KV_INFO("cli", "%llu requests, %llu failed, %llu lines dropped", (unsigned long long)s->requests,
             (unsigned long long)s->failed, (unsigned long long)s->dropped);
@@ -370,7 +370,7 @@ void cli_pump(TickContext& ctx) {
     u32 kept = 0;
     for (u32 i = 0; i < cli.session_count; ++i) {
         Session& s = cli.sessions[i];
-        if (!s.is_stdin && s.sock.closed) { s.sock.close(); s.sock.out.free(); continue; }
+        if (!s.is_stdin && s.sock.closed) { s.sock.close(); s.sock.out.free(); s.cwd.free(); s = Session{}; s.sock.out.alloc = cli.commands.alloc; continue; }
         if (kept != i) { cli.sessions[kept] = s; cli.sessions[i] = Session{}; cli.sessions[i].sock.out.alloc = cli.commands.alloc; }
         ++kept;
     }

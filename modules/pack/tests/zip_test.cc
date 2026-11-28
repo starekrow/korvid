@@ -48,11 +48,14 @@ void test_zip(kv::TestCtx& c) {
     const char* why = nullptr;
 
     // Normalization.
-    char n[KV_PACK_PATH_MAX];
-    KV_CHECK(c, pack_normalize("a//b/./c", n, sizeof n) && strcmp(n, "a/b/c") == 0);
-    KV_CHECK(c, pack_normalize("./a\\b", n, sizeof n) && strcmp(n, "a/b") == 0);
-    KV_CHECK(c, !pack_normalize("a/../b", n, sizeof n) && !pack_normalize("/abs", n, sizeof n) && !pack_normalize("./", n, sizeof n));
-    KV_CHECK(c, !pack_normalize("abcdef", n, 4));
+    LocalPath n;
+    KV_CHECK(c, pack_normalize("a//b/./c", n) && strcmp(n.c_str(), "a/b/c") == 0);
+    KV_CHECK(c, pack_normalize("./a\\b", n) && strcmp(n.c_str(), "a/b") == 0);
+    KV_CHECK(c, !pack_normalize("a/../b", n) && !pack_normalize("/abs", n) && !pack_normalize("./", n) && n.empty());
+    // Any length: 5,000 bytes of segments, normalized whole.
+    LocalPath long_in;
+    for (u32 i = 0; i < 500; ++i) long_in.appendf("seg%05u//", i); // 10 bytes a segment, 9 once folded
+    KV_CHECK(c, pack_normalize(long_in.c_str(), n) && n.len() == 500 * 9 - 1 && !strncmp(n.c_str() + n.len() - 8, "seg00499", 8));
 
     // Write a pack.
     static u8 big[10000];

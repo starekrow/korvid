@@ -68,6 +68,7 @@
 //
 // Names: rw_ is the linked half's, rc_ this half's, rb_ a backend's.
 #pragma once
+#include "korvid/core/path.h"
 #include "korvid/core/time.h"
 #include "korvid/render/core/layout.h"
 #include "korvid/render/core/api.h"
@@ -241,7 +242,7 @@ struct RenderCore {
     u8          backend_id = KV_RB_ID; // first: the byte render's dispatcher reads through the public, opaque kv::Renderer
     kv::Renderer** owner_slot = nullptr; // the module state's pointer to this (the public type); nulled on destroy
     Allocator*  general    = nullptr; // the owning module's attributed general allocator
-    char        base_path[512] = {};  // the executable's directory, where shaders/ is
+    const char* base_path  = "";      // the executable's directory, where shaders/ is: the platform's (platform_base_dir), which outlives the renderer
     bool        validation = false;
     bool        vsync      = true;
     bool        transparent = false;  // RendererDesc::transparent: present with the frame's alpha, premultiplied
@@ -267,7 +268,7 @@ struct RenderCore {
     // A requested screenshot: the next presented frame is copied to a host buffer after its
     // draws (the backend's part, which fills in what it copied) and written as a PPM once the
     // frame is done. A dev facility; it stalls.
-    char     shot_path[512] = {};
+    PathBuf  shot_path;
     bool     shot_pending   = false;
     bool     shot_recorded  = false;
     RbBuffer shot_buffer{};

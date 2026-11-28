@@ -3,6 +3,7 @@
 // replaced. Then other processes (this test's own binary, run with --settings-child): one
 // killed while it writes the temporary file and one killed before it renames it, each
 // leaving the old value; two writing at once, neither losing the other's key.
+#include "korvid/core/path.h"
 #include "korvid/platform/settings.h"
 #include "korvid/platform/io.h"
 #include "korvid/platform/paths.h"
@@ -90,13 +91,14 @@ int settings_child(int argc, char** argv) {
 
 void test_settings(TestCtx& c) {
     c.begin("settings");
-    char dir[200], path[300];
-    KV_CHECK(c, io_make_temp_dir("korvid-settings", dir, sizeof dir));
-    format(path, sizeof path, "%s/settings.json", dir);
+    char path[300];
+    LocalPath dir;
+    KV_CHECK(c, io_make_temp_dir("korvid-settings", dir));
+    format(path, sizeof path, "%s/settings.json", dir.c_str());
 
     // Written by one store, read by the next.
     {
-        SettingsStore* s = settings_open_dir(dir);
+        SettingsStore* s = settings_open_dir(dir.c_str());
         KV_CHECK(c, s && !settings_has(s, "volume") && settings_number(s, "volume", 0.8) == 0.8);
         settings_set_number(s, "volume", 0.25);
         settings_set_int(s, "track", -42);
@@ -111,7 +113,7 @@ void test_settings(TestCtx& c) {
         settings_close(s);
     }
     {
-        SettingsStore* s = settings_open_dir(dir);
+        SettingsStore* s = settings_open_dir(dir.c_str());
         KV_CHECK(c, settings_number(s, "volume", 0) == 0.25 && settings_int(s, "track", 0) == -42 && settings_int(s, "big", 0) == (1ll << 60));
         KV_CHECK(c, !strcmp(settings_string(s, "face", ""), "dev \xc3\xa9") && !settings_has(s, "gone"));
         KV_CHECK(c, settings_number(s, "track", 0) == -42.0 && settings_int(s, "face", 7) == 7); // an int is a number; a string is neither
@@ -125,23 +127,23 @@ void test_settings(TestCtx& c) {
     {
         const char* text = "{\"korvid_settings\": 1, \"values\": {\"volume\": 0.5, \"recent\": [\"a.flac\", \"b.flac\"], \"window\": {\"w\": 640}}}";
         KV_CHECK(c, io_write_file(path, text, strlen(text)));
-        SettingsStore* s = settings_open_dir(dir);
+        SettingsStore* s = settings_open_dir(dir.c_str());
         Window w{1, 2, 3, 4, false, "x", {9, 9}};
         KV_CHECK(c, settings_struct(s, "window", k_window_fields, &w) && w.w == 640 && w.x == 1 && w.h == 4 && !strcmp(w.display, "x"));
         settings_set_number(s, "volume", 0.75);
         KV_CHECK(c, settings_flush(s));
         settings_close(s);
-        KV_CHECK(c, file_has(path, "\"recent\"") && file_has(path, "b.flac") && number_in(dir, "volume") == 0.75);
+        KV_CHECK(c, file_has(path, "\"recent\"") && file_has(path, "b.flac") && number_in(dir.c_str(), "volume") == 0.75);
     }
     // A spoiled file: an empty store, and the first write replaces it.
     {
         KV_CHECK(c, io_write_file(path, "{\"values\": {", 12));
-        SettingsStore* s = settings_open_dir(dir);
+        SettingsStore* s = settings_open_dir(dir.c_str());
         KV_CHECK(c, s && !settings_has(s, "volume"));
         settings_set_number(s, "volume", 0.1);
         KV_CHECK(c, settings_flush(s));
         settings_close(s);
-        KV_CHECK(c, number_in(dir, "volume") == 0.1);
+        KV_CHECK(c, number_in(dir.c_str(), "volume") == 0.1);
     }
 
     if (process_supported()) {
@@ -149,12 +151,12 @@ void test_settings(TestCtx& c) {
         // Killed mid-write and before the rename (the stalls are dev builds'): the old
         // value, each time.
         char tmp[320];
-        format(tmp, sizeof tmp, "%s/settings.json.tmp", dir);
+        format(tmp, sizeof tmp, "%s/settings.json.tmp", dir.c_str());
         const char* stalls[] = {"write", "rename"};
         for (const char* stall : stalls) {
             io_remove(tmp);
             Process p;
-            KV_CHECK(c, start_child(p, dir, "volume", "0.9", "1", stall));
+            KV_CHECK(c, start_child(p, dir.c_str(), "volume", "0.9", "1", stall));
             bool there = false;
             for (u32 i = 0; i < 1000 && !there; ++i) { time_sleep(0.005); there = io_is_file(tmp); }
             time_sleep(0.05); // into the stall
@@ -162,25 +164,25 @@ void test_settings(TestCtx& c) {
             p.kill();
             finish(p, 5.0);
             p.close();
-            KV_CHECK(c, number_in(dir, "volume") == 0.1);
+            KV_CHECK(c, number_in(dir.c_str(), "volume") == 0.1);
         }
 #endif
         // Not killed: the new value.
         {
             Process p;
-            KV_CHECK(c, start_child(p, dir, "volume", "0.9", "1", nullptr) && finish(p, 10.0));
+            KV_CHECK(c, start_child(p, dir.c_str(), "volume", "0.9", "1", nullptr) && finish(p, 10.0));
             p.close();
-            KV_CHECK(c, number_in(dir, "volume") == 0.9);
+            KV_CHECK(c, number_in(dir.c_str(), "volume") == 0.9);
         }
         // Two at once, each setting its own key forty times: both keys, at their last values.
         {
             Process a, b;
-            KV_CHECK(c, start_child(a, dir, "left", "0", "40", nullptr) && start_child(b, dir, "right", "0", "40", nullptr));
+            KV_CHECK(c, start_child(a, dir.c_str(), "left", "0", "40", nullptr) && start_child(b, dir.c_str(), "right", "0", "40", nullptr));
             KV_CHECK(c, finish(a, 30.0) && finish(b, 30.0));
             a.close();
             b.close();
-            KV_CHECK(c, number_in(dir, "left") == 40.0 && number_in(dir, "right") == 40.0 && number_in(dir, "volume") == 0.9);
+            KV_CHECK(c, number_in(dir.c_str(), "left") == 40.0 && number_in(dir.c_str(), "right") == 40.0 && number_in(dir.c_str(), "volume") == 0.9);
         }
     }
-    KV_CHECK(c, io_remove_tree(dir));
+    KV_CHECK(c, io_remove_tree(dir.c_str()));
 }

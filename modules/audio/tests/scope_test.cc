@@ -3,6 +3,7 @@
 // what nobody holds at the next pump and the path reads again; taking a path back before
 // the pump keeps it; a read still out when its asset retires is reaped, not left on the
 // queue; a retired sound a voice is playing waits for the mixer before its samples go.
+#include "korvid/core/path.h"
 #include "korvid/asset/module.h"
 #include "korvid/core/format.h"
 #include "korvid/core/time.h"
@@ -61,9 +62,9 @@ void test_asset_scopes(kv::TestCtx& c) {
     char dir[512];
     // The fixtures go in a scratch directory mounted over the defaults, not beside the
     // executable: an iOS app's bundle is signed and read-only.
-    char scratch[400];
-    KV_CHECK(c, io_make_temp_dir("korvid-audio-scope-test", scratch, sizeof scratch) && platform_io(e)->mount_dir(scratch));
-    format(dir, sizeof dir, "%s/audio_scope_test", scratch);
+    LocalPath scratch;
+    KV_CHECK(c, io_make_temp_dir("korvid-audio-scope-test", scratch) && platform_io(e)->mount_dir(scratch.c_str()));
+    format(dir, sizeof dir, "%s/audio_scope_test", scratch.c_str());
     io_make_dirs(dir);
     char path[600];
     const char* const names[] = {"a", "b", "c"};
@@ -141,5 +142,5 @@ void test_asset_scopes(kv::TestCtx& c) {
     run();
     KV_CHECK(c, asset_lifetime_stats(e).scopes == 1 && asset_lifetime_stats(e).dying == 0);
     engine_shutdown(e);
-    io_remove_tree(scratch);
+    io_remove_tree(scratch.c_str());
 }

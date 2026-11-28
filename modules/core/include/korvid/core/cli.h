@@ -31,16 +31,14 @@
 // module declares to show its state under `ls` and `print`, and to let `patch` change it.
 // docs/design/cli.md has the line protocol and the transports.
 #pragma once
+#include "korvid/core/array.h"
+#include "korvid/core/path.h"
 #include "korvid/core/types.h"
 #include <stdarg.h>
 
 namespace kv {
 
 struct Engine;
-
-// The longest path, its terminator included: the size of a session's working directory
-// and of the buffers the filesystem verbs resolve into.
-constexpr u32 KV_CLI_PATH_MAX = 256;
 
 // ---- commands -------------------------------------------------------------------------
 // What a command or a mount's callback is handed: the engine, and the way to answer. The
@@ -49,9 +47,9 @@ struct CliContext {
     Engine* engine = nullptr; // the running engine
     void  (*sink)(void* user, const char* line) = nullptr; // one response line, without the newline
     void*   user   = nullptr; // the sink's
-    // The session's working directory, a KV_CLI_PATH_MAX buffer; null when the request has
-    // no session (cli_run), which paths read as "/".
-    char*   cwd    = nullptr;
+    // The session's working directory, of any length (empty reads as "/"); null when the
+    // request has no session (cli_run), which paths read as "/".
+    PathBuf* cwd   = nullptr;
     bool    failed = false;   // set by fail()
     char    error[200] = {};  // fail()'s message
 
@@ -131,10 +129,9 @@ struct CliMountDesc {
 
 // Resolves `arg` against the context's working directory into a normalized absolute path
 // ("." and ".." applied, repeated slashes folded, no trailing slash but for the root).
-// "@name" and "@name/rest" start at the named entity's row under /ktables. False, with ctx
-// failed, if the result would not fit `cap` bytes (pass KV_CLI_PATH_MAX) or no entity has
-// the name.
-bool cli_resolve(CliContext& ctx, const char* arg, char* out, usize cap);
+// "@name" and "@name/rest" start at the named entity's row under /ktables. Of any length.
+// False, with ctx failed, if no entity has the name.
+bool cli_resolve(CliContext& ctx, const char* arg, PathBuf& out);
 
 // Help for a mount that keeps flat names with slashes in them (assets by path, engine
 // names with dots turned to slashes): feeds every full name through and emits the unique
@@ -145,8 +142,8 @@ struct CliTree {
     CliEmitFn   emit;  // list()'s, passed through
     void*       user;  // list()'s, passed through
     bool        more = true;      // false once the consumer said stop
-    char        seen[64][48] = {}; // directories already emitted: the first 64, names cut at 46 bytes
-    u32         seen_count = 0;   // entries of `seen` in use
+    Array<char> seen{};           // directories already emitted, each whole and NUL-ended
+    ~CliTree() { seen.free(); }
     // Offers one full name: emits it, or its first directory once, if it is under `dir`.
     // Returns `more`.
     bool add(const char* full_name, bool container, const char* summary);

@@ -12,7 +12,7 @@
 namespace kv {
 
 struct ShapeAsset {
-    char       path[KV_ASSET_PATH_MAX]; // the .kshape read
+    PathBuf    path;                    // the .kshape read
     AssetState state = AssetState::Pending;
     AssetError error = AssetError::None;
     Handle     io;

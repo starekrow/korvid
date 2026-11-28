@@ -16,9 +16,9 @@ struct Allocator;
 
 struct AssetRenderState {
     Pool<TextureAsset>  textures;
-    Map<Name, Handle>   by_path;          // interned path -> texture asset
+    AssetPathIndex     by_path;          // path -> texture asset
     Pool<MaterialAsset> materials;
-    Map<Name, Handle>   material_by_path; // interned path -> material asset
+    AssetPathIndex     material_by_path; // path -> material asset
     Allocator*          general = nullptr; // the reads' memory
     u16                 kind = 0, material_kind = 0;
     u32                 loaded = 0, failed = 0;

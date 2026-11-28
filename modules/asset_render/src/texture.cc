@@ -19,16 +19,17 @@ namespace kv {
 namespace {
 
 void* asset_resolve(kv_handle h, void* ctx) { return ((AssetRenderState*)ctx)->textures.get(Handle{h}); }
-const char* asset_name_of(kv_handle h, void* ctx) { auto* a = ((AssetRenderState*)ctx)->textures.get(Handle{h}); return a ? a->path : nullptr; }
+const char* texture_path_of(void* ctx, Handle h) { auto* a = ((AssetRenderState*)ctx)->textures.get(h); return a ? a->path.c_str() : nullptr; }
+const char* asset_name_of(kv_handle h, void* ctx) { return texture_path_of(ctx, Handle{h}); }
 kv_handle asset_find_name(const char* name, void* ctx) {
-    const Handle* h = ((AssetRenderState*)ctx)->by_path.find(name_lookup(name));
-    return h ? h->bits : 0;
+    LocalPath k;
+    return ((AssetRenderState*)ctx)->by_path.find(asset_path_key(name, k), texture_path_of, ctx).bits;
 }
 int asset_describe(kv_handle h, void* ctx, char* out, size_t cap) {
     TextureAsset* t = ((AssetRenderState*)ctx)->textures.get(Handle{h});
     if (!t) return format(out, cap, "stale");
     const char* st = t->state == AssetState::Ready ? "ready" : t->state == AssetState::Failed ? "failed" : "pending";
-    return format(out, cap, "'%s' %s %ux%u", t->path, st, t->width, t->height);
+    return format(out, cap, "'%s' %s %ux%u", t->path.c_str(), st, t->width, t->height);
 }
 
 void fail_asset(Engine& e, AssetRenderState& s, Handle h, TextureAsset& t, AssetError err, const char* detail) {
@@ -36,7 +37,7 @@ void fail_asset(Engine& e, AssetRenderState& s, Handle h, TextureAsset& t, Asset
     t.error = err;
     t.io    = Handle{};
     ++s.failed;
-    KV_WARN("asset_render", "'%s': %s%s%s", t.path, asset_error_name(err), detail ? ": " : "", detail ? detail : "");
+    KV_WARN("asset_render", "'%s': %s%s%s", t.path.c_str(), asset_error_name(err), detail ? ": " : "", detail ? detail : "");
     e.events.emit(AssetFailed{h, err});
 }
 
@@ -47,18 +48,18 @@ void land(Engine& e, AssetRenderState& s, Renderer* r, Handle h, TextureAsset& t
     t.reread = false;
     if (c.status != IoStatus::Done) {
         AssetError err = c.not_found() ? AssetError::NotFound : AssetError::Read;
-        if (re) asset_reload_failed(e, h, t.path, err, nullptr);
+        if (re) asset_reload_failed(e, h, t.path.c_str(), err, nullptr);
         else fail_asset(e, s, h, t, err, nullptr);
         return;
     }
     u64 hash = hash_bytes(c.bytes.data, c.bytes.size);
-    if (re && hash == t.hash) { c.bytes.free(); asset_reload_unchanged(t.path); return; }
+    if (re && hash == t.hash) { c.bytes.free(); asset_reload_unchanged(t.path.c_str()); return; }
     PngImage img;
     const char* why = nullptr;
     bool ok = png_decode(c.bytes.data, c.bytes.size, s.general, img, &why);
     c.bytes.free();
     if (!ok) {
-        if (re) asset_reload_failed(e, h, t.path, AssetError::Decode, why);
+        if (re) asset_reload_failed(e, h, t.path.c_str(), AssetError::Decode, why);
         else fail_asset(e, s, h, t, AssetError::Decode, why);
         return;
     }
@@ -67,17 +68,17 @@ void land(Engine& e, AssetRenderState& s, Renderer* r, Handle h, TextureAsset& t
     bool uploaded = r && renderer_texture_upload(r, t.texture, img.width, img.height, img.rgba, (usize)img.width * img.height * 4);
     free_in(s.general, img.rgba, (usize)img.width * img.height * 4);
     if (!uploaded) {
-        if (re) asset_reload_failed(e, h, t.path, AssetError::Upload, nullptr);
+        if (re) asset_reload_failed(e, h, t.path.c_str(), AssetError::Upload, nullptr);
         else fail_asset(e, s, h, t, AssetError::Upload, nullptr);
         return;
     }
     t.width  = img.width;
     t.height = img.height;
     t.hash   = hash;
-    if (re) { asset_reloaded(e, h, t.path, t.generation); return; }
+    if (re) { asset_reloaded(e, h, t.path.c_str(), t.generation); return; }
     t.state = AssetState::Ready;
     ++s.loaded;
-    KV_INFO("asset_render", "'%s' ready: %ux%u in slot %u", t.path, t.width, t.height, renderer_texture_slot(r, t.texture));
+    KV_INFO("asset_render", "'%s' ready: %ux%u in slot %u", t.path.c_str(), t.width, t.height, renderer_texture_slot(r, t.texture));
     e.events.emit(AssetReady{h});
 }
 
@@ -111,7 +112,7 @@ namespace {
 u32* texture_refs(void* user, Handle h) { TextureAsset* t = ((AssetRenderState*)user)->textures.get(h); return t ? &t->refs : nullptr; }
 AssetState texture_state(void* user, Handle h) { TextureAsset* t = ((AssetRenderState*)user)->textures.get(h); return t ? t->state : AssetState::Failed; }
 u64 texture_bytes(void* user, Handle h) { TextureAsset* t = ((AssetRenderState*)user)->textures.get(h); return t ? (u64)t->width * t->height * 4 : 0; }
-const char* texture_path(void* user, Handle h) { TextureAsset* t = ((AssetRenderState*)user)->textures.get(h); return t ? t->path : nullptr; }
+const char* texture_path(void* user, Handle h) { return texture_path_of(user, h); }
 void texture_retire(Engine& e, void* user, Handle h);
 Handle texture_load(Engine& e, void*, const char* path, Handle scope) { return asset_load_texture(e, path, scope); }
 
@@ -123,12 +124,11 @@ u32 texture_reload(Engine& e, void* user, const char* path) {
             if (s.textures.is_alive(i) && asset_reread(e, s.general, s.textures.handle_at(i), asset_reread_of(s.textures.items[i]))) ++n;
         return n;
     }
-    char key_[KV_ASSET_PATH_MAX];
+    LocalPath key_;
     path = asset_path_key(path, key_);
-    Name name = name_lookup(path);
-    const Handle* h = name.hash ? s.by_path.find(name) : nullptr;
-    TextureAsset* t = h ? s.textures.get(*h) : nullptr;
-    return t && asset_reread(e, s.general, *h, asset_reread_of(*t)) ? 1 : 0;
+    Handle h = s.by_path.find(path, texture_path_of, &s);
+    TextureAsset* t = s.textures.get(h);
+    return t && asset_reread(e, s.general, h, asset_reread_of(*t)) ? 1 : 0;
 }
 
 } // namespace
@@ -153,8 +153,11 @@ void asset_textures_shutdown(Engine& e, AssetRenderState& s) {
     asset_kind_unregister(e, s.kind);
     // Renderer textures belong to the renderer and go with it; cancel reads still in flight.
     IoQueue* io = platform_io(e);
-    for (u32 i = 0; i < s.textures.len; ++i)
-        if (s.textures.is_alive(i) && io && !s.textures.items[i].io.is_null()) io->cancel(s.textures.items[i].io);
+    for (u32 i = 0; i < s.textures.len; ++i) {
+        if (!s.textures.is_alive(i)) continue;
+        if (io && !s.textures.items[i].io.is_null()) io->cancel(s.textures.items[i].io);
+        s.textures.items[i].path.free();
+    }
     KV_INFO("asset_render", "%u textures loaded, %u failed", s.loaded, s.failed);
     kv_handle_kind_unregister(s.kind);
     s.by_path.free();
@@ -178,8 +181,9 @@ void texture_retire(Engine& e, void* user, Handle h) {
     IoQueue* io = platform_io(e);
     if (io && !t->io.is_null()) io->cancel(t->io); // its completion is reaped as an orphan
     if (Renderer* r = renderer_get(e)) renderer_texture_destroy(r, t->texture);
-    s.by_path.remove(name_intern(t->path));
-    KV_INFO("asset_render", "'%s' retired", t->path);
+    s.by_path.remove(t->path.c_str(), h);
+    KV_INFO("asset_render", "'%s' retired", t->path.c_str());
+    t->path.free();
     s.textures.destroy(h);
 }
 
@@ -190,25 +194,23 @@ Handle texture_load(Engine& e, AssetRenderState& st, const char* path) {
     Renderer* r = renderer_get(e);
     IoQueue* io = platform_io(e);
     if (!r || !io || !path) { KV_ERROR("asset_render", "cannot load '%s': asset_render, the renderer and the platform must be up", path ? path : "?"); return Handle{}; }
-    if (strlen(path) >= sizeof(TextureAsset::path)) { KV_ERROR("asset_render", "path too long: '%s'", path); return Handle{}; }
 
-    char key_[KV_ASSET_PATH_MAX];
+    LocalPath key_;
     path = asset_path_key(path, key_);
     // The same path is the same asset.
-    Name name = name_intern(path);
-    if (const Handle* existing = s->by_path.find(name)) return *existing;
+    if (Handle existing = s->by_path.find(path, texture_path_of, s); !existing.is_null()) return existing;
 
     TextureAsset t{};
-    utf8_copy(t.path, sizeof t.path, path);
+    t.path.set(path, s->general);
     t.state = AssetState::Pending;
     // The slot exists from now on and shows the placeholder; the upload brings the image.
     TextureDesc td;
     td.name = path;
     t.texture = renderer_texture_create(r, td);
-    if (t.texture.is_null()) return Handle{};
+    if (t.texture.is_null()) { t.path.free(); return Handle{}; }
     Handle h = s->textures.create(t);
-    if (h.is_null()) { renderer_texture_destroy(r, t.texture); return Handle{}; }
-    s->by_path.set(name, h);
+    if (h.is_null()) { renderer_texture_destroy(r, t.texture); t.path.free(); return Handle{}; }
+    s->by_path.add(path, h);
 
     IoRequest req;
     req.path  = path;

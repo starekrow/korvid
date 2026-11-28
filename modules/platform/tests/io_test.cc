@@ -1,3 +1,4 @@
+#include "korvid/core/path.h"
 #include "korvid/platform/io.h"
 #include "korvid/platform/module.h"
 #include "korvid/core/engine.h"
@@ -16,7 +17,7 @@
 
 namespace {
 
-struct Files { char dir[200]; char a[256], b[256], missing[256]; };
+struct Files { kv::LocalPath dir; char a[256], b[256], missing[256]; };
 
 kv::u32 wait_for(kv::IoQueue& q, kv::u32 count) {
     for (kv::u32 i = 0; i < 2000 && q.completions().len < count; ++i) { q.pump(); kv::time_sleep(0.001); }
@@ -81,7 +82,7 @@ void test_backend(kv::TestCtx& c, const Files& f, kv::IoBackend backend) {
 
     // A larger file comes back whole, and a cancel while in flight still completes.
     char big_path[256];
-    format(big_path, sizeof big_path, "%s/big.bin", f.dir);
+    format(big_path, sizeof big_path, "%s/big.bin", f.dir.c_str());
     const u32 big = 3 * 1024 * 1024 + 123;
     {
         u8* buf = (u8*)mem_alloc(big);
@@ -118,10 +119,10 @@ void test_io(kv::TestCtx& c) {
 
     // Two files to read, one with a known payload.
     Files f;
-    KV_CHECK(c, io_make_temp_dir("korvid-io", f.dir, sizeof f.dir));
-    format(f.a, sizeof f.a, "%s/a.bin", f.dir);
-    format(f.b, sizeof f.b, "%s/b.bin", f.dir);
-    format(f.missing, sizeof f.missing, "%s/nope.bin", f.dir);
+    KV_CHECK(c, io_make_temp_dir("korvid-io", f.dir));
+    format(f.a, sizeof f.a, "%s/a.bin", f.dir.c_str());
+    format(f.b, sizeof f.b, "%s/b.bin", f.dir.c_str());
+    format(f.missing, sizeof f.missing, "%s/nope.bin", f.dir.c_str());
     KV_CHECK(c, io_write_file(f.a, "hello io", 8));
     KV_CHECK(c, io_write_file(f.b, "", 0)); // empty
 
@@ -134,21 +135,21 @@ void test_io(kv::TestCtx& c) {
     KV_INFO("test", "io: default backend is %s", q.backend_name());
     q.free();
 
-    io_remove(f.a); io_remove(f.b); io_remove(f.dir);
+    io_remove(f.a); io_remove(f.b); io_remove(f.dir.c_str());
 }
 
 // The budget: a pump admits reads by bytes, idle reads wait for idle time.
 void test_io_budget(kv::TestCtx& c) {
     using namespace kv;
     c.begin("io budget");
-    char dir[200];
-    KV_CHECK(c, io_make_temp_dir("korvid-iob", dir, sizeof dir));
+    LocalPath dir;
+    KV_CHECK(c, io_make_temp_dir("korvid-iob", dir));
     char paths[6][256];
     const u32 size = 1024 * 1024;
     u8* buf = (u8*)mem_alloc(size);
     memset(buf, 0x5A, size);
     for (u32 i = 0; i < 6; ++i) {
-        format(paths[i], sizeof paths[i], "%s/f%u.bin", dir, i);
+        format(paths[i], sizeof paths[i], "%s/f%u.bin", dir.c_str(), i);
         KV_CHECK(c, io_write_file(paths[i], buf, size));
     }
     mem_free(buf);
@@ -183,7 +184,7 @@ void test_io_budget(kv::TestCtx& c) {
         q.free();
     }
     for (u32 i = 0; i < 6; ++i) io_remove(paths[i]);
-    io_remove(dir);
+    io_remove(dir.c_str());
 }
 
 // Writes: the bytes are copied at submission, the file appears at the pump, a read of it
@@ -192,13 +193,13 @@ void test_io_budget(kv::TestCtx& c) {
 void test_io_write(kv::TestCtx& c) {
     using namespace kv;
     c.begin("io_write");
-    char dir[200];
-    KV_CHECK(c, io_make_temp_dir("korvid-iow", dir, sizeof dir));
+    LocalPath dir;
+    KV_CHECK(c, io_make_temp_dir("korvid-iow", dir));
     char path[300], empty[300], bad[300], gone[300];
-    format(path, sizeof path, "%s/save.txt", dir);
-    format(empty, sizeof empty, "%s/empty.txt", dir);
-    format(bad, sizeof bad, "%s/no-such-dir/x.txt", dir);
-    format(gone, sizeof gone, "%s/never.txt", dir);
+    format(path, sizeof path, "%s/save.txt", dir.c_str());
+    format(empty, sizeof empty, "%s/empty.txt", dir.c_str());
+    format(bad, sizeof bad, "%s/no-such-dir/x.txt", dir.c_str());
+    format(gone, sizeof gone, "%s/never.txt", dir.c_str());
     for (u32 pass = 0; pass < 2; ++pass) {
         IoQueue q;
         KV_CHECK(c, q.init(nullptr, 16, pass == 0 ? IoBackend::Sync : IoBackend::Auto));
@@ -236,7 +237,7 @@ void test_io_write(kv::TestCtx& c) {
         KV_CHECK(c, !io_is_file(gone)); // the cancelled write never happened
         q.free();
     }
-    io_remove(path); io_remove(empty); io_remove(dir);
+    io_remove(path); io_remove(empty); io_remove(dir.c_str());
 }
 
 // io_make_dirs: several missing levels at once, a directory already there, a trailing
@@ -244,17 +245,18 @@ void test_io_write(kv::TestCtx& c) {
 void test_io_make_dirs(kv::TestCtx& c) {
     using namespace kv;
     c.begin("io_make_dirs");
-    char dir[200], path[400];
-    KV_CHECK(c, io_make_temp_dir("korvid-dirs", dir, sizeof dir));
-    format(path, sizeof path, "%s/a/b/c/d", dir);  KV_CHECK(c, io_make_dirs(path) && io_is_dir(path));
-    format(path, sizeof path, "%s/a/b", dir);      KV_CHECK(c, io_make_dirs(path) && io_is_dir(path));
-    format(path, sizeof path, "%s/a/b/c/d", dir);  KV_CHECK(c, io_make_dirs(path));
-    format(path, sizeof path, "%s/a/e/", dir);     KV_CHECK(c, io_make_dirs(path) && io_is_dir(path));
-    format(path, sizeof path, "%s/a/file", dir);   KV_CHECK(c, io_write_file(path, "f", 1));
+    char path[400];
+    LocalPath dir;
+    KV_CHECK(c, io_make_temp_dir("korvid-dirs", dir));
+    format(path, sizeof path, "%s/a/b/c/d", dir.c_str());  KV_CHECK(c, io_make_dirs(path) && io_is_dir(path));
+    format(path, sizeof path, "%s/a/b", dir.c_str());      KV_CHECK(c, io_make_dirs(path) && io_is_dir(path));
+    format(path, sizeof path, "%s/a/b/c/d", dir.c_str());  KV_CHECK(c, io_make_dirs(path));
+    format(path, sizeof path, "%s/a/e/", dir.c_str());     KV_CHECK(c, io_make_dirs(path) && io_is_dir(path));
+    format(path, sizeof path, "%s/a/file", dir.c_str());   KV_CHECK(c, io_write_file(path, "f", 1));
     KV_CHECK(c, !io_make_dirs(path));
-    format(path, sizeof path, "%s/a/file/under", dir); KV_CHECK(c, !io_make_dirs(path));
+    format(path, sizeof path, "%s/a/file/under", dir.c_str()); KV_CHECK(c, !io_make_dirs(path));
     KV_CHECK(c, !io_make_dirs(""));
-    KV_CHECK(c, io_remove_tree(dir));
+    KV_CHECK(c, io_remove_tree(dir.c_str()));
 }
 
 // io_remove_tree: a directory with files, hidden ones and an empty directory under it goes
@@ -263,27 +265,29 @@ void test_io_make_dirs(kv::TestCtx& c) {
 void test_io_remove_tree(kv::TestCtx& c) {
     using namespace kv;
     c.begin("io_remove_tree");
-    char dir[200], outside[200], path[400];
-    KV_CHECK(c, io_make_temp_dir("korvid-tree", dir, sizeof dir) && io_make_temp_dir("korvid-tree-out", outside, sizeof outside));
+    char path[400];
+    LocalPath outside;
+    LocalPath dir;
+    KV_CHECK(c, io_make_temp_dir("korvid-tree", dir) && io_make_temp_dir("korvid-tree-out", outside));
     const char* const files[] = {"a.txt", ".hidden", "sub/b.txt", "sub/deeper/c.txt", "sub/deeper/.d"};
-    format(path, sizeof path, "%s/sub/deeper", dir); KV_CHECK(c, io_make_dirs(path));
-    format(path, sizeof path, "%s/empty", dir);      KV_CHECK(c, io_make_dirs(path));
+    format(path, sizeof path, "%s/sub/deeper", dir.c_str()); KV_CHECK(c, io_make_dirs(path));
+    format(path, sizeof path, "%s/empty", dir.c_str());      KV_CHECK(c, io_make_dirs(path));
     for (const char* f : files) {
-        format(path, sizeof path, "%s/%s", dir, f);
+        format(path, sizeof path, "%s/%s", dir.c_str(), f);
         KV_CHECK(c, io_write_file(path, f, strlen(f)));
     }
     char kept[400];
-    format(kept, sizeof kept, "%s/kept.txt", outside);
+    format(kept, sizeof kept, "%s/kept.txt", outside.c_str());
     KV_CHECK(c, io_write_file(kept, "kept", 4));
 #if !defined(_WIN32)
-    format(path, sizeof path, "%s/sub/link", dir);
-    KV_CHECK(c, symlink(outside, path) == 0);
+    format(path, sizeof path, "%s/sub/link", dir.c_str());
+    KV_CHECK(c, symlink(outside.c_str(), path) == 0);
 #endif
-    KV_CHECK(c, io_remove_tree(dir));
-    KV_CHECK(c, !io_is_dir(dir));    // gone
+    KV_CHECK(c, io_remove_tree(dir.c_str()));
+    KV_CHECK(c, !io_is_dir(dir.c_str()));    // gone
     KV_CHECK(c, io_is_file(kept));   // the link's target untouched
-    KV_CHECK(c, io_remove_tree(dir)); // gone already
-    KV_CHECK(c, io_remove_tree(outside));
+    KV_CHECK(c, io_remove_tree(dir.c_str())); // gone already
+    KV_CHECK(c, io_remove_tree(outside.c_str()));
     KV_CHECK(c, !io_remove_tree(""));
 }
 
@@ -292,10 +296,11 @@ void test_io_remove_tree(kv::TestCtx& c) {
 void test_io_now(kv::TestCtx& c) {
     using namespace kv;
     c.begin("io_read_file, io_write_file, IoFileWriter");
-    char dir[200], path[300], missing[300];
-    KV_CHECK(c, io_make_temp_dir("korvid-now", dir, sizeof dir));
-    format(path, sizeof path, "%s/a.bin", dir);
-    format(missing, sizeof missing, "%s/none", dir);
+    char path[300], missing[300];
+    LocalPath dir;
+    KV_CHECK(c, io_make_temp_dir("korvid-now", dir));
+    format(path, sizeof path, "%s/a.bin", dir.c_str());
+    format(missing, sizeof missing, "%s/none", dir.c_str());
     static u8 bytes[70000];
     for (u32 i = 0; i < sizeof bytes; ++i) bytes[i] = (u8)(i * 7 + 1);
     KV_CHECK(c, io_write_file(path, bytes, sizeof bytes) && io_is_file(path) && !io_is_dir(path));
@@ -305,13 +310,13 @@ void test_io_now(kv::TestCtx& c) {
     KV_CHECK(c, got.data == nullptr && got.size == 0);
     i32 err = 0;
     KV_CHECK(c, !io_read_file(missing, &got, nullptr, &err) && err != 0 && got.data == nullptr);
-    KV_CHECK(c, !io_read_file(dir, &got) || got.size == 0); // a directory: refused, or nothing in it
+    KV_CHECK(c, !io_read_file(dir.c_str(), &got) || got.size == 0); // a directory: refused, or nothing in it
     got.free();
     IoFileWriter w;
     KV_CHECK(c, w.open(path) && w.print("P6\n%u %u\n", 3u, 2u) && w.write("abc", 3) && w.close());
     KV_CHECK(c, io_read_file(path, &got) && got.size == 10 && memcmp(got.data, "P6\n3 2\nabc", 10) == 0);
     got.free();
-    format(missing, sizeof missing, "%s/no/such/dir/x", dir);
+    format(missing, sizeof missing, "%s/no/such/dir/x", dir.c_str());
     IoFileWriter bad;
     KV_CHECK(c, !bad.open(missing) && !bad.write("x", 1) && !bad.close() && bad.error != 0);
     KV_CHECK(c, io_write_file(path, "", 0) && io_read_file(path, &got) && got.size == 0 && got.data && got.data[0] == 0);
@@ -325,7 +330,7 @@ void test_io_now(kv::TestCtx& c) {
         for (usize i = 0; i < n; ++i) big[i] = (u8)(i * 131 + (i >> 9));
         u8 want[32], got_hash[32];
         sha256(big, n, want);
-        format(path, sizeof path, "%s/big.bin", dir);
+        format(path, sizeof path, "%s/big.bin", dir.c_str());
         KV_CHECK(c, io_write_file(path, big, n));
         struct Each { u32 pieces; usize bytes; Sha256 h; } each{};
         each.h.init();
@@ -337,7 +342,7 @@ void test_io_now(kv::TestCtx& c) {
         auto stop = [](void* user, const u8*, usize) { ++*(u32*)user; return false; };
         KV_CHECK(c, io_read_each(path, stop, &calls, 65536) && calls == 1); // stopped, not failed
         char copy[300];
-        format(copy, sizeof copy, "%s/copy.bin", dir);
+        format(copy, sizeof copy, "%s/copy.bin", dir.c_str());
         memset(got_hash, 0, 32);
         KV_CHECK(c, io_copy_file(path, copy, got_hash) && memcmp(got_hash, want, 32) == 0);
         KV_CHECK(c, io_read_file(copy, &got) && got.size == n && memcmp(got.data, big, n) == 0);
@@ -347,7 +352,7 @@ void test_io_now(kv::TestCtx& c) {
         KV_CHECK(c, !io_copy_file(path, missing, nullptr, &err) && err != 0);
         free(big);
     }
-    KV_CHECK(c, io_remove_tree(dir));
+    KV_CHECK(c, io_remove_tree(dir.c_str()));
 }
 
 // io_make_dirs as deep as the OS goes (KR15): thirteen levels of 230 bytes, about 3,000
@@ -357,8 +362,8 @@ void test_io_now(kv::TestCtx& c) {
 void test_io_make_dirs_deep(kv::TestCtx& c) {
     using namespace kv;
     c.begin("io_make_dirs_deep");
-    char dir[200];
-    KV_CHECK(c, io_make_temp_dir("korvid-deep", dir, sizeof dir));
+    LocalPath dir;
+    KV_CHECK(c, io_make_temp_dir("korvid-deep", dir));
     char deep[3400];
 #if defined(__APPLE__)
     constexpr usize kOsPathMax = 1024, kWant = 700;
@@ -371,7 +376,7 @@ void test_io_make_dirs_deep(kv::TestCtx& c) {
         deep[n] = 0;
         return n;
     };
-    usize n = (usize)format(deep, sizeof deep, "%s", dir);
+    usize n = (usize)format(deep, sizeof deep, "%s", dir.c_str());
     u32 levels = 0;
     for (; levels < 13 && n + 231 + sizeof "/x.txt" < kOsPathMax; ++levels) n = add_level(n, levels);
     KV_CHECK(c, n > kWant);
@@ -387,8 +392,8 @@ void test_io_make_dirs_deep(kv::TestCtx& c) {
     format(deep + n, sizeof deep - n, "/x.txt");
     KV_CHECK(c, io_write_file(deep, "x", 1));
     KV_CHECK(c, !io_make_dirs(deep)); // a file is not a directory
-    KV_CHECK(c, io_remove_tree(dir));
-    KV_CHECK(c, !io_stat_file(dir, &st));
+    KV_CHECK(c, io_remove_tree(dir.c_str()));
+    KV_CHECK(c, !io_stat_file(dir.c_str(), &st));
 }
 
 // Slice 10's queue: a path of 1,000 bytes read and written, the first 64 KB of a 16 MB file
@@ -397,14 +402,14 @@ void test_io_make_dirs_deep(kv::TestCtx& c) {
 void test_io_long_ranged_stat(kv::TestCtx& c) {
     using namespace kv;
     c.begin("io_long_ranged_stat");
-    char dir[200];
-    KV_CHECK(c, io_make_temp_dir("korvid-io10", dir, sizeof dir));
+    LocalPath dir;
+    KV_CHECK(c, io_make_temp_dir("korvid-io10", dir));
 
     // Directories of up to 230 bytes under the temporary one, and a file: 1,000 bytes in all
     // however long the temporary directory is (an iOS Simulator's is 125), under Apple's
     // 1,024 (PATH_MAX).
     char deep[1100];
-    usize n = (usize)format(deep, sizeof deep, "%s", dir);
+    usize n = (usize)format(deep, sizeof deep, "%s", dir.c_str());
     constexpr usize kDirEnd = 1000 - (sizeof "/far.txt" - 1);
     for (u32 level = 0; n + 1 < kDirEnd; ++level) {
         deep[n++] = '/';
@@ -420,8 +425,8 @@ void test_io_long_ranged_stat(kv::TestCtx& c) {
 
     // 16 MB with a pattern a range can be checked against.
     char big[300], missing[300];
-    format(big, sizeof big, "%s/big.bin", dir);
-    format(missing, sizeof missing, "%s/nothing/here.bin", dir);
+    format(big, sizeof big, "%s/big.bin", dir.c_str());
+    format(missing, sizeof missing, "%s/nothing/here.bin", dir.c_str());
     const usize kBig = 16u << 20;
     {
         u8* buf = (u8*)mem_alloc(kBig);
@@ -561,19 +566,20 @@ void test_io_long_ranged_stat(kv::TestCtx& c) {
         q.free();
     }
 
-    io_remove_tree(dir);
+    io_remove_tree(dir.c_str());
 }
 
 // One convention for a blocking call that fails: its last parameter, an errno on every OS,
 // set on failure and left alone on success.
 void test_io_errors(kv::TestCtx& c) {
     using namespace kv;
-    char dir[256], path[400], sub[400], missing[400];
+    char path[400], sub[400], missing[400];
+    LocalPath dir;
     i32 err = 0;
-    KV_CHECK(c, io_make_temp_dir("kv-io-err", dir, sizeof dir, &err) && err == 0);
-    format(path, sizeof path, "%s/file.txt", dir);
-    format(sub, sizeof sub, "%s/file.txt/under", dir);
-    format(missing, sizeof missing, "%s/none/at/all", dir);
+    KV_CHECK(c, io_make_temp_dir("kv-io-err", dir, &err) && err == 0);
+    format(path, sizeof path, "%s/file.txt", dir.c_str());
+    format(sub, sizeof sub, "%s/file.txt/under", dir.c_str());
+    format(missing, sizeof missing, "%s/none/at/all", dir.c_str());
     KV_CHECK(c, io_write_file(path, "x", 1, &err) && err == 0);
 
     IoStat st;
@@ -582,7 +588,7 @@ void test_io_errors(kv::TestCtx& c) {
     err = 0;
     KV_CHECK(c, !io_rename(missing, path, &err) && err == ENOENT);
     err = 0;
-    KV_CHECK(c, !io_remove(dir, &err) && err != 0);              // not empty
+    KV_CHECK(c, !io_remove(dir.c_str(), &err) && err != 0);              // not empty
     err = 0;
     KV_CHECK(c, !io_make_dirs(sub, &err) && err != 0);           // a file is in the way
     err = 0;
@@ -601,24 +607,25 @@ void test_io_errors(kv::TestCtx& c) {
     err = 0;
     KV_CHECK(c, !q.mount_pack(missing, nullptr, &err) && err == ENOENT);
     q.free();
-    char cwd[1024];
+    LocalPath cwd;
     err = 0;
-    KV_CHECK(c, io_current_dir(cwd, sizeof cwd, &err) && err == 0 && cwd[0]);
-    char tmp[1024];
-    KV_CHECK(c, io_temp_dir(tmp, sizeof tmp, &err) && err == 0 && io_is_dir(tmp) && tmp[strlen(tmp) - 1] != '/');
-    KV_CHECK(c, strncmp(dir, tmp, strlen(tmp)) == 0); // io_make_temp_dir's are under it
-    KV_CHECK(c, io_remove_tree(dir, &err) && err == 0);
-    KV_CHECK(c, io_remove_tree(dir, &err) && err == 0);          // nothing there is gone already
+    KV_CHECK(c, io_current_dir(cwd, &err) && err == 0 && !cwd.empty());
+    LocalPath tmp;
+    KV_CHECK(c, io_temp_dir(tmp, &err) && err == 0 && io_is_dir(tmp.c_str()) && tmp.c_str()[tmp.len() - 1] != '/');
+    KV_CHECK(c, strncmp(dir.c_str(), tmp.c_str(), tmp.len()) == 0); // io_make_temp_dir's are under it
+    KV_CHECK(c, io_remove_tree(dir.c_str(), &err) && err == 0);
+    KV_CHECK(c, io_remove_tree(dir.c_str(), &err) && err == 0);          // nothing there is gone already
 }
 
 // A read from the queue gives what io_read_file gives: an IoBytes, a NUL after the bytes,
 // freed the same way; and one request's holder asks for its completion by the handle.
 void test_io_take(kv::TestCtx& c) {
     using namespace kv;
-    char dir[256], path[400], empty[400];
-    KV_CHECK(c, io_make_temp_dir("kv-io-take", dir, sizeof dir));
-    format(path, sizeof path, "%s/text.txt", dir);
-    format(empty, sizeof empty, "%s/empty.txt", dir);
+    char path[400], empty[400];
+    LocalPath dir;
+    KV_CHECK(c, io_make_temp_dir("kv-io-take", dir));
+    format(path, sizeof path, "%s/text.txt", dir.c_str());
+    format(empty, sizeof empty, "%s/empty.txt", dir.c_str());
     KV_CHECK(c, io_write_file(path, "twelve bytes", 12) && io_write_file(empty, "", 0));
 
     IoBytes now;
@@ -652,7 +659,7 @@ void test_io_take(kv::TestCtx& c) {
         done.bytes.free();
         // A write's completion has no bytes, and says how many it wrote; with no `out` it is dropped.
         char out[400];
-        format(out, sizeof out, "%s/out.txt", dir);
+        format(out, sizeof out, "%s/out.txt", dir.c_str());
         IoWriteRequest w; w.path = out; w.data = "abc"; w.size = 3;
         Handle hw = q.write_file(w);
         r = IoRequest{}; r.path = path;
@@ -663,7 +670,7 @@ void test_io_take(kv::TestCtx& c) {
         q.free();
     }
     now.free();
-    KV_CHECK(c, io_remove_tree(dir));
+    KV_CHECK(c, io_remove_tree(dir.c_str()));
 }
 
 // Whose a completion is: each owner's list holds its own and nobody else's, a request with
@@ -671,10 +678,11 @@ void test_io_take(kv::TestCtx& c) {
 // the others' untouched. And an error is compared by name.
 void test_io_owners(kv::TestCtx& c) {
     using namespace kv;
-    char dir[256], path[400], missing[400];
-    KV_CHECK(c, io_make_temp_dir("kv-io-owners", dir, sizeof dir));
-    format(path, sizeof path, "%s/text.txt", dir);
-    format(missing, sizeof missing, "%s/none.txt", dir);
+    char path[400], missing[400];
+    LocalPath dir;
+    KV_CHECK(c, io_make_temp_dir("kv-io-owners", dir));
+    format(path, sizeof path, "%s/text.txt", dir.c_str());
+    format(missing, sizeof missing, "%s/none.txt", dir.c_str());
     KV_CHECK(c, io_write_file(path, "twelve bytes", 12));
 
     const IoBackend backends[] = {IoBackend::Sync, IoBackend::Auto};
@@ -725,7 +733,7 @@ void test_io_owners(kv::TestCtx& c) {
         KV_CHECK(c, q.take(hb, nullptr) && q.take(hn, nullptr) && q.completed_count() == 0);
         q.free();
     }
-    KV_CHECK(c, io_remove_tree(dir));
+    KV_CHECK(c, io_remove_tree(dir.c_str()));
 }
 
 // A lock between processes by a file's name: taken once, refused with the holder's line
@@ -733,9 +741,10 @@ void test_io_owners(kv::TestCtx& c) {
 // once let go. And the process's environment, set and taken away the same way on every OS.
 void test_io_lock(kv::TestCtx& c) {
     using namespace kv;
-    char dir[256], path[400], holder[64];
-    KV_CHECK(c, io_make_temp_dir("kv-io-lock", dir, sizeof dir));
-    format(path, sizeof path, "%s/state.lock", dir);
+    char path[400], holder[64];
+    LocalPath dir;
+    KV_CHECK(c, io_make_temp_dir("kv-io-lock", dir));
+    format(path, sizeof path, "%s/state.lock", dir.c_str());
     Handle first, second;
     i32 err = 0;
     KV_CHECK(c, io_lock_file(path, "first", &first, holder, sizeof holder, &err) && os_handle_open(first) && err == 0 && holder[0] == 0);
@@ -746,10 +755,10 @@ void test_io_lock(kv::TestCtx& c) {
     err = 0;
     KV_CHECK(c, io_lock_file(path, "second", &second, holder, sizeof holder, &err) && err == 0);
     io_unlock_file(second);
-    format(path, sizeof path, "%s/none/state.lock", dir);
+    format(path, sizeof path, "%s/none/state.lock", dir.c_str());
     err = 0;
     KV_CHECK(c, !io_lock_file(path, "x", &first, nullptr, 0, &err) && err != 0 && err != EWOULDBLOCK); // cannot be made
-    KV_CHECK(c, io_remove_tree(dir));
+    KV_CHECK(c, io_remove_tree(dir.c_str()));
 
     KV_CHECK(c, os_env_set("KV_TEST_IO_ENV", "set") && getenv("KV_TEST_IO_ENV") && strcmp(getenv("KV_TEST_IO_ENV"), "set") == 0);
     KV_CHECK(c, os_env_set("KV_TEST_IO_ENV", nullptr) && (!getenv("KV_TEST_IO_ENV") || !getenv("KV_TEST_IO_ENV")[0]));
@@ -761,9 +770,10 @@ void test_io_lock(kv::TestCtx& c) {
 // and it goes stale when it is closed, in every copy.
 void test_os_handles(kv::TestCtx& c) {
     using namespace kv;
-    char dir[256], path[400], text[400];
-    KV_CHECK(c, io_make_temp_dir("kv-os-handle", dir, sizeof dir));
-    format(path, sizeof path, "%s/out.txt", dir);
+    char path[400], text[400];
+    LocalPath dir;
+    KV_CHECK(c, io_make_temp_dir("kv-os-handle", dir));
+    format(path, sizeof path, "%s/out.txt", dir.c_str());
     u32 open_before = os_handles_open();
 
     IoFileWriter w;
@@ -792,7 +802,7 @@ void test_os_handles(kv::TestCtx& c) {
     KV_CHECK(c, kv_handle_describe(copy.bits, text, sizeof text) > 0 && strstr(text, "closed"));
     IoFileWriter other; // a new file, which the OS may well give the old one's value
     char path2[400];
-    format(path2, sizeof path2, "%s/other.txt", dir);
+    format(path2, sizeof path2, "%s/other.txt", dir.c_str());
     KV_CHECK(c, other.open(path2) && other.file != copy);
     IoFileWriter stale;
     stale.file = copy;
@@ -807,7 +817,7 @@ void test_os_handles(kv::TestCtx& c) {
 
     // An entity's handle, or any that is not the OS's, is simply not an OS handle.
     KV_CHECK(c, os_handle_kind(Handle::make(1, 1, 0)) == OsKind::None && !os_handle_open(Handle{}));
-    KV_CHECK(c, io_remove_tree(dir) && os_handles_open() == open_before);
+    KV_CHECK(c, io_remove_tree(dir.c_str()) && os_handles_open() == open_before);
 }
 
 // A blocking call from a system: nothing said in a loop that is not paced (a tool's, a

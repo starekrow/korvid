@@ -24,14 +24,14 @@ namespace kv {
 // A material asset's record, read through asset_material or asset_material_at. Owned by
 // the module; the pointer is valid until the next load or shutdown.
 struct MaterialAsset {
-    char         path[KV_ASSET_PATH_MAX];    // as given to asset_load_material
+    PathBuf      path;                       // its identity (asset_path_key)
     AssetState   state = AssetState::Pending; // Ready once the file is parsed and its texture resident
     AssetError   error = AssetError::None;    // Parse for a bad file; a texture's error is passed through
     Handle       material;      // the renderer's row handle: valid from load on; put it in a Sprite
     Handle       texture_asset; // the asset_render.texture the file named, once parsed; null for none or before
     Handle       io;            // the pending read's request handle while reading; null otherwise
     MaterialDesc desc;          // what the renderer row holds now (texture is the renderer's handle)
-    char         texture_path[KV_ASSET_PATH_MAX]; // the file's "texture", or empty for the default
+    PathBuf      texture_path;               // the file's "texture", or empty for the default
     u32          refs = 0;      // scopes and assets holding it; it holds its texture_asset
     u64          hash = 0;      // the file's bytes it was made from
     u32          generation = 0; // times made again from a changed file (korvid/asset/reload.h)
@@ -71,11 +71,11 @@ bool asset_material_patch(Engine& e, Handle asset, const MaterialDesc& desc);
 bool asset_material_set_texture(Engine& e, Handle asset, const char* texture_path);
 
 // The file format on its own, for tools and tests. material_parse fills the fields the
-// text has and leaves the rest as `desc` came in; `texture_path` (cap bytes) receives the
+// text has and leaves the rest as `desc` came in; `texture_path` receives the
 // "texture" field. False with the reason and byte offset on a bad file: not an object, an
 // unknown field, a wrong type, a bad blend name. material_format writes the record as a
 // file's text into `out`; returns what snprintf would.
-bool material_parse(const char* text, usize len, MaterialDesc& desc, char* texture_path, usize cap,
+bool material_parse(const char* text, usize len, MaterialDesc& desc, PathBuf& texture_path,
                     const char** error, u32* error_at);
 int  material_format(const MaterialDesc& desc, const char* texture_path, char* out, usize cap);
 

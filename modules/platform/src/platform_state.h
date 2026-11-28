@@ -2,15 +2,16 @@
 // through a function in module.h or io.h (platform_io, platform_base_dir, platform_wait).
 #pragma once
 #include "korvid/platform/module.h"
+#include "korvid/core/path.h"
 
 namespace kv {
 
 struct PlatformState {
     IoQueue io;                               // the process's read queue, pumped by platform_pump
-    char    base_path[KV_PLATFORM_PATH_MAX];  // the executable's directory, trailing separator
-    char    pref_path[KV_PLATFORM_PATH_MAX];  // the per-user data directory once asked for (UserDir::Data)
-    char    settings_path[KV_PLATFORM_PATH_MAX]; // UserDir::Settings, once asked for
-    char    cache_path[KV_PLATFORM_PATH_MAX];    // UserDir::Cache, once asked for
+    PathBuf base_path;                        // the executable's directory, trailing separator
+    PathBuf pref_path;                        // the per-user data directory once asked for (UserDir::Data)
+    PathBuf settings_path;                    // UserDir::Settings, once asked for
+    PathBuf cache_path;                       // UserDir::Cache, once asked for
     struct SettingsStore* settings = nullptr;    // platform_settings, once asked for
     struct PowerState*    power = nullptr;       // power.h: the holds, once one is taken
     struct  Pump { PlatformPumpFn fn; void* user; } pumps[KV_PLATFORM_PUMP_MAX];

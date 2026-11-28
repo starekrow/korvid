@@ -4,6 +4,7 @@
 // beside them, which nothing here reads). Each blob is found by the entry point's name,
 // which its PSV0 part (pipeline state validation, version 3 and up) carries in its string
 // table. Nothing compiles at run time.
+#include "korvid/core/path.h"
 #include "renderer_internal.h"
 #include "korvid/core/os_error.h"
 #include "korvid/core/bytes.h"
@@ -61,24 +62,24 @@ void rb_free_shader(ShaderBlob& b) {
 // Every one of `entries` out of <exe>/shaders/<file>, read once, now: for the engine's own
 // shaders at start-up. All or nothing.
 bool rb_load_shader_entries(Renderer* r, const char* file, const char* const* entries, ShaderBlob* outs, u32 n) {
-    char path[1024];
-    format(path, sizeof path, "%sshaders/%s", r->base_path, file);
+    LocalPath path;
+    path.setf("%sshaders/%s", r->base_path, file);
     IoBytes zip;
     i32 read_err = 0;
-    if (!io_read_file(path, &zip, nullptr, &read_err)) { KV_ERROR("d3d12", "cannot read shader '%s': %s", path, os_error_text(read_err)); return false; }
+    if (!io_read_file(path.c_str(), &zip, nullptr, &read_err)) { KV_ERROR("d3d12", "cannot read shader '%s': %s", path.c_str(), os_error_text(read_err)); return false; }
     bool ok = rb_shader_entries_from(file, zip.data, zip.size, entries, outs, n);
     zip.free();
     return ok;
 }
 
 bool rb_shader_ask(Renderer* r, const char* file, Handle* read) {
-    char path[1024];
-    format(path, sizeof path, "%sshaders/%s", r->base_path, file);
+    LocalPath path;
+    path.setf("%sshaders/%s", r->base_path, file);
     IoRequest req;
-    req.path  = path;
+    req.path  = path.c_str();
     req.owner = r;
     *read = r->io ? r->io->read_file(req) : Handle{};
-    if (read->is_null()) KV_ERROR("d3d12", "cannot ask for shader '%s'", path);
+    if (read->is_null()) KV_ERROR("d3d12", "cannot ask for shader '%s'", path.c_str());
     return !read->is_null();
 }
 

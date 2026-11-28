@@ -4,6 +4,7 @@
 //
 // A frame draws what the tables say. The CPU's part is the dirty rows it copies in and
 // the list of non-empty buckets it keeps; it never visits a sprite to draw.
+#include "korvid/core/path.h"
 #include "renderer_internal.h"
 #include "korvid/core/os_error.h"
 #include "korvid/core/arena.h"
@@ -19,12 +20,12 @@ namespace kv { namespace KV_RB_NS {
 // Reads shaders/<name> from the program's own files: beside the executable, or inside an
 // Android package. SPIR-V is precompiled by the build; nothing compiles here.
 bool rb_load_shader(Renderer* r, const char* name, VkShaderModule* out) {
-    char path[1024];
-    format(path, sizeof path, "shaders/%s", name);
+    LocalPath path;
+    path.setf("shaders/%s", name);
     IoBytes file; // needed only until the module is created
     i32 err = 0;
-    if (!io_read_bundled(path, &file, nullptr, &err)) { KV_ERROR("vulkan", "cannot read shader '%s': %s", path, os_error_text(err)); return false; }
-    if (file.size == 0 || (file.size % 4) != 0) { file.free(); KV_ERROR("vulkan", "bad SPIR-V size in '%s'", path); return false; }
+    if (!io_read_bundled(path.c_str(), &file, nullptr, &err)) { KV_ERROR("vulkan", "cannot read shader '%s': %s", path.c_str(), os_error_text(err)); return false; }
+    if (file.size == 0 || (file.size % 4) != 0) { file.free(); KV_ERROR("vulkan", "bad SPIR-V size in '%s'", path.c_str()); return false; }
     const u32* words = (const u32*)file.data;
     usize len = file.size;
 
@@ -427,9 +428,9 @@ bool rb_create_game_pipeline(Renderer* r, GamePipe& gp) {
 }
 
 bool rb_game_pipe_load(Renderer* r, GamePipe& gp) {
-    char file[96];
-    format(file, sizeof file, "%s" KV_RB_SHADER_EXT, name_str(gp.shader));
-    if (!rb_load_shader(r, file, &gp.module)) return false;
+    LocalPath file;
+    file.setf("%s" KV_RB_SHADER_EXT, name_str(gp.shader));
+    if (!rb_load_shader(r, file.c_str(), &gp.module)) return false;
     rb_create_game_pipeline(r, gp);
     return true;
 }

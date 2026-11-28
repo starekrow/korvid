@@ -2,6 +2,7 @@
 // from Python (deflated entries, offsets from the local headers), a loose directory over
 // both; lookups by logical path, the last mount first; misses, bad paths and unsupported
 // entries; a corrupted pack byte caught by the CRC check.
+#include "korvid/core/path.h"
 #include "korvid/platform/io.h"
 #include "korvid/core/format.h"
 #include "korvid/core/arena.h"
@@ -89,13 +90,13 @@ void with_backend(TestCtx& c, IoBackend backend, const char* dir, const char* pa
 void test_io_mounts(kv::TestCtx& c) {
     using namespace kv;
     c.begin("io mounts");
-    char dir[256];
-    KV_CHECK(c, io_make_temp_dir("korvid-mount", dir, sizeof dir));
+    LocalPath dir;
+    KV_CHECK(c, io_make_temp_dir("korvid-mount", dir));
     char loose[320], pack[320], zip[320], bad[320], path[352];
-    format(loose, sizeof loose, "%s/loose", dir);
-    format(pack, sizeof pack, "%s/game.kpak", dir);
-    format(zip, sizeof zip, "%s/plain.zip", dir);
-    format(bad, sizeof bad, "%s/bad.kpak", dir);
+    format(loose, sizeof loose, "%s/loose", dir.c_str());
+    format(pack, sizeof pack, "%s/game.kpak", dir.c_str());
+    format(zip, sizeof zip, "%s/plain.zip", dir.c_str());
+    format(bad, sizeof bad, "%s/bad.kpak", dir.c_str());
     io_make_dirs(loose);
     format(path, sizeof path, "%s/x", loose);
     io_make_dirs(path);
@@ -134,7 +135,7 @@ void test_io_mounts(kv::TestCtx& c) {
     // outer one's entries under the prefix, named without it.
     {
         char outer[320];
-        format(outer, sizeof outer, "%s/outer.zip", dir);
+        format(outer, sizeof outer, "%s/outer.zip", dir.c_str());
         IoBytes inner;
         KV_CHECK(c, io_read_file(pack, &inner));
         const PackWriteFile outer_files[] = {{"assets/game.kpak", inner.data, inner.size}, {"assets/x/a.txt", "from outer", 10}, {"other/secret", "no", 2}};
@@ -174,7 +175,7 @@ void test_io_mounts(kv::TestCtx& c) {
     }
 
     io_remove(path); format(path, sizeof path, "%s/x", loose); io_remove(path); io_remove(loose);
-    io_remove(pack); io_remove(zip); io_remove(bad); io_remove(dir);
+    io_remove(pack); io_remove(zip); io_remove(bad); io_remove(dir.c_str());
 }
 
 // A directory at a prefix (Krome slice 9, KR38): served only under it, named without it, held
@@ -182,10 +183,11 @@ void test_io_mounts(kv::TestCtx& c) {
 void test_io_mount_at(kv::TestCtx& c) {
     using namespace kv;
     c.begin("io mount at a prefix");
-    char dir[256], skin[320], outside[320], path[400];
-    KV_CHECK(c, io_make_temp_dir("korvid-mountat", dir, sizeof dir));
-    format(skin, sizeof skin, "%s/skin", dir);
-    format(outside, sizeof outside, "%s/secret.txt", dir);
+    char skin[320], outside[320], path[400];
+    LocalPath dir;
+    KV_CHECK(c, io_make_temp_dir("korvid-mountat", dir));
+    format(skin, sizeof skin, "%s/skin", dir.c_str());
+    format(outside, sizeof outside, "%s/secret.txt", dir.c_str());
     format(path, sizeof path, "%s/img", skin);
     KV_CHECK(c, io_make_dirs(path));
     format(path, sizeof path, "%s/main.kim", skin);
@@ -221,6 +223,59 @@ void test_io_mount_at(kv::TestCtx& c) {
         got.free();
         q.free();
     }
-    KV_CHECK(c, io_remove_tree(dir));
+    KV_CHECK(c, io_remove_tree(dir.c_str()));
 }
 
+
+// Paths of any length (engine slice 15, P2): a directory mounted at a prefix of 4,986 bytes
+// serves a logical path of 5,000; a pack holds an entry whose name is 5,000 bytes, read back;
+// io_list_files walks a tree deeper than any buffer it once had.
+void test_io_mount_long(kv::TestCtx& c) {
+    using namespace kv;
+    c.begin("io mounts, long paths");
+    LocalPath dir, prefix, logical, name, path;
+    KV_CHECK(c, io_make_temp_dir("korvid-mountlong", dir));
+    for (u32 i = 0; prefix.len() < 4980; ++i) prefix.appendf("seg%05u/", i); // 9 bytes a segment
+    logical.set(prefix.c_str(), prefix.len());
+    while (logical.len() < 5000 - 4) logical.append('f');
+    logical.append(".txt");
+    path.setf("%s/%s", dir.c_str(), logical.c_str() + prefix.len());
+    KV_CHECK(c, logical.len() == 5000 && io_write_file(path.c_str(), "far", 3));
+    // A pack with one entry of 5,000 bytes' name.
+    for (u32 i = 0; name.len() < 5000 - 10; ++i) name.appendf("d%07u/", i);
+    while (name.len() < 4996) name.append('n');
+    name.append(".bin");
+    PackWriteFile files[] = {{name.c_str(), "deep", 4}};
+    LocalPath pack;
+    pack.setf("%s/long.kpak", dir.c_str());
+    IoFileWriter w;
+    const char* why = nullptr;
+    {
+        MemScope scope; // kpak_write's temporaries, on the scratch
+        KV_CHECK(c, name.len() == 5000 && w.open(pack.c_str()) && kpak_write(Span<const PackWriteFile>{files, 1}, to_file, &w, mem_scratch(), &why) && w.close());
+    }
+    const IoBackend backends[] = {IoBackend::Sync, IoBackend::Auto};
+    for (IoBackend backend : backends) {
+        IoQueue q;
+        KV_CHECK(c, q.init(nullptr, 64, backend));
+        i32 err = 0;
+        Array<u8> got{};
+        KV_CHECK(c, q.mount_dir_at(dir.c_str(), prefix.c_str(), &err) && q.mount_pack(pack.c_str()));
+        KV_CHECK(c, read_one(q, logical.c_str(), got, &err) == IoStatus::Done && got.len == 3 && !memcmp(got.data, "far", 3));
+        KV_CHECK(c, read_one(q, name.c_str(), got, &err) == IoStatus::Done && got.len == 4 && !memcmp(got.data, "deep", 4));
+        KV_CHECK(c, q.unmount_dir(prefix.c_str()));
+        got.free();
+        q.free();
+    }
+    // A tree 40 directories of 100 bytes deep: 4,000 bytes below the root, listed whole.
+    LocalPath deep;
+    deep.set(dir.c_str());
+    for (u32 i = 0; i < 38; ++i) { deep.append('/'); for (u32 k = 0; k < 100; ++k) deep.append((char)('a' + i % 26)); }
+    KV_CHECK(c, io_make_dirs(deep.c_str()));
+    deep.append("/leaf.txt");
+    KV_CHECK(c, io_write_file(deep.c_str(), "x", 1));
+    struct Seen { u32 n = 0; usize longest = 0; } seen;
+    KV_CHECK(c, io_list_files(dir.c_str(), [](void* u, const char* rel) { Seen& s = *(Seen*)u; ++s.n; usize l = strlen(rel); if (l > s.longest) s.longest = l; return true; }, &seen) >= 3);
+    KV_CHECK(c, seen.longest == deep.len() - dir.len() - 1);
+    KV_CHECK(c, io_remove_tree(dir.c_str()));
+}

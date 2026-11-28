@@ -2,6 +2,7 @@
 // faces shared by sizes, the fallback list, subpixel copies, the replacement. The fonts are
 // the repository's own (DejaVu Sans, and arcfire's PublicPixel, which has CJK DejaVu lacks),
 // copied to a directory mounted as the asset root.
+#include "korvid/core/path.h"
 #include "korvid/asset/font.h"
 #include "korvid/asset/module.h"
 #include "korvid/core/engine.h"
@@ -48,14 +49,14 @@ u32 pages_of(const FontAsset& f) { u32 g = 0, p = 0; font_counts(f, &g, &p); ret
 void test_font(kv::TestCtx& c) {
     using namespace kv;
     c.begin("font");
-    char dir[400];
-    KV_CHECK(c, io_make_temp_dir("kv-font-test", dir, sizeof dir));
-    KV_CHECK(c, copy_in("modules/dejavu/assets/DejaVuSans.ttf", dir, "dejavu/DejaVuSans.ttf"));
-    KV_CHECK(c, copy_in("examples/arcfire/assets/font/PublicPixel.ttf", dir, "pixel/PublicPixel.ttf"));
+    LocalPath dir;
+    KV_CHECK(c, io_make_temp_dir("kv-font-test", dir));
+    KV_CHECK(c, copy_in("modules/dejavu/assets/DejaVuSans.ttf", dir.c_str(), "dejavu/DejaVuSans.ttf"));
+    KV_CHECK(c, copy_in("examples/arcfire/assets/font/PublicPixel.ttf", dir.c_str(), "pixel/PublicPixel.ttf"));
     const ModuleDesc* const list[] = {&platform_module, &asset_module};
     Engine e;
     KV_CHECK(c, engine_init(e, list));
-    KV_CHECK(c, platform_io(e)->mount_dir(dir));
+    KV_CHECK(c, platform_io(e)->mount_dir(dir.c_str()));
 
     // Nothing is made until asked; asked, made once, and the same glyph after.
     Handle h16 = asset_load_font(e, "dejavu/DejaVuSans.ttf", 16.0f);
@@ -135,5 +136,5 @@ void test_font(kv::TestCtx& c) {
     const FontAsset& f9 = *asset_font(e, h9);
     KV_CHECK(c, f9.ascent == (f32)(i32)f9.ascent && f9.line_height == (f32)(i32)f9.line_height && font_glyph(f9, 'm'));
     engine_shutdown(e);
-    io_remove_tree(dir);
+    io_remove_tree(dir.c_str());
 }

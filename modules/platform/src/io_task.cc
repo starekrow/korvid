@@ -190,7 +190,7 @@ Handle IoQueue::run_task(const IoTaskRequest& req) {
     if (!tasks) { KV_ERROR("io", "task '%s': the queue has no task workers (start_tasks)", req.name ? req.name : ""); return Handle{}; }
     if (!req.fn || req.lane >= kIoLanes) { KV_ERROR("io", "task '%s': no function, or no lane %u", req.name ? req.name : "", req.lane); return Handle{}; }
     IoEntry e{};
-    if (req.name) strncpy(e.path, req.name, sizeof e.path - 1);
+    if (req.name) e.path.set(req.name);
     e.priority = req.priority;
     e.status   = IoStatus::Pending;
     e.user     = req.user;
@@ -216,7 +216,7 @@ Handle IoQueue::run_task(const IoTaskRequest& req) {
 }
 
 bool io_tasks_stat(IoQueue& q, Handle h, IoEntry& e) {
-    const char* path = e.long_path ? e.long_path : e.path;
+    const char* path = e.path.c_str();
     usize n = strlen(path);
     StatJob* job = (StatJob*)mem_alloc(sizeof(StatJob) + n);
     IoTask* task = job ? (IoTask*)mem_alloc(sizeof(IoTask)) : nullptr;

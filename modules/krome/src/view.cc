@@ -77,9 +77,9 @@ const char* krome_inline_font(KromeModule& s, const KimbFound& found, const char
     u32 adv = (u32)json_u64(json_get(doc, v, "advance"), 0);
     char text[1024];
     format(text, sizeof text, "%s|%u|%u|%u|%s|%s", image, cw, ch, adv, missing ? missing : "", chars);
-    char key[KV_ASSET_PATH_MAX];
-    format(key, sizeof key, "kim:%s#%s~%08llx", found.file->file, name, (unsigned long long)(hash_bytes(text, strlen(text)) & 0xffffffffull));
-    Name k = name_intern(key);
+    LocalPath key;
+    key.setf("kim:%s#%s~%08llx", found.file->file, name, (unsigned long long)(hash_bytes(text, strlen(text)) & 0xffffffffull));
+    Name k = name_intern(key.c_str());
     for (const KromeModule::InlineFont& i : s.inline_fonts) if (i.key == k) return name_str(k);
     auto copy = [&](const char* str) -> char* {
         if (!str) return nullptr;

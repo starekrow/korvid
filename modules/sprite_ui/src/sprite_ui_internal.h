@@ -14,7 +14,6 @@ struct TickContext;
 struct FontAsset;
 
 constexpr u32 KV_SPUI_STYLE_ENTRIES = 64;
-constexpr u32 KV_SPUI_PATH_MAX      = KV_ASSET_PATH_MAX;
 
 // ---- the style ------------------------------------------------------------------------------
 
@@ -25,7 +24,7 @@ struct SpuiSound { Name name; Handle sound; };
 struct SpuiFont  { u32 px; Handle font; };                                                 // the style's font at one pixel size
 
 struct SpuiDoc {
-    char        path[KV_SPUI_PATH_MAX];
+    PathBuf     path;
     AssetState  state = AssetState::Pending;
     AssetError  error = AssetError::None;
     u32         refs  = 0;
@@ -33,7 +32,7 @@ struct SpuiDoc {
     bool        parsed = false;
     vec2        design{480, 270};
     bool        pixel = true;
-    char        font_path[KV_SPUI_PATH_MAX] = {};
+    PathBuf     font_path;
     f32         font_px = 16.0f;
     f32         line = 0.0f;          // line height in units; 0: the font's
     f32         space = 0.0f;         // a space's width in units; 0: the font's (some pixel fonts have none worth the name)
@@ -123,7 +122,7 @@ struct SpuiQuad {
 struct SpuiState_ {
     Allocator*          general = nullptr;
     Pool<SpuiDoc>         docs;
-    Map<Name, Handle>   doc_by_path;
+    AssetPathIndex      doc_by_path;
     Pool<SpuiScreen>      screens;
     Map<u64, SpuiModelValue> model;
     Array<SpuiQuad>       quads;       // this tick's output

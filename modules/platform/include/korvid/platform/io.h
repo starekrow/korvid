@@ -35,6 +35,7 @@
 #include "korvid/core/atomic.h"
 #include "korvid/core/handle.h"
 #include "korvid/core/os_error.h"
+#include "korvid/core/path.h"
 #include "korvid/core/pool.h"
 #include "korvid/pack/zip.h"
 #include "korvid/platform/os_handle.h"
@@ -216,14 +217,14 @@ struct IoQueue {
     // are read now, synchronously, and its descriptor stays open until free(). False
     // with a log line if the directory or the archive is not usable, and *err (if given):
     // ENOTDIR, the OS's errno for a file that cannot be opened or read, EILSEQ for one that
-    // is not a usable zip, ENAMETOOLONG for a path past a mount's 255 bytes.
+    // is not a usable zip.
     bool   mount_dir(const char* dir, i32* err = nullptr);
     // A directory at a logical prefix (Krome slice 9, KR38): "skin/blue/a.png" is `dir`'s
     // a.png when `at` is "skin/blue/", and the mount sees nothing outside the prefix. It is
     // held to its directory: a path whose file, its links resolved, is not inside it is
     // refused, EACCES, with its name in the log (".." and absolute paths are refused for every
     // mount, above). For what a program is handed rather than made: a skin a user dropped in.
-    // `at` ends with '/' (one is added), at most 63 bytes. unmount_dir takes the newest mount
+    // `at` ends with '/' (one is added), of any length. unmount_dir takes the newest mount
     // at that prefix away: false when there is none. Reads already made complete as they were.
     bool   mount_dir_at(const char* dir, const char* at, i32* err = nullptr);
     bool   unmount_dir(const char* at);
@@ -364,12 +365,12 @@ bool io_remove_tree(const char* path, i32* err = nullptr);
 // Makes a new, empty directory under the OS's temporary directory, its name starting with
 // `prefix`, for a tool's or a test's scratch work; its path (no trailing '/') in out.
 // Synchronous. False if none could be made.
-bool io_make_temp_dir(const char* prefix, char* out, u32 cap, i32* err = nullptr);
+bool io_make_temp_dir(const char* prefix, PathBuf& out, i32* err = nullptr);
 // The OS's temporary directory itself, for what several runs or several programs must find
 // by one name (a lock, a socket's port file): its path, no trailing '/', in out.  or
 // /tmp on POSIX; the user's own temporary directory on Windows. What is put there may be
 // cleared at any time by the OS: what should last belongs in platform_user_dir's Cache.
-bool io_temp_dir(char* out, u32 cap, i32* err = nullptr);
+bool io_temp_dir(PathBuf& out, i32* err = nullptr);
 
 // ---- Blocking file I/O ----------------------------------------------------------------
 // For tools, startup, shutdown and tests: never for a tick, which goes through the queue.
@@ -434,7 +435,7 @@ bool io_stat_file(const char* path, IoStat* out, i32* err = nullptr);
 // cannot be asked.
 bool io_path_is_remote(const char* path);
 // The process's working directory, '/' separated, no trailing slash.
-bool io_current_dir(char* out, u32 cap, i32* err = nullptr);
+bool io_current_dir(PathBuf& out, i32* err = nullptr);
 bool io_is_file(const char* path);
 bool io_is_dir(const char* path);
 

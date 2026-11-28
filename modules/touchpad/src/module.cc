@@ -36,12 +36,15 @@ struct TouchpadModule {
     bool   mouse_was_down = false;
     i32    slot = -1;          // the pad slot it fills
     Handle layout;             // the blob being read, until it is parsed
-    char   layout_path[128] = "touchpad/default.json";
+    PathBuf layout_path;       // empty: "touchpad/default.json"
     bool   layout_wanted = true;
     Handle ring_texture, disc_texture, ring_material, disc_material;
     u32    sprite_ktable = 0;
     Array<Handle> rows;
 };
+
+// The layout's path: the one set (touchpad_set_layout), else the module's own.
+const char* layout_of(const TouchpadModule& s) { return s.layout_path.empty() ? "touchpad/default.json" : s.layout_path.c_str(); }
 
 TouchpadModule* tp_state(Engine& e) { return engine_module_state_as<TouchpadModule>(e, "touchpad"); }
 
@@ -87,7 +90,7 @@ void make_textures(Engine& e, TouchpadModule& s) {
 void pump_layout(Engine& e, TouchpadModule& s) {
     if (s.layout_wanted) {
         s.layout_wanted = false;
-        s.layout = asset_load_blob(e, s.layout_path);
+        s.layout = asset_load_blob(e, layout_of(s));
     }
     if (s.layout.is_null()) return;
     const BlobAsset* b = asset_blob(e, s.layout);
@@ -97,12 +100,12 @@ void pump_layout(Engine& e, TouchpadModule& s) {
         const char* why = "";
         if (touchpad_parse((const char*)b->data, b->size, c, &why)) {
             s.config = c;
-            KV_INFO("touchpad", "layout '%s': %u buttons, stick %s", s.layout_path, c.button_count, c.drag ? "drag" : "clamp");
+            KV_INFO("touchpad", "layout '%s': %u buttons, stick %s", layout_of(s), c.button_count, c.drag ? "drag" : "clamp");
         } else {
-            KV_WARN("touchpad", "layout '%s': %s; the built-in one stands", s.layout_path, why);
+            KV_WARN("touchpad", "layout '%s': %s; the built-in one stands", layout_of(s), why);
         }
     } else {
-        KV_WARN("touchpad", "layout '%s' could not be read; the built-in one stands", s.layout_path);
+        KV_WARN("touchpad", "layout '%s' could not be read; the built-in one stands", layout_of(s));
     }
     s.layout = Handle{};
 }
@@ -227,6 +230,7 @@ void tp_shutdown(Engine& e, ModuleInstance& self) {
         if (!s->disc_texture.is_null()) renderer_texture_destroy(r, s->disc_texture);
     }
     s->rows.free();
+    s->layout_path.free();
 }
 
 constinit const KTableDesc k_ktables[] = {{.name = ".sprite", .components = "Transform2, Sprite", .capacity = 64, .cosmetic = true}};
@@ -261,7 +265,7 @@ bool touchpad_enabled(Engine& e) {
 void touchpad_layout(Engine& e, const char* path) {
     TouchpadModule* s = tp_state(e);
     if (!s || !path) return;
-    strncpy(s->layout_path, path, sizeof s->layout_path - 1);
+    s->layout_path.set(path);
     s->layout_wanted = true;
 }
 

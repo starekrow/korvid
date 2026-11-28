@@ -4,6 +4,7 @@
 // beside its .kbf through "..", one above the root, one font's path spelled three ways, and
 // the same font described in code. The files are written here, into a directory mounted as
 // the root.
+#include "korvid/core/path.h"
 #include "korvid/asset/font.h"
 #include "korvid/asset/module.h"
 #include "korvid/core/array.h"
@@ -98,23 +99,23 @@ void test_bitmap_font(kv::TestCtx& c) {
         KV_CHECK(c, parse_fails("image \"a.png\"\ncell 3 5\n", "no chars line", 0)); // the file's, no line's
     }
 
-    char dir[400];
-    KV_CHECK(c, io_make_temp_dir("kv-bitmap-font-test", dir, sizeof dir));
+    LocalPath dir;
+    KV_CHECK(c, io_make_temp_dir("kv-bitmap-font-test", dir));
     char sub[500];
-    format(sub, sizeof sub, "%s/bm", dir);
+    format(sub, sizeof sub, "%s/bm", dir.c_str());
     io_make_dirs(sub);
-    KV_CHECK(c, write_sheet(dir, "bm/digits.png"));
-    KV_CHECK(c, write_text(dir, "bm/digits.kbf", "image \"digits.png\"\ncell 3 5\nchars \"0123456789:- \"\nmissing \" \"\n"));
-    KV_CHECK(c, write_text(dir, "bm/plain.kbf", "image \"digits.png\"\ncell 3 5\nchars \"0123456789\"\nadvance 4\n"));
-    KV_CHECK(c, write_text(dir, "bm/greedy.kbf", "image \"digits.png\"\ncell 3 5\nchars \"0123456789abcdefghij\"\n"));
-    KV_CHECK(c, write_text(dir, "bm/lost.kbf", "image \"nowhere.png\"\ncell 3 5\nchars \"01\"\n"));
-    KV_CHECK(c, write_text(dir, "bm/bad.kbf", "image \"digits.png\"\ncells 3 5\n"));
-    KV_CHECK(c, write_text(dir, "bm/up.kbf", "image \"../bm/./digits.png\"\ncell 3 5\nchars \"01\"\n"));
-    KV_CHECK(c, write_text(dir, "bm/out.kbf", "image \"../../digits.png\"\ncell 3 5\nchars \"01\"\n"));
+    KV_CHECK(c, write_sheet(dir.c_str(), "bm/digits.png"));
+    KV_CHECK(c, write_text(dir.c_str(), "bm/digits.kbf", "image \"digits.png\"\ncell 3 5\nchars \"0123456789:- \"\nmissing \" \"\n"));
+    KV_CHECK(c, write_text(dir.c_str(), "bm/plain.kbf", "image \"digits.png\"\ncell 3 5\nchars \"0123456789\"\nadvance 4\n"));
+    KV_CHECK(c, write_text(dir.c_str(), "bm/greedy.kbf", "image \"digits.png\"\ncell 3 5\nchars \"0123456789abcdefghij\"\n"));
+    KV_CHECK(c, write_text(dir.c_str(), "bm/lost.kbf", "image \"nowhere.png\"\ncell 3 5\nchars \"01\"\n"));
+    KV_CHECK(c, write_text(dir.c_str(), "bm/bad.kbf", "image \"digits.png\"\ncells 3 5\n"));
+    KV_CHECK(c, write_text(dir.c_str(), "bm/up.kbf", "image \"../bm/./digits.png\"\ncell 3 5\nchars \"01\"\n"));
+    KV_CHECK(c, write_text(dir.c_str(), "bm/out.kbf", "image \"../../digits.png\"\ncell 3 5\nchars \"01\"\n"));
     const ModuleDesc* const list[] = {&platform_module, &asset_module};
     Engine e;
     KV_CHECK(c, engine_init(e, list));
-    KV_CHECK(c, platform_io(e)->mount_dir(dir));
+    KV_CHECK(c, platform_io(e)->mount_dir(dir.c_str()));
 
     // At 10 px a 5-pixel cell is twice its size: a glyph 6 x 10 on the baseline, its pen's
     // step the cell's width twice; its uv its cell in the page, a clear pixel round each.
@@ -170,5 +171,5 @@ void test_bitmap_font(kv::TestCtx& c) {
     KV_CHECK(c, settle(e, hc) == AssetState::Ready && asset_font(e, hc)->glyph_count == 13 && asset_load_bitmap_font(e, "t/inline.kim#digits", d, 10.0f) == hc);
     KV_CHECK(c, font_measure(*asset_font(e, hc), "12:34") == 30.0f && font_glyph_or_replacement(*asset_font(e, hc), 'x') == nullptr);
     engine_shutdown(e);
-    io_remove_tree(dir);
+    io_remove_tree(dir.c_str());
 }

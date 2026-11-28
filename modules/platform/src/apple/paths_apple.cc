@@ -19,57 +19,68 @@
 
 namespace kv {
 
-bool os_base_path(char* out, u32 cap) {
-    if (cap < 2) return false;
+namespace {
+
+// The path dyld reports, whole: asked once for its length when it does not fit.
+bool exe_path(PathBuf& out) {
+    uint32_t cap = (uint32_t)out.capacity();
+    if (_NSGetExecutablePath(out.data(), &cap) != 0) {
+        out.reserve(cap);
+        cap = (uint32_t)out.capacity();
+        if (_NSGetExecutablePath(out.data(), &cap) != 0) { out.clear(); return false; }
+    }
+    out.n = (u32)strlen(out.c_str());
+    return true;
+}
+
+} // namespace
+
+bool os_base_path(PathBuf& out) {
     // dyld reports the path the process was started by, which may hold symlinks or "./";
     // realpath makes it the file's own.
-    char raw[PATH_MAX];
-    uint32_t raw_cap = sizeof raw;
-    if (_NSGetExecutablePath(raw, &raw_cap) != 0) return false;
-    char real[PATH_MAX];
-    if (!realpath(raw, real)) return false;
-    usize n = strlen(real);
-    if (n >= cap) return false;
-    memcpy(out, real, n + 1);
-    char* slash = strrchr(out, '/');
+    LocalPath raw;
+    if (!exe_path(raw)) return false;
+    char* real = realpath(raw.c_str(), nullptr);
+    if (!real) return false;
+    out.set(real);
+    free(real);
+    const char* slash = strrchr(out.c_str(), '/');
     if (!slash) return false;
-    slash[1] = 0;
+    out.truncate((u32)(slash - out.c_str()) + 1);
     // In a bundle: <app>/Contents/MacOS/ -> <app>/Contents/Resources/, if the bundle has one.
     const char* macos = "/Contents/MacOS/";
-    usize len = strlen(out), tail = strlen(macos);
-    if (len >= tail && strcmp(out + len - tail, macos) == 0) {
-        char resources[PATH_MAX];
-        int r = kv::format(resources, sizeof resources, "%.*s/Contents/Resources/", (int)(len - tail), out);
+    usize len = out.len(), tail = strlen(macos);
+    if (len >= tail && strcmp(out.c_str() + len - tail, macos) == 0) {
+        LocalPath resources;
+        resources.setf("%.*s/Contents/Resources/", (int)(len - tail), out.c_str());
         struct stat st;
-        if (r > 0 && (u32)r < cap && stat(resources, &st) == 0 && S_ISDIR(st.st_mode)) memcpy(out, resources, (usize)r + 1);
+        if (stat(resources.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) out.set(resources.c_str(), resources.len());
     }
     return true;
 }
 
-bool os_exe_name(char* out, u32 cap) {
-    char raw[PATH_MAX];
-    uint32_t raw_cap = sizeof raw;
-    if (_NSGetExecutablePath(raw, &raw_cap) != 0) return false;
-    const char* slash = strrchr(raw, '/');
-    const char* name = slash ? slash + 1 : raw;
-    if (!name[0] || strlen(name) >= cap) return false;
-    memcpy(out, name, strlen(name) + 1);
+bool os_exe_name(PathBuf& out) {
+    LocalPath raw;
+    if (!exe_path(raw)) return false;
+    const char* slash = strrchr(raw.c_str(), '/');
+    const char* name = slash ? slash + 1 : raw.c_str();
+    if (!name[0]) return false;
+    out.set(name);
     return true;
 }
 
 // Settings beside data in Application Support: Library/Preferences is cfprefsd's, for the
 // defaults system's plists, and Apple asks that nothing else be made there. A cache in
 // Library/Caches, which backups leave out and iOS may empty.
-bool os_user_dir(UserDir which, const char* org, const char* app, char* out, u32 cap) {
+bool os_user_dir(UserDir which, const char* org, const char* app, PathBuf& out) {
     const char* home = getenv("HOME");
     if (!home || !home[0]) {
         const passwd* pw = getpwuid(getuid());
         home = pw ? pw->pw_dir : nullptr;
     }
     if (!home || !home[0]) { KV_WARN("platform", "no preference path: no home directory"); return false; }
-    int n = kv::format(out, cap, "%s/Library/%s/%s/%s/", home, which == UserDir::Cache ? "Caches" : "Application Support", org, app);
-    if (n <= 0 || (u32)n >= cap) { KV_WARN("platform", "no preference path: too long"); return false; }
-    if (!io_make_dirs(out)) { KV_WARN("platform", "no preference path: cannot create %s", out); return false; }
+    out.setf("%s/Library/%s/%s/%s/", home, which == UserDir::Cache ? "Caches" : "Application Support", org, app);
+    if (!io_make_dirs(out.c_str())) { KV_WARN("platform", "no preference path: cannot create %s", out.c_str()); return false; }
     return true;
 }
 

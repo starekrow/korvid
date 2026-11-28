@@ -9,9 +9,9 @@ namespace kv {
 
 struct AnimState_ {
     Pool<AnimClip>    clips;
-    Map<Name, Handle> by_path;     // a clip's name -> the first live clip with it
+    AssetPathIndex    by_path;     // a clip's name -> the first live clip with it
     Pool<AnimSheet>   sheets;
-    Map<Name, Handle> sheet_by_path;
+    AssetPathIndex    sheet_by_path;
     Allocator*        general = nullptr;
     u16               kind = 0, sheet_kind = 0;
     u32               loaded = 0, failed = 0, created = 0, sheets_loaded = 0, sheets_failed = 0;

@@ -11,7 +11,7 @@
 namespace kv {
 
 struct StreamAsset {
-    char       path[KV_ASSET_PATH_MAX];
+    PathBuf    path;
     AssetState state = AssetState::Pending;
     AssetError error = AssetError::None;
     Handle     io;

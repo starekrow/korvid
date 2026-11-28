@@ -22,9 +22,9 @@ bool page_create(void* user, const char* name, Handle* texture, Handle* material
     md.texture = *texture;
     md.blend   = BlendMode::Alpha;
     md.filter  = TextureFilter::Linear;
-    char mname[KV_ASSET_PATH_MAX + 56];
-    format(mname, sizeof mname, "font:%s", name);
-    md.name    = mname;
+    LocalPath mname;
+    mname.setf("font:%s", name);
+    md.name    = mname.c_str();
     *material = renderer_material_create(r, md);
     return true;
 }

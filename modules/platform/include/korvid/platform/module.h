@@ -19,7 +19,6 @@ struct Engine;
 
 KV_MODULE_DECLARE(platform_module);
 
-constexpr u32 KV_PLATFORM_PATH_MAX  = 512;
 constexpr u32 KV_PLATFORM_PUMP_MAX  = 8;
 
 // Called from platform_pump before the I/O queue's own pump: a device module (the window)

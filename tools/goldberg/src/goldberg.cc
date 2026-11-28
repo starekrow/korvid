@@ -1469,9 +1469,11 @@ int host_now(lua_State* L) { lua_pushnumber(L, time_now()); return 1; }
 int host_zone(lua_State* L) { if (prof_enabled()) prof_begin(name_str(name_intern(luaL_checkstring(L, 1)))); return 0; }
 int host_zone_end(lua_State*) { if (prof_enabled()) prof_end(); return 0; }
 int host_cwd(lua_State* L) {
-    char cwd[1024];
-    if (!io_current_dir(cwd, sizeof cwd)) return luaL_error(L, "the current directory cannot be read");
-    lua_pushstring(L, cwd);
+    PathBuf cwd; // freed by hand: luaL_error does not return
+    bool ok = io_current_dir(cwd);
+    if (ok) lua_pushstring(L, cwd.c_str());
+    cwd.free();
+    if (!ok) return luaL_error(L, "the current directory cannot be read");
     return 1;
 }
 
@@ -2065,11 +2067,12 @@ void drain_ui_child(GoldbergState& s) {
 // goldberg links, reads <its tree>/.goldberg-port). The window's session is that watch when its
 // output tree is goldberg's own; else a headless child watch on goldberg's roots is started.
 void watch_own_ui(GoldbergState& s) {
-    char exe_dir[600], path[700];
-    if (!platform_exe_dir(exe_dir, sizeof exe_dir)) return;
-    format(path, sizeof path, "%sgoldberg.assets", exe_dir);
+    LocalPath exe_dir_, path;
+    if (!platform_exe_dir(exe_dir_)) return;
+    const char* exe_dir = exe_dir_.c_str();
+    path.setf("%sgoldberg.assets", exe_dir);
     IoBytes b;
-    if (!io_read_file(path, &b)) return;
+    if (!io_read_file(path.c_str(), &b)) return;
     usize n = 0;
     while (n < b.size && n + 1 < sizeof s.ui_tree && b.data[n] != '\n' && b.data[n] != '\r') { s.ui_tree[n] = (char)b.data[n]; ++n; }
     s.ui_tree[n] = 0;

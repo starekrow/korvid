@@ -1,5 +1,6 @@
 // goldberg, end to end: trees written to a temporary directory, the built tool run over
 // them as a command line runs it, and what it decided read back from a dump.
+#include "korvid/core/path.h"
 #include "korvid/core/array.h"
 #include "korvid/core/memory.h"
 #include "korvid/core/name.h"
@@ -23,51 +24,50 @@ namespace {
 using namespace kv;
 
 struct Tree {
-    char dir[512] = {};
+    LocalPath dir;
     char out[1200] = {};  // the last path asked for
     Array<char> text;
 
-    bool make(const char* prefix) { return io_make_temp_dir(prefix, dir, sizeof dir); }
+    bool make(const char* prefix) { return io_make_temp_dir(prefix, dir); }
     bool put(const char* rel, const char* content) {
         char path[1024], parent[1024];
-        snprintf(path, sizeof path, "%s/%s", dir, rel);
+        snprintf(path, sizeof path, "%s/%s", dir.c_str(), rel);
         snprintf(parent, sizeof parent, "%s", path);
         if (char* slash = strrchr(parent, '/')) { *slash = 0; io_make_dirs(parent); }
         return io_write_file(path, content, strlen(content));
     }
     const char* path(const char* rel) {
-        if (snprintf(out, sizeof out, "%s/%s", dir, rel) >= (int)sizeof out) out[0] = 0;
+        if (snprintf(out, sizeof out, "%s/%s", dir.c_str(), rel) >= (int)sizeof out) out[0] = 0;
         return out;
     }
     // A file's text, valid until the next read.
     const char* read(const char* rel) {
         char p[1024];
-        snprintf(p, sizeof p, "%s/%s", dir, rel);
+        snprintf(p, sizeof p, "%s/%s", dir.c_str(), rel);
         IoBytes b;
         text.len = 0;
         if (io_read_file(p, &b)) { memcpy(text.push_n((u32)b.size), b.data, b.size); b.free(); }
         text.push(0);
         return text.data;
     }
-    void free() { io_remove_tree(dir); text.free(); }
+    void free() { io_remove_tree(dir.c_str()); text.free(); }
 };
 
 // The goldberg beside this test, run with these words: its exit status, and what it
 // wrote to both streams in g_out and g_err.
 Array<char> g_out, g_err;
 int gb_run(const char* const* words, u32 n) {
-    char exe[700];
-    if (!platform_exe_dir(exe, sizeof exe)) return -100;
-    usize len = strlen(exe);
-    snprintf(exe + len, sizeof exe - len, "goldberg");
+    LocalPath exe;
+    if (!platform_exe_dir(exe)) return -100;
+    exe.appendf("goldberg");
     Array<const char*> argv{};
-    argv.push(exe);
+    argv.push(exe.c_str());
     for (u32 i = 0; i < n; ++i) argv.push(words[i]);
     ProcessDesc d;
     d.argv = Span<const char* const>(argv.data, argv.len);
     Process p;
     g_out.len = g_err.len = 0;
-    if (!p.spawn(d)) { KV_ERROR("test", "cannot run %s: %s", exe, p.error); argv.free(); return -101; }
+    if (!p.spawn(d)) { KV_ERROR("test", "cannot run %s: %s", exe.c_str(), p.error); argv.free(); return -101; }
     bool out_open = true, err_open = true;
     char buf[4096];
     f64 start = time_now();
@@ -103,10 +103,10 @@ void test_rules(TestCtx& c) {
     Tree t;
     KV_CHECK(c, t.make("kv-goldberg"));
     char root[600], dump[600], log[600], dump2[600];
-    snprintf(root, sizeof root, "t=%s/assets", t.dir);
-    snprintf(dump, sizeof dump, "%s/dump.txt", t.dir);
-    snprintf(dump2, sizeof dump2, "%s/dump2.txt", t.dir);
-    snprintf(log, sizeof log, "%s/log.jsonl", t.dir);
+    snprintf(root, sizeof root, "t=%s/assets", t.dir.c_str());
+    snprintf(dump, sizeof dump, "%s/dump.txt", t.dir.c_str());
+    snprintf(dump2, sizeof dump2, "%s/dump2.txt", t.dir.c_str());
+    snprintf(log, sizeof log, "%s/log.jsonl", t.dir.c_str());
 
     t.put("assets/a.png", "a");
     t.put("assets/ui/hud.json", "{}");
@@ -139,7 +139,7 @@ void test_rules(TestCtx& c) {
   "rules": [ { "match": "ship.png", "meta": { "land": false } } ]
 })");
 
-    KV_CHECK(c, gb("cook", "--root", root, "--project", t.dir, "--dump", dump, "--log", log, "--watch", "none") == 0);
+    KV_CHECK(c, gb("cook", "--root", root, "--project", t.dir.c_str(), "--dump", dump, "--log", log, "--watch", "none") == 0);
     const char* d = t.read("dump.txt");
     // Conventions, the root's rules, and the order they are laid in.
     KV_CHECK(c, has(d, "file t:a.png copy type=texture path=copy lands=yes out=t/a.png atlas={group=\"main\", pad=2} tags=base #"));
@@ -168,7 +168,7 @@ void test_rules(TestCtx& c) {
     }
     // Moving the tree away changes nothing about the replay.
     char moved[600];
-    snprintf(moved, sizeof moved, "%s/assets-gone", t.dir);
+    snprintf(moved, sizeof moved, "%s/assets-gone", t.dir.c_str());
     KV_CHECK(c, rename(t.path("assets"), moved) == 0 && gb("replay", log, "--dump", dump2) == 0);
     {
         IoBytes a, b;
@@ -196,7 +196,7 @@ void test_rules(TestCtx& c) {
             "{\"kind\": \"file-changed\", \"root\": 1, \"path\": \"goldberg.berg\"}\n";
         memcpy(more.push_n((u32)strlen(extra)), extra, strlen(extra));
         char log2[600];
-        snprintf(log2, sizeof log2, "%s/log2.jsonl", t.dir);
+        snprintf(log2, sizeof log2, "%s/log2.jsonl", t.dir.c_str());
         KV_CHECK(c, io_write_file(log2, more.data, more.len));
         more.free();
         KV_CHECK(c, gb("replay", log2, "--dump", dump2) == 1); // not stable: the last hash was never answered
@@ -213,19 +213,19 @@ void test_rules(TestCtx& c) {
 
     // explain: the same answer, with who decided.
     char ex[600];
-    snprintf(ex, sizeof ex, "%s/explain.txt", t.dir);
-    KV_CHECK(c, gb("explain", t.path("assets/ui/hud.png"), "--root", root, "--project", t.dir, "--out", "OUT", "--dump", ex) == 0);
+    snprintf(ex, sizeof ex, "%s/explain.txt", t.dir.c_str());
+    KV_CHECK(c, gb("explain", t.path("assets/ui/hud.png"), "--root", root, "--project", t.dir.c_str(), "--out", "OUT", "--dump", ex) == 0);
     d = t.read("explain.txt");
     KV_CHECK(c, has(d, "ui/hud.png\n") && has(d, "  type    texture                conventions: rule \"*.png\""));
     KV_CHECK(c, has(d, "/assets/ui/goldberg.berg: rule \"*.png\" (over ") && has(d, "/assets/goldberg.berg: rule \"*.png\")"));
     KV_CHECK(c, has(d, "  path    copy") && has(d, "  lands   yes                    texture is a runtime type") && has(d, "  output  OUT/t/ui/hud.png"));
-    KV_CHECK(c, gb("explain", t.path("assets/ships/ship.png"), "--root", root, "--project", t.dir, "--dump", ex) == 0);
+    KV_CHECK(c, gb("explain", t.path("assets/ships/ship.png"), "--root", root, "--project", t.dir.c_str(), "--dump", ex) == 0);
     d = t.read("explain.txt");
     KV_CHECK(c, has(d, "  type    texture.color.srgb") && has(d, "ship.berg: meta (over conventions: rule \"*.png\")") && has(d, "  lands   no") && has(d, "ship.berg: rule \"ship.png\""));
-    KV_CHECK(c, gb("explain", t.path("assets/ships/big.sheet"), "--root", root, "--project", t.dir, "--dump", ex) == 0);
+    KV_CHECK(c, gb("explain", t.path("assets/ships/big.sheet"), "--root", root, "--project", t.dir.c_str(), "--dump", ex) == 0);
     d = t.read("explain.txt");
     KV_CHECK(c, has(d, "  path    cut") && has(d, "the only path from sheet to a runtime type") && has(d, "goldberg.berg: converter \"cut\""));
-    KV_CHECK(c, gb("explain", t.path("assets/notes/todo.txt"), "--root", root, "--project", t.dir, "--dump", ex) == 0);
+    KV_CHECK(c, gb("explain", t.path("assets/notes/todo.txt"), "--root", root, "--project", t.dir.c_str(), "--dump", ex) == 0);
     KV_CHECK(c, has(t.read("explain.txt"), "  cook    no") && has(t.text.data, "rule \"notes/**\""));
     KV_CHECK(c, gb("explain", t.path("assets/nope.png"), "--root", root) == 1);
 
@@ -237,8 +237,8 @@ void test_mistakes(TestCtx& c) {
     Tree t;
     KV_CHECK(c, t.make("kv-goldberg-bad"));
     char root[600], dump[600];
-    snprintf(root, sizeof root, "m=%s/assets", t.dir);
-    snprintf(dump, sizeof dump, "%s/dump.txt", t.dir);
+    snprintf(root, sizeof root, "m=%s/assets", t.dir.c_str());
+    snprintf(dump, sizeof dump, "%s/dump.txt", t.dir.c_str());
     t.put("assets/fine.png", "x");
     t.put("assets/bad/a.png", "x");
     t.put("assets/bad/deep/b.png", "x");
@@ -267,7 +267,7 @@ void test_mistakes(TestCtx& c) {
     t.put("assets/conv/goldberg.berg", R"({ "converters": { "copy": { "from": "a", "to": "b", "shell": "x", "outputs": [] } } })");
     t.put("assets/conv/g.png", "x");
 
-    KV_CHECK(c, gb("cook", "--root", root, "--project", t.dir, "--dump", dump, "--watch", "none") == 1);
+    KV_CHECK(c, gb("cook", "--root", root, "--project", t.dir.c_str(), "--dump", dump, "--watch", "none") == 1);
     const char* d = t.read("dump.txt");
     // A rule file that does not parse fails what it speaks for, with the file and the line, and nothing else.
     KV_CHECK(c, has(d, "file m:fine.png copy type=texture path=copy lands=yes out=m/fine.png #"));
@@ -291,11 +291,11 @@ void test_cook(TestCtx& c) {
     Tree t;
     KV_CHECK(c, t.make("kv-goldberg-cook"));
     char root[600], out[600], dump[600], log[600], dump2[600];
-    snprintf(root, sizeof root, "g=%s/assets", t.dir);
-    snprintf(out, sizeof out, "%s/out", t.dir);
-    snprintf(dump, sizeof dump, "%s/dump.txt", t.dir);
-    snprintf(dump2, sizeof dump2, "%s/dump2.txt", t.dir);
-    snprintf(log, sizeof log, "%s/log.jsonl", t.dir);
+    snprintf(root, sizeof root, "g=%s/assets", t.dir.c_str());
+    snprintf(out, sizeof out, "%s/out", t.dir.c_str());
+    snprintf(dump, sizeof dump, "%s/dump.txt", t.dir.c_str());
+    snprintf(dump2, sizeof dump2, "%s/dump2.txt", t.dir.c_str());
+    snprintf(log, sizeof log, "%s/log.jsonl", t.dir.c_str());
     t.put("assets/a.png", "the a");
     t.put("assets/ui/hud.json", "{ \"hud\": 1 }");
     t.put("assets/ui/big.bin", "0123456789");
@@ -303,7 +303,7 @@ void test_cook(TestCtx& c) {
     t.put("assets/goldberg.berg", R"({ "rules": [ { "match": "notes/**", "meta": { "cook": false } }, { "match": "*.bin", "meta": { "type": "data" } } ] })");
 
     // The first cook copies what lands, and nothing else: no rule file, nothing ignored.
-    KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir, "--out", out, "--dump", dump, "--log", log, "--watch", "none") == 0);
+    KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir.c_str(), "--out", out, "--dump", dump, "--log", log, "--watch", "none") == 0);
     KV_CHECK(c, has(g_out.data, "goldberg: game: 4 files, 3 cooked, 0 clean, 0 failed"));
     KV_CHECK(c, strcmp(t.read("out/g/a.png"), "the a") == 0 && strcmp(t.read("out/g/ui/hud.json"), "{ \"hud\": 1 }") == 0 && strcmp(t.read("out/g/ui/big.bin"), "0123456789") == 0);
     KV_CHECK(c, !io_is_file(t.path("out/g/notes/todo.txt")) && !io_is_file(t.path("out/g/goldberg.berg")) && io_is_file(t.path("out/.goldberg")));
@@ -325,7 +325,7 @@ void test_cook(TestCtx& c) {
     // state as it found it: not written again.
     IoStat before{}, after{};
     KV_CHECK(c, io_stat_file(t.path(".goldberg-state/out.json"), &before));
-    KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir, "--out", out, "--dump", dump, "--watch", "none") == 0);
+    KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir.c_str(), "--out", out, "--dump", dump, "--watch", "none") == 0);
     KV_CHECK(c, has(g_out.data, "goldberg: game: 4 files, 0 cooked, 3 clean, 0 failed"));
     d = t.read("dump.txt");
     KV_CHECK(c, count(d, "request copy") == 0 && count(d, "request hash") == 1 && has(d, "request hash g:goldberg.berg +text"));
@@ -333,17 +333,17 @@ void test_cook(TestCtx& c) {
 
     // One source changes: one step runs.
     t.put("assets/a.png", "the a, changed");
-    KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir, "--out", out, "--dump", dump, "--watch", "none") == 0);
+    KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir.c_str(), "--out", out, "--dump", dump, "--watch", "none") == 0);
     KV_CHECK(c, has(g_out.data, "4 files, 1 cooked, 2 clean, 0 failed") && strcmp(t.read("out/g/a.png"), "the a, changed") == 0);
     // Written again with the same bytes: hashed, since its time moved, and not cooked.
     t.put("assets/a.png", "the a, changed");
-    KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir, "--out", out, "--dump", dump, "--watch", "none") == 0);
+    KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir.c_str(), "--out", out, "--dump", dump, "--watch", "none") == 0);
     KV_CHECK(c, has(g_out.data, "4 files, 0 cooked, 3 clean, 0 failed") && has(t.read("dump.txt"), "request hash g:a.png"));
 
     // An output someone deleted, and one someone changed, are cooked again.
     KV_CHECK(c, io_remove(t.path("out/g/ui/hud.json")));
     t.put("out/g/ui/big.bin", "tampered with");
-    KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir, "--out", out, "--watch", "none") == 0);
+    KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir.c_str(), "--out", out, "--watch", "none") == 0);
     KV_CHECK(c, has(g_out.data, "4 files, 2 cooked, 1 clean, 0 failed") && strcmp(t.read("out/g/ui/hud.json"), "{ \"hud\": 1 }") == 0 && strcmp(t.read("out/g/ui/big.bin"), "0123456789") == 0);
 
     // A source deleted while goldberg was not running: the next cook's scan of the output
@@ -351,7 +351,7 @@ void test_cook(TestCtx& c) {
     // nothing here ever cooked.
     KV_CHECK(c, io_remove(t.path("assets/ui/hud.json")) && io_remove(t.path("assets/ui/big.bin")));
     t.put("out/g/stray/left.txt", "nobody's");
-    KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir, "--out", out, "--watch", "none") == 0);
+    KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir.c_str(), "--out", out, "--watch", "none") == 0);
     KV_CHECK(c, has(g_out.data, "moved g/ui/hud.json to the attic (its source g:ui/hud.json is gone)") && has(g_out.data, "moved g/stray/left.txt to the attic (nothing here cooks to it)"));
     KV_CHECK(c, has(g_out.data, "2 files, 0 cooked, 1 clean, 0 failed, 3 to the attic"));
     // Nothing cooked, and the state is written: it no longer knows the files that went.
@@ -362,7 +362,7 @@ void test_cook(TestCtx& c) {
     KV_CHECK(c, has(g_err.data, "goldberg found files in the attic: ") && has(g_err.data, "/out/.goldberg.attic"));
     {
         char attic[700];
-        snprintf(attic, sizeof attic, "%s/out/.goldberg.attic", t.dir);
+        snprintf(attic, sizeof attic, "%s/out/.goldberg.attic", t.dir.c_str());
         struct Found { u32 n; bool hud, bin, stray; char first[300]; } found{};
         io_list_files(attic, [](void* user, const char* rel) {
             Found* f = (Found*)user;
@@ -378,46 +378,46 @@ void test_cook(TestCtx& c) {
         KV_CHECK(c, found.n && strlen(t.read(rel)) > 0);
     }
     // The attic is not part of the tree: the next cook leaves it alone and still says it is there.
-    KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir, "--out", out, "--watch", "none") == 0);
+    KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir.c_str(), "--out", out, "--watch", "none") == 0);
     KV_CHECK(c, has(g_out.data, "2 files, 0 cooked, 1 clean, 0 failed (") && has(g_err.data, "goldberg found files in the attic"));
     KV_CHECK(c, gb("clean", "attic", "--out", out) == 0 && has(g_out.data, "emptied the attic") && !io_is_dir(t.path("out/.goldberg.attic")) && io_is_file(t.path("out/g/a.png")));
-    KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir, "--out", out, "--watch", "none") == 0 && !has(g_err.data, "attic"));
+    KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir.c_str(), "--out", out, "--watch", "none") == 0 && !has(g_err.data, "attic"));
     KV_CHECK(c, gb("clean", "attic", "--out", out) == 0 && has(g_out.data, "has no attic"));
 
     // A rule change that stops a file cooking takes its output away; one that starts it, brings it.
     t.put("assets/goldberg.berg", R"({ "rules": [ { "match": "*.png", "meta": { "cook": false } } ] })");
-    KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir, "--out", out, "--watch", "none") == 0);
+    KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir.c_str(), "--out", out, "--watch", "none") == 0);
     KV_CHECK(c, has(g_out.data, "2 files, 1 cooked, 0 clean, 0 failed, 1 to the attic") && !io_is_file(t.path("out/g/a.png")) && strcmp(t.read("out/g/notes/todo.txt"), "todo") == 0);
     // "out" moves a file's place in the tree: the old place is cleared.
     t.put("assets/goldberg.berg", R"({ "rules": [ { "match": "todo.txt", "meta": { "out": "docs/list.txt" } } ] })");
-    KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir, "--out", out, "--watch", "none") == 0);
+    KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir.c_str(), "--out", out, "--watch", "none") == 0);
     KV_CHECK(c, strcmp(t.read("out/g/docs/list.txt"), "todo") == 0 && !io_is_file(t.path("out/g/notes/todo.txt")) && strcmp(t.read("out/g/a.png"), "the a, changed") == 0);
 
     // Two sources that cook to one place are an error naming both, and neither wins quietly.
     t.put("assets/b.png", "the b");
     t.put("assets/goldberg.berg", R"({ "rules": [ { "match": "b.png", "meta": { "out": "a.png" } } ] })");
-    KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir, "--out", out, "--watch", "none") == 1);
+    KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir.c_str(), "--out", out, "--watch", "none") == 1);
     KV_CHECK(c, has(g_err.data, "g:a.png and g:b.png both cook to g/a.png") || has(g_err.data, "g:b.png and g:a.png both cook to g/a.png"));
     t.put("assets/goldberg.berg", "{}");
-    KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir, "--out", out, "--watch", "none") == 0 && strcmp(t.read("out/g/b.png"), "the b") == 0);
+    KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir.c_str(), "--out", out, "--watch", "none") == 0 && strcmp(t.read("out/g/b.png"), "the b") == 0);
 
     // The state deleted: always safe. Everything is cooked again, nothing is lost.
     KV_CHECK(c, io_remove(t.path(".goldberg-state/out.json")));
-    KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir, "--out", out, "--watch", "none") == 0);
+    KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir.c_str(), "--out", out, "--watch", "none") == 0);
     KV_CHECK(c, has(g_out.data, "3 files, 3 cooked, 0 clean, 0 failed") && strcmp(t.read("out/g/a.png"), "the a, changed") == 0);
     // And a state that is not one: the same.
     t.put(".goldberg-state/out.json", "not json at all");
-    KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir, "--out", out, "--watch", "none") == 0 && has(g_out.data, "3 files, 3 cooked"));
+    KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir.c_str(), "--out", out, "--watch", "none") == 0 && has(g_out.data, "3 files, 3 cooked"));
 
     // A source that cannot be read fails its own step and no other.
     KV_CHECK(c, io_make_dirs(t.path("assets/dir.png")));   // a directory with a file's name is not a file: not seen
-    KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir, "--out", out, "--watch", "none") == 0);
+    KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir.c_str(), "--out", out, "--watch", "none") == 0);
 
     // The output tree is only ever a directory that is goldberg's, new or empty.
     t.put("precious/thesis.txt", "years of work");
     char precious[600];
-    snprintf(precious, sizeof precious, "%s/precious", t.dir);
-    KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir, "--out", precious, "--watch", "none") == 2);
+    snprintf(precious, sizeof precious, "%s/precious", t.dir.c_str());
+    KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir.c_str(), "--out", precious, "--watch", "none") == 2);
     KV_CHECK(c, has(g_err.data, "is not a goldberg output tree") && strcmp(t.read("precious/thesis.txt"), "years of work") == 0);
     KV_CHECK(c, gb("clean", "--out", precious) == 2 && io_is_file(t.path("precious/thesis.txt")));
 
@@ -426,8 +426,8 @@ void test_cook(TestCtx& c) {
     KV_CHECK(c, gb("clean", "--out", out) == 0); // nothing there: nothing to do
 
     // With both watchers: the same cook.
-    KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir, "--out", out, "--watch", "poll") == 0 && has(g_out.data, "3 files, 3 cooked"));
-    KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir, "--out", out) == 0 && has(g_out.data, "3 files, 0 cooked, 3 clean"));
+    KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir.c_str(), "--out", out, "--watch", "poll") == 0 && has(g_out.data, "3 files, 3 cooked"));
+    KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir.c_str(), "--out", out) == 0 && has(g_out.data, "3 files, 0 cooked, 3 clean"));
 
     t.free();
 }
@@ -439,11 +439,11 @@ void test_scripts(TestCtx& c) {
     Tree t;
     KV_CHECK(c, t.make("kv-goldberg-sh"));
     char root[600], out[600], dump[600], log[600], dump2[600];
-    snprintf(root, sizeof root, "g=%s/assets", t.dir);
-    snprintf(out, sizeof out, "%s/out", t.dir);
-    snprintf(dump, sizeof dump, "%s/dump.txt", t.dir);
-    snprintf(dump2, sizeof dump2, "%s/dump2.txt", t.dir);
-    snprintf(log, sizeof log, "%s/log.jsonl", t.dir);
+    snprintf(root, sizeof root, "g=%s/assets", t.dir.c_str());
+    snprintf(out, sizeof out, "%s/out", t.dir.c_str());
+    snprintf(dump, sizeof dump, "%s/dump.txt", t.dir.c_str());
+    snprintf(dump2, sizeof dump2, "%s/dump2.txt", t.dir.c_str());
+    snprintf(log, sizeof log, "%s/log.jsonl", t.dir.c_str());
     const char* berg = R"({
   "types": { "sheet": { "runtime": false }, "frames": { "runtime": false } },
   "converters": {
@@ -460,7 +460,7 @@ void test_scripts(TestCtx& c) {
     t.put("assets/tools/pack.sh", "{ echo \"packed $3 $GOLDBERG_META_TINT\"; cat \"$1\"; } > \"$2/$GOLDBERG_STEM.png\"\n");
     t.put("assets/ships/big.sheet", "big sheet\n");
     t.put("assets/a.png", "plain");
-#define COOK(...) gb("cook", "game", "--root", root, "--project", t.dir, "--out", out, "--watch", "none" __VA_OPT__(,) __VA_ARGS__)
+#define COOK(...) gb("cook", "game", "--root", root, "--project", t.dir.c_str(), "--out", out, "--watch", "none" __VA_OPT__(,) __VA_ARGS__)
 
     // A chain of two cooks in order and lands only what the last one made, beside the source.
     KV_CHECK(c, COOK("--dump", dump, "--log", log) == 0);
@@ -546,7 +546,7 @@ void test_scripts(TestCtx& c) {
         const char* watch = pass ? "poll" : "auto";
         if (pass) { KV_CHECK(c, gb("clean", "--out", out) == 0); }
         f64 t0 = time_now();
-        KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir, "--out", out, "--watch", watch, "--dump", dump, "--log", log) == 0);
+        KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir.c_str(), "--out", out, "--watch", watch, "--dump", dump, "--log", log) == 0);
         f64 took = time_now() - t0;
         KV_CHECK(c, took >= 1.65 && strcmp(t.read("out/g/one.tmj"), "first\n") == 0 && strcmp(t.read("out/g/two.tmj"), "second\n") == 0);
         d = t.read("dump.txt");
@@ -565,7 +565,7 @@ void test_scripts(TestCtx& c) {
     KV_CHECK(c, COOK("--dump", dump) == 0 && count(t.read("dump.txt"), "request run ") == 0);
     // It fails after delivering: what it delivered is taken back, with what was cooked from it.
     t.put("assets/tools/hum.sh", "echo early > \"$2/one.tmj\"\nsleep 0.6\necho 'the hum stopped' >&2\nexit 1\n");
-    KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir, "--out", out) == 1);
+    KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir.c_str(), "--out", out) == 1);
     KV_CHECK(c, has(g_err.data, "the converter \"hum\" failed (exit 1): the hum stopped") && !io_is_file(t.path("out/g/one.tmj")) && !io_is_file(t.path("out/g/two.tmj")));
 #undef COOK
     t.free();
@@ -595,18 +595,18 @@ void test_exec(TestCtx& c) {
 #else
     const char* ext = "";
 #endif
-    char self[800], self_json[1600];
-    KV_CHECK(c, platform_exe_dir(self, sizeof self));
-    usize n = strlen(self);
-    snprintf(self + n, sizeof self - n, "goldberg_tests%s", ext);
-    json_path(self, self_json, sizeof self_json);
+    char self_json[1600];
+    LocalPath self;
+    KV_CHECK(c, platform_exe_dir(self));
+    self.appendf("goldberg_tests%s", ext);
+    json_path(self.c_str(), self_json, sizeof self_json);
     Tree t;
     KV_CHECK(c, t.make("kv-goldberg-exec"));
     char root[600], out[600], dump[600], berg[3200];
-    snprintf(root, sizeof root, "g=%s/assets", t.dir);
-    snprintf(out, sizeof out, "%s/out", t.dir);
-    snprintf(dump, sizeof dump, "%s/dump.txt", t.dir);
-#define COOK(...) gb("cook", "game", "--root", root, "--project", t.dir, "--out", out, "--watch", "none" __VA_OPT__(,) __VA_ARGS__)
+    snprintf(root, sizeof root, "g=%s/assets", t.dir.c_str());
+    snprintf(out, sizeof out, "%s/out", t.dir.c_str());
+    snprintf(dump, sizeof dump, "%s/dump.txt", t.dir.c_str());
+#define COOK(...) gb("cook", "game", "--root", root, "--project", t.dir.c_str(), "--out", out, "--watch", "none" __VA_OPT__(,) __VA_ARGS__)
 
     // By an absolute path: it cooks, and a second cook runs nothing.
     snprintf(berg, sizeof berg, R"({
@@ -623,9 +623,9 @@ void test_exec(TestCtx& c) {
     // of the output tree (by convention for .exe, by a rule where a program has no
     // extension), and an input: a different build of it runs the step again.
     char prog[900];
-    snprintf(prog, sizeof prog, "%s/assets/tools/up%s", t.dir, ext);
+    snprintf(prog, sizeof prog, "%s/assets/tools/up%s", t.dir.c_str(), ext);
     io_make_dirs(t.path("assets/tools"));
-    KV_CHECK(c, io_copy_file(self, prog));
+    KV_CHECK(c, io_copy_file(self.c_str(), prog));
 #if !defined(_WIN32)
     chmod(prog, 0755);
 #endif
@@ -660,10 +660,10 @@ void test_kim(TestCtx& c) {
     Tree t;
     KV_CHECK(c, t.make("kv-goldberg-kim"));
     char root[600], out[600], dump[600];
-    snprintf(root, sizeof root, "g=%s/assets", t.dir);
-    snprintf(out, sizeof out, "%s/out", t.dir);
-    snprintf(dump, sizeof dump, "%s/dump.txt", t.dir);
-#define COOK(...) gb("cook", "game", "--root", root, "--project", t.dir, "--out", out, "--watch", "none" __VA_OPT__(,) __VA_ARGS__)
+    snprintf(root, sizeof root, "g=%s/assets", t.dir.c_str());
+    snprintf(out, sizeof out, "%s/out", t.dir.c_str());
+    snprintf(dump, sizeof dump, "%s/dump.txt", t.dir.c_str());
+#define COOK(...) gb("cook", "game", "--root", root, "--project", t.dir.c_str(), "--out", out, "--watch", "none" __VA_OPT__(,) __VA_ARGS__)
     const char* form = "use \"krome/std\"\nscreen form {\n  col gap=8 { button \"Save\" -> save }\n}\n";
     t.put("assets/ui/form.kim", form);
     t.put("assets/ui/form.lua", "return {}\n");
@@ -688,11 +688,11 @@ void test_kim(TestCtx& c) {
     t.put("std/std.kim", "style card { bg=#202430 }\n");
     t.put("assets/ui/styled.kim", "use \"krome/std\"\nscreen s {\n  box [crad]\n}\n");
     char std_root[700];
-    snprintf(std_root, sizeof std_root, "krome=%s/std", t.dir);
-    KV_CHECK(c, gb("cook", "game", "--root", root, "--root", std_root, "--project", t.dir, "--out", out, "--watch", "none") == 1);
+    snprintf(std_root, sizeof std_root, "krome=%s/std", t.dir.c_str());
+    KV_CHECK(c, gb("cook", "game", "--root", root, "--root", std_root, "--project", t.dir.c_str(), "--out", out, "--watch", "none") == 1);
     KV_CHECK(c, has(g_err.data, "g/ui/styled.kim:3: no style 'crad'") && io_is_file(t.path("out/krome/std.kimb")));
     t.put("assets/ui/styled.kim", "use \"krome/std\"\nscreen s {\n  box [card]\n}\n");
-    KV_CHECK(c, gb("cook", "game", "--root", root, "--root", std_root, "--project", t.dir, "--out", out, "--watch", "none") == 0 && io_is_file(t.path("out/g/ui/styled.kimb")));
+    KV_CHECK(c, gb("cook", "game", "--root", root, "--root", std_root, "--project", t.dir.c_str(), "--out", out, "--watch", "none") == 0 && io_is_file(t.path("out/g/ui/styled.kimb")));
     t.put("assets/ui/styled.kim", "use \"krome/std\"\nscreen s {\n  box [crad]\n}\n");
     KV_CHECK(c, COOK() == 0); // without krome's root: compiled, not checked
     t.put("assets/ui/styled.kim", "screen s { box }\n");
@@ -711,11 +711,11 @@ void test_learn(TestCtx& c) {
     Tree t;
     KV_CHECK(c, t.make("kv-goldberg-learn"));
     char root[600], out[600], sheet[600], level[600], png[600];
-    snprintf(root, sizeof root, "g=%s/assets", t.dir);
-    snprintf(out, sizeof out, "%s/out", t.dir);
-    snprintf(sheet, sizeof sheet, "%s/assets/ships/big.sheet", t.dir);
-    snprintf(level, sizeof level, "%s/assets/world.level", t.dir);
-    snprintf(png, sizeof png, "%s/assets/a.png", t.dir);
+    snprintf(root, sizeof root, "g=%s/assets", t.dir.c_str());
+    snprintf(out, sizeof out, "%s/out", t.dir.c_str());
+    snprintf(sheet, sizeof sheet, "%s/assets/ships/big.sheet", t.dir.c_str());
+    snprintf(level, sizeof level, "%s/assets/world.level", t.dir.c_str());
+    snprintf(png, sizeof png, "%s/assets/a.png", t.dir.c_str());
     const char* berg = R"({
   // the module's rules, with a comment that must survive
   "types": { "sheet": { "runtime": false }, "level": {} },
@@ -740,7 +740,7 @@ void test_learn(TestCtx& c) {
     t.put("assets/a.png", "png");
 
     // With no outputs declared a cook takes what the script writes, and says what to run.
-    KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir, "--out", out, "--watch", "none") == 1); // hum's declaration is wrong
+    KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir.c_str(), "--out", out, "--watch", "none") == 1); // hum's declaration is wrong
     KV_CHECK(c, has(g_out.data, "the converter \"cut\" declares no outputs; it wrote 4 (big.atlas.json, big_0.png, big_1.png, big_2.png). `goldberg learn`"));
     KV_CHECK(c, has(g_err.data, "the converter \"hum\" did not write \"wrong.tmj\", which it declares"));
 
@@ -764,12 +764,12 @@ void test_learn(TestCtx& c) {
     KV_CHECK(c, has(g_out.data, "converter \"hum\": \"outputs\": [\"one.tmj\", \"two.tmj\"] (it declared [\"wrong.tmj\"])") && has(g_out.data, "`goldberg learn --scan`"));
     KV_CHECK(c, has(t.read("assets/goldberg.berg"), "\"hum\": { \"from\": \"level\", \"to\": \"map\", \"shell\": \"tools/hum\", \"outputs\": [\"one.tmj\", \"two.tmj\"] }"));
     // The cook now has nothing to say about either.
-    KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir, "--out", out, "--watch", "none") == 0 && !has(g_out.data, "declare") && io_is_file(t.path("out/g/ships/big_2.png")) && io_is_file(t.path("out/g/two.tmj")));
+    KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir.c_str(), "--out", out, "--watch", "none") == 0 && !has(g_out.data, "declare") && io_is_file(t.path("out/g/ships/big_2.png")) && io_is_file(t.path("out/g/two.tmj")));
     // --scan declares it as a streaming converter, with a settle time from what was seen.
     KV_CHECK(c, gb("learn", level, "--root", root, "--scan") == 0 && has(g_out.data, "\"outputs\": \"scan\", \"settle\": "));
     b = t.read("assets/goldberg.berg");
     KV_CHECK(c, has(b, "\"shell\": \"tools/hum\", \"outputs\": \"scan\", \"settle\": 0.") && has(b, "\"outputs\": [\"{stem}.atlas.json\", \"{stem}_*.png\"]\n"));
-    KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir, "--out", out) == 0 && strcmp(t.read("out/g/one.tmj"), "a\nb\n") == 0);
+    KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir.c_str(), "--out", out) == 0 && strcmp(t.read("out/g/one.tmj"), "a\nb\n") == 0);
 
     // A script that fails, writes nothing, or writes into the source tree: said, and nothing changed.
     char before[2000];
@@ -792,15 +792,14 @@ struct Running {
     Process p;
     Array<char> out, err;
     Array<const char*> argv;
-    char exe[700] = {};
+    LocalPath exe;
 
     template <class... A>
     bool start(A... words) {
-        if (!platform_exe_dir(exe, sizeof exe)) return false;
-        usize len = strlen(exe);
-        snprintf(exe + len, sizeof exe - len, "goldberg");
+        if (!platform_exe_dir(exe)) return false;
+        exe.appendf("goldberg");
         const char* const list[] = {words...};
-        argv.push(exe);
+        argv.push(exe.c_str());
         for (const char* w : list) argv.push(w);
         ProcessDesc d;
         d.argv = Span<const char* const>(argv.data, argv.len);
@@ -877,10 +876,10 @@ void test_watch(TestCtx& c) {
         Tree t;
         KV_CHECK(c, t.make("kv-goldberg-watch"));
         char root[600], out[600], port_text[16], a_png[600], hud[600];
-        snprintf(root, sizeof root, "g=%s/assets", t.dir);
-        snprintf(out, sizeof out, "%s/out", t.dir);
-        snprintf(a_png, sizeof a_png, "%s/assets/a.png", t.dir);
-        snprintf(hud, sizeof hud, "%s/assets/ui/hud.json", t.dir);
+        snprintf(root, sizeof root, "g=%s/assets", t.dir.c_str());
+        snprintf(out, sizeof out, "%s/out", t.dir.c_str());
+        snprintf(a_png, sizeof a_png, "%s/assets/a.png", t.dir.c_str());
+        snprintf(hud, sizeof hud, "%s/assets/ui/hud.json", t.dir.c_str());
         u16 port = (u16)(41000 + (u32)(os_ticks() % 20000));
         snprintf(port_text, sizeof port_text, "%u", port);
         t.put("assets/a.png", "a1");
@@ -889,7 +888,7 @@ void test_watch(TestCtx& c) {
         t.put("assets/goldberg.berg", "{}");
 
         Running w;
-        KV_CHECK(c, w.start("--cli-port", port_text, "watch", "game", "--root", root, "--project", t.dir, "--out", out, "--watch", backend));
+        KV_CHECK(c, w.start("--cli-port", port_text, "watch", "game", "--root", root, "--project", t.dir.c_str(), "--out", out, "--watch", backend));
         KV_CHECK(c, eventually(w, [&] { return has(w.text(), "3 files, 3 cooked, 0 clean, 0 failed") && has(w.text(), ", watching with "); }));
         KV_CHECK(c, file_is(t, "out/g/a.png", "a1") && file_is(t, "out/g/ui/hud.json", "{}") && file_is(t, "out/g/ships/ship.png", "ship"));
 
@@ -954,13 +953,13 @@ void test_watch(TestCtx& c) {
         KV_CHECK(c, eventually(w, [&] { return !io_is_file(t.path("out/g/ships/ship.png")); }) && file_is(t, "out/g/ui/hud.json", "{}"));
 
         // A cook of the same tree while the watch has it does nothing, and says why.
-        KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir, "--out", out, "--watch", "none") == 0 && has(g_out.data, "a goldberg watch has this tree (watch "));
+        KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir.c_str(), "--out", out, "--watch", "none") == 0 && has(g_out.data, "a goldberg watch has this tree (watch "));
 
         // quit: the state is saved and the watch ends.
         KV_CHECK(c, ask(w, port, "quit") || true);
         KV_CHECK(c, w.wait(5.0) == 0 && has(w.text(), "game: stopped") && io_is_file(t.path(".goldberg-state/out.json")));
         // And the next cook finds everything as the watch left it.
-        KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir, "--out", out, "--watch", "none") == 0 && has(g_out.data, "0 cooked, 1 clean, 0 failed"));
+        KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir.c_str(), "--out", out, "--watch", "none") == 0 && has(g_out.data, "0 cooked, 1 clean, 0 failed"));
         w.free();
         t.free();
     }
@@ -976,14 +975,14 @@ void test_programs(TestCtx& c) {
     Tree t;
     KV_CHECK(c, t.make("kv-goldberg-programs"));
     char root[600], out[600], cli[16];
-    snprintf(root, sizeof root, "g=%s/assets", t.dir);
-    snprintf(out, sizeof out, "%s/out", t.dir);
+    snprintf(root, sizeof root, "g=%s/assets", t.dir.c_str());
+    snprintf(out, sizeof out, "%s/out", t.dir.c_str());
     u16 cli_port = (u16)(41000 + (u32)(os_ticks() % 20000));
     snprintf(cli, sizeof cli, "%u", cli_port);
     t.put("assets/a.png", "a1");
     t.put("assets/b.png", "b1");
     Running w;
-    KV_CHECK(c, w.start("--cli-port", cli, "watch", "game", "--root", root, "--project", t.dir, "--out", out));
+    KV_CHECK(c, w.start("--cli-port", cli, "watch", "game", "--root", root, "--project", t.dir.c_str(), "--out", out));
     KV_CHECK(c, eventually(w, [&] { return has(w.text(), ", watching with ") && io_is_file(t.path("out/.goldberg-port")); }));
     u16 port = (u16)atoi(t.read("out/.goldberg-port"));
     KV_CHECK(c, port > 0);
@@ -1032,8 +1031,8 @@ void test_berg_cli(TestCtx& c) {
     Tree t;
     KV_CHECK(c, t.make("kv-goldberg-berg-cli"));
     char root[600], out[600], cli[16];
-    snprintf(root, sizeof root, "g=%s/assets", t.dir);
-    snprintf(out, sizeof out, "%s/out", t.dir);
+    snprintf(root, sizeof root, "g=%s/assets", t.dir.c_str());
+    snprintf(out, sizeof out, "%s/out", t.dir.c_str());
     u16 cli_port = (u16)(41000 + (u32)(os_ticks() % 20000));
     snprintf(cli, sizeof cli, "%u", cli_port);
     const char* berg = "{\n  // art, sharp\n  \"rules\": [\n    { \"match\": \"art/*.png\", \"meta\": { \"filter\": \"nearest\" } }\n  ]\n}\n";
@@ -1042,7 +1041,7 @@ void test_berg_cli(TestCtx& c) {
     t.put("assets/art/b.png", "b");
     t.put("assets/c.png", "c");
     Running w;
-    KV_CHECK(c, w.start("--cli-port", cli, "watch", "game", "--root", root, "--project", t.dir, "--out", out));
+    KV_CHECK(c, w.start("--cli-port", cli, "watch", "game", "--root", root, "--project", t.dir.c_str(), "--out", out));
     KV_CHECK(c, eventually(w, [&] { return has(w.text(), ", watching with "); }));
     KV_CHECK(c, ask(w, cli_port, "berg g:goldberg.berg") && has(g_out.data, "rules 1 match") && has(g_out.data, "\"art/*.png\"")
                 && has(g_out.data, "rules 1 meta filter") && has(g_out.data, "\"nearest\""));
@@ -1077,17 +1076,17 @@ void test_kim_edges(TestCtx& c) {
     Tree t;
     KV_CHECK(c, t.make("kv-goldberg-kim-edges"));
     char root[600], std_root[600], out[600], cli[16], dump[600];
-    snprintf(root, sizeof root, "g=%s/assets", t.dir);
-    snprintf(std_root, sizeof std_root, "krome=%s/std", t.dir);
-    snprintf(out, sizeof out, "%s/out", t.dir);
-    snprintf(dump, sizeof dump, "%s/dump.txt", t.dir);
+    snprintf(root, sizeof root, "g=%s/assets", t.dir.c_str());
+    snprintf(std_root, sizeof std_root, "krome=%s/std", t.dir.c_str());
+    snprintf(out, sizeof out, "%s/out", t.dir.c_str());
+    snprintf(dump, sizeof dump, "%s/dump.txt", t.dir.c_str());
     u16 cli_port = (u16)(41000 + (u32)(os_ticks() % 20000));
     snprintf(cli, sizeof cli, "%u", cli_port);
     t.put("std/std.kim", "style card { bg=#202430 }\n");
     t.put("assets/ui/a.kim", "use \"krome/std\"\nscreen s {\n  box [card]\n}\n");
     t.put("assets/ui/b.kim", "screen s { box }\n"); // uses nothing
     Running w;
-    KV_CHECK(c, w.start("--cli-port", cli, "watch", "game", "--root", root, "--root", std_root, "--project", t.dir, "--out", out));
+    KV_CHECK(c, w.start("--cli-port", cli, "watch", "game", "--root", root, "--root", std_root, "--project", t.dir.c_str(), "--out", out));
     KV_CHECK(c, eventually(w, [&] { return has(w.text(), ", watching with ") && io_is_file(t.path("out/g/ui/a.kimb")); }));
     // The prelude loses the style: a.kim fails, at its line; b.kim is not looked at.
     t.put("std/std.kim", "style other { bg=#202430 }\n");
@@ -1100,10 +1099,10 @@ void test_kim_edges(TestCtx& c) {
     KV_CHECK(c, w.wait(10.0) == 0);
     w.free();
     // The edges are in the state: a cook after it runs no step, and still checks against them.
-    KV_CHECK(c, gb("cook", "game", "--root", root, "--root", std_root, "--project", t.dir, "--out", out, "--watch", "none", "--dump", dump) == 0);
+    KV_CHECK(c, gb("cook", "game", "--root", root, "--root", std_root, "--project", t.dir.c_str(), "--out", out, "--watch", "none", "--dump", dump) == 0);
     KV_CHECK(c, !has(t.read("dump.txt"), "request run"));
     t.put("std/std.kim", "style nothing { bg=#303440 }\n");
-    KV_CHECK(c, gb("cook", "game", "--root", root, "--root", std_root, "--project", t.dir, "--out", out, "--watch", "none") == 1);
+    KV_CHECK(c, gb("cook", "game", "--root", root, "--root", std_root, "--project", t.dir.c_str(), "--out", out, "--watch", "none") == 1);
     KV_CHECK(c, has(g_err.data, "g/ui/a.kim:3: no style 'card'"));
     t.free();
 }
@@ -1122,8 +1121,8 @@ void test_state_slices(TestCtx& c) {
     Tree t;
     KV_CHECK(c, t.make("kv-goldberg-slices"));
     char root[600], out[600], port_text[16], name[64], body[64];
-    snprintf(root, sizeof root, "g=%s/assets", t.dir);
-    snprintf(out, sizeof out, "%s/out", t.dir);
+    snprintf(root, sizeof root, "g=%s/assets", t.dir.c_str());
+    snprintf(out, sizeof out, "%s/out", t.dir.c_str());
     t.put("assets/goldberg.berg", R"({ "types": { "raw": { "runtime": false } },
   "converters": { "up": { "from": "raw", "to": "text", "shell": "up", "outputs": ["{stem}_*.txt"] } },
   "rules": [ { "match": "*.raw", "meta": { "type": "raw" } } ] })");
@@ -1134,12 +1133,12 @@ void test_state_slices(TestCtx& c) {
         snprintf(body, sizeof body, "file %u", i);
         t.put(name, body);
     }
-    KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir, "--out", out, "--watch", "none") == 0);
+    KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir.c_str(), "--out", out, "--watch", "none") == 0);
     KV_CHECK(c, has(g_out.data, " 3300 cooked, 0 clean, 0 failed"));
     u16 port = (u16)(41000 + (u32)(os_ticks() % 20000));
     snprintf(port_text, sizeof port_text, "%u", port);
     Running w;
-    KV_CHECK(c, w.start("--cli-port", port_text, "watch", "game", "--root", root, "--project", t.dir, "--out", out, "--share", "20"));
+    KV_CHECK(c, w.start("--cli-port", port_text, "watch", "game", "--root", root, "--project", t.dir.c_str(), "--out", out, "--share", "20"));
     KV_CHECK(c, eventually(w, [&] { return has(w.text(), ", watching with "); }, 30.0));
     KV_CHECK(c, has(w.text(), " 0 cooked, 3300 clean, 0 failed"));
     t.put("assets/d3/f170.raw", "changed while watched");
@@ -1148,7 +1147,7 @@ void test_state_slices(TestCtx& c) {
     KV_CHECK(c, ask(w, port, "quit"));
     KV_CHECK(c, w.wait(10.0) == 0 && has(w.text(), "game: stopped"));
     w.free();
-    KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir, "--out", out, "--watch", "none") == 0);
+    KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir.c_str(), "--out", out, "--watch", "none") == 0);
     KV_CHECK(c, has(g_out.data, " 0 cooked, 3300 clean, 0 failed"));
     t.free();
 }
@@ -1159,26 +1158,26 @@ void test_lock(TestCtx& c) {
     Tree t;
     KV_CHECK(c, t.make("kv-goldberg-lock"));
     char root[600], out[600];
-    snprintf(root, sizeof root, "g=%s/assets", t.dir);
-    snprintf(out, sizeof out, "%s/out", t.dir);
+    snprintf(root, sizeof root, "g=%s/assets", t.dir.c_str());
+    snprintf(out, sizeof out, "%s/out", t.dir.c_str());
     t.put("assets/goldberg.berg", R"({ "types": { "slow": {} }, "converters": { "nap": { "from": "slow", "to": "text", "shell": "nap", "outputs": ["{stem}.txt"] } },
   "rules": [ { "match": "*.slow", "meta": { "type": "slow" } } ] })");
     t.put("assets/nap.sh", "sleep 1\necho rested > \"$2/$GOLDBERG_STEM.txt\"\n");
     t.put("assets/one.slow", "z");
     Running first;
-    KV_CHECK(c, first.start("cook", "game", "--root", root, "--project", t.dir, "--out", out, "--watch", "none"));
+    KV_CHECK(c, first.start("cook", "game", "--root", root, "--project", t.dir.c_str(), "--out", out, "--watch", "none"));
     time_sleep(0.3);
     f64 t0 = time_now();
-    KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir, "--out", out, "--watch", "none") == 0);
+    KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir.c_str(), "--out", out, "--watch", "none") == 0);
     KV_CHECK(c, time_now() - t0 > 0.5 && has(g_out.data, "0 cooked, 2 clean") && file_is(t, "out/g/one.txt", "rested\n"));
     KV_CHECK(c, first.wait(5.0) == 0 && has(first.text(), "2 cooked"));
     first.free();
     // One that will not wait says who has the tree.
     Running again;
     t.put("assets/one.slow", "zz");
-    KV_CHECK(c, again.start("cook", "game", "--root", root, "--project", t.dir, "--out", out, "--watch", "none"));
+    KV_CHECK(c, again.start("cook", "game", "--root", root, "--project", t.dir.c_str(), "--out", out, "--watch", "none"));
     time_sleep(0.3);
-    KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir, "--out", out, "--watch", "none", "--lock-wait", "0") == 2 && has(g_err.data, "another goldberg (cook "));
+    KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir.c_str(), "--out", out, "--watch", "none", "--lock-wait", "0") == 2 && has(g_err.data, "another goldberg (cook "));
     KV_CHECK(c, again.wait(5.0) == 0);
     again.free();
     t.free();

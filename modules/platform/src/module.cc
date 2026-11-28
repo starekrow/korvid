@@ -39,9 +39,9 @@ bool platform_startup(Engine&, ModuleInstance& self) {
     s->alert_sources.alloc = &self.general;
     s->members.alloc = &self.general;
     os_event_init(&s->wait_event);
-    if (!os_bundle_archive() && !os_base_path(s->base_path, sizeof s->base_path)) {
+    if (!os_bundle_archive() && !os_base_path(s->base_path)) {
         KV_WARN("platform", "the executable's directory is unknown; assets resolve from the working directory");
-        s->base_path[0] = 0;
+        s->base_path.clear();
     }
     if (!s->io.init(&self.general, 4096, g_mounts.io_backend)) return false;
     // A task that finishes on the queue's workers ends a loop's wait: nobody polls for it.
@@ -52,16 +52,16 @@ bool platform_startup(Engine&, ModuleInstance& self) {
     // be assets/ beside the executable is the archive's entries under <prefix>assets/, and
     // <exe>.kpak a stored entry mounted where it lies. There is no directory to look in.
     if (const char* archive = os_bundle_archive()) {
-        s->base_path[0] = 0;
-        char name[KV_PLATFORM_PATH_MAX];
+        s->base_path.clear();
+        LocalPath name;
         if (!g_mounts.none) {
-            format(name, sizeof name, "%sassets/", kBundlePrefix);
-            s->io.mount_pack(archive, name);
+            name.setf("%sassets/", kBundlePrefix);
+            s->io.mount_pack(archive, name.c_str());
         }
         u64 at = 0, size = 0;
         if (g_mounts.exe_name) {
-            format(name, sizeof name, "%s%s.kpak", kBundlePrefix, g_mounts.exe_name);
-            if (io_archive_entry(archive, name, &at, &size)) s->io.mount_pack_at(archive, at, size);
+            name.setf("%s%s.kpak", kBundlePrefix, g_mounts.exe_name);
+            if (io_archive_entry(archive, name.c_str(), &at, &size)) s->io.mount_pack_at(archive, at, size);
         }
         for (u32 i = 0; i < g_mounts.pack_count; ++i)
             if (!s->io.mount_pack(g_mounts.packs[i])) return false;
@@ -72,11 +72,11 @@ bool platform_startup(Engine&, ModuleInstance& self) {
     // packs over it. In a build tree that is the output tree goldberg cooked for this
     // executable, named by <exe>.assets beside it (one line: the directory; kormake writes
     // the file). A packaged program has no such file and reads assets/ beside itself.
-    char path[KV_PLATFORM_PATH_MAX * 2];
-    if (!g_mounts.none && platform_assets_dir(path, sizeof path)) s->io.mount_dir(path);
+    LocalPath path;
+    if (!g_mounts.none && platform_assets_dir(path)) s->io.mount_dir(path.c_str());
     if (g_mounts.exe_name) {
-        format(path, sizeof path, "%s%s.kpak", s->base_path, g_mounts.exe_name);
-        if (os_path_kind(path) == OsPathKind::File) s->io.mount_pack(path);
+        path.setf("%s%s.kpak", s->base_path.c_str(), g_mounts.exe_name);
+        if (os_path_kind(path.c_str()) == OsPathKind::File) s->io.mount_pack(path.c_str());
     }
     for (u32 i = 0; i < g_mounts.pack_count; ++i)
         if (!s->io.mount_pack(g_mounts.packs[i])) return false; // asked for by name: not having it is an error
@@ -97,6 +97,10 @@ void platform_shutdown(Engine& e, ModuleInstance& self) {
     power_shutdown(s->power); // what the OS was holding awake, let go
     s->power = nullptr;
     s->io.free();
+    s->base_path.free();
+    s->pref_path.free();
+    s->settings_path.free();
+    s->cache_path.free();
     io_bundle_close();
     if (s->waiter.wait) KV_WARN("platform", "a waiter still set at shutdown");
     os_event_destroy(&s->wait_event);
@@ -289,51 +293,50 @@ IoQueue* platform_io(Engine& e) {
 const char* platform_user_dir(Engine& e, UserDir which, const char* org, const char* app) {
     PlatformState* s = state(e);
     if (!s) return "";
-    char* out = which == UserDir::Settings ? s->settings_path : which == UserDir::Cache ? s->cache_path : s->pref_path;
-    if (!out[0]) {
-        if (!os_user_dir(which, org ? org : "korvid", app ? app : "korvid", out, KV_PLATFORM_PATH_MAX)) {
-            out[0] = 0;
+    PathBuf& out = which == UserDir::Settings ? s->settings_path : which == UserDir::Cache ? s->cache_path : s->pref_path;
+    if (out.empty()) {
+        if (!os_user_dir(which, org ? org : "korvid", app ? app : "korvid", out)) {
+            out.clear();
             return "";
         }
-        KV_INFO("platform", "%s directory %s", which == UserDir::Settings ? "settings" : which == UserDir::Cache ? "cache" : "data", out);
+        KV_INFO("platform", "%s directory %s", which == UserDir::Settings ? "settings" : which == UserDir::Cache ? "cache" : "data", out.c_str());
     }
-    return out;
+    return out.c_str();
 }
 
 
 const char* platform_base_dir(Engine& e) {
     PlatformState* s = state(e);
-    return s ? s->base_path : "";
+    return s ? s->base_path.c_str() : "";
 }
 
-bool platform_exe_dir(char* out, u32 cap) { return os_base_path(out, cap); }
-bool platform_user_dir_at(UserDir which, const char* org, const char* app, char* out, u32 cap) {
-    if (!out || !cap) return false;
-    if (!os_user_dir(which, org ? org : "korvid", app ? app : "korvid", out, cap)) {
-        out[0] = 0;
+bool platform_exe_dir(PathBuf& out) { return os_base_path(out); }
+bool platform_user_dir_at(UserDir which, const char* org, const char* app, PathBuf& out) {
+    if (!os_user_dir(which, org ? org : "korvid", app ? app : "korvid", out)) {
+        out.clear();
         return false;
     }
     return true;
 }
 
-bool platform_assets_dir(char* out, u32 cap) {
-    char base[KV_PLATFORM_PATH_MAX], exe[128], path[KV_PLATFORM_PATH_MAX + 160];
-    if (!os_base_path(base, sizeof base)) return false;
-    if (os_exe_name(exe, sizeof exe)) {
-        format(path, sizeof path, "%s%s.assets", base, exe);
+bool platform_assets_dir(PathBuf& out) {
+    LocalPath base, exe, path;
+    if (!os_base_path(base)) return false;
+    if (os_exe_name(exe)) {
+        path.setf("%s%s.assets", base.c_str(), exe.c_str());
         IoBytes named;
-        if (os_path_kind(path) == OsPathKind::File && io_read_file(path, &named)) {
+        if (os_path_kind(path.c_str()) == OsPathKind::File && io_read_file(path.c_str(), &named)) {
             usize n = 0;
-            while (n < named.size && n + 1 < cap && named.data[n] != '\n' && named.data[n] != '\r') { out[n] = (char)named.data[n]; ++n; }
-            out[n] = 0;
+            while (n < named.size && named.data[n] != '\n' && named.data[n] != '\r') ++n;
+            out.set((const char*)named.data, n);
             named.free();
-            if (n && os_path_kind(out) == OsPathKind::Dir) return true;
-            KV_WARN("platform", "%s names '%s', which is not a directory: the assets were not cooked (build the program, or run goldberg cook)", path, out);
+            if (n && os_path_kind(out.c_str()) == OsPathKind::Dir) return true;
+            KV_WARN("platform", "%s names '%s', which is not a directory: the assets were not cooked (build the program, or run goldberg cook)", path.c_str(), out.c_str());
             return false;
         }
     }
-    int n = format(out, cap, "%sassets", base);
-    return n > 0 && (u32)n < cap && os_path_kind(out) == OsPathKind::Dir;
+    out.setf("%sassets", base.c_str());
+    return os_path_kind(out.c_str()) == OsPathKind::Dir;
 }
 
 

@@ -75,14 +75,14 @@ void list_name(void* user, const OsDirEntry& e) {
 // directory itself is the caller's to announce.
 bool add_tree(FsNative* n, const FsInoRoot& root, const char* rel, FsSink* sink, u32 depth) {
     if (depth > 64) return false;
-    char abs[KV_PLATFORM_PATH_MAX * 2];
-    int len = snprintf(abs, sizeof abs, rel[0] ? "%s/%s" : "%s", root.dir, rel);
-    if (len < 0 || (usize)len >= sizeof abs) return false;
+    LocalPath abs;
+    if (rel[0]) abs.setf("%s/%s", root.dir, rel);
+    else abs.set(root.dir);
     // A root may be a link, which is followed; nothing under one is (KR16), so a link that
     // took a directory's place after it was listed is not watched either.
-    int wd = inotify_add_watch(n->fd, abs, rel[0] ? kMask | IN_DONT_FOLLOW : kMask);
+    int wd = inotify_add_watch(n->fd, abs.c_str(), rel[0] ? kMask | IN_DONT_FOLLOW : kMask);
     if (wd < 0) {
-        if (errno == ENOSPC) KV_WARN("platform", "fs_watch: out of inotify watches at '%s' (fs.inotify.max_user_watches)", abs);
+        if (errno == ENOSPC) KV_WARN("platform", "fs_watch: out of inotify watches at '%s' (fs.inotify.max_user_watches)", abs.c_str());
         return false;
     }
     if (u32* at = n->by_wd.find(wd)) { // known already (a rescan, or the same directory by another name)
@@ -93,15 +93,15 @@ bool add_tree(FsNative* n, const FsInoRoot& root, const char* rel, FsSink* sink,
         n->dirs.push(FsInoDir{wd, root.id, ino_dup_str(rel)});
     }
     DirListing l{};
-    os_dir_list(abs, false, list_name, &l, nullptr);
+    os_dir_list(abs.c_str(), false, list_name, &l, nullptr);
     for (u32 i = 0; i < l.at.len; ++i) {
         const char* name = l.text.data + l.at.data[i];
         OsPathKind k = l.kind.data[i];
         if (k == OsPathKind::Dir) {
-            char crel[KV_PLATFORM_PATH_MAX * 2];
-            snprintf(crel, sizeof crel, rel[0] ? "%s/%s" : "%s%s", rel, name);
+            LocalPath crel;
+            crel.setf(rel[0] ? "%s/%s" : "%s%s", rel, name);
             if (sink) sink->emit(FsEventKind::DirAdded, root.id, rel, name);
-            add_tree(n, root, crel, sink, depth + 1);
+            add_tree(n, root, crel.c_str(), sink, depth + 1);
         } else if (k == OsPathKind::File && sink) {
             sink->emit(FsEventKind::Added, root.id, rel, name);
         }
@@ -117,9 +117,9 @@ bool add_tree(FsNative* n, const FsInoRoot& root, const char* rel, FsSink* sink,
 bool is_dir_link(FsNative* n, const FsInoDir& d, const char* name) {
     FsInoRoot* r = root_of(n, d.root);
     if (!r) return false;
-    char abs[KV_PLATFORM_PATH_MAX * 2];
-    int len = snprintf(abs, sizeof abs, d.rel[0] ? "%s/%s/%s" : "%s%s/%s", r->dir, d.rel, name);
-    return len > 0 && (usize)len < sizeof abs && os_path_is_dir_link(abs);
+    LocalPath abs;
+    abs.setf(d.rel[0] ? "%s/%s/%s" : "%s%s/%s", r->dir, d.rel, name);
+    return os_path_is_dir_link(abs.c_str());
 }
 
 // Forgets the watches on root's `rel` and everything under it.
@@ -216,14 +216,13 @@ void fs_native_poll(FsNative* n, FsSink& sink) {
             if (!ev->len) continue;
             const char* name = ev->name;
             if (ev->mask & IN_ISDIR) {
-                char rel[KV_PLATFORM_PATH_MAX * 2];
-                int rn = snprintf(rel, sizeof rel, d.rel[0] ? "%s/%s" : "%s%s", d.rel, name);
-                if (rn < 0 || (usize)rn >= sizeof rel) continue;
+                LocalPath rel;
+                rel.setf(d.rel[0] ? "%s/%s" : "%s%s", d.rel, name);
                 if (ev->mask & (IN_CREATE | IN_MOVED_TO)) {
                     sink.emit(FsEventKind::DirAdded, d.root, d.rel, name);
-                    if (FsInoRoot* r = root_of(n, d.root)) { FsInoRoot copy = *r; add_tree(n, copy, rel, &sink, 0); }
+                    if (FsInoRoot* r = root_of(n, d.root)) { FsInoRoot copy = *r; add_tree(n, copy, rel.c_str(), &sink, 0); }
                 } else if (ev->mask & (IN_DELETE | IN_MOVED_FROM)) {
-                    drop_tree(n, d.root, rel);
+                    drop_tree(n, d.root, rel.c_str());
                     sink.emit(FsEventKind::DirRemoved, d.root, d.rel, name);
                 }
                 continue;
