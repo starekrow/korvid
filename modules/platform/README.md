@@ -56,6 +56,22 @@ in one process, `read_with` and `write_now_with` carry descriptors with the byte
 an idle thread costs nothing until the peer speaks or another thread wakes it. Linux and
 macOS; on Windows each says `EAFNOSUPPORT` until something there needs it.
 
+**D-Bus** (`dbus.h`, engine slice 14). A client of the session and system buses written from
+the D-Bus Specification with no library under it, taken from Blackwing's: the desktop's own
+services (logind, the screen saver, MPRIS, portals) are reached through it. `dbus_open(Session
+or System)` reads the bus's address (`unix:` with `path=` or `abstract=`), authenticates with
+`EXTERNAL`, asks for descriptors, says `Hello` and starts the connection's thread, which owns
+the socket and sleeps in `net_wait` until the bus speaks or a caller posts: an idle bus costs
+no wakeups. `dbus_send`, `dbus_call` (waits for the answer), `dbus_next` (what arrived: calls
+to our objects, matched signals, replies), `dbus_reply`, `dbus_signal`, the bus's own
+`dbus_request_name` and `dbus_add_match`; `dbus_export` puts an object at a path, and its
+thread answers `Introspect`, `Peer` and `Properties` from the description and
+`dbus_property_set`. Everything that arrives is checked before it is read: a message that is
+not what the specification says is refused in words (`dbus_refused`) and the connection kept;
+bytes that cannot be framed end it (`dbus_lost_why`). `DbusWriter` and `DbusReader` are the
+wire format, checked against the signature as they go. Linux's: on Windows and macOS
+`dbus_open` says so, and the wire format still builds and is tested.
+
 **Watching** (`fs_watch.h`). An `FsWatcher` is given directory trees and polled, like a
 socket: no thread of its own, no blocking. The native backend asks the OS (inotify on
 Linux, ReadDirectoryChangesW on Windows, FSEvents on macOS); the polling backend, which
@@ -370,6 +386,17 @@ Header `korvid/platform/net.h`:
 | `net_connect_unix_now(name, NetUnixName::Path or Abstract, &sock, seconds, &err)`, `net_socket_pair(&a, &b, &err)` | functions | a Unix-domain socket by name (ENOENT, ECONNREFUSED, ENAMETOOLONG; Abstract is Linux's), or two connected ends (POSIX; EAFNOSUPPORT on Windows) |
 | `NetSocket::read_with(buf, cap, handles, cap, &got)`, `write_now_with(data, size, handles, count, seconds)`, `handles_dropped` | methods, field | descriptors across a Unix-domain socket: those received become handles (a socket, a pipe, else a file) the caller owns; at most `kNetMaxHandles` (16) a time |
 | `NetWaker` (`open`, `close`, `wake`, `is_open`), `net_wait(sock, want_write, &waker, seconds)`, `kNetReadable`, `kNetWritable`, `kNetWoken` | record, function, constants | a thread's exact wait on its socket, ended by another thread's `wake()`: what happened, or 0 when the time ran out |
+
+Header `korvid/platform/dbus.h`:
+
+| name | kind | what |
+|---|---|---|
+| `dbus_open(bus, seconds, why, cap)`, `dbus_open_socket(sock, ...)`, `dbus_close(c)`, `DbusBus` | functions, enum | a connection to the `Session` or `System` bus, on a thread of its own; null with the reason. Linux's |
+| `dbus_send`, `dbus_call`, `dbus_next`, `dbus_reply`, `dbus_reply_error`, `dbus_signal` | functions | messages out and in: a serial, an answer waited for, what arrived |
+| `dbus_request_name`, `dbus_release_name`, `dbus_add_match`, `dbus_remove_match`, `dbus_set_notify` | functions | the bus's own calls; a function on the connection's thread to wake a loop |
+| `dbus_export`, `DbusInterfaceDesc`, `dbus_property_set`, `dbus_reply_get_all` | functions, record | an object of ours: methods, properties and signals, answered from the description |
+| `DbusWriter`, `DbusReader`, `DbusMessage`, `DbusHeader`, `dbus_encode`, `dbus_parse`, `dbus_message_free`, `dbus_copy_value` | records, functions | the wire format, checked as it is written and read |
+| `dbus_valid_path`, `dbus_valid_interface`, `dbus_valid_member`, `dbus_valid_bus_name`, `dbus_valid_signature`, `dbus_refused`, `dbus_lost_why` | functions | names and signatures by the spec's rules; what was refused, and why a connection ended |
 
 Header `korvid/platform/module.h`:
 

@@ -325,3 +325,20 @@ Draft, reviewed Nov 27.
   `--pos 90000,90000` was refused and the desktop placed it.
 - **Checked:** `platform_tests` (1,338; the 26 that fail are `fs_watch`'s, as above),
   `platform_hid_tests` (258), linux-ship builds of everything.
+
+**Milestone 4, D-Bus in `platform` (D1): built Nov 27, 2026.** As above, and:
+
+- **As Blackwing had it.** `dbus.h` and `dbus_wire.cc`, `dbus_message.cc`, `dbus_connection.cc`
+  in `platform`, from Blackwing's `modules/dbus` at its `slice-6` (5dc98fd); its tests are
+  `platform_tests`' (`test_names` to `test_session_bus`). Changed: the include path, the names
+  its tests own on a bus (`net.korvid.Test`, `org.mpris.MediaPlayer2.korvid`), and one struct
+  renamed (`DbusPropSlot`) for `platform`'s unity build.
+- **Blackwing on it**, in Blackwing's tree: `media_platform` and `hifi_platform` include
+  `korvid/platform/dbus.h` and depend on `platform`; `modules/dbus` is removed. Its
+  `media_platform_tests` (46), `hifi_platform_tests` (48) and `blackwing_media_tests` (32) pass,
+  and the whole of Blackwing builds.
+- **Checked:** `platform_tests` (1,500, of which 162 are D-Bus's, with the private
+  `dbus-daemon` and the session bus run here: Ping 200 times through the bus, a median of
+  43 us), clean under `--sanitize address,undefined`; the 26 that fail are `fs_watch`'s, as
+  above. Windows and macOS compile only the wire format's half and `dbus_open`'s refusal, as
+  in Blackwing, and are not built here.

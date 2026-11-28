@@ -29,6 +29,14 @@ void test_fs_watch(kv::TestCtx&);
 void test_process(kv::TestCtx&);
 void test_settings(kv::TestCtx&);
 void test_wait(kv::TestCtx&);
+// D-Bus (dbus.h, engine slice 14 D1): the wire format, fuzzed, and the connection.
+void test_names(kv::TestCtx&);
+void test_wire(kv::TestCtx&);
+void test_messages(kv::TestCtx&);
+void test_fuzz(kv::TestCtx&);
+void test_fake_bus(kv::TestCtx&);
+void test_private_bus(kv::TestCtx&);
+void test_session_bus(kv::TestCtx&);
 int  settings_child(int argc, char** argv);
 #include <string.h>
 
@@ -65,5 +73,12 @@ int main(int argc, char** argv) {
     test_process(c);
     test_settings(c);
     test_wait(c);
+    test_names(c);
+    test_wire(c);
+    test_messages(c);
+    test_fuzz(c);
+    test_fake_bus(c);
+    test_private_bus(c);
+    test_session_bus(c);
     return kv::test_report(c, "platform_tests");
 }
