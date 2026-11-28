@@ -4,6 +4,7 @@
 #include "internal.h"
 #include "korvid/core/format.h"
 #include "korvid/core/log.h"
+#include "korvid/asset/asset.h"
 #include "korvid/asset/blob.h"
 #include <stdarg.h>
 #include <string.h>
@@ -23,10 +24,15 @@ void krome_error(KromeModule& s, const char* file, u32 line, const char* used_fi
     ++s.script_errors;
 }
 
+Name krome_path_name(const char* path) {
+    LocalPath key;
+    return name_intern(asset_path_key(path ? path : "", key));
+}
+
 Name krome_use_path(const char* use) {
-    char p[300];
-    format(p, sizeof p, "%s.kimb", use);
-    return name_intern(p);
+    LocalPath p;
+    p.setf("%s.kimb", use); // a module's prelude: "krome/std" is /assets/krome/std.kimb from any file
+    return krome_path_name(p.c_str());
 }
 
 KromeDoc* krome_doc_loaded(KromeModule& s, Name path) {

@@ -6,6 +6,7 @@
 #include "korvid/core/arena.h"
 #include "korvid/core/format.h"
 #include "korvid/core/kbor.h"
+#include "korvid/core/path.h"
 #include <stdarg.h>
 #include <string.h>
 
@@ -107,6 +108,60 @@ struct Parser {
     template <class T> void owned(Array<T>& arr) { arr.alloc = alloc; }
 
     u32 col() const { return (u32)(at - line_start) + 1; }
+
+    // ---- paths, read where they are written (engine slice 15, P7) ----
+    // The document's own directory in the tree: its file's ("kromedemo/gallery.kim" is
+    // /assets/kromedemo/gallery.kim, a relative name being from /assets, as C++ writes one).
+    LocalPath doc_dir;
+    void find_doc_dir() {
+        LocalPath abs;
+        if (!file || !file[0] || path_resolve("/assets", file, abs) != PathError::None) { doc_dir.set("/assets"); return; }
+        path_dir(abs.c_str(), doc_dir);
+    }
+    // Whether a property's value is a path: image=, mask=, and font= naming a file (a word
+    // with a '.' or a '/'; a bare word is an inline font's name).
+    static bool path_key(const char* key) { return !strcmp(key, "image") || !strcmp(key, "mask") || !strcmp(key, "font"); }
+    static bool names_file(const char* key, const char* s, u32 n) {
+        if (strcmp(key, "font") != 0) return true;
+        for (u32 i = 0; i < n; ++i) if (s[i] == '.' || s[i] == '/' || s[i] == '\\') return true;
+        return false;
+    }
+    // A path as written, made absolute against the document's directory. One that stands
+    // for another ("{param}", "@binding", empty) is left for the build to fill and read from
+    // /assets; one above the root is the document's mistake, at its line.
+    JsonRef path_string(const char* s, u32 n, u32 c) {
+        if (!n || s[0] == '{' || s[0] == '@') return b.string(s, n);
+        if (doc_dir.empty()) find_doc_dir();
+        LocalPath out;
+        PathError e = path_resolve(doc_dir.c_str(), s, n, out);
+        if (e != PathError::None) { err(c, "'%.*s': %s (read from %s)", (int)(n < 160 ? n : 160), s, path_error_name(e), doc_dir.c_str()); return b.string(s, n); }
+        return b.string(out.c_str(), out.len());
+    }
+    // A path made absolute, as a string of the parser's allocator.
+    const char* resolved_copy(const char* s, u32 c) {
+        u32 n = (u32)strlen(s);
+        if (!n || s[0] == '{' || s[0] == '@') return s;
+        if (doc_dir.empty()) find_doc_dir();
+        LocalPath out;
+        PathError e = path_resolve(doc_dir.c_str(), s, n, out);
+        if (e != PathError::None) { err(c, "'%.*s': %s (read from %s)", (int)(n < 160 ? n : 160), s, path_error_name(e), doc_dir.c_str()); return s; }
+        char* copy = (char*)alloc_in(alloc, out.len() + 1, 1);
+        if (!copy) return s;
+        memcpy(copy, out.c_str(), out.len() + 1);
+        return copy;
+    }
+    // A property's value where the key is a path's: a quoted string resolved, else value().
+    JsonRef value_for(const char* key) {
+        if (path_key(key) && peek() == '"') {
+            u32 c = col();
+            const char* s;
+            u32 n;
+            if (!string(&s, &n)) return KV_JSON_NO_REF;
+            if (peek() == ',') { err(c, "%s takes one path", key); return KV_JSON_NO_REF; }
+            return names_file(key, s, n) ? path_string(s, n, c) : b.string(s, n);
+        }
+        return value();
+    }
     char peek(usize k = 0) const { return at + k < len ? text[at + k] : 0; }
     bool end() const { return at >= len; }
 
@@ -510,7 +565,8 @@ struct Parser {
             if (c == '"') {
                 const char* s;
                 u32 len_s;
-                if (string(&s, &len_s)) n->strings.push(b.string(s, len_s));
+                // An image's first string is its path; any other's are texts (and a use's, parameters).
+                if (string(&s, &len_s)) n->strings.push(!n->strings.len && n->word && !strcmp(n->word, "image") ? path_string(s, len_s, ci) : b.string(s, len_s));
                 else skip_token();
                 continue;
             }
@@ -565,7 +621,7 @@ struct Parser {
                         n->id = iw;
                         continue;
                     }
-                    JsonRef v = value();
+                    JsonRef v = value_for(fw);
                     if (v != KV_JSON_NO_REF) n->props.push(Prop{fw, v, order++});
                     continue;
                 }
@@ -615,7 +671,7 @@ struct Parser {
             if (!w) { err(ci, "expected name=value"); skip_token(); continue; }
             if (peek() == '=') {
                 ++at;
-                JsonRef v = value();
+                JsonRef v = value_for(w);
                 if (v != KV_JSON_NO_REF) {
                     out.push(Prop{w, v, order++});
                     if (line_at) line_at->push(line);
@@ -752,7 +808,11 @@ struct Parser {
             if (!w) { err(c0, "expected use, script, prop, style, theme, def or screen"); skip_line(); if (peek() == '}') ++at; continue; }
             blanks();
             if (!strcmp(w, "use")) entry(uses, "use");
-            else if (!strcmp(w, "script")) entry(scripts, "script");
+            else if (!strcmp(w, "script")) { // a path, read where it is written; a use is a module's name
+                u32 had = scripts.len, c = col();
+                entry(scripts, "script");
+                if (scripts.len > had) scripts.last().a = resolved_copy(scripts.last().a, c);
+            }
             else if (!strcmp(w, "prop")) {
                 const char* name = word();
                 blanks();

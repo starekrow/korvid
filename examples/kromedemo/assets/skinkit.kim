@@ -2,7 +2,7 @@
 // script returns the behaviours; this file is the prelude a screen uses to have them.
 
 use "krome/std"
-script "kromedemo/skinkit.lua"
+script "skinkit.lua"
 
 // `pathslider @v 0..100`: a thumb along a three-point curve, a dot every eighth of it. The
 // curve's points are its use's to give, as fractions of its size (`p0="0,1" p1="0.5,0"

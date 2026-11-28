@@ -5,7 +5,7 @@
 // this file is cooked and reloaded like any other.
 
 use "krome/std"
-script "goldberg/ui/window.lua"
+script "window.lua"
 
 style section {
     color=muted size=12

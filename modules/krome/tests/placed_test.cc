@@ -592,7 +592,7 @@ void test_masks(TestCtx& c) {
     // One copy a path, however many nodes name it; the image's alpha its own.
     KV_CHECK(c, !strcmp(press(5, 105), "play2"));
     u32 maps = 0;
-    for (const KromeModule::Mask& m : s.masks) if (m.path == name_intern("t/map.png")) ++maps;
+    for (const KromeModule::Mask& m : s.masks) if (m.path == name_intern("/assets/t/map.png")) ++maps; // kept by its place
     KV_CHECK(c, maps == 1 && s.masks.len == 3);
     // A press on the round button's clear corner goes to what is under it.
     KV_CHECK(c, !strcmp(press(104, 4), "under"));
@@ -615,7 +615,7 @@ void test_masks_kim(TestCtx& c) {
     krome_clear_errors(e);
     const char* good =
         "screen main { box dir=stack {\n"
-        "  box mask=\"t/map.png\" { hit mask-color=#ff0000 -> play }\n"
+        "  box mask=\"map.png\" { hit mask-color=#ff0000 -> play }\n"
         "  hit mask-value=7\n"
         "  box mask-alpha\n"
         "} }\n";
@@ -694,7 +694,7 @@ void test_dial(TestCtx& c) {
         "use \"krome/std\"\n"
         "screen main { box dir=col pad=10 {\n"
         "  dial @vol 0..100 id=d {\n"
-        "    image \"t/knob32.png\" part=face frames=32 w=40 h=40\n"
+        "    image \"knob32.png\" part=face frames=32 w=40 h=40\n"
         "  }\n"
         "} }\n";
     Name scn = open_kim(c, e, "t/dial.kim", text, "main");
@@ -828,7 +828,7 @@ void test_pathslider(TestCtx& c) {
         "use \"kromedemo/skinkit\"\n"
         "screen main { box dir=col pad=20 {\n"
         "  pathslider id=bent @bent 0..100 step=1 p0=\"0,1\" p1=\"0.5,0\" p2=\"1,1\"\n"
-        "  image \"kromedemo/dial.png\" id=self behave=dial @turn 0..100 frames=32 w=48 h=48\n"
+        "  image \"/assets/kromedemo/dial.png\" id=self behave=dial @turn 0..100 frames=32 w=48 h=48\n"
         "} }\n";
     Name g = open_kim(c, e, "t/ps2.kim", given, "main");
     for (u32 i = 0; i < 400 && !krome_ready(e, g); ++i) { frames(e, 1); time_sleep(0.001); }

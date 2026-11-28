@@ -473,6 +473,10 @@ void krome_free_retired(KromeModule& s, bool all);
 void krome_reload_strip(KromeModule& s);
 void krome_free_docs(KromeModule& s);
 // A use's file: "krome/std" is "krome/std.kimb".
+// A document's name: its path resolved in the tree from /assets (asset_path_key), so
+// "kromedemo/form.kimb", "/assets/kromedemo/form.kimb" and a script a .kimb names absolute
+// are one document.
+Name krome_path_name(const char* path);
 Name krome_use_path(const char* use);
 // Whether every file the scope needs has landed: true when built (into sc.scope), false
 // while some are still loading; *failed when one never will.

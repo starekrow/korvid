@@ -15,7 +15,7 @@ prop title string
 // overlay is a tree of its own and inherits nothing from the screen under it: the raised
 // styles (menu, panel) say their own ink.
 
-script "krome/std.lua"
+script "std.lua"
 
 theme dark {
     page=#10131a ink=#e6e9ef muted=#8b95a7 bar=#1b2030
@@ -140,7 +140,7 @@ style check-mark {
 def checkbox label {
     hit dir=row [checkbox] {
         box [check-box] center middle {
-            image [check-mark] image="krome/icons/check.svg"
+            image [check-mark] image="icons/check.svg"
         }
         text "{label}"
     }
@@ -301,7 +301,7 @@ style dropdown {
 def dropdown {
     hit [dropdown] behave=dropdown dir=row {
         text "{@}" w=fill
-        image image="krome/icons/arrow_drop_down.svg" w=20 h=20 color=muted
+        image image="icons/arrow_drop_down.svg" w=20 h=20 color=muted
     }
 }
 

@@ -2155,7 +2155,8 @@ void free_mask(KromeModule& s, KromeModule::Mask& m) {
 
 } // namespace
 
-const KromeModule::Mask* krome_mask(KromeModule& s, Name path, bool alpha) {
+const KromeModule::Mask* krome_mask(KromeModule& s, Name given, bool alpha) {
+    Name path = krome_path_name(name_str(given)); // by its place in the tree, as a document is
     if (path.is_null() || !name_str(path)[0]) return nullptr;
     for (KromeModule::Mask& m : s.masks) if (m.path == path && m.alpha == alpha) return m.state == 1 ? &m : nullptr;
     s.masks.alloc = s.general;

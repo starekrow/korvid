@@ -667,7 +667,7 @@ void splice(Build& b, const KimbFile& f, const JsonValue& n, u32 parent, const K
     const char* file = json_string(json_get(f.doc, n, "file"), nullptr);
     const char* screen = json_string(json_get(f.doc, n, "screen"), nullptr);
     if (!file || !screen) { error(b, fr, f.file, n.line, "kim() takes a file and a screen"); return; }
-    KromeDoc* d = krome_doc(b.s, name_intern(file), false);
+    KromeDoc* d = krome_doc(b.s, krome_path_name(file), false);
     if (d->failed) { error(b, fr, f.file, n.line, "kim(\"%s\"): the file would not load", file); return; }
     if (!d->ready) { b.waiting = true; return; }
     KimbScope* scope = (KimbScope*)arena_alloc(*b.frames, sizeof(KimbScope), alignof(KimbScope));

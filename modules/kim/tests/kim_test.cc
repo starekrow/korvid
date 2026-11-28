@@ -34,6 +34,18 @@ const char* doc_of(const char* src, u32 flags = 0) {
     return json_of(doc);
 }
 
+// The document compiled as `file` names it: compact JSON, or the first error's text.
+const char* doc_as(const char* src, const char* file) {
+    JsonDoc doc;
+    KimErrors e;
+    if (!kim_parse(src, strlen(src), file, mem_scratch(), doc, e, KV_KIM_NO_LINES)) {
+        static char first[300];
+        if (e.count) e.format_one(0, first, sizeof first); else first[0] = 0;
+        return first;
+    }
+    return json_of(doc);
+}
+
 bool same(const char* got, const char* want) {
     if (!strcmp(got, want)) return true;
     KV_ERROR("test", "kim:\n  got  %s\n  want %s", got, want);
@@ -66,7 +78,7 @@ void test_kim(kv::TestCtx& c) {
 
     // Values: numbers, floats, negatives, colors, ranges, lists, words, strings.
     KV_CHECK(c, same(doc_of("screen s {\n box w=120..400 h=..60 x=-2 o=0.5 bg=#10131aff tint=#ffffff pad=14,8 r=4,8,4,8 bg2=panel2 font=\"text/a.ttf\" m=10.. \n}"),
-        R"({"kim":1,"file":"t.kim","screens":{"s":{"w":"box","p":{"bg":"#10131aff","bg2":"panel2","font":"text/a.ttf","h":"..60","m":"10..","o":0.5,"pad":[14,8],"r":[4,8,4,8],"tint":"#ffffff","w":"120..400","x":-2}}},"lines":[1,2]})"));
+        R"({"kim":1,"file":"t.kim","screens":{"s":{"w":"box","p":{"bg":"#10131aff","bg2":"panel2","font":"/assets/text/a.ttf","h":"..60","m":"10..","o":0.5,"pad":[14,8],"r":[4,8,4,8],"tint":"#ffffff","w":"120..400","x":-2}}},"lines":[1,2]})"));
 
     // Open-ended bare ranges.
     KV_CHECK(c, same(doc_of("screen s { slider ..10 }"), R"({"kim":1,"file":"t.kim","screens":{"s":{"w":"slider","r":[null,10]}},"lines":[1,1]})"));
@@ -105,7 +117,7 @@ void test_kim(kv::TestCtx& c) {
         "    }\n"                                             // 30
         "}\n";                                                // 31
     KV_CHECK(c, same(doc_of(whole),
-        R"({"kim":1,"file":"t.kim","uses":["krome/std"],"scripts":["game/form.lua"],)"
+        R"({"kim":1,"file":"t.kim","uses":["krome/std"],"scripts":["/assets/game/form.lua"],)"
         R"("props":[{"name":"label","type":"string"},{"name":"size","type":"number"}],)"
         R"("screens":{"form":{"w":"col","s":["page"],"c":[{"w":"field","t":"Name","a":["{name}"]},)"
         R"({"w":"each","v":"item","in":"assets","c":[{"w":"row","e":"pick","c":[{"w":"text","t":"{item.name}"}]}]},)"
@@ -169,6 +181,18 @@ void test_kim(kv::TestCtx& c) {
     // Escapes; a string with a brace stays as written.
     KV_CHECK(c, same(doc_of("screen s { text \"a \\\"q\\\" \\\\ {{x}}\" }"),
         R"({"kim":1,"file":"t.kim","screens":{"s":{"w":"text","t":"a \"q\" \\ {{x}}"}},"lines":[1,1]})"));
+
+    // Paths read where they are written (engine slice 15, P7), from the document's own
+    // directory: an image's content, image=, mask=, font= naming a file, a script, an
+    // inline font's image. A use is a module's name; a bare font word is an inline font's;
+    // "{param}" and "@binding" are the build's to fill.
+    KV_CHECK(c, same(doc_as("script \"form.lua\"\nscreen s { image \"img/a.png\" mask=\"../m.png\" font=\"/assets/krome/b.ttf\" }", "/assets/mygame/ui/f.kim"),
+                     R"({"kim":1,"file":"/assets/mygame/ui/f.kim","scripts":["/assets/mygame/ui/form.lua"],"screens":{"s":{"w":"image","p":{"font":"/assets/krome/b.ttf","mask":"/assets/mygame/m.png"},"t":"/assets/mygame/ui/img/a.png"}}})"));
+    KV_CHECK(c, same(doc_as("use \"krome/std\"\nfont caps { image=\"caps.png\" cell=6,8 chars=\"AB\" }\nscreen s { text \"x\" font=caps image=\"{icon}\" mask=\"@n.mask\" }", "mygame/f.kim"),
+                     R"({"kim":1,"file":"mygame/f.kim","uses":["krome/std"],"screens":{"s":{"w":"text","p":{"font":"caps","image":"{icon}","mask":"@n.mask"},"t":"x"}},"fonts":{"caps":{"cell":[6,8],"chars":"AB","image":"/assets/mygame/caps.png"}}})"));
+    KV_CHECK(c, same(doc_as("screen s { text \"img/a.png\" }", "/assets/g/f.kim"), R"({"kim":1,"file":"/assets/g/f.kim","screens":{"s":{"w":"text","t":"img/a.png"}}})")); // a text is not a path
+    KV_CHECK(c, same(doc_as("screen s { image \"..\\\\stylepacks\\\\b.png\" }", "/assets/g/f.kim"), R"({"kim":1,"file":"/assets/g/f.kim","screens":{"s":{"w":"image","t":"/assets/stylepacks/b.png"}}})"));
+    KV_CHECK(c, strstr(doc_as("screen s { image \"../../../x.png\" }", "/assets/g/f.kim"), "above the root") != nullptr); // a mistake, at its line
 }
 
 void test_kim_errors(kv::TestCtx& c) {

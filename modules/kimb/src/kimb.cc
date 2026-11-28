@@ -236,19 +236,19 @@ constinit const KimbKernelProp k_props[] = {
     {"frame", KimbType::Number, false},
     {"frame-at", KimbType::Number, false},
     {"frames", KimbType::Number, false},
-    {"font", KimbType::String, false},
+    {"font", KimbType::Path, false},
     {"gain", KimbType::Gain, false},
     {"gap", KimbType::Number, true},
     {"grip", KimbType::String, true},
     {"h", KimbType::Size, true},
     {"hue", KimbType::Number, false},
-    {"image", KimbType::String, false},
+    {"image", KimbType::Path, false},
     {"key", KimbType::String, true},
     {"l", KimbType::Edge, true},
     {"line-height", KimbType::Number, false},
     {"loops", KimbType::Number, false},
     {"marquee", KimbType::Number, true},
-    {"mask", KimbType::String, true},
+    {"mask", KimbType::Path, true},
     {"mask-color", KimbType::Color, true},
     {"mask-index", KimbType::Number, true},
     {"mask-value", KimbType::Number, true},
@@ -361,7 +361,7 @@ bool kimb_state(const char* w) { return in(w, k_states, 5); }
 
 bool kimb_type_of(const char* name, KimbType* out) {
     struct T { const char* n; KimbType t; };
-    static const T types[] = {{"number", KimbType::Number}, {"color", KimbType::Color}, {"string", KimbType::String},
+    static const T types[] = {{"number", KimbType::Number}, {"color", KimbType::Color}, {"string", KimbType::String}, {"path", KimbType::Path},
                               {"size", KimbType::Size}, {"any", KimbType::Any}};
     for (const T& t : types) if (!strcmp(name, t.n)) { *out = t.t; return true; }
     return false;
@@ -372,6 +372,7 @@ const char* kimb_type_name(KimbType t) {
     case KimbType::Number: return "a number";
     case KimbType::Color: return "a color";
     case KimbType::String: return "a string";
+    case KimbType::Path:   return "a path";
     case KimbType::Size: return "a number, a percentage, hug, fill or a range";
     case KimbType::Box4: return "one, two or four numbers";
     case KimbType::Shadow: return "x, y, blur and an optional spread";
@@ -390,6 +391,7 @@ bool kimb_literal(KimbType t, const JsonValue& v) {
     case KimbType::Number: return v.is_number();
     case KimbType::Color: return s && hex_color(s);
     case KimbType::String: return s != nullptr;
+    case KimbType::Path:   return s != nullptr;
     case KimbType::Size: return v.is_number() || (s && (!strcmp(s, "hug") || !strcmp(s, "fill") || range_text(s) || percent_text(s)));
     case KimbType::Box4:
     case KimbType::Shadow: {

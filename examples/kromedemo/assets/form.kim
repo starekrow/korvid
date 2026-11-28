@@ -3,7 +3,7 @@
 // are form.lua; the menu and the About box are screens here that those handlers open.
 
 use "krome/std"
-script "kromedemo/form.lua"
+script "form.lua"
 
 // The pages' navigation: the game opens the page a press names (main.cc).
 style nav-item {

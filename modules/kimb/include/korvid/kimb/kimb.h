@@ -98,7 +98,9 @@ const char* kimb_first_theme(const KimbScope& s);
 enum class KimbType : u8 {
     Number,  // 8, 1.5
     Color,   // #rrggbb, #rrggbbaa, #rgb, none
-    String,  // an asset path
+    String,  // text
+    Path,    // a path, written in a .kimb absolute (kim_compile resolved it where it was written), or a
+             // "{param}" or "@binding" the build fills; for font=, an inline font's name too
     Size,    // a number, hug, fill, or a range "120..400"
     Box4,    // one, two or four numbers (pad, radius)
     Shadow,  // three or four numbers

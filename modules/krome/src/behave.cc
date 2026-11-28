@@ -279,7 +279,7 @@ bool krome_prelude_scripts(KromeModule& s, const KimbScope& scope) {
         if (!f || !f->scripts) continue;
         for (const JsonValue* v = json_first(f->doc, *f->scripts); v; v = json_next(f->doc, *v)) {
             if (!v->str()) continue;
-            Name path = name_intern(v->str());
+            Name path = krome_path_name(v->str());
             bool ran = false;
             for (Name r : s.ran_scripts) if (r == path) ran = true;
             if (ran) continue;

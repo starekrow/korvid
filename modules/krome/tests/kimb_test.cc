@@ -152,7 +152,7 @@ void test_kimb(kv::TestCtx& c) {
     Name twice = krome_open(e, "t/twice.kimb", "s");
     frames(e, 4);
     KV_CHECK(c, !krome_ready(e, nouse) && krome_screen(*s, nouse)->failed && has_error(e, "t/nouse.kim:2: use \"krome/nope\": no such prelude"));
-    KV_CHECK(c, krome_ready(e, twice) && has_error(e, "t/d.lua:0: the event 'go' is handled here and in t/a.lua"));
+    KV_CHECK(c, krome_ready(e, twice) && has_error(e, "/assets/t/d.lua:0: the event 'go' is handled here and in /assets/t/a.lua"));
     // A screen the file does not have; a file that is not a .kimb.
     Name none = krome_open(e, "t/form.kimb", "nope");
     krome_provide(e, "t/junk.kimb", "junk", 4);

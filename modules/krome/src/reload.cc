@@ -17,7 +17,7 @@ namespace {
 bool lists_script(const KimbFile* f, Name path) {
     if (!f || !f->scripts) return false;
     for (const JsonValue* v = json_first(f->doc, *f->scripts); v; v = json_next(f->doc, *v))
-        if (v->str() && name_intern(v->str()) == path) return true;
+        if (v->str() && krome_path_name(v->str()) == path) return true; // by place, as the document is named
     return false;
 }
 
@@ -84,7 +84,7 @@ bool rescript(KromeModule& s, KromeScreen& sc) {
     if (f->scripts)
         for (const JsonValue* v = json_first(f->doc, *f->scripts); v && n < 64; v = json_next(f->doc, *v)) {
             if (!v->str()) continue;
-            KromeDoc* d = krome_doc(s, name_intern(v->str()), true);
+            KromeDoc* d = krome_doc(s, krome_path_name(v->str()), true);
             if (d->loading) return false;
             if (d->ready) list[n++] = d;
         }

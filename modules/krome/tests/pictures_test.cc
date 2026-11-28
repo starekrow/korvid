@@ -89,7 +89,7 @@ void test_regions_kim(TestCtx& c) {
     c.begin("krome pictures: regions in .kim");
     const char* text =
         "screen main { box pixel dir=row {\n"
-        "  image \"t/sheet.png\" id=btn region=40,0,20,20 {\n"
+        "  image \"sheet.png\" id=btn region=40,0,20,20 {\n"
         "    hover   { region=60,0,20,20 }\n"
         "    pressed { region=80,0,20,20 }\n"
         "  }\n"
@@ -101,7 +101,7 @@ void test_regions_kim(TestCtx& c) {
         // The check: a look's layout, a state that is not, a region of three numbers.
         const char* bad =
             "screen main { box {\n"
-            "  image \"t/sheet.png\" region=1,2,3 {\n"
+            "  image \"sheet.png\" region=1,2,3 {\n"
             "    hover { w=5 }\n"
             "  }\n"
             "} }\n";
@@ -136,7 +136,7 @@ void test_regions_kim(TestCtx& c) {
         const KromeTree& t = sc.tree;
         KromeLook rl = t.resolve_look(t.root, KromeState::Base, nullptr);
         KromeLook b = t.resolve_look(btn, KromeState::Base, &rl);
-        KV_CHECK(c, b.image == name_intern("t/sheet.png") && region_is(b, 40, 0, 20, 20) && b.pixel);
+        KV_CHECK(c, b.image == name_intern("/assets/t/sheet.png") && region_is(b, 40, 0, 20, 20) && b.pixel); // read where it was written
         KV_CHECK(c, region_is(t.resolve_look(btn, KromeState::Hover, &rl), 60, 0, 20, 20));
         KV_CHECK(c, region_is(t.resolve_look(btn, KromeState::Pressed, &rl), 80, 0, 20, 20));
         // Laid out at the region's size before the file is in, and at any scale.
@@ -287,10 +287,10 @@ void test_frames(TestCtx& c) {
 void test_frames_playing(TestCtx& c) {
     c.begin("krome pictures: frames playing");
     const char* text =
-        "script \"t/p.lua\"\n"
+        "script \"p.lua\"\n"
         "screen main { box dir=row {\n"
-        "  image \"t/knob.png\" id=knob frames=64 frame-at=@level\n"
-        "  image \"t/strip.png\" id=spin frames=12 fps=@fps loops=2 across -> spun\n"
+        "  image \"knob.png\" id=knob frames=64 frame-at=@level\n"
+        "  image \"strip.png\" id=spin frames=12 fps=@fps loops=2 across -> spun\n"
         "} }\n";
     const char* script = "return { model = { level = 0.5, fps = 0, spun = 0 }, on = { spun = function() model.spun = model.spun + 1 end } }";
     Array<u8> k{};
@@ -382,11 +382,11 @@ void test_bitmap_fonts(TestCtx& c) {
     io_make_dirs(sub);
     KV_CHECK(c, write_digits(dir.c_str()));
     const char* text =
-        "script \"t/f.lua\"\n"
-        "font digits { image=\"bm/digits.png\" cell=3,5 chars=\"0123456789:\" }\n"
+        "script \"f.lua\"\n"
+        "font digits { image=\"/assets/bm/digits.png\" cell=3,5 chars=\"0123456789:\" }\n"
         "screen main { box dir=col {\n"
-        "  text \"{time}\" id=time font=\"bm/digits.kbf\" size=10\n"
-        "  text \"12a34\" id=lacks font=\"bm/digits.kbf\" size=10\n"
+        "  text \"{time}\" id=time font=\"/assets/bm/digits.kbf\" size=10\n"
+        "  text \"12a34\" id=lacks font=\"/assets/bm/digits.kbf\" size=10\n"
         "  text \"12:34\" id=inline font=digits size=10\n"
         "  text \"12a34\" id=nothing font=digits size=10\n"
         "  box pixel { text \"1\" id=square font=digits size=20 }\n"
@@ -479,7 +479,7 @@ void test_computed(TestCtx& c) {
         "theme dusk { skin-hue=40 }\n" // first by name: the screen starts in it
         "theme noon { skin-hue=200 }\n"
         "screen main { box dir=row {\n"
-        "  image \"t/sheet.png\" id=lit w=20 h=20 hue=skin-hue transition=1 -> lit {\n"
+        "  image \"sheet.png\" id=lit w=20 h=20 hue=skin-hue transition=1 -> lit {\n"
         "    hover { gain=1.2 }\n"
         "  }\n"
         "} }\n";

@@ -4,11 +4,11 @@
 
 use "krome/std"
 use "kromedemo/skinkit"
-script "kromedemo/gallery.lua"
+script "gallery.lua"
 
 // A pixel font written inline (Krome slice 7): pixfont.png's 5 x 7 capitals and digits. It
 // has no '.', and no `missing`: a title with one lays out without it.
-font caps { image="kromedemo/pixfont.png" cell=6,8 chars="0123456789:- ABCDEFGHIJKLMNOPQRSTUVWXYZ" }
+font caps { image="pixfont.png" cell=6,8 chars="0123456789:- ABCDEFGHIJKLMNOPQRSTUVWXYZ" }
 
 // The skin's hue by theme (Krome slice 7): its frames and knob turned for the light one.
 theme dark { skin-hue=0 }
@@ -86,15 +86,15 @@ screen gallery {
                 // their pixels square.
                 labeled "Skin" {
                     row gap=8 middle pixel {
-                        image "kromedemo/skin.png" id=skin_play region=0,0,20,20 w=40 h=40 -> skin {
+                        image "skin.png" id=skin_play region=0,0,20,20 w=40 h=40 -> skin {
                             hover { region=20,0,20,20 }
                             pressed { region=40,0,20,20 }
                         }
-                        image "kromedemo/skin.png" id=skin_stop region=0,20,20,20 w=40 h=40 -> skin {
+                        image "skin.png" id=skin_stop region=0,20,20,20 w=40 h=40 -> skin {
                             hover { region=20,20,20,20 }
                             pressed { region=40,20,20,20 }
                         }
-                        image "kromedemo/skin.png" id=skin_small region=0,0,20,20 -> skin {
+                        image "skin.png" id=skin_small region=0,0,20,20 -> skin {
                             hover { region=20,0,20,20 }
                             pressed { region=40,0,20,20 }
                         }
@@ -160,7 +160,7 @@ screen gallery {
                                 }
                             }
                         }
-                        image image="krome/icons/settings.svg" w=280 h=280 color=accent
+                        image image="/assets/krome/icons/settings.svg" w=280 h=280 color=accent
                     }
                 }
                 if tab=skin {
@@ -168,22 +168,22 @@ screen gallery {
                     // repeated from the page's top left, its 24 x 24 frame stretched between
                     // 8-pixel borders at two sizes, and a button at its own size, centred.
                     box dir=stack w=fill h=fill pixel {
-                        image "kromedemo/skin.png" region=60,24,8,8 fit=tile w=fill h=fill
+                        image "skin.png" region=60,24,8,8 fit=tile w=fill h=fill
                         col pad=16 gap=16 {
-                            image "kromedemo/skin.png" id=frame_small region=60,0,24,24 slice=8 w=200 h=100 hue=skin-hue
+                            image "skin.png" id=frame_small region=60,0,24,24 slice=8 w=200 h=100 hue=skin-hue
                             row gap=16 {
-                                image "kromedemo/skin.png" id=frame_large region=60,0,24,24 slice=8 w=400 h=200 hue=skin-hue
+                                image "skin.png" id=frame_large region=60,0,24,24 slice=8 w=400 h=200 hue=skin-hue
                                 // Brighter under the pointer, by its own pixels: no second image.
-                                image "kromedemo/skin.png" id=lit region=0,0,20,20 fit=natural w=60 h=200 center middle transition=0.15 -> skin {
+                                image "skin.png" id=lit region=0,0,20,20 fit=natural w=60 h=200 center middle transition=0.15 -> skin {
                                     hover { gain=1.35 }
                                 }
                             }
                             // Strips: a knob of 64 frames following the slider, and a spinner
                             // of 12 that Spin plays twice at 10 a second, then rests and says so.
                             row gap=16 middle {
-                                image "kromedemo/knob.png" id=knob frames=64 frame-at=@dial w=48 h=48 hue=skin-hue
+                                image "knob.png" id=knob frames=64 frame-at=@dial w=48 h=48 hue=skin-hue
                                 slider id=dial @dial 0..1 step=0.02 w=160
-                                image "kromedemo/spinner.png" id=spinner frames=12 across fps=@spin_fps loops=2 w=32 h=32 -> spun
+                                image "spinner.png" id=spinner frames=12 across fps=@spin_fps loops=2 w=32 h=32 -> spun
                                 button "Spin" id=spin -> spin
                             }
                             // Krome slice 8 (KR36): std's dial, a 32-frame strip turned by the
@@ -191,7 +191,7 @@ screen gallery {
                             // skinkit's written in Lua on what any behaviour has.
                             row gap=16 middle {
                                 dial id=turn @turn 0..100 step=1 {
-                                    image "kromedemo/dial.png" part=face frames=32 w=48 h=48
+                                    image "dial.png" part=face frames=32 w=48 h=48
                                 }
                                 pathslider id=along @along 0..100 step=1
                                 text "{turn} / {along}" id=dials
@@ -200,7 +200,7 @@ screen gallery {
                             // size and recoloured; a title in the inline font.
                             row gap=16 middle pixel {
                                 box bg=#05080c pad=8,6 radius=3 border=1 border-color=edge {
-                                    text "{clock}" id=clock font="kromedemo/digits.kbf" size=24 color=#7cfc8a
+                                    text "{clock}" id=clock font="digits.kbf" size=24 color=#7cfc8a
                                 }
                                 text "SKIN DEMO V1.0" id=skin_title font=caps size=16 color=accent
                             }

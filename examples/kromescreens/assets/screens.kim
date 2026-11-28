@@ -3,7 +3,7 @@
 // tab; the game (main.cc) plays a cook into the live status.
 
 use "krome/std"
-script "kromescreens/screens.lua"
+script "screens.lua"
 
 style link {
     color=ring cursor=hand radius=3 pad=2,0 border=1 border-color=clear

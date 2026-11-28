@@ -129,7 +129,7 @@ void advance(KromeModule& s, KromeScreen& sc) {
             // Its scripts are asked for now, and run once all are in.
             if (const JsonValue* list = sc.doc->file->scripts)
                 for (const JsonValue* v = json_first(sc.doc->file->doc, *list); v; v = json_next(sc.doc->file->doc, *v))
-                    if (v->str()) krome_doc(s, name_intern(v->str()), true);
+                    if (v->str()) krome_doc(s, krome_path_name(v->str()), true);
             sc.stage = KromeStage::Scripts;
         } else {
             KromeDoc* d = krome_doc(s, sc.script, true);
@@ -145,7 +145,7 @@ void advance(KromeModule& s, KromeScreen& sc) {
         if (const JsonValue* scripts = sc.doc->file->scripts)
             for (const JsonValue* v = json_first(sc.doc->file->doc, *scripts); v && n < 64; v = json_next(sc.doc->file->doc, *v)) {
                 if (!v->str()) continue;
-                KromeDoc* d = krome_doc(s, name_intern(v->str()), true);
+                KromeDoc* d = krome_doc(s, krome_path_name(v->str()), true);
                 if (d->loading) return;
                 if (d->failed) { krome_error(s, sc.doc->file->file, v->line, nullptr, 0, "script \"%s\": cannot read it", v->str()); continue; }
                 list[n++] = d;
@@ -550,7 +550,7 @@ Name krome_open(Engine& e, const char* script, i32 layer, u32 window) {
     Name n = name_intern(script);
     KromeScreen* sc = new_screen(*s, n, layer);
     sc->window = (u8)window;
-    sc->script = n;
+    sc->script = krome_path_name(script); // the screen is called what it was opened by; its file, by its place
     return n;
 }
 
@@ -562,7 +562,7 @@ Name krome_open(Engine& e, const char* file, const char* screen, i32 layer, u32 
     Name n = name_intern(name.c_str());
     KromeScreen* sc = new_screen(*s, n, layer);
     sc->window = (u8)window;
-    sc->doc = krome_doc(*s, name_intern(file), false);
+    sc->doc = krome_doc(*s, krome_path_name(file), false);
     sc->screen = name_intern(screen);
     return n;
 }
@@ -570,7 +570,7 @@ Name krome_open(Engine& e, const char* file, const char* screen, i32 layer, u32 
 void krome_provide(Engine& e, const char* path, const void* data, usize size) {
     KromeModule* s = krome_state(e);
     if (!s || !path) return;
-    Name n = name_intern(path);
+    Name n = krome_path_name(path);
     u32 generation = 1; // given again: a document already taken takes it as a reload
     for (u32 i = 0; i < s->provided.len; ++i)
         if (s->provided[i].path == n) {

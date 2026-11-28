@@ -365,7 +365,7 @@ void test_sparse_text(kv::TestCtx& c) {
     using namespace kv;
     c.begin("krome sparse from text");
     const char* text =
-        "script \"v/t.lua\"\n"
+        "script \"t.lua\"\n"
         "screen main { box dir=col {\n"
         "  box id=list scroll dir=col w=300 h=240 {\n"
         "    each row in rows height=24 count=@n from=@f {\n"

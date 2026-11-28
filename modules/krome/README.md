@@ -429,7 +429,9 @@ worker of the platform's I/O queue: its node draws nothing until it lands, or, w
 shape is already drawn at another size or colour (a window being resized), that picture
 stretched; `krome_stats` counts the jobs. A path bound to the model (`image=@n.arrow`) may be `""`: no image. An image that
 fails to load draws nothing and does not hold a screen unsettled. An image's string is its
-path: `image "skin/buttons.png"` is `image image="skin/buttons.png"`.
+path: `image "skin/buttons.png"` is `image image="skin/buttons.png"`, read where it is written
+(kim's README: `skin/buttons.png` beside the `.kim`). A document's name is its place in the tree
+(`krome_open(e, "kromedemo/form.kimb", ...)` and a script a `.kimb` names absolute are one file).
 
 **Pictures** (slice 7). `region=x,y,w,h`, in the file's pixels, draws that part of a texture:
 a sheet's cell. It is a look's, so a state moves it (`hover { region=60,0,20,20 }`, written in

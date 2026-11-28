@@ -19,6 +19,18 @@ takes its last value. Flags, styles on a node, strings, uses and scripts stay in
 written, since their order means something. Empty sections are left out. So comments,
 spacing and the order of a line's properties change no byte.
 
+**Paths are read where they are written** (engine slice 15, [docs/design/paths.md](../../docs/design/paths.md)).
+An image's content, `image=`, `mask=`, `font=` naming a file (a word with a `.` or a `/`; a bare
+word is an inline font's name), an inline font's `image=` and a `script` line are resolved
+against the document's own directory (`path_resolve`), from the name it is compiled as
+(`kimc --as`, goldberg's asset path; a relative name is from `/assets`), and written absolute:
+`image "skin.png"` in `/assets/kromedemo/gallery.kim` is `/assets/kromedemo/skin.png`,
+`../stylepacks/b.png` another module's, `/assets/krome/icons/x.svg` from anywhere. One above
+the root is the file's error, at its line. A value that is a parameter or a binding
+(`"{icon}"`, `"@n.cover"`) is left for the build, which reads it from `/assets`. A `use` is a
+module's name, not a path: `use "krome/std"` is `/assets/krome/std.kimb` from any file. A file
+written before slice 15 is rewritten by `tools/kvpaths/kvpaths.lua migrate`.
+
 **Lines** are a sidecar, `"lines"`, the last member, one per entry in a fixed walk (in
 `kim.h`). `KV_KIM_NO_LINES` leaves it out and changes no other byte.
 
