@@ -1,0 +1,46 @@
+# Heavy tests: the backlog
+
+Nov 28, 2026 · @starekrow · a running list
+
+The tests too slow, too large or too dependent on one machine to run in `kormake test`, and
+what each is owed. `kormake test` stays fast enough to run after every change. What it cannot
+cover is written here, so the gap is known and not forgotten. Add a row when a PRD settles for
+less than it asked; strike it out with the date it ran, and where its result was recorded.
+
+**Principles:** [5. Fail loudly, with names](../principles.md#5-fail-loudly-with-names): a
+decoder that reads a stranger's bytes is where a silent failure costs most.
+
+## How the fuzzers run
+
+Each of the engine's fuzzers is a seeded mutation loop inside its module's unit tests: a few
+small files, each with one to six bytes set, flipped, inserted or cut, decoded again and
+again. Every refusal must come with a reason. The tests run a fixed number of rounds, so a
+test run is the same run each time.
+
+`KV_FUZZ_SECONDS=N` runs a loop for N seconds instead, with its seed taken from the clock and
+printed at the start, so a failure can be run again with `KV_FUZZ_SEED`. A slice's checks run
+each loop it adds for 60 seconds under `--sanitize address,undefined` (engine slice 16,
+Decided 4).
+
+There is no libFuzzer target: it needs clang, and the Linux toolchain builds with gcc.
+Coverage-guided fuzzing would find what a mutation loop's few seeds never reach.
+
+## The backlog
+
+| what | owed | from | why it is not in `kormake test` |
+|---|---|---|---|
+| BMP decoder fuzzed for hours | hours under `address,undefined`; then a libFuzzer run | KR51, engine slice 16 | time |
+| PNG decoder fuzzed for hours | as BMP | engine slice 16 | time; PNG had no fuzzer before slice 16 |
+| JPEG decoder fuzzed for hours | as BMP | KR25, engine slice 11 | time |
+| A zip mount fuzzed from the archive's bytes, for hours | under `address,undefined` and, mount and read together, `thread` | KR58, engine slice 16 | time |
+| Blackwing's skin corpus through BMP and the zip mount | every `.wsz` decoded and mounted, against the reference hashes | KR51, KR58 | the corpus is Blackwing's, and large; run from Blackwing's checkout |
+| A libFuzzer target per decoder | `-fsanitize=fuzzer` builds of the same entry points | engine slice 16, Decided 4 | needs a clang toolchain on Linux |
+| Present damage at 4K | the program's and the compositor's time, with and without damage | KR57, engine slice 16 | needs a 4K display and a compositor's own timings |
+| XML and D-Bus fuzzers for hours | as BMP | engine slices before 16 | time |
+
+## See also
+
+- [Engine slice 16](../PRDs/Engine-Slice-16-PRD.md): where the minute's runs and most of
+  these rows came from.
+- [kormake's README](../../tools/kormake/README.md): `--sanitize` and the build directories it
+  makes.
