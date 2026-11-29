@@ -255,9 +255,9 @@ def slider {
         box [slider-track] middle {
             box [slider-fill] part=fill
         }
-        box dir=row w=fill middle pad=0,0,14,0 {
+        box dir=row w=fill middle part=run {
             box part=lead w=0 h=1
-            box [slider-knob]
+            box [slider-knob] part=knob
         }
     }
 }

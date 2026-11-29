@@ -311,7 +311,7 @@ void looks(Build& b, const KromeFrame* fr, u32 node, const KimbFile& f, u32 line
     if (!l || !l->is_object()) return;
     for (const JsonValue* st = json_first(f.doc, *l); st; st = json_next(f.doc, *st)) {
         KromeState state;
-        if (!krome_state_of(st->key, &state)) { error(b, fr, f.file, st->line ? st->line : line, "'%s' is not a state (hover, pressed, focused, disabled, selected)", st->key); continue; }
+        if (!krome_state_of(st->key, &state)) { error(b, fr, f.file, st->line ? st->line : line, "'%s' is not a state (hover, pressed, focused, disabled, selected, selected-hover, selected-pressed)", st->key); continue; }
         props(b, fr, node, f, st->line ? st->line : line, st, state);
     }
 }

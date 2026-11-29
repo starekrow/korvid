@@ -35,8 +35,10 @@ enum class KromeAlign : u8 { Start, Center, End };
 // at the node's alignment, repeated from its top left, or stretched between fixed borders.
 enum class KromeFit   : u8 { Stretch, Natural, Tile, Slice };
 
-// The states a look may differ in. Base is the node's own look.
-enum class KromeState : u8 { Base, Hover, Pressed, Focused, Disabled, Selected, Count };
+// The states a look may differ in. Base is the node's own look. SelectedHover and
+// SelectedPressed (`selected-hover`, `selected pressed`: engine slice 16, KR52) are a selected
+// node's look while the pointer is over it or presses it, laid over `selected`'s.
+enum class KromeState : u8 { Base, Hover, Pressed, Focused, Disabled, Selected, SelectedHover, SelectedPressed, Count };
 
 // One axis's size: hug the content, fill what the parent gives, or a number; any of them
 // bounded by [lo, hi]. `set` says the mode was written (a bare `fill` flag fills the
@@ -72,6 +74,7 @@ struct KromeLook {
     // first, 1 the last). Playing at `fps` from where it is, `loops` times (0 for ever),
     // resting on its last frame.
     u32   frames = 1;
+    f32   frame_pitch = 0.0f;              // `frames=28,15`: a frame every 15 pixels, the region the frame's size (KR55); 0: end to end
     f32   frame = 0.0f;
     bool  frame_at = false;
     f32   fps = 0.0f;

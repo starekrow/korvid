@@ -743,6 +743,119 @@ void test_given_pixels(TestCtx& c) {
     engine_shutdown(e);
 }
 
+template <u32 N> struct Nums { f32 v[N]; };
+
+// The fills of the boxes a screen paints, in order: words[2] of each box record.
+void fills_of(KromeModule& s, KromeScreen& sc, Array<u32>& out) {
+    UiList l;
+    l.init(mem_general());
+    krome_paint_screen(s, sc, l);
+    out.clear();
+    for (u32 i = 0; i < l.count(); ++i) {
+        const u32* w = l.words.data + l.offsets[i];
+        if ((w[0] & 3u) == 0u && w[2]) out.push(w[2]);
+    }
+    l.free();
+}
+
+// Engine slice 16's three for Krome: a toggle's four looks (KR52), a strip at a pitch (KR55),
+// and a behaviour's state reaching its parts, std's slider by its parts (KR56).
+void test_slice16_looks(TestCtx& c) {
+    c.begin("krome placed: four looks, a pitch, parts' states");
+    Engine e;
+    KV_CHECK(c, engine_init(e, k_list));
+    KromeModule& s = *krome_state(e);
+    krome_viewport(e, 400, 200, 1.0f);
+    const char* text =
+        "use \"krome/std\"\n"
+        "screen main { box dir=col {\n"
+        "  box id=tog selected w=20 h=20 bg=#111111 -> flip {\n"
+        "    pressed { bg=#220000 }\n"
+        "    selected { bg=#000033 }\n"
+        "    selected pressed { bg=#004400 }\n"
+        "    selected-hover { bg=#005500 }\n"
+        "  }\n"
+        "  box id=plain w=20 h=20 bg=#111111 -> flop {\n"
+        "    pressed { bg=#220000 }\n"
+        "    selected pressed { bg=#004400 }\n"
+        "  }\n"
+        "  image \"vol.png\" id=vol region=0,0,68,13 frames=28,15\n"
+        "  image \"bal.png\" id=bal frames=4,9\n"
+        "  box id=sl behave=slider @v 0..100 w=200 h=20 {\n"
+        "    box dir=row w=fill middle part=run {\n"
+        "      box part=lead w=0 h=1\n"
+        "      box part=knob w=30 h=10 bg=#ff0000 { pressed { bg=#00ff00 } }\n"
+        "    }\n"
+        "  }\n"
+        "} }\n";
+    Name scn = open_kim(c, e, "t/s16.kim", text, "main");
+    for (u32 i = 0; i < 400 && !krome_ready(e, scn); ++i) { frames(e, 1); time_sleep(0.001); }
+    frames(e, 2);
+    KV_CHECK(c, krome_ready(e, scn));
+    if (!krome_ready(e, scn)) { engine_shutdown(e); return; }
+    KromeScreen& sc = *krome_screen(s, scn);
+    auto bg = [&](const char* id, KromeState st) {
+        u32 n = krome_find(sc.tree, name_intern(id));
+        color k = n == KROME_NONE ? color{} : sc.tree.resolve_look(n, st, nullptr).bg;
+        return (u32)(k.r * 255 + 0.5f) << 16 | (u32)(k.g * 255 + 0.5f) << 8 | (u32)(k.b * 255 + 0.5f);
+    };
+    // KR52: selected and pressed at once, chosen over each alone; selected and hovered; selected alone.
+    KV_CHECK(c, bg("tog", KromeState::Pressed) == 0x004400u && bg("tog", KromeState::Hover) == 0x005500u && bg("tog", KromeState::Base) == 0x000033u);
+    // Not selected: the pair's look is not taken.
+    KV_CHECK(c, bg("plain", KromeState::Pressed) == 0x220000u && bg("plain", KromeState::Base) == 0x111111u);
+
+    // KR55: 28 frames 15 apart, each the region's 68 x 13; without a region, a frame is a pitch.
+    u32 vol = krome_find(sc.tree, name_intern("vol"));
+    KV_CHECK(c, rect_is(rect_of(e, scn, "vol"), 0, 40, 68, 13));
+    KromeLook vl = sc.tree.resolve_look(vol, KromeState::Base, nullptr);
+    rect2 src;
+    KV_CHECK(c, krome_image_source(vl, 68, 420, false, 3, &src) && rect_is(src, 0, 45, 68, 13));
+    KV_CHECK(c, krome_image_source(vl, 68, 420, false, 27, &src) && rect_is(src, 0, 405, 68, 13));
+    KV_CHECK(c, !krome_image_source(vl, 68, 410, false, 0, &src)); // the last frame past the file's end
+    KV_CHECK(c, rect_of(e, scn, "bal").h == 9.0f);
+    KromeTree t;
+    t.init(mem_general());
+    u32 im = t.add(KromeType::Image);
+    KV_CHECK(c, t.set(im, "region", KromeValue::nums(Nums<4>{{0, 0, 10, 20}}.v, 4)) == nullptr);
+    KV_CHECK(c, t.set(im, "frames", KromeValue::nums(Nums<2>{{4, 15}}.v, 2)) == nullptr);
+    KV_CHECK(c, !krome_image_source(t.resolve_look(im, KromeState::Base, nullptr), 10, 200, false, 0, &src)); // a pitch under the frame's 20: overlapping
+    KV_CHECK(c, t.set(im, "frames", KromeValue::nums(Nums<2>{{4, 0}}.v, 2)) != nullptr && t.set(im, "frames", KromeValue::nums(Nums<4>{{4, 1, 2, 3}}.v, 4)) != nullptr);
+    t.free();
+
+    // KR56: the knob is a part; pressed while the slider is, its own pressed look drawn.
+    u32 sl = krome_find(sc.tree, name_intern("sl"));
+    KV_CHECK(c, sl != KROME_NONE);
+    if (sl == KROME_NONE) { engine_shutdown(e); return; }
+    u32 errors = krome_errors(e) ? krome_errors(e)->count : 0;
+    Array<u32> before{}, during{}, after{};
+    fills_of(s, sc, before);
+    rect2 r = sc.tree.nodes[sl].rect;
+    krome_pointer(s, r.x + 5, r.y + r.h / 2, false, 0.0f, false);
+    krome_pointer(s, r.x + 5, r.y + r.h / 2, true, 0.0f, false);
+    fills_of(s, sc, during); // painted while held: a frame here, with no window, would move the pointer away
+    krome_pointer(s, r.x + 5, r.y + r.h / 2, false, 0.0f, false);
+    frames(e, 1);
+    fills_of(s, sc, after);
+    bool changed = false, back = before.len == after.len;
+    for (u32 i = 0; i < before.len && i < during.len; ++i) changed = changed || before[i] != during[i];
+    for (u32 i = 0; back && i < before.len; ++i) back = before[i] == after[i];
+    KV_CHECK(c, changed && back);
+    // The knob's width from its part: 30. Pressed at its half-width from the left: the least;
+    // at the right end: the most, the lead the run less the knob.
+    KV_CHECK(c, atof(krome_model_text(e, scn, "v")) == 0.0);
+    krome_pointer(s, r.x + r.w - 1, r.y + r.h / 2, false, 0.0f, false);
+    krome_pointer(s, r.x + r.w - 1, r.y + r.h / 2, true, 0.0f, false);
+    krome_pointer(s, r.x + r.w - 1, r.y + r.h / 2, false, 0.0f, false);
+    frames(e, 2);
+    KV_CHECK(c, atof(krome_model_text(e, scn, "v")) == 100.0);
+    u32 run = krome_find_part(sc.tree, sl, name_intern("run")), lead = krome_find_part(sc.tree, sl, name_intern("lead"));
+    KV_CHECK(c, run != KROME_NONE && lead != KROME_NONE && sc.tree.nodes[lead].rect.w > sc.tree.nodes[run].rect.w - 31 && sc.tree.nodes[lead].rect.w < sc.tree.nodes[run].rect.w - 29);
+    // No track and no fill: no error for the parts it lacks.
+    KV_CHECK(c, (krome_errors(e) ? krome_errors(e)->count : 0) == errors);
+    before.free(); during.free(); after.free();
+    engine_shutdown(e);
+}
+
 // std's dial (KR36): a strip whose frame follows the value, the pointer's angle setting it,
 // the slider's keys.
 void test_dial(TestCtx& c) {
@@ -935,6 +1048,7 @@ void test_placed(TestCtx& c) {
     test_masks_kim(c);
     test_mask_looks(c);
     test_given_pixels(c);
+    test_slice16_looks(c);
     test_dial(c);
     test_pathslider(c);
 }

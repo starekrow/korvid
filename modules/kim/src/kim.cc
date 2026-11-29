@@ -466,12 +466,19 @@ struct Parser {
     // A state's look among a node's children (`hover { bg=accent }`), as a style has: true
     // when there was one, read up to and past its closing brace.
     bool node_look(Node* n) {
-        static const char* const states[] = {"hover", "pressed", "focused", "disabled", "selected"};
+        static const char* const states[] = {"hover", "pressed", "focused", "disabled", "selected", "selected-hover", "selected-pressed"};
         usize was = at;
         const char* w = word();
         bool state = false;
         for (const char* st : states) if (w && !strcmp(w, st)) state = true;
         if (state) blanks();
+        // `selected pressed { ... }`, two words: the state `selected-pressed` (KR52).
+        if (state && !strcmp(w, "selected") && peek() != '{') {
+            usize two = at;
+            const char* w2 = word();
+            if (w2 && (!strcmp(w2, "pressed") || !strcmp(w2, "hover"))) { w = !strcmp(w2, "pressed") ? "selected-pressed" : "selected-hover"; blanks(); }
+            else at = two;
+        }
         if (!state || peek() != '{') { at = was; return false; }
         u32 sl = line;
         Look look{w, sl, {}};

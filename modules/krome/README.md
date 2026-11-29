@@ -243,6 +243,9 @@ built; what they return is a table of behaviours by name. C++ registers one with
 `krome_behaviour(e, "name", KromeBehaviourDesc{...})`: the same calls on a `KromeWidget&`,
 with a `state` blob of `state_size` bytes. A name registered both ways is an error at the
 second. A behaviour's node takes its own presses: its release fires no event of its own.
+Its parts (`part=thumb` under it) show its pointer state (engine slice 16, KR56): a part's
+`pressed` look while the behaviour is pressed, whether or not the pointer is on the part (a
+dragged thumb), its `hover` while it or the behaviour is hovered.
 Two more calls draw and choose: `update(w)` when the node is built and whenever its bound
 key changes, to draw its parts (`w:part(name, prop, value)` on a descendant marked
 `part=name`, a boolean value setting or clearing a flag; it never writes the model); and
@@ -461,7 +464,11 @@ node's own box (its `bg`, if any, multiplies it, as before); natural and sliced,
 drawn under the pieces and each piece is the `tint`.
 
 **Strips.** `frames=N` makes the image (or its region) N frames of one size, down it, or
-across with the flag `across`; the node measures as one frame. `frame=3` picks one from 0,
+across with the flag `across`; the node measures as one frame. `frames=28,15` puts them at a
+pitch (engine slice 16, KR55): the region is one frame, and each next is 15 pixels on, so a
+sheet with something between its frames (Winamp's `volume.bmp`) is drawn as it is; without a
+region a frame is one pitch. A pitch under the frame's size, or a last frame past the file's
+end, draws nothing, said once as a region outside its file is. `frame=3` picks one from 0,
 `frame-at=0.5` one by a fraction (0 the first, 1 the last), both held inside the strip and
 either bound (`frame-at=@level`: a knob of 64 states following the model, with no rebuild).
 `fps=10` plays it from where it is on the Frame cycle's clock, `loops=2` times (0, the
@@ -526,7 +533,7 @@ input), `menu-item`, `panel`; and slice 4's, their behaviours in `assets/std.lua
 
 | widget | written | does |
 |---|---|---|
-| `slider` | `slider @level 0..100 step=5` | press, drag, arrows, Page Up/Down, Home/End, wheel; update draws fill and knob |
+| `slider` | `slider @level 0..100 step=5` | press, drag, arrows, Page Up/Down, Home/End, wheel; update draws fill and knob, each only where its part is there. Its parts: `fill`, `run` (the row the knob runs in), `lead`, `knob`, whose laid-out width the value runs over less (engine slice 16, KR56) |
 | `dial` | `dial @vol 0..100 { image "knob.png" part=face frames=32 }` | the face's frame follows the value; the pointer's angle sets it (slice 8); the slider's keys and wheel |
 | `progress` | `progress @done` | a bar `done` wide (`"40%"`) |
 | `radio` | `radio "Fast" @mode=fast` | `@key=value` |

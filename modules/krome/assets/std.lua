@@ -16,10 +16,16 @@ end
 
 -- ---- slider: a knob over a track --------------------------------------------------------
 
-local knob = 14 -- the knob's width: the value runs over the track less it
+-- The knob's width, from its part (`part=knob`: engine slice 16, KR56); the value runs over
+-- the slider less it. 14, the style's, until it is laid out, or when there is no knob.
+local function knob_of(w)
+  local r = w:part_rect("knob")
+  return r and r.w > 0 and r.w or 14
+end
 
 local function slider_at(w, x)
   local lo, hi = range(w)
+  local knob = knob_of(w)
   local k = clamp((x - knob / 2) / math.max(1, w.rect.w - knob), 0, 1)
   return settle(w, lo + (hi - lo) * k)
 end
@@ -46,12 +52,13 @@ local slider = {
     w:set(settle(w, (tonumber(w.value) or lo) + (dy > 0 and step or -step)))
     return true
   end,
+  -- Each part is set only where it is there: a skin's slider may have no track or fill.
   update = function(w)
     local lo, hi = range(w)
     local k = clamp(((tonumber(w.value) or lo) - lo) / (hi - lo), 0, 1)
-    local pct = string.format("%.3f%%", k * 100)
-    w:part("fill", "w", pct)
-    w:part("lead", "w", pct)
+    if w:part_rect("fill") then w:part("fill", "w", string.format("%.3f%%", k * 100)) end
+    local run = w:part_rect("run") -- the row the knob runs in; the node's own width without one
+    if w:part_rect("lead") then w:part("lead", "w", k * math.max(0, (run and run.w or w.rect.w) - knob_of(w))) end
   end,
 }
 

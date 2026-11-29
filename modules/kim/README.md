@@ -78,4 +78,7 @@ the command line; goldberg compiles `.kim` in process (its built-in `kim` conver
 - **A state's word among a node's children is a look**, when a block follows it on its line:
   `hover { region=20,0,20,20 }` is the node's `"looks": {"hover": {...}}`, as a style's is
   (Krome slice 7). A definition named `hover`, `pressed`, `focused`, `disabled` or
-  `selected` cannot be used with a block of children.
+  `selected` cannot be used with a block of children. `selected pressed { ... }` and
+  `selected hover { ... }` (or `selected-pressed`, `selected-hover`) are a selected node's look
+  while it is pressed or hovered, over `selected`'s alone (engine slice 16, KR52): a toggle's
+  four pictures.

@@ -236,8 +236,9 @@ hole in what slice 15 shipped, so it goes first, before anything else in this sl
 - **KR55.** `frames=28,15`: a count and a pitch in the image's pixels, along the strip's axis.
   The frame's size is still the region's. A pitch smaller than the frame's size is an error,
   as is a strip that runs past its file.
-- **KR56.** A part's look that names `pressed` or `hover` sees its behaviour's node's state,
-  unless the pointer is on the part itself. The behaviour is the nearest ancestor with one.
+- **KR56.** A part's look that names `pressed` sees its behaviour's node's state, whether or
+  not the pointer is on the part itself (a dragged thumb is under the pointer). The behaviour
+  is the nearest ancestor with one.
   Std's slider makes its knob a part, takes its size from `w:part_rect("knob")` (KR36b's call)
   with 14 as the fallback before the first layout, and calls neither `part` nor `part_rect` on
   a part that is not there. `krome_set_part` still reports a part that is missing, since that
@@ -527,3 +528,30 @@ done, but for the inflate on the workers (above, not met). As above, and:
   (`SDL_VIDEO_DRIVER=x11`). Every suite on linux-debug, linux-dev, linux-ship, and linux-debug
   under `--sanitize address,undefined`, where `popup windows` is skipped: the desktop's own
   libraries (libdecor's fontconfig) leak at exit. `tools/doccheck.sh` reports nothing.
+
+**Milestone 7, Krome's three (KR52, KR55, KR56): built Nov 28, 2026.** As above, and:
+
+- **KR52.** `KromeState::SelectedHover` and `SelectedPressed` (`selected-hover`,
+  `selected-pressed`, or two words in `.kim`: `selected pressed { ... }`), laid over
+  `selected`'s look when the node is selected and the pointer's state is the pair's, before
+  `disabled`'s. kim, kimb and the build's lists of states take them.
+- **KR55.** `frames=28,15` (kimb types `frames` as `Box4`, so one number or two): the region is
+  one frame and each next is a pitch on. Without a region a frame is one pitch. A pitch under
+  the frame's size, or a last frame past the file's end, is the region-outside case: drawn
+  as nothing, said once.
+- **KR56.** A part shows its behaviour's `pressed` while the behaviour is pressed, the pointer
+  on the part or not (the draft said "unless the pointer is on the part itself", which a
+  dragged thumb would have broken), and `hover` as it was. Std's slider: the knob is a part
+  (`part=knob`), the row it runs in another (`part=run`); the value runs over the run less
+  the knob's laid-out width (14 until laid out); the lead is set in pixels, so the knob's
+  width is no longer the row's hard-coded padding; `fill` and `lead` are set only where they
+  are there.
+- **Checked:** `krome_tests` (854: `four looks, a pitch, parts' states`: a selected toggle's
+  pressed, hovered and plain looks, and an unselected one's; 28 frames at 15 measured 68 x 13,
+  frames 3 and 27 cut where they are, a strip past its file and a pitch under its frame
+  refused; std's behaviour on a knob 30 wide, painted pressed while held and as it was after,
+  the least at the knob's half-width and the most at the end with the lead the run less 30, no
+  error for the track and fill it lacks), `kim_tests` (62). Every suite on linux-debug,
+  linux-dev, linux-ship, and linux-debug under `--sanitize address,undefined`; render-gate on
+  Vulkan and the CPU renderer; `tools/doccheck.sh` reports nothing. kromedemo's own slider
+  pictures were not compared before and after.

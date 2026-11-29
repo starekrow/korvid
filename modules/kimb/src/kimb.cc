@@ -235,7 +235,7 @@ constinit const KimbKernelProp k_props[] = {
     {"fps", KimbType::Number, false},
     {"frame", KimbType::Number, false},
     {"frame-at", KimbType::Number, false},
-    {"frames", KimbType::Number, false},
+    {"frames", KimbType::Box4, false}, // a count, or a count and a pitch (KR55)
     {"font", KimbType::Path, false},
     {"gain", KimbType::Gain, false},
     {"gap", KimbType::Number, true},
@@ -288,7 +288,7 @@ constinit const KimbKernelProp k_props[] = {
 const char* const k_nodes[] = {"box", "text", "image", "hit", "edit"};
 const char* const k_flags[] = {"fill", "clip", "scroll", "disabled", "selected", "hidden", "left", "center", "right", "top", "middle", "bottom",
                                "subpixel", "nowrap", "multiline", "readonly", "focusable", "nofocus", "secret", "tabs", "pixel", "across", "marquee-drag", "mask-alpha"};
-const char* const k_states[] = {"hover", "pressed", "focused", "disabled", "selected"};
+const char* const k_states[] = {"hover", "pressed", "focused", "disabled", "selected", "selected-hover", "selected-pressed"};
 
 bool in(const char* w, const char* const* list, u32 n) {
     for (u32 i = 0; i < n; ++i) if (!strcmp(w, list[i])) return true;
@@ -357,7 +357,7 @@ const KimbKernelProp* kimb_kernel_prop(const char* name) {
 }
 bool kimb_kernel_node(const char* w) { return in(w, k_nodes, 5); }
 bool kimb_kernel_flag(const char* w) { return in(w, k_flags, sizeof k_flags / sizeof k_flags[0]); }
-bool kimb_state(const char* w) { return in(w, k_states, 5); }
+bool kimb_state(const char* w) { return in(w, k_states, 7); }
 
 bool kimb_type_of(const char* name, KimbType* out) {
     struct T { const char* n; KimbType t; };
@@ -515,7 +515,7 @@ struct Checker {
     void node_looks(u32 line, const JsonValue* looks) {
         if (!looks) return;
         for (const JsonValue* l = json_first(f.doc, *looks); l; l = json_next(f.doc, *l)) {
-            if (!kimb_state(l->key)) { err(line, "'%s' is not a state (hover, pressed, focused, disabled, selected)", l->key); continue; }
+            if (!kimb_state(l->key)) { err(line, "'%s' is not a state (hover, pressed, focused, disabled, selected, selected-hover, selected-pressed)", l->key); continue; }
             char what[48];
             format(what, sizeof what, "%s.", l->key);
             kernel_props(line, what, l, true);
@@ -622,7 +622,7 @@ struct Checker {
         kernel_props(line, "", json_get(f.doc, st, "p"), false);
         if (const JsonValue* looks = json_get(f.doc, st, "looks"))
             for (const JsonValue* l = json_first(f.doc, *looks); l; l = json_next(f.doc, *l)) {
-                if (!kimb_state(l->key)) { err(l->line ? l->line : line, "'%s' is not a state (hover, pressed, focused, disabled, selected)", l->key); continue; }
+                if (!kimb_state(l->key)) { err(l->line ? l->line : line, "'%s' is not a state (hover, pressed, focused, disabled, selected, selected-hover, selected-pressed)", l->key); continue; }
                 char what[48];
                 format(what, sizeof what, "%s.", l->key);
                 kernel_props(l->line ? l->line : line, what, l, true);

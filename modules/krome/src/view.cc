@@ -176,7 +176,15 @@ bool krome_image_source(const KromeLook& l, f32 w, f32 h, bool across, u32 frame
         *out = rect2{l.region[0], l.region[1], l.region[2], l.region[3]};
         inside = l.region[0] + l.region[2] <= w && l.region[1] + l.region[3] <= h;
     }
-    if (l.frames > 1) {
+    if (l.frames > 1 && l.frame_pitch > 0.0f) {
+        // At a pitch (KR55): the region is one frame, the next `pitch` pixels on; the strip's
+        // last frame must end inside the file, and a pitch under the frame's size overlaps.
+        u32 f = frame < l.frames ? frame : l.frames - 1;
+        f32 last = l.frame_pitch * (f32)(l.frames - 1);
+        if (!(l.set & KROME_LOOK_REGION)) { if (across) out->w = l.frame_pitch; else out->h = l.frame_pitch; } // no region: a frame is one pitch
+        if (across) { out->x += l.frame_pitch * (f32)f; inside = inside && out->x - l.frame_pitch * (f32)f + last + out->w <= w && l.frame_pitch >= out->w; }
+        else { out->y += l.frame_pitch * (f32)f; inside = inside && out->y - l.frame_pitch * (f32)f + last + out->h <= h && l.frame_pitch >= out->h; }
+    } else if (l.frames > 1) {
         u32 f = frame < l.frames ? frame : l.frames - 1;
         if (across) { out->w /= (f32)l.frames; out->x += out->w * (f32)f; }
         else { out->h /= (f32)l.frames; out->y += out->h * (f32)f; }
@@ -406,6 +414,15 @@ KromeState state_of(const Paint& p, u32 node) {
     // pressed button grows no ring).
     if (krome_is_focused(p.s, p.sc.id, p.overlay, node) && (p.s.focus.keyboard || p.tree.nodes[node].type == KromeType::Edit)) return KromeState::Focused;
     if (node == p.pressed) return KromeState::Pressed;
+    // A behaviour's part (`part=thumb`) shows its behaviour's state (KR56): pressed while the
+    // behaviour is, the pointer on the part or not (a dragged thumb); hovered as it is.
+    if (!p.tree.nodes[node].part.is_null()) {
+        for (u32 b = p.tree.nodes[node].parent; b != KROME_NONE && b < p.tree.nodes.len; b = p.tree.nodes[b].parent) {
+            if (p.tree.nodes[b].behave.is_null()) continue;
+            if (b == p.pressed) return KromeState::Pressed;
+            break;
+        }
+    }
     for (u32 i = 0; i < p.hovered_n; ++i) if (p.hovered[i] == node) return KromeState::Hover;
     return KromeState::Base;
 }

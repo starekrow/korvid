@@ -164,8 +164,13 @@ bool look_prop(KromeLook& l, const char* prop, const KromeValue& v, const char**
         return true;
     }
     if (!strcmp(prop, "frames")) {
-        if (v.kind != KromeValue::Number || v.n < 1 || v.n > 4096 || v.n != (f32)(u32)v.n) { *why = "frames takes a whole number from 1 to 4096"; return true; }
-        l.frames = (u32)v.n;
+        // A count, or a count and a pitch (KR55): `frames=28,15`, 28 frames 15 pixels apart.
+        f32 fr[4];
+        u32 count = 0;
+        static const char* const bad = "frames takes a whole number from 1 to 4096, and may add a pitch above 0: frames=28,15";
+        if (!numbers(v, fr, 4, &count) || (count != 1 && count != 2) || fr[0] < 1 || fr[0] > 4096 || fr[0] != (f32)(u32)fr[0] || (count == 2 && !(fr[1] > 0))) { *why = bad; return true; }
+        l.frames = (u32)fr[0];
+        l.frame_pitch = count == 2 ? fr[1] : 0.0f;
         l.set |= KROME_LOOK_FRAMES;
         return true;
     }
@@ -571,6 +576,11 @@ KromeLook KromeTree::resolve_look(u32 node, KromeState state, const KromeLook* p
     u32 flags = n.flags;
     for (u32 p = n.parent; p != KROME_NONE && p < nodes.len; p = nodes[p].parent) flags |= nodes[p].flags & (KROME_SELECTED | KROME_DISABLED);
     if ((flags & KROME_SELECTED) && state != KromeState::Selected && n.states[(u32)KromeState::Selected]) overlay(l, looks[n.states[(u32)KromeState::Selected] - 1]);
+    // Selected and the pointer's state at once (KR52: a toggle's four pictures), over each alone.
+    if (flags & KROME_SELECTED) {
+        KromeState both = state == KromeState::Pressed ? KromeState::SelectedPressed : state == KromeState::Hover ? KromeState::SelectedHover : KromeState::Base;
+        if (both != KromeState::Base && n.states[(u32)both]) overlay(l, looks[n.states[(u32)both] - 1]);
+    }
     if ((flags & KROME_DISABLED) && state != KromeState::Disabled && n.states[(u32)KromeState::Disabled]) overlay(l, looks[n.states[(u32)KromeState::Disabled] - 1]);
     if (!(l.set & KROME_LOOK_COLOR)) l.text_color = parent ? parent->text_color : color{1, 1, 1, 1};
     if (!(l.set & KROME_LOOK_FONT)) l.font = parent ? parent->font : name_intern(KROME_DEFAULT_FONT);
@@ -610,7 +620,7 @@ const char* krome_type_name(KromeType t) {
     return "?";
 }
 
-static const char* const k_states[] = {"base", "hover", "pressed", "focused", "disabled", "selected"};
+static const char* const k_states[] = {"base", "hover", "pressed", "focused", "disabled", "selected", "selected-hover", "selected-pressed"};
 const char* krome_state_name(KromeState s) { return (u32)s < (u32)KromeState::Count ? k_states[(u32)s] : "?"; }
 bool krome_state_of(const char* name, KromeState* out) {
     for (u32 i = 1; i < (u32)KromeState::Count; ++i) if (!strcmp(name, k_states[i])) { *out = (KromeState)i; return true; }

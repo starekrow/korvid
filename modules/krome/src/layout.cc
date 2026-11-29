@@ -72,7 +72,9 @@ struct Layout {
             if (l.set & KROME_LOOK_REGION) c = vec2{l.region[2], l.region[3]};
             else if (m.image && (l.set & KROME_LOOK_IMAGE)) c = m.image(m.user, l.image);
             // A strip, as one of its frames.
-            if (l.frames > 1) {
+            if (l.frames > 1 && l.frame_pitch > 0.0f) { // at a pitch: the region is one frame, or without one a frame is a pitch
+                if (!(l.set & KROME_LOOK_REGION)) { if (n.flags & KROME_ACROSS) c.x = l.frame_pitch; else c.y = l.frame_pitch; }
+            } else if (l.frames > 1) {
                 if (n.flags & KROME_ACROSS) c.x /= (f32)l.frames;
                 else c.y /= (f32)l.frames;
             }

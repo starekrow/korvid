@@ -146,7 +146,7 @@ void test_kim_check(kv::TestCtx& c) {
         "}\n"
         "style b [a] { frob=1 }\n"),               // 5
         "t.kim:2: hover.pad is layout, which a look cannot set\n"
-        "t.kim:3: 'hovered' is not a state (hover, pressed, focused, disabled, selected)\n"
+        "t.kim:3: 'hovered' is not a state (hover, pressed, focused, disabled, selected, selected-hover, selected-pressed)\n"
         "t.kim:1: style a starts from itself\n"
         "t.kim:5: 'frob' is not a property\n"
         "t.kim:5: style b starts from itself\n"));
