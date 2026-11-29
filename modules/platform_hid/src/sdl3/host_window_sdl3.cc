@@ -60,6 +60,12 @@ bool hid_video_up() {
     // background included. The engine does not (engine slice 14, KR47): the frame loop holds
     // the display while a game is being played (platform_keep_awake), and nothing else does.
     SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "1");
+    // A click on a window of the program's that is not focused is that window's, focus and
+    // all, as Win32 gives it (engine slice 17, KR66). SDL's default drops it: on Wayland a
+    // press within 10 ms of the focus coming is ignored, and the compositor focuses a window
+    // on the click itself, so under GNOME the first click on a second window did nothing. On
+    // macOS it is the window's acceptsFirstMouse.
+    SDL_SetHint(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1");
     if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) {
         KV_ERROR("hid", "SDL video unavailable: %s", SDL_GetError());
         return false;
