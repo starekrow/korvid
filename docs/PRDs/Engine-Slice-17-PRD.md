@@ -233,3 +233,85 @@ Nov 28, 2026, at review.
 3. **KR62 clears through SDL's property**, not an all-opaque surface: the easy thing that was
    missed. SDL's null clear faults in its own conversion (above), and the property is what
    its backends read.
+
+## Status
+
+Built Nov 28 on the branch `slice-17` (from `main`, b8315da), on Linux. The Win32 and D3D12
+halves are written, not built.
+
+**Milestone 1, the small three (KR59, KR61, KR64): built Nov 28, 2026.** As above, and:
+
+- **KR59.** `BmpImage::clipped_runs` counts the runs clipped. A run clipped to nothing (one
+  that begins at the row's end, after another was clipped) is counted too. The texture loads
+  do not log the count: nothing reads it but the tests.
+- **KR61.** No change to `zip_find_end`'s callers: the check reads only the tail it is given.
+  Where the central directory is inside the tail, its first header's signature is checked;
+  where it is before the tail, the directory must end where the record (or the Zip64 records)
+  begins, as every writer lays one out. An empty archive's record must point at itself. The
+  mount says the bytes passed over at info.
+- **KR64.** As above.
+- **Checked:** `image_tests` (222: a run of 8 in a 7-wide row, an absolute run of 4 after 4,
+  RLE4's run of 6 and its odd absolute run cut to 1, each decoded with the row's pixels and
+  every other row's as the file's), `pack_tests` (1,173: 13,840 bytes of junk after a zip,
+  read; a false record in the junk pointing at a local header, and one pointing at nothing,
+  passed over; the true record broken, refused), `asset_render_tests` (677: a path given
+  first, Ready, no failure heard). Every suite of the four on linux-debug, linux-dev,
+  linux-ship, and linux-debug under `--sanitize address,undefined`. The fuzz loops a minute
+  each under the address and undefined sanitizers: BMP 6.1 million mutated files, PNG 42.4
+  million, JPEG 0.9 million, the mount 23,876 archives, all clean. Blackwing's corpus is
+  Blackwing's to run.
+
+**Milestone 2, windows (KR62, KR65, KR63): built Nov 28, 2026.** As above, and:
+
+- **KR62.** Not an all-opaque surface (Decided 3): SDL's `SDL_PROP_WINDOW_SHAPE_POINTER`
+  cleared, and X11's input and bounding shapes reset by the backend. Win32's clear was already
+  safe (its region).
+- **KR63.** A request is told as declined after half a second on every platform, not "the
+  second configure" on Wayland: SDL does not say configures. Under GNOME's Wayland session a
+  framed window maximized to 1,920 x 1,043 (the work area less libdecor's title bar) and a
+  transparent one with no frame to 1,920 x 1,080, the work area as SDL gives it there; under
+  X11 the same at its scale of 2. No compositor that declines was to hand.
+- **KR65.** As above. `hello --hidden` ran two seconds on Vulkan and the CPU renderer: no frame
+  drawn, no window seen.
+- **Checked:** `platform_hid_tests` (290: `a window's states`, with real windows: opened hidden
+  and shown; a transparent window's null shape first, a mask, null again, a resize, null; a
+  window maximized and restored, each told once and nothing more after; the frameless
+  transparent window maximized; a popup refused), under Wayland and X11. Every suite on
+  linux-debug, linux-dev, linux-ship, and linux-debug under `--sanitize address,undefined`,
+  where the window tests are skipped as slice 16's are. Not checked: a click landing on a
+  window after its shape is cleared.
+
+**Milestone 3, the acquire (KR67): built Nov 28, 2026.** As above, and:
+
+- **Passed over, then tried again in 4 ms** (`kRetrySurface`), not at the next frame alone: under
+  decoupled pacing nothing else would ask for one. The run's end says how many were passed.
+- **Not per surface.** `RenderTimes::surfaces_passed` counts a frame's passed windows, not each
+  window's lag.
+- **Metal** is not changed: its `nextDrawable` waits as it did.
+- **Checked:** `kromedemo --player --two` and `--two-check` on Vulkan, nothing passed over, frame
+  counts within run-to-run noise of `main`'s; render-gate on Vulkan. **Not checked:** the
+  resize of one of three windows under GNOME with vsync on, which wants a person at the
+  desktop.
+
+**Milestone 4, the edge (KR60): built Nov 28, 2026.** Found: the CPU renderer's UI steps (its
+`ui_view`) were two clip-space places near the target's middle subtracted, which lost a
+float's precision, so a step of 1 came out a little short and the last pixel's centre fell
+past the image's edge, by a fraction that grew with x. Not the half-texel inset, and not the
+linear filter's wrap: nearest showed it as much. The steps are read from the matrix. Vulkan
+was already exact.
+
+- **Checked:** `renderer_cpu_tests` (112: images of 344 x 87, 92 x 20, 136 x 36 and 275 x 116 at
+  1:1 on magenta, linear and nearest, at two places in two target sizes, every pixel exact;
+  before, the last column and row wrong by up to 17). The same 344 x 87 sheet through a Krome
+  skin, shot on the CPU renderer and on Vulkan (X11, scale 1): exact on both. The gallery's
+  `ui` picture on the CPU moved, by 1 in most of the 9,996 pixels it changed and up to 16:
+  it is now within 1 of Vulkan's at every pixel, where it was 24,925 pixels apart by up to
+  16, so `references/cpu/gallery_ui.png` takes it (W1: looked at, not taken blind).
+
+**Milestone 5, the click (KR66): found Nov 28, 2026, by reading SDL 3.4.2.** SDL's Wayland
+backend drops a button press that comes within 10 ms of the window's keyboard focus
+(`SDL_waylandevents.c`, `WAYLAND_FOCUS_CLICK_TIMEOUT_NS`) unless `SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH`
+is set, and GNOME focuses a window on the click itself: the first click is the focus's alone.
+The confinement is not it. The backend now sets the hint, so a click on an unfocused window of
+the program's is its own everywhere SDL is the backend, as on Win32. **Not checked** at a GNOME
+desktop: two of the program's windows, a button in each, clicked one after the other.
