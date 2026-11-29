@@ -321,6 +321,9 @@ Nov 28, 2026, at review.
 5. **Full-resolution buffers by default.** The engine knows the desktop's scale and draws at
    the display's pixels, so text stays crisp: on Linux, SDL is asked for high pixel density
    as on Apple. A program's whole scale (KR54) multiplies on top of it. This is milestone 8.
+   A software window off Apple stays at window size (decided Nov 28, after milestone 8): the
+   CPU renderer draws at half resolution at 2x anyway, and SDL's software present on Wayland
+   copied four times the pixels for nothing seen.
 6. **The last of two duplicate names wins**, as the pack does today, in a plain zip as in a
    `.kpak`. KR58 asked for the first; the rule is written in `zip.h` and the platform README.
 7. **KR57 is left out of this slice** (decided Nov 28, when milestone 5 began). Under Wayland,
@@ -575,7 +578,7 @@ As above, and:
   renderer at this machine's Wayland scale of 2 presented a frame four times the size through
   SDL's texture and EGL, 53 ms a present, and missed its screenshot frame. The CPU renderer
   draws at half the pixels at 2 and above anyway, so the buffer at window size loses nothing
-  seen. A refinement of Decided 5, for review.
+  seen. A refinement of Decided 5, kept at review (Nov 28).
 - **Checked:** `platform_hid_tests` (`a window's own scale`, with a real window: 275 x 116 at 2
   is 550 x 232 at a display scale of 1 under X11, and was 1,100 x 464 at the Wayland scale of
   2 before software windows were exempted; `pixel_scale` the display's times 2; its logical
