@@ -27,6 +27,18 @@ and gamepad edges) and updates the raw input state. **Whether it is seen**:
 desktop; covered or away where the OS says so (SDL's occluded: a suspended Wayland
 surface, macOS's occlusion); on a phone the background, whose loop waits in the pump, so
 both events arrive when the app comes back. Where the OS cannot tell, it is seen.
+**A popup** (engine slice 16, KR53) is a window with `WindowDesc::parent`: placed at `(x, y)`
+of its parent in the parent's window units, parented to it, with no frame and out of the
+taskbar, for what is larger than its window, such as a menu (a popup's parent may be a
+popup: a submenu). SDL makes it a popup menu: `xdg_popup` on Wayland, whose compositor keeps
+it on screen, and on X11 and macOS a window the module itself keeps on its parent's display,
+flipped above its point where the bottom would be cut and slid in from a side. On Win32 it
+is a `WS_POPUP` owned by its parent, clamped the same way. It closes with its parent, at any
+depth. When the compositor takes it away, a button goes down in another of the program's
+windows, or the focus leaves it and its popups for three pumps in a row, it gets
+`CloseRequested` with its id, once: closing it is the program's answer. `HostWindow::position`
+gives a popup's place on the desktop, as any window's. A phone refuses one.
+
 **More than one** (slice 13, KR40): `platform_open_window` again, up to `KV_WINDOWS` (8) at
 once; a phone refuses a second. Each has an id (`HostWindow::id()`); the first opened is the
 main one, id 0, which `platform_window(e)` and the `platform_hid.window` resource are, and
@@ -256,7 +268,8 @@ Header `korvid/platform_hid/module.h`:
 |---|---|---|
 | `platform_hid_module` | `ModuleDesc` | the record; kormake puts it in the list |
 | `HidState` | record | `input`, `windows` (by id, `[0]` the main one), `actions`: the module's state, for code outside the schedule |
-| `platform_open_window(engine, desc)`, `platform_window(engine)` | functions | a window, the main one first; null with `KV_WINDOWS` open, a second on a phone, or refused. The main window |
+| `platform_open_window(engine, desc)`, `platform_window(engine)` | functions | a window, the main one first; null with `KV_WINDOWS` open, a second on a phone, or refused. The main window. With `desc.parent`, a popup |
+| `HostWindow::parent()`, `popup()` | methods | a popup's parent, and whether it is one |
 | `platform_close_window(engine, window)`, `platform_window_by_id(engine, id)` | functions | closes a window other than the main one; the open window with an event's id |
 | `platform_can_place(engine)`, `platform_display_bounds(engine, window, &rect)` | functions | whether a program may place its windows here (not Wayland, not a phone); the usable rect of a window's display |
 | `platform_window_visible(engine)` | function | whether the main window is seen; true with no window |

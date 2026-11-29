@@ -12,12 +12,45 @@ namespace kv {
 
 namespace {
 
+// Whether `w` is `p` or one of p's popups, at any depth.
+bool within(const HostWindow* w, const HostWindow* p) {
+    for (; w; w = w->parent_) if (w == p) return true;
+    return false;
+}
+
+// The popups (WindowDesc::parent) after a pump: each asked to close, once, when a button went
+// down in a window that is neither it nor one of its own popups, or when it has had the focus
+// and for three pumps in a row neither it nor its popups has (a move of the focus into a
+// submenu can come as a loss in one pump and a gain in the next).
+void hid_popups(HidState& s, EventBus& bus) {
+    HostWindow& main = s.windows[0];
+    u32 downs = main.downs_;
+    u8 at = main.down_window_;
+    main.downs_ = 0;
+    const HostWindow* pressed = downs && at < KV_WINDOWS && s.windows[at].is_open() ? &s.windows[at] : nullptr;
+    for (HostWindow& p : s.windows) {
+        if (!p.is_open() || !p.parent_ || p.popup_asked_) continue;
+        bool ask = pressed && !within(pressed, &p);
+        if (!ask && p.popup_focused_once_) {
+            bool kept = false;
+            for (const HostWindow& w : s.windows) kept = kept || (w.is_open() && w.focused_ && within(&w, &p));
+            p.popup_unfocused_ = kept ? 0 : (u8)(p.popup_unfocused_ + 1);
+            ask = p.popup_unfocused_ >= 3;
+        }
+        if (!ask) continue;
+        p.popup_asked_ = true;
+        KV_INFO("window", "popup %u: %s, asked to close", p.id_, pressed && !within(pressed, &p) ? "a click outside it" : "the focus left it");
+        bus.emit(CloseRequested{p.id_});
+    }
+}
+
 // From platform_pump, before the I/O queue: OS events become bus events and raw input. The
 // main window's pump takes every window's events.
 void hid_pump(Engine& e, void* user) {
     HidState& s = *(HidState*)user;
     if (!s.windows[0].is_open()) return;
     s.windows[0].pump(e.events, s.input);
+    hid_popups(s, e.events);
     bool focused = false;
     for (HostWindow& w : s.windows) {
         if (!w.is_open()) continue;
@@ -236,6 +269,11 @@ HostWindow* platform_open_window(Engine& e, const WindowDesc& desc) {
         return nullptr;
     }
     HostWindow& w = s->windows[id];
+    if (desc.parent && (desc.parent < s->windows || desc.parent >= s->windows + KV_WINDOWS || !desc.parent->is_open())) {
+        KV_ERROR("hid", "a popup's parent is not an open window of this program");
+        return nullptr;
+    }
+    if (desc.parent && most == 1) { KV_ERROR("hid", "this platform has no popup windows: a menu stays inside its window"); return nullptr; }
     if (!w.open(desc)) return nullptr;
     w.on_modal(hid_modal, &e);
     if (s->text_requests) w.text_input(true);
@@ -247,8 +285,12 @@ void platform_close_window(Engine& e, HostWindow* w) {
     HidState* s = state(e);
     if (!s || !w || w < s->windows || w >= s->windows + KV_WINDOWS) return;
     if (w == &s->windows[0]) { KV_WARN("hid", "the main window closes with the module, not by platform_close_window"); return; }
+    // Its popups first, at any depth: they close with it.
+    for (HostWindow& p : s->windows)
+        if (p.is_open() && p.parent_ == w) platform_close_window(e, &p);
     if (s->input.raw.mouse.window == w->id()) s->input.raw.mouse.window = 0;
     w->close();
+    w->parent_ = nullptr;
 }
 
 HostWindow* platform_window_by_id(Engine& e, u32 id) {

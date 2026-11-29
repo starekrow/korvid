@@ -18,6 +18,8 @@ enum class WindowSurface : u8 {
     D3D12,    // a renderer makes a DXGI swapchain for native_handle(), the HWND (Windows only)
 };
 
+struct HostWindow; // below: a popup's parent
+
 struct WindowDesc {
     const char*   title   = "korvid";
     u32           width   = 1280;
@@ -36,6 +38,16 @@ struct WindowDesc {
     // chooses, as without it. Not placed: the OS chooses.
     i32           x = 0, y = 0;
     bool          placed = false;
+    // A popup (engine slice 16, KR53): a window placed at (x, y) of `parent`, in the parent's
+    // window units (Krome's logical pixels), parented to it, for what is larger than its window
+    // (a menu, a submenu: a popup's parent may be a popup). No frame, not in the taskbar; kept
+    // on screen by the compositor where it places popups (Wayland's xdg_positioner, through
+    // SDL) and by the platform's own clamp to the display where it does not. It is closed with
+    // its parent. Taken away by the compositor, by a click in another of the program's windows,
+    // or by the focus leaving it and its own popups, it is asked to close: CloseRequested with
+    // its id, once, which the program answers by closing it. `placed` is not read. Android and
+    // iOS refuse a popup.
+    HostWindow*   parent = nullptr;
 };
 
 // What a part of a window is for, when the OS asks what is under a point (HostWindow::grips):
@@ -246,6 +258,10 @@ struct HostWindow {
     // are included here.
     void* native_handle() const { return native_; }
 
+    // A popup's parent (WindowDesc::parent), or null for a window of its own.
+    HostWindow* parent() const { return parent_; }
+    bool        popup() const { return parent_ != nullptr; }
+
     // The fields are the module's; read them through the accessors.
     void*         native_     = nullptr;
     u8            id_         = 0;
@@ -275,6 +291,13 @@ struct HostWindow {
     u32   grip_count_ = 0;
     u32   bounds_[4] = {};             // bounds()': min w, min h, max w, max h
     f32   bounds_scale_ = 0.0f;        // the backend's: the pixel scale they were last applied at
+    HostWindow* parent_ = nullptr;     // a popup's parent
+    bool  popup_focused_once_ = false; // a popup has had the focus: losing it now asks it to close
+    bool  popup_asked_ = false;        // its CloseRequested is sent
+    u8    popup_unfocused_ = 0;        // pumps in a row that neither it nor its popups had the focus
+    // The main window's: the last button pressed in any window this pump, for the popups.
+    u32   downs_ = 0;
+    u8    down_window_ = 0;
 };
 
 } // namespace kv

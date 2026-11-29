@@ -537,7 +537,8 @@ void window_main(void* arg) {
     // desktop's, and grips are what move and resize it. WS_THICKFRAME is what lets an edge's
     // hit resize it; WM_NCCALCSIZE then gives the frame's room to the client area. WS_SYSMENU
     // and WS_MINIMIZEBOX keep the taskbar's menu and its minimize.
-    DWORD style = w.desc.transparent ? (WS_POPUP | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX)
+    DWORD style = w.desc.parent      ? WS_POPUP // a popup (KR53): no frame, owned by its parent
+                : w.desc.transparent ? (WS_POPUP | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX)
                 : w.desc.borderless  ? (WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX) : WS_OVERLAPPEDWINDOW;
     // A D3D12 transparent window has no redirection bitmap: DirectComposition gives the DWM
     // its picture, with alpha. A software one is layered: UpdateLayeredWindow does. A Vulkan
@@ -546,8 +547,31 @@ void window_main(void* arg) {
              : w.desc.surface == WindowSurface::D3D12 ? WS_EX_NOREDIRECTIONBITMAP : 0;
     UINT dpi = GetDpiForSystem();
     SIZE size = outer_size(style, dpi);
-    HWND h = registered ? CreateWindowExW(ex, L"korvid", w.title, style, CW_USEDEFAULT, CW_USEDEFAULT, size.cx, size.cy,
-                                          nullptr, nullptr, inst, nullptr)
+    // A popup: owned by its parent (closed and kept above with it, out of the taskbar), at its
+    // point of the parent's client area, then kept on the parent's monitor's work area: flipped
+    // above the point where the bottom would be cut, slid left where the right would.
+    HWND owner = w.desc.parent ? (HWND)w.desc.parent->native_handle() : nullptr;
+    int px = CW_USEDEFAULT, py = CW_USEDEFAULT;
+    if (owner) {
+        ex |= WS_EX_TOOLWINDOW;
+        UINT pd = GetDpiForWindow(owner);
+        if (pd) { dpi = pd; size = outer_size(style, dpi); }
+        POINT pt{MulDiv(w.desc.x, (int)dpi, 96), MulDiv(w.desc.y, (int)dpi, 96)};
+        ClientToScreen(owner, &pt);
+        MONITORINFO mi{};
+        mi.cbSize = sizeof mi;
+        if (GetMonitorInfoW(MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST), &mi)) {
+            RECT wa = mi.rcWork;
+            if (pt.y + size.cy > wa.bottom) pt.y = pt.y - size.cy >= wa.top ? pt.y - size.cy : wa.bottom - size.cy;
+            if (pt.x + size.cx > wa.right) pt.x = wa.right - size.cx;
+            if (pt.x < wa.left) pt.x = wa.left;
+            if (pt.y < wa.top) pt.y = wa.top;
+        }
+        px = pt.x;
+        py = pt.y;
+    }
+    HWND h = registered ? CreateWindowExW(ex, L"korvid", w.title, style, px, py, size.cx, size.cy,
+                                          owner, nullptr, inst, nullptr)
                         : nullptr;
     DWORD err = h ? 0 : GetLastError();
     if (h) {
@@ -577,7 +601,7 @@ void window_main(void* arg) {
     }
     // A place to open at (KR44), before it is shown: the client area's top-left there, if the
     // window at that place touches a monitor now; else where CW_USEDEFAULT put it.
-    if (w.desc.placed) {
+    if (w.desc.placed && !owner) {
         RECT wr;
         POINT c{0, 0};
         if (GetWindowRect(h, &wr) && ClientToScreen(h, &c)) {
@@ -668,6 +692,9 @@ bool HostWindow::open(const WindowDesc& desc) {
         return false;
     }
     native_  = w.hwnd;
+    parent_  = desc.parent;
+    popup_focused_once_ = popup_asked_ = false;
+    popup_unfocused_ = 0;
     surface_ = desc.surface;
     vsync_   = desc.vsync;
     width_   = w.width;
@@ -969,6 +996,7 @@ void HostWindow::pump(EventBus& bus, Input& input) {
         case WinMsgType::Focus:
             if (m.on == w.focused_) break;
             w.focused_ = m.on;
+            if (m.on && w.parent_) w.popup_focused_once_ = true;
             if (!m.on) input.raw.clear(); // keys released while unfocused never report an up edge
             bus.emit(FocusChanged{m.on, id});
             break;
@@ -1021,7 +1049,7 @@ void HostWindow::pump(EventBus& bus, Input& input) {
             mouse.desktop_y = (f32)(i32)m.b;
             mouse.desktop = true;
             mouse.set(b, m.on);
-            if (m.on) bus.emit(MouseButtonDown{b, m.x, m.y, id});
+            if (m.on) { ++downs_; down_window_ = id; bus.emit(MouseButtonDown{b, m.x, m.y, id}); } // downs_: the popups (hid_popups)
             else      bus.emit(MouseButtonUp{b, m.x, m.y, id});
             break;
         }

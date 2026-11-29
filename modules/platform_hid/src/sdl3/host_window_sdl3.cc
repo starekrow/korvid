@@ -423,13 +423,49 @@ bool HostWindow::open(const WindowDesc& desc) {
             x11_visual = SDL_SetHint(SDL_HINT_VIDEO_X11_WINDOW_VISUALID, hex);
         }
     }
-    SDL_Window* w = SDL_CreateWindow(desc.title, (int)desc.width, (int)desc.height, flags);
+    SDL_Window* w = nullptr;
+    if (desc.parent) { // a popup menu: xdg_popup on Wayland, override-redirect on X11, a child window on macOS
+        SDL_WindowFlags pf = SDL_WINDOW_POPUP_MENU | (flags & (SDL_WINDOW_VULKAN | SDL_WINDOW_METAL | SDL_WINDOW_TRANSPARENT | SDL_WINDOW_HIGH_PIXEL_DENSITY));
+        SDL_Window* parent = (SDL_Window*)desc.parent->native_;
+        int ox = desc.x, oy = desc.y;
+        // Where a program places windows (X11, macOS), SDL leaves a popup where it is asked, cut
+        // by the display's edge: kept on the parent's display here, flipped above its point
+        // where the bottom would be cut, slid in where a side would. Wayland's compositor does
+        // this itself, through SDL's xdg_positioner.
+        if (hid_backend_can_place()) {
+            int px = 0, py = 0;
+            SDL_Rect wa;
+            bool known = true;
+            for (SDL_Window* up = parent; up && known; up = SDL_GetWindowParent(up)) {
+                int ux = 0, uy = 0;
+                known = SDL_GetWindowPosition(up, &ux, &uy);
+                px += ux;
+                py += uy;
+            }
+            if (known && SDL_GetDisplayUsableBounds(SDL_GetDisplayForWindow(parent), &wa)) {
+                int x = px + ox, y = py + oy, ww = (int)desc.width, wh = (int)desc.height;
+                if (y + wh > wa.y + wa.h) y = y - wh >= wa.y ? y - wh : wa.y + wa.h - wh;
+                if (x + ww > wa.x + wa.w) x = wa.x + wa.w - ww;
+                if (x < wa.x) x = wa.x;
+                if (y < wa.y) y = wa.y;
+                ox = x - px;
+                oy = y - py;
+            }
+        }
+        w = SDL_CreatePopupWindow(parent, ox, oy, (int)desc.width, (int)desc.height, pf);
+        place = false;
+    } else {
+        w = SDL_CreateWindow(desc.title, (int)desc.width, (int)desc.height, flags);
+    }
     if (x11_visual) SDL_ResetHint(SDL_HINT_VIDEO_X11_WINDOW_VISUALID);
     if (!w) {
         KV_ERROR("window", "SDL_CreateWindow failed: %s", SDL_GetError());
         return false;
     }
     native_ = w;
+    parent_ = desc.parent;
+    popup_focused_once_ = popup_asked_ = false;
+    popup_unfocused_ = 0;
     surface_    = desc.surface;
     vsync_      = desc.vsync;
     int pw = 0, ph = 0;
@@ -691,6 +727,7 @@ void translate(HostWindow& main, const SDL_Event& e, EventBus& bus, Input& input
         }
         if (g_wake_event && e.type == g_wake_event) { atomic_store(&main.wake_queued_, 0u, MO_RELEASE); return; }
         // How long a press waited for the pump, from SDL's stamp (the OS's, on its clock).
+        if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) { ++main.downs_; main.down_window_ = id; } // the popups (hid_popups)
         if (e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
             u64 now = SDL_GetTicksNS();
             main.input_delay_ = e.common.timestamp && e.common.timestamp <= now ? (f64)(now - e.common.timestamp) * 1e-9 : 0.0;
@@ -727,13 +764,17 @@ void translate(HostWindow& main, const SDL_Event& e, EventBus& bus, Input& input
         case SDL_EVENT_WINDOW_MINIMIZED: w.set_hidden(bus, HostWindow::HiddenMinimized, true); break;
         case SDL_EVENT_WINDOW_RESTORED:
         case SDL_EVENT_WINDOW_MAXIMIZED: w.set_hidden(bus, HostWindow::HiddenMinimized, false); break;
-        case SDL_EVENT_WINDOW_HIDDEN:    w.set_hidden(bus, HostWindow::HiddenUnmapped, true); break;
+        case SDL_EVENT_WINDOW_HIDDEN:
+            w.set_hidden(bus, HostWindow::HiddenUnmapped, true);
+            if (w.parent_ && !w.popup_asked_) { w.popup_asked_ = true; bus.emit(CloseRequested{id}); } // taken away by the compositor (Wayland's popup_done)
+            break;
         case SDL_EVENT_WINDOW_SHOWN:     w.set_hidden(bus, HostWindow::HiddenUnmapped, false); break;
         case SDL_EVENT_WINDOW_OCCLUDED:  w.set_hidden(bus, HostWindow::HiddenOccluded, true); break;
         case SDL_EVENT_WINDOW_EXPOSED:   w.set_hidden(bus, HostWindow::HiddenOccluded, false); break;
 
         case SDL_EVENT_WINDOW_FOCUS_GAINED:
             w.focused_ = true;
+            if (w.parent_) w.popup_focused_once_ = true;
             bus.emit(FocusChanged{true, id});
             break;
 
@@ -877,6 +918,13 @@ bool HostWindow::position(i32* x, i32* y) const {
     SDL_Window* w = (SDL_Window*)native_;
     int px = 0, py = 0;
     if (!w || !hid_backend_can_place() || !SDL_GetWindowPosition(w, &px, &py)) return false;
+    // SDL gives a popup's place relative to its parent: the desktop's, as for any window.
+    for (SDL_Window* up = SDL_GetWindowParent(w); up; up = SDL_GetWindowParent(up)) {
+        int ux = 0, uy = 0;
+        if (!SDL_GetWindowPosition(up, &ux, &uy)) return false;
+        px += ux;
+        py += uy;
+    }
     f32 k = pixel_scale();
     *x = (i32)((f32)px * k);
     *y = (i32)((f32)py * k);

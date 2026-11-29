@@ -497,3 +497,33 @@ done, but for the inflate on the workers (above, not met). As above, and:
   under the address and undefined sanitizers: 19,035 archives, 5,912 mounted and read, 13,123
   refused, all clean. `tools/doccheck.sh` reports nothing. Blackwing's corpus through the
   mount is the backlog's, from Blackwing's checkout.
+
+**Milestone 6, popups (KR53): built Nov 28, 2026**, on Linux. As above, and:
+
+- **`WindowDesc::parent`** makes a popup: placed at `(x, y)` of the parent in its window units
+  (Krome's logical pixels), `SDL_CreatePopupWindow` with `SDL_WINDOW_POPUP_MENU` on SDL, a
+  `WS_POPUP` owned by its parent on Win32. `HostWindow::parent()` and `popup()`;
+  `HostWindow::position` gives a popup's place on the desktop (SDL gives it relative to the
+  parent).
+- **Kept on screen.** Wayland's compositor does it, through SDL's `xdg_positioner`. On X11 SDL
+  left a 600-high menu cut by the display's bottom, so where a program places windows the
+  module keeps the popup on its parent's display itself: flipped above its point where the
+  bottom would be cut, slid in from a side. Win32 does the same against the monitor's work area.
+- **Dismissal** is the popup's `CloseRequested`, once: when the compositor takes it away (SDL
+  hides it on Wayland's `popup_done`), when a button goes down in another of the program's
+  windows, or when the focus has left it and its own popups for three pumps in a row (a move
+  into a submenu can come as a loss in one pump and a gain in the next). A popup closes with
+  its parent, at any depth.
+- **No `krome_popup`.** Krome opens no windows: the frame loop does. A menu is
+  `frameloop_open_window` with `parent`, then `krome_open` of its screen in that window, and
+  `krome_close` with `frameloop_close_window` at its `CloseRequested`; Krome's README says so.
+- **Not checked:** a click outside the popup closing it, and submenus' focus, which want a
+  person at the desktop (on Wayland, X11, Windows and macOS). The Win32 half is written, not
+  built.
+- **Checked:** `platform_hid_tests` (269: `popup windows`, with real windows: a popup and a
+  submenu opened, at their parents' points on X11 exactly (5,286 = 5,266 + 20); a 600-high
+  menu from near the display's bottom moved up to stay on it; a popup of a window not open
+  refused; both closed with their parent), run under Wayland and under X11
+  (`SDL_VIDEO_DRIVER=x11`). Every suite on linux-debug, linux-dev, linux-ship, and linux-debug
+  under `--sanitize address,undefined`, where `popup windows` is skipped: the desktop's own
+  libraries (libdecor's fontconfig) leak at exit. `tools/doccheck.sh` reports nothing.

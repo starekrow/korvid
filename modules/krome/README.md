@@ -87,6 +87,11 @@ is kept and let go of, and has the keyboard again when that window has the focus
 window's screens stay built, their models and scrolls with them. Inside, the module's view
 fields are the current window's (`KromeModule::cur_window`; `krome_window_enter` swaps
 them), so layout, paint and hit testing see one window at a time. `kromedemo --two` shows it.
+A menu larger than its window is a screen in a popup (`WindowDesc::parent`, engine slice 16,
+KR53): `frameloop_open_window` with the window as `parent` and the point in its logical
+pixels as `x` and `y` (they are its window units), then `krome_open` of the menu's screen in
+it; the popup's `CloseRequested` is when to `krome_close` it and `frameloop_close_window` it.
+Krome has no call of its own for it: it does not open windows, the frame loop does.
 
 **Documents.** A `.kimb` (`modules/kim` compiles it from `.kim`; goldberg does that as it
 cooks) is read as a blob asset (`asset_load_blob`), or taken from what `krome_provide` gave,
