@@ -33,6 +33,7 @@ enum ZipMethod : u16 { ZipStored = 0, ZipDeflate = 8 };
 enum PackEntryFlags : u16 {
     PackEntryUnsupported = 1, // encrypted, or a method other than stored and deflate: reads fail
     PackEntryNotUtf8     = 2, // the name had no UTF-8 flag and is not valid UTF-8: kept as bytes
+    PackEntryOverCap     = 4, // past its mount's caps (platform's IoMountCaps): reads fail, logged once
 };
 
 struct PackEntry {

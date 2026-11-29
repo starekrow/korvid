@@ -312,9 +312,12 @@ separator as `/` is; above the root, or not UTF-8, fails with `EINVAL`), and the
 mounts, the last mounted first, each having the paths under its place: a directory
 (`mount_dir`) is a whole-file read of the file under it, a pack
 (`mount_pack`, any zip: see `modules/pack`) is a ranged read on the pack's own descriptor,
-inflated on delivery for a deflated entry and checked against its CRC-32 in debug and dev
-builds. A path no mount has completes `Failed` with `ENOENT`; the completion looks the
-same whichever answered. Mounting a pack reads its tail, central directory and index
+inflated on delivery for a deflated entry and checked against its CRC-32 in every build.
+An archive's sizes are its own word, so an entry is held to its mount's `IoMountCaps` before
+anything is allocated for it: one that claims more than 256 MiB, or more than deflate could
+make from what it stores (1,032 to 1), fails `EFBIG`, logged once by name; a stored entry
+whose two sizes differ fails `EILSEQ`. A path no mount has completes `Failed` with `ENOENT`;
+the completion looks the same whichever answered. Mounting a pack reads its tail, central directory and index
 synchronously and logs one line: entries, whether the index was used, how many entries
 are deflated or unaligned. At startup the module mounts, in order, the program's loose
 assets (the output tree goldberg cooked for it, named by `<exe>.assets` beside the

@@ -117,6 +117,27 @@ void complete_stat(IoQueue& q, Handle h, IoEntry& e, IoCompletion& out, i32 err,
     ++q.stats_done;
 }
 
+} // namespace
+
+bool io_entry_over_caps(const IoMount& m, PackEntry& e, const char* name) {
+    const IoMountCaps& c = m.caps;
+    bool over_size  = e.size > c.entry_bytes;
+    bool over_ratio = e.method == ZipDeflate && c.ratio && e.size > (e.csize ? e.csize : 1) * (u64)c.ratio;
+    if (!over_size && !over_ratio) return false;
+    if (!(e.flags & PackEntryOverCap)) {
+        e.flags |= PackEntryOverCap;
+        if (over_size)
+            KV_WARN("io", "'%s': %llu bytes inflated, past its mount's cap of %llu: refused", name, (unsigned long long)e.size,
+                    (unsigned long long)c.entry_bytes);
+        else
+            KV_WARN("io", "'%s': %llu bytes from %llu stored, past its mount's ratio of %u to 1: refused", name,
+                    (unsigned long long)e.size, (unsigned long long)e.csize, c.ratio);
+    }
+    return true;
+}
+
+namespace {
+
 // What a finished read delivers, as io_read_file would: the bytes in an IoBytes, a NUL after
 // them, the allocator they came from with them. Every read buffer is its size and one
 // more for that NUL. A deflated pack entry is inflated into a buffer of its own size, and
@@ -819,9 +840,11 @@ bool archive_open(IoMount& m, Allocator* a, const char* path, u64 base, u64 span
         if (ie->method == ZipStored && rd(hdr, sizeof hdr, ie->header_offset)) {
             zip_local_data_offset(hdr, sizeof hdr, ie->header_offset, &data_at, &need);
             if (need) data_at = ie->header_offset + need;
-            buf_len = (usize)ie->size;
-            buf = (u8*)alloc_in(a, buf_len ? buf_len : 1);
-            if (need && buf && data_at + buf_len <= size && rd(buf, buf_len, data_at) && crc32(0, buf, buf_len) == ie->crc &&
+            // Its size is the archive's word: checked against the file before it is allocated.
+            bool fits = need && ie->size == ie->csize && data_at <= size && ie->size <= size - data_at;
+            buf_len = fits ? (usize)ie->size : 0;
+            buf = fits ? (u8*)alloc_in(a, buf_len ? buf_len : 1) : nullptr;
+            if (fits && buf && rd(buf, buf_len, data_at) && crc32(0, buf, buf_len) == ie->crc &&
                 kpak_read_index(buf, buf_len, tail, a, &indexed, &why)) {
                 pack_table_free(m.table, a);
                 m.table = indexed;
@@ -943,7 +966,9 @@ bool read_entry_now(const IoMount& mount, const PackEntry& entry, const char* na
     const IoMount* m = &mount; // as io_read_bundled had them
     const PackEntry* pe = &entry;
     u64 at = 0;
-    if ((pe->flags & PackEntryUnsupported) || !entry_data_at(*m, *pe, &at)) { *err = ENOTSUP; return false; }
+    if (pe->flags & PackEntryUnsupported) { *err = ENOTSUP; return false; }
+    if (io_entry_over_caps(*m, const_cast<PackEntry&>(entry), name)) { *err = EFBIG; return false; }
+    if (!entry_data_at(*m, *pe, &at)) { *err = ENOTSUP; return false; }
     Allocator* a = alloc ? alloc : mem_general();
     u8* data = (u8*)a->alloc(a, (usize)pe->size + 1, 16);
     if (!data) { *err = ENOMEM; return false; }
@@ -1049,6 +1074,12 @@ Handle IoQueue::read_asset(const IoRequest& req) {
     entry_set_path(e, full.c_str());
     if (!pe) return queue_entry(*this, e); // a directory's file, read as read_file reads one
     if (pe->flags & PackEntryUnsupported) { e.fail_errno = ENOTSUP; return queue_entry(*this, e); }
+    if (io_entry_over_caps(m, *pe, full.c_str())) { e.fail_errno = EFBIG; return queue_entry(*this, e); }
+    if (pe->method == ZipStored && pe->csize != pe->size) { // a stored entry's two sizes are one
+        KV_WARN("io", "'%s': stored, but %llu bytes packed for %llu unpacked", full.c_str(), (unsigned long long)pe->csize, (unsigned long long)pe->size);
+        e.fail_errno = EILSEQ;
+        return queue_entry(*this, e);
+    }
     if (!pe->data_offset) { // a plain zip: the local header says where the data is
         u8 hdr[30];
         u64 unused = 0; usize need = 0;
@@ -1067,7 +1098,7 @@ Handle IoQueue::read_asset(const IoRequest& req) {
     e.method      = pe->method;
     e.unpacked    = (usize)pe->size;
     e.crc         = pe->crc;
-    e.check       = KV_DEV != 0;
+    e.check       = true; // every build: an archive's bytes are checked before they are used (Z1)
     ++pack_reads;
     return queue_entry(*this, e);
 }

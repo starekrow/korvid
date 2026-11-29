@@ -12,15 +12,18 @@ decoder that reads a stranger's bytes is where a silent failure costs most.
 
 ## How the fuzzers run
 
-Each of the engine's fuzzers is a seeded mutation loop inside its module's unit tests: a few
-small files, each with one to six bytes set, flipped, inserted or cut, decoded again and
-again. Every refusal must come with a reason. The tests run a fixed number of rounds, so a
-test run is the same run each time.
+Fuzzing is a heavy test, never part of `kormake test` (engine slice 16, Decided 4). Each of the
+engine's fuzzers is a mutation loop in its module's test binary: a few small files, each with
+one to six bytes set, flipped, inserted or cut, decoded again and again. Every refusal must
+come with a reason. The regular suite runs each module's hand-made bad inputs instead: each
+cap, each check, a file cut in each of its parts.
 
-`KV_FUZZ_SECONDS=N` runs a loop for N seconds instead, with its seed taken from the clock and
-printed at the start, so a failure can be run again with `KV_FUZZ_SEED`. A slice's checks run
-each loop it adds for 60 seconds under `--sanitize address,undefined` (engine slice 16,
-Decided 4).
+A loop runs only when `KV_FUZZ_SECONDS=N` is set, for N seconds, with its seed taken from the
+clock and printed at the start, so a failure can be run again with `KV_FUZZ_SEED`. A slice's
+checks run each loop it touches for 60 seconds under `--sanitize address,undefined`.
+
+Until engine slice 16's milestone 2, JPEG's, XML's and D-Bus's loops still run a fixed number
+of rounds in the regular suite; that milestone moves them behind `KV_FUZZ_SECONDS`.
 
 There is no libFuzzer target: it needs clang, and the Linux toolchain builds with gcc.
 Coverage-guided fuzzing would find what a mutation loop's few seeds never reach.
@@ -29,6 +32,7 @@ Coverage-guided fuzzing would find what a mutation loop's few seeds never reach.
 
 | what | owed | from | why it is not in `kormake test` |
 |---|---|---|---|
+| Every fuzz loop for a minute | each loop a slice touches, 60 seconds, `address,undefined` | engine slice 16, Decided 4 | random by design: a regular run is the same run each time |
 | BMP decoder fuzzed for hours | hours under `address,undefined`; then a libFuzzer run | KR51, engine slice 16 | time |
 | PNG decoder fuzzed for hours | as BMP | engine slice 16 | time; PNG had no fuzzer before slice 16 |
 | JPEG decoder fuzzed for hours | as BMP | KR25, engine slice 11 | time |

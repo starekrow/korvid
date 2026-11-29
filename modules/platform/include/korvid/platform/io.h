@@ -146,6 +146,16 @@ struct IoTasks; // the workers, their lists and the lanes
 struct IoEntry; // a request while the queue has it: its path, its state, the backend's bookkeeping (src/io_internal.h)
 struct IoMount; // a directory or a pack that read_asset looks in (src/io_internal.h)
 
+// What a mounted archive may claim, checked from its central directory before a byte is
+// allocated for it: an archive is often a stranger's (a skin a user dropped in), and a zip's
+// sizes are its own word. An entry past `entry_bytes`, or deflated past `ratio` times its
+// stored size, is listed with its size but fails to read with EFBIG, logged once by name.
+// Every archive mount is held to the defaults (engine slice 16, Z1).
+struct IoMountCaps {
+    u64 entry_bytes = 256ull << 20; // one entry, inflated
+    u32 ratio       = 1032;         // inflated to stored, for a deflated entry: deflate's own limit, so only a lie is refused
+};
+
 struct IoCompletion {
     Handle   request;
     IoStatus status  = IoStatus::Pending;

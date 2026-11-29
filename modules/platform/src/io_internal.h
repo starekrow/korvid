@@ -55,6 +55,7 @@ struct IoMount {
     bool      held = false;
     PathBuf   real;
     PackTable table;
+    IoMountCaps caps;      // an archive's: what an entry may claim (engine slice 16, Z1)
     // A directory's listings by name, for a path whose case is not the file's (engine slice
     // 15, P6): made at a directory's first miss, made again when its time changes.
     struct DirNames { PathBuf dir; i64 mtime_ns; Array<char> names; };
@@ -64,6 +65,11 @@ struct IoMount {
         if (folds) { for (DirNames& d : *folds) { d.dir.free(); d.names.free(); } folds->free(); mem_free(folds); folds = nullptr; }
     }
 };
+
+// Whether an archive's entry claims more than its mount's caps allow: logged the first time
+// it is asked for, by `name`, and marked so it is logged once. The reads that would allocate
+// for it fail EFBIG instead.
+bool io_entry_over_caps(const IoMount& m, PackEntry& e, const char* name);
 
 // A request has finished: its completion onto its owner's list (or freed, for one a drain
 // dropped). Every backend ends a request here.

@@ -23,7 +23,7 @@ It is done when:
   upload a frame of its bytes, and never shows an older frame. A name dropped while shown
   draws nothing, with one log line (KR50).
 - Every BMP in Blackwing's skin corpus decodes to the reference pixels and draws by path as a
-  `.png` does. The mutation fuzzer runs its long mode clean under the sanitizers (KR51).
+  `.png` does. The fuzz loop, a heavy test, runs a minute clean under the sanitizers (KR51).
 - Every `.wsz` in the corpus, mounted, gives the same listing, stats and bytes through
   `io_list_dir`, `io_stat_file`, `io_read_file` and the queue's reads as the same skin
   unzipped. Each of the corpus's hostile zips is refused at the cap or check that names it
@@ -51,7 +51,7 @@ Checked Nov 28 on `main` (19e8dc4).
 | KR50 | krome `on_asset_reloaded` (`module.cc`) | Asks for a frame and nothing more. A reloaded texture of a new size is not laid out again; its UVs are the old size's until something else repaints |
 | KR51 | `image` | PNG, JPEG (KR25) and PPM. No BMP, and no dispatcher: asset_render's `land()`, Krome's masks and bitmap fonts each call `png_decode` |
 | KR51 | `png.h` | `PngImage::index` is given (KR33), the palette is not. JPEG has `max_pixels`; PNG's caps are literals (16,384 a side) |
-| KR51 | `image/tests/jpeg_test.cc` | The fuzzer is a seeded mutation loop inside the unit test (7 files, 400 rounds each). No libFuzzer anywhere; no PNG fuzzer |
+| KR51 | `image/tests/jpeg_test.cc` | The fuzzer is a seeded mutation loop inside the unit test (7 files, 400 rounds each), run by every `kormake test`, as XML's and D-Bus's are. No libFuzzer anywhere; no PNG fuzzer |
 | KR52 | krome `resolve_look` (`tree.cc`) | One pointer state (focused, pressed, hover), then `selected`, then `disabled`, each over the last. One slot per state; kim takes the five single words |
 | KR53 | platform_hid `WindowDesc` | Title, size, place, `borderless`, `transparent`. No parent, owner or popup. `SDL_CreateWindow` for every window on Linux and macOS; Win32's `WS_POPUP` is its borderless style, with no owner |
 | KR53 | `capture_mouse` | Captures or confines. Nothing dismisses on an outside click |
@@ -112,13 +112,14 @@ hole in what slice 15 shipped, so it goes first, before anything else in this sl
   bytes (`\x89PNG`, `\xFF\xD8`, `BM`), never by extension. asset_render's `land()`, Krome's
   masks and bitmap fonts call it, so JPEG reaches textures in the same commit (KR25's last
   step). The texture kind's `suffix` takes a list.
-- **Fuzzed** as JPEG is: a seeded mutation loop over embedded BMPs of each depth, header and
-  RLE form. The unit test runs 400 rounds a file; `KV_FUZZ_SECONDS` runs it for that long
-  instead, a minute for this slice (Decided 4). KR51's hours are in the backlog. PNG gets the
-  same loop.
+- **Fuzzed** as a heavy test (Decided 4): a mutation loop over embedded BMPs of each depth,
+  header and RLE form, run only when `KV_FUZZ_SECONDS` is set, for a minute in this slice's
+  checks. `kormake test` runs the hand-made bad files instead: each cap, a run past its row, a
+  palette past its depth, a file cut in each part. PNG gets the same loop.
+  KR51's hours are in the backlog.
 - **The reference** is a table of each corpus file's decoded-pixel hash, made once by a script
   in the tree from a second decoder (Pillow). The corpus is Blackwing's and stays in Blackwing;
-  the engine keeps the small files it fuzzes from.
+  the engine keeps the small files the tests and the fuzz loop start from.
 
 ## A zip read with the regular functions (KR58)
 
@@ -127,7 +128,8 @@ hole in what slice 15 shipped, so it goes first, before anything else in this sl
   bytes, as it already must. The CRC is checked on every whole read, in every build.
 - **Caps given at mount**: `IoMountCaps` (entries, one entry's inflated size, the inflated
   total, and the ratio of inflated to stored), with defaults (65,535 entries, 256 MiB, 1 GiB,
-  1,000:1). An entry past a cap is listed with its size and fails to read with `EFBIG`, logged
+  1,032:1). The ratio's default is deflate's own limit, so it refuses only an entry that lies
+  about its size: a solid-colour bitmap honestly compresses past 500:1. An entry past a cap is listed with its size and fails to read with `EFBIG`, logged
   once. An archive past the entries cap is refused at mount. `EROFS` and `EFBIG` get `Err::`
   names.
 - **Where the regular functions see a mount.** `io_read_file`, `io_list_dir`,
@@ -160,8 +162,9 @@ hole in what slice 15 shipped, so it goes first, before anything else in this sl
   mount point: the mount reads the new central directory, or goes with a log line if the file
   is no longer a usable zip. Reads already made complete as they were. A directory mount takes
   the same flag.
-- **Fuzzed**: `zip_read_central` and a mount's reads, from the archive's bytes, as a seeded
-  mutation loop in `pack_tests` and `platform_tests`. The hostile corpus (two bombs, `../x`,
+- **Fuzzed** as a heavy test: `zip_read_central` and a mount's reads, from the archive's
+  bytes, as a mutation loop in `pack_tests` and `platform_tests` run only when
+  `KV_FUZZ_SECONDS` is set. The hostile corpus, which `kormake test` does run, (two bombs, `../x`,
   `/etc/x`, `C:\x`, 65,536 entries, a bad CRC, an encrypted entry, a truncated central
   directory) is generated by a script in the tree, so the tests do not depend on Blackwing's.
 
@@ -258,7 +261,7 @@ hole in what slice 15 shipped, so it goes first, before anything else in this sl
 | ID | Requirement | Priority |
 |---|---|---|
 | Z1 | An entry's inflated size checked before it is allocated; the CRC on every whole read | P0 |
-| KR51 | `bmp_decode`; PNG's palette; `image_decode` by magic in every caller; bounded; fuzzed with a long mode | P0 |
+| KR51 | `bmp_decode`; PNG's palette; `image_decode` by magic in every caller; bounded; a fuzz loop as a heavy test; the suite's loops moved out | P0 |
 | KR50 | `asset_texture_set` and `drop` under `/pixels`; one upload a frame at one size; Krome repaints and lays out on a change | P0 |
 | KR58 | The regular functions see mounts under `/assets` and `/user`; caps; names, times, listing; read-only; ranged; watched; fuzzed | P1 |
 | KR57 | The renderer finds damage; presents take it on Vulkan, D3D12, and the CPU renderer on SDL and Win32; the tile cache on every surface | P1 |
@@ -291,8 +294,9 @@ hole in what slice 15 shipped, so it goes first, before anything else in this sl
 
 **Verification.** `kormake test` on linux-debug, linux-dev and linux-ship after every
 milestone; image, pack, platform, asset_render and krome under `--sanitize address,undefined`,
-and platform's mount, read, replace and unmount under `--sanitize thread`. Each fuzz loop
-run for 60 seconds (`KV_FUZZ_SECONDS=60`) under the address and undefined sanitizers. Render-gate on
+and platform's mount, read, replace and unmount under `--sanitize thread`. Each fuzz loop,
+a heavy test, run for 60 seconds (`KV_FUZZ_SECONDS=60`) under the address and undefined
+sanitizers. Render-gate on
 Vulkan and the CPU renderer after milestones 3, 5 and 8. Blackwing's skin corpus run through
 milestones 2 and 4 from Blackwing's checkout. The Win32 and macOS halves are written there and
 checked where a machine is to hand; KR53's and KR57's Linux halves are checked under both a
@@ -309,8 +313,10 @@ Nov 28, 2026, at review.
    tree's in `io_read_file` and the rest, and a real OS directory with either name is not
    reached through them. If that ever matters, a program can mount the directory it was run
    from at a place of its own (`/gamedir`), which may be wanted anyway.
-4. **Fuzz for a minute.** The seeded mutation loops take `KV_FUZZ_SECONDS`, and this slice's
-   checks run each for 60 seconds. Longer runs, and a clang libFuzzer target, are kept in
+4. **Fuzzing is a heavy test, for a minute.** No mutation loop runs in `kormake test`: each
+   runs only when `KV_FUZZ_SECONDS` is set, and this slice's checks run each for 60 seconds.
+   The loops already in the suite (JPEG's, XML's, D-Bus's) move out with milestone 2; their
+   hand-made bad inputs stay. Longer runs, and a clang libFuzzer target, are kept in
    [the backlog of heavy tests](../design/heavy-tests.md) with the rest that is too slow for
    `kormake test`.
 5. **Full-resolution buffers by default.** The engine knows the desktop's scale and draws at
@@ -321,4 +327,30 @@ Nov 28, 2026, at review.
 
 ## Status
 
-Draft.
+Reviewed Nov 28; being built on the branch `slice-16` (from `main`, 19e8dc4).
+
+Two changes at review, after Decided: fuzzing is a heavy test and never part of
+`kormake test` (Decided 4 says how); and the ratio cap's default is 1,032 to 1, deflate's own
+limit, not 1,000, since a solid-colour bitmap honestly compresses past 500 to 1 and a cap of
+1,000 would sit just under what a real skin could hold.
+
+**Milestone 1, the cap (Z1): built Nov 28, 2026.** As above, and:
+
+- **`IoMountCaps`** (`korvid/platform/io.h`): `entry_bytes` (256 MiB) and `ratio` (1,032). Every
+  archive mount is held to the defaults; the mount's own caps, the entries count and the
+  inflated total are milestone 4's. `io_entry_over_caps` checks an entry in `read_asset` and
+  in the blocking reads (`read_now`, `io_read_bundled`) before either allocates, logs it once
+  by name, and marks it `PackEntryOverCap`. A capped entry is still listed and located with
+  its claimed size.
+- **A stored entry whose two sizes differ** fails `EILSEQ` in `read_asset` too, as it already
+  did in the blocking reads: before, the queue read its stored bytes and gave them as the file.
+- **The CRC on every whole read, in every build.** Before, only debug and dev checked it.
+- **Found on the way:** a `.kpak/index` entry was allocated at its claimed size before its
+  size was checked against the file. It is now checked first, and its two sizes must agree.
+- **`Err::ReadOnly`** (`EROFS`) and **`Err::TooBig`** (`EFBIG`) in core's `os_error.h`.
+- **Checked:** `platform_tests` (`io mount caps, a zip's lies`: an archive built byte by byte
+  with an honest entry, a 64 MiB claim from a few bytes, a 300 MiB claim from 1 MiB, a stored
+  entry of 4 bytes claiming 8 MiB, and a bad CRC, each refused as named, on both backends and
+  through `read_now`; `io mounts`' flipped byte now fails in ship too). Every suite on
+  linux-debug, linux-dev, linux-ship, and linux-debug under `--sanitize address,undefined`;
+  `tools/doccheck.sh` reports nothing new.

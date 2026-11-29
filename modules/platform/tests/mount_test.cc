@@ -77,11 +77,11 @@ void with_backend(TestCtx& c, IoBackend backend, const char* dir, const char* pa
     KV_CHECK(c, !q.mount_dir("/nonexistent/korvid") && !q.mount_pack("/nonexistent.kpak"));
     q.free();
 
-    // A pack with one byte of an entry's data flipped: the CRC check catches it in dev.
+    // A pack with one byte of an entry's data flipped: the CRC check catches it, in every build.
     IoQueue b;
     KV_CHECK(c, b.init(nullptr, 8, backend) && b.mount_pack(bad));
     IoStatus st = read_one(b, "x/big.bin", got, &err);
-    KV_CHECK(c, KV_DEV ? (st == IoStatus::Failed && err == EILSEQ && b.crc_failures == 1) : st == IoStatus::Done);
+    KV_CHECK(c, st == IoStatus::Failed && err == EILSEQ && b.crc_failures == 1);
     KV_CHECK(c, read_one(b, "x/a.txt", got, &err) == IoStatus::Done); // the rest still reads
     b.free();
     got.free();

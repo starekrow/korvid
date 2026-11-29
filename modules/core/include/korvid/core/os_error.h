@@ -27,6 +27,8 @@ enum : i32 {
     NameTooLong  = ENAMETOOLONG,
     CrossDevice  = EXDEV,        // a rename across file systems
     NoSpace      = ENOSPC,       // the disk is full
+    ReadOnly     = EROFS,        // a place that cannot be written: a read-only file system or mount
+    TooBig       = EFBIG,        // larger than a cap allows: a zip entry past its mount's caps
     TooManyOpen  = EMFILE,
     Busy         = EBUSY,
     Io           = EIO,          // the device failed, or the data ended early
