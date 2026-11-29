@@ -1,1 +1,1 @@
-{ "texture": "testbed/ball.png", "blend": "alpha", "tint": [1.0, 0.4, 1.0, 1.0] }
+{ "texture": "ball.png", "blend": "alpha", "tint": [1.0, 0.4, 1.0, 1.0] }
