@@ -279,6 +279,12 @@ void test_asset_render(TestCtx& c) {
         KV_CHECK(c, asset_texture_set(e, "/pixels/vis", p) == vis);
         quiet(e);
         KV_CHECK(c, asset_texture(e, vis)->state == AssetState::Ready && g_heard.ready == 1);
+        // Given before anything loads it (KR64): Ready at once, no failure heard or counted.
+        g_heard = Heard{};
+        Handle first = asset_texture_set(e, "/pixels/first", p);
+        quiet(e);
+        KV_CHECK(c, asset_texture(e, first) && asset_texture(e, first)->state == AssetState::Ready);
+        KV_CHECK(c, g_heard.failed == 0 && g_heard.ready == 1);
     }
 
     engine_shutdown(e);

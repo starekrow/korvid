@@ -202,7 +202,11 @@ void texture_retire(Engine& e, void* user, Handle h) {
 
 } // namespace
 
-Handle texture_load(Engine& e, AssetRenderState& st, const char* path) {
+namespace {
+
+// `giving`: asset_texture_set's, which gives the pixels next, so a /pixels path is left
+// Pending, not failed with its warning (KR64).
+Handle texture_make(Engine& e, AssetRenderState& st, const char* path, bool giving) {
     AssetRenderState* s = &st;
     Renderer* r = renderer_get(e);
     IoQueue* io = platform_io(e);
@@ -226,6 +230,7 @@ Handle texture_load(Engine& e, AssetRenderState& st, const char* path) {
     s->by_path.add(path, h);
 
     if (pixels_path(path)) { // given by the program, not read: nothing there until it is
+        if (giving) return h;
         TextureAsset* rec = s->textures.get(h);
         fail_asset(e, *s, h, *rec, AssetError::NotFound, "not given yet (asset_texture_set)");
         return h;
@@ -245,6 +250,10 @@ Handle texture_load(Engine& e, AssetRenderState& st, const char* path) {
     s->textures.get(h)->io = iq;
     return h;
 }
+
+} // namespace
+
+Handle texture_load(Engine& e, AssetRenderState& st, const char* path) { return texture_make(e, st, path, false); }
 
 Handle asset_texture_set(Engine& e, const char* path, const AssetPixels& px) {
     AssetRenderState* s = asset_render_state(e);
@@ -273,7 +282,7 @@ Handle asset_texture_set(Engine& e, const char* path, const AssetPixels& px) {
         }
         rgba = spread;
     }
-    Handle hd = texture_load(e, *s, key); // found, or made Failed (NotFound) until now
+    Handle hd = texture_make(e, *s, key, true); // found (Failed if a screen asked first), or made Pending
     TextureAsset* t = s->textures.get(hd);
     if (!t) { free_in(s->general, spread, n * 4); return Handle{}; }
     if (!t->held) { t->held = true; asset_hold(e, asset_scope_global(e), hd); } // held for the run

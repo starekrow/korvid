@@ -96,7 +96,8 @@ Replaced at the same size, each call is one update of its bytes into the image a
 there, recorded into the next frame; at a new size, a new image behind the same slot, and
 Krome lays the node out again. `keep` keeps a copy on the CPU for a Krome hit by its alpha or a
 mask. `asset_texture_drop` takes it away: drawn as nothing, Failed, until it is given again. A
-path loaded before it is given is Failed (`NotFound`) and drawn as nothing until then.
+path loaded before it is given is Failed (`NotFound`) and drawn as nothing until then; one
+given first is made by the give, with no failure or warning.
 
 **Write the material file.** `assets/rock.material.json` in your module's directory;
 goldberg cooks it into the program's tree under the module's name, `<module>/rock.material.json`.

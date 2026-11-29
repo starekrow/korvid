@@ -59,7 +59,8 @@ struct AssetPixels {
 // Ready (AssetReady) and holds it for the run; each later one replaces its pixels, the same
 // handle and slot, and sends AssetReloaded. At the same size that is one upload of its bytes,
 // recorded into the next frame, nothing reallocated; at a new size, a new image behind the
-// slot. A path loaded before it is given is Failed (NotFound), drawn as nothing, until it is.
+// slot. A path loaded before it is given is Failed (NotFound), drawn as nothing, until it is;
+// a path given first is made Ready by the give, with no failure and no warning.
 // Returns the texture asset's handle; null, said why, for a path not under /pixels, pixels
 // that are not a whole image, or asset_render or the renderer not up.
 Handle asset_texture_set(Engine& e, const char* path, const AssetPixels& pixels);
