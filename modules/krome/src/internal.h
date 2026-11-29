@@ -195,7 +195,9 @@ struct KromeScreen {
 struct KromeFont { Name path; u32 px; Handle asset; bool ready; };
 // An image node's asset: a texture, or a shape (a path to an .svg or a .kshape), which is
 // rasterized at the size it is drawn (shapes.cc).
-struct KromeImage { Name path; Handle asset; bool ready; bool shape = false; };
+// An image a node names: its asset, and the size it was last laid out at (a texture that
+// changes size lays its screens out again: engine slice 16, KR50).
+struct KromeImage { Name path; Handle asset; bool ready; bool shape = false; u32 w = 0, h = 0; };
 struct KromeModule;
 // A `font=` value naming an inline font of the scope: its key, registered (the font block's
 // file, its name, and a hash of what it says, so a reload that changes it makes a new font).
@@ -732,6 +734,10 @@ void krome_free_view(KromeModule& s);
 // `alpha`: an image's own alpha, a byte a pixel; else RGBA and, for a palette image, indexes.
 const KromeModule::Mask* krome_mask(KromeModule& s, Name path, bool alpha);
 void krome_masks_pump(KromeModule& s); // what has landed, decoded
+// A texture asset has changed (AssetReady, AssetReloaded, AssetFailed): each screen repainted
+// when a node shows it, laid out again when its size changed, and a mask made from a
+// program's pixels (/pixels) taken again.
+void krome_texture_changed(KromeModule& s, Handle asset);
 // A shared mask as the renderer's texture, its bytes as they are (a palette's indexes in red,
 // with `index`): made the first time it is asked for. 0 until it has landed, or with no renderer.
 u32 krome_mask_slot(KromeModule& s, Renderer* r, Name path, bool index);

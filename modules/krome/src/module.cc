@@ -512,9 +512,20 @@ constinit const FieldDesc k_view_fields[] = {KV_FIELDS(KromeView, screen, event,
 constinit const EventTypeDesc k_events[] = {KV_EVENT_EX(KromeEvent, k_event_fields, 0), KV_EVENT_EX(KromeSet, k_set_fields, 0),
                                             KV_EVENT_EX(KromeView, k_view_fields, 0), KV_EVENT(KromeDragged)};
 // A document's blob landed or reloaded (in PreSim): a frame, so the pump takes it.
-void on_asset_ready(TickContext& ctx, Span<const AssetReady>) { engine_want_frame(*ctx.engine); }
-void on_asset_reloaded(TickContext& ctx, Span<const AssetReloaded>) { engine_want_frame(*ctx.engine); }
-void on_asset_failed(TickContext& ctx, Span<const AssetFailed>) { engine_want_frame(*ctx.engine); }
+// A texture a node shows that changed (a reload, or a program's pixels given again or dropped:
+// engine slice 16, KR50) repaints its screens, and lays them out again at a new size.
+void on_asset_ready(TickContext& ctx, Span<const AssetReady> ev) {
+    if (KromeModule* s = krome_state(*ctx.engine)) for (const AssetReady& a : ev) krome_texture_changed(*s, a.asset);
+    engine_want_frame(*ctx.engine);
+}
+void on_asset_reloaded(TickContext& ctx, Span<const AssetReloaded> ev) {
+    if (KromeModule* s = krome_state(*ctx.engine)) for (const AssetReloaded& a : ev) krome_texture_changed(*s, a.asset);
+    engine_want_frame(*ctx.engine);
+}
+void on_asset_failed(TickContext& ctx, Span<const AssetFailed> ev) {
+    if (KromeModule* s = krome_state(*ctx.engine)) for (const AssetFailed& a : ev) if (!a.reload) krome_texture_changed(*s, a.asset);
+    engine_want_frame(*ctx.engine);
+}
 constinit const HandlerDesc k_handlers[] = {
     {.name = ".on_asset_ready", KV_ON(AssetReady, on_asset_ready), .phase = Phase::PostSim},
     {.name = ".on_asset_reloaded", KV_ON(AssetReloaded, on_asset_reloaded), .phase = Phase::PostSim},

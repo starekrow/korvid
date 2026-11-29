@@ -226,6 +226,61 @@ void test_asset_render(TestCtx& c) {
     quiet(e);
     KV_CHECK(c, asset_texture(e, tex) == t && asset_refs(e, tex) == 1); // the global scope still holds it
 
+    // A program's pixels (engine slice 16, KR50): loaded before they are given, Failed and
+    // drawn as nothing; given, Ready; replaced at one size 600 times, one update each and no
+    // new image; at a new size, an upload; kept for hits; dropped, Failed again.
+    {
+        Renderer* r = renderer_get(e);
+        g_heard = Heard{};
+        Handle early = asset_load_texture(e, "/pixels/vis");
+        quiet(e);
+        KV_CHECK(c, asset_texture(e, early) && asset_texture(e, early)->state == AssetState::Failed && g_heard.failed == 1);
+        u8 px[76 * 16 * 4];
+        for (u32 i = 0; i < sizeof px; ++i) px[i] = (u8)i;
+        AssetPixels p;
+        p.width = 76; p.height = 16; p.rgba = px;
+        Handle vis = asset_texture_set(e, "/pixels/vis", p);
+        quiet(e);
+        const TextureAsset* given = asset_texture(e, vis);
+        KV_CHECK(c, vis == early && given && given->state == AssetState::Ready && given->width == 76 && given->given && !given->pixels && g_heard.ready == 1);
+        RendererTextureStats before = renderer_texture_stats(r);
+        for (u32 k = 0; k < 600; ++k) {
+            px[0] = (u8)k;
+            KV_CHECK(c, asset_texture_set(e, "/pixels/vis", p) == vis);
+        }
+        RendererTextureStats after = renderer_texture_stats(r);
+        KV_CHECK(c, after.uploads == before.uploads && after.updates == before.updates + 600);
+        KV_CHECK(c, after.bytes - before.bytes == 600ull * sizeof px);
+        quiet(e);
+        KV_CHECK(c, g_heard.reloaded == 600 && asset_texture(e, vis)->generation == 600);
+        // A new size: an upload, a new image behind the same slot. A palette image, kept.
+        u8 idx[4 * 2] = {0, 1, 2, 3, 3, 2, 1, 0};
+        u8 pal[3 * 4] = {255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 0}; // the last transparent; index 3 is past it: black
+        AssetPixels q;
+        q.width = 4; q.height = 2; q.index = idx; q.palette = pal; q.palette_count = 3; q.keep = true;
+        u32 slot = renderer_texture_slot(r, asset_texture(e, vis)->texture);
+        KV_CHECK(c, asset_texture_set(e, "pixels/../../pixels/vis", q) == vis); // however it is spelled
+        given = asset_texture(e, vis);
+        KV_CHECK(c, renderer_texture_stats(r).uploads == after.uploads + 1 && renderer_texture_slot(r, given->texture) == slot);
+        KV_CHECK(c, given->width == 4 && given->pixels && given->index && given->pixels[0] == 255 && given->pixels[2 * 4 + 3] == 0 &&
+                        given->pixels[3 * 4 + 3] == 255 && given->pixels[3 * 4] == 0 && given->index[3] == 3);
+        // Refused: a place not under /pixels, no pixels, no size.
+        KV_CHECK(c, asset_texture_set(e, "a.png", p).is_null() && asset_texture_set(e, "/pixels/", p).is_null());
+        AssetPixels none;
+        none.width = 4; none.height = 2;
+        KV_CHECK(c, asset_texture_set(e, "/pixels/x", none).is_null());
+        // Not read again with the files: it has none.
+        KV_CHECK(c, asset_reload(e, "/pixels/vis") == 0);
+        // Dropped: Failed, one event; dropped again, nothing; given again, Ready again.
+        g_heard = Heard{};
+        KV_CHECK(c, asset_texture_drop(e, "/pixels/vis") && !asset_texture_drop(e, "/pixels/vis") && !asset_texture_drop(e, "/pixels/never"));
+        quiet(e);
+        KV_CHECK(c, asset_texture(e, vis)->state == AssetState::Failed && !asset_texture(e, vis)->pixels && g_heard.failed == 1);
+        KV_CHECK(c, asset_texture_set(e, "/pixels/vis", p) == vis);
+        quiet(e);
+        KV_CHECK(c, asset_texture(e, vis)->state == AssetState::Ready && g_heard.ready == 1);
+    }
+
     engine_shutdown(e);
     io_remove_tree(g_dir.c_str());
 }

@@ -28,6 +28,7 @@
     X(bool, renderer_render, (Renderer* r_, const RenderView& view), (r, view)) \
     X(f64, renderer_last_wait, (const Renderer* r_), (r)) \
     X(RenderTimes, renderer_last_times, (const Renderer* r_), (r)) \
+    X(RendererTextureStats, renderer_texture_stats, (const Renderer* r_), (r)) \
     X(void, renderer_dev_stall, (Renderer* r_, RenderStall where, f64 seconds), (r, where, seconds)) \
     X(RendererGpuStats, renderer_gpu_stats, (const Renderer* r_), (r)) \
     X(bool, renderer_screenshot, (Renderer* r_, const char* path), (r, path)) \

@@ -15,6 +15,8 @@
 #include "korvid/platform/module.h"
 #include "korvid/platform_hid/module.h"
 #include "korvid/render/renderer.h"
+#include "korvid/asset_render/texture.h"
+#include "korvid/asset_render/module.h"
 #include "korvid/renderer-cpu/module.h"
 #include <stdlib.h>
 #include <string.h>
@@ -682,6 +684,65 @@ void test_mask_looks(TestCtx& c) {
     engine_shutdown(e);
 }
 
+// A program's pixels (engine slice 16, KR50): an image node naming /pixels/vis draws what the
+// program gives, measures at its size, is laid out again when the size changes and repainted
+// when only the pixels do; its own-alpha mask is taken from the kept pixels, again on a change.
+void test_given_pixels(TestCtx& c) {
+    c.begin("krome placed: a program's pixels");
+    const ModuleDesc* const list[] = {&platform_module, &platform_hid_module, &asset_module, &renderer_cpu_module, &asset_render_module, &krome_module};
+    Engine e;
+    KV_CHECK(c, engine_init(e, list));
+    RendererDesc rd;
+    rd.backend = RendererBackend::Cpu;
+    rd.width = 64;
+    rd.height = 32;
+    Renderer* r = renderer_create(e, rd);
+    KV_CHECK(c, r != nullptr);
+    KromeModule& s = *krome_state(e);
+    krome_viewport(e, 200, 100, 1.0f);
+    Name scn = open_kim(c, e, "t/px.kim", "screen main { box dir=row { image \"/pixels/vis\" id=vis mask-alpha } }\n", "main");
+    frames(e, 4);
+    KV_CHECK(c, krome_ready(e, scn));
+    // Given: 10 x 4, the left half clear. Kept, for the mask.
+    u8 px[20 * 6 * 4];
+    auto paint = [&](u32 w, u32 h, u8 shade) {
+        for (u32 y = 0; y < h; ++y)
+            for (u32 x = 0; x < w; ++x) {
+                u8* p = px + (y * w + x) * 4;
+                p[0] = p[1] = p[2] = shade; p[3] = x < w / 2 ? 0 : 255;
+            }
+    };
+    paint(10, 4, 100);
+    AssetPixels a;
+    a.width = 10; a.height = 4; a.rgba = px; a.keep = true;
+    KV_CHECK(c, !asset_texture_set(e, "/pixels/vis", a).is_null());
+    frames(e, 3);
+    KV_CHECK(c, rect_is(rect_of(e, scn, "vis"), 0, 0, 10, 4));
+    const KromeModule::Mask* m = krome_mask(s, name_intern("/pixels/vis"), true);
+    KV_CHECK(c, m && m->w == 10 && m->px[0] == 0 && m->px[9] == 255);
+    // The same size, new pixels: repainted, not laid out again.
+    u64 paints = s.paints, layouts = s.layouts;
+    paint(10, 4, 200);
+    asset_texture_set(e, "/pixels/vis", a);
+    frames(e, 2);
+    KV_CHECK(c, s.paints > paints && s.layouts == layouts);
+    // A new size: laid out again at it; the mask taken again from the new pixels.
+    paint(20, 6, 50);
+    a.width = 20; a.height = 6;
+    asset_texture_set(e, "/pixels/vis", a);
+    frames(e, 2);
+    KV_CHECK(c, s.layouts > layouts && rect_is(rect_of(e, scn, "vis"), 0, 0, 20, 6));
+    m = krome_mask(s, name_intern("/pixels/vis"), true);
+    KV_CHECK(c, m && m->w == 20 && m->h == 6 && m->px[9] == 0 && m->px[10] == 255);
+    // Dropped: drawn as nothing, repainted; the mask goes until it is given again.
+    paints = s.paints;
+    KV_CHECK(c, asset_texture_drop(e, "/pixels/vis"));
+    frames(e, 2);
+    KV_CHECK(c, s.paints > paints && !krome_mask(s, name_intern("/pixels/vis"), true));
+    if (r) renderer_destroy(r);
+    engine_shutdown(e);
+}
+
 // std's dial (KR36): a strip whose frame follows the value, the pointer's angle setting it,
 // the slider's keys.
 void test_dial(TestCtx& c) {
@@ -873,6 +934,7 @@ void test_placed(TestCtx& c) {
     test_masks(c);
     test_masks_kim(c);
     test_mask_looks(c);
+    test_given_pixels(c);
     test_dial(c);
     test_pathslider(c);
 }

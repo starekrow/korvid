@@ -197,6 +197,14 @@ struct RendererGpuStats {
 };
 RendererGpuStats renderer_gpu_stats(const Renderer* r);
 
+// How textures have been written since the renderer was made: whole uploads (each a new image
+// behind its slot), updates of a rectangle into the image already there (nothing reallocated),
+// and the bytes staged by both.
+struct RendererTextureStats {
+    u64 uploads = 0, updates = 0, bytes = 0;
+};
+RendererTextureStats renderer_texture_stats(const Renderer* r);
+
 // Asks for the next presented frame as a binary PPM at `path`. A dev facility: the frame
 // loop's --screenshot. The frame that carries it waits for its own fence.
 bool       renderer_screenshot(Renderer* r, const char* path);

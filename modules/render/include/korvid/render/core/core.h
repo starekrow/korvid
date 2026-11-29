@@ -254,6 +254,7 @@ struct RenderCore {
     u16              texture_kind = 0, material_kind = 0;
     Map<u64, Handle> texture_by_name;  // Name::hash -> the first live texture with the name
     u32              textures_made = 0;
+    RendererTextureStats texture_stats; // what renderer_texture_stats reports
     u64              rows_uploaded = 0;
 
     SpriteTables tables;

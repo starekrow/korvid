@@ -387,3 +387,35 @@ limit, not 1,000, since a solid-colour bitmap honestly compresses past 500 to 1 
   under the address and undefined sanitizers: JPEG 0.9 million mutated files, BMP 6.1 million,
   PNG 42.5 million, XML and D-Bus, all clean. `tools/doccheck.sh` reports nothing new.
   Blackwing's skin corpus is not run yet: it is the backlog's, from Blackwing's checkout.
+
+**Milestone 3, pixels (KR50): built Nov 28, 2026.** As above, and:
+
+- **`asset_texture_set(e, path, AssetPixels)`** and **`asset_texture_drop`**
+  (`korvid/asset_render/texture.h`). A path under `/pixels/` is never read: loaded before it
+  is given, it is Failed (`NotFound`) and drawn as nothing, so a screen that names it does
+  not keep the loop waiting. The first give makes it Ready (`AssetReady`) and holds it for the
+  run; each later one sends `AssetReloaded`, without the reload's log line (sixty a second is
+  not news). A palette image is spread through its palette on the CPU before the upload; its
+  indexes are kept with `keep`.
+- **One update, nothing reallocated.** At the same size a give is `renderer_texture_update`
+  of the whole image into the live one; on Vulkan that stages into the frame's ring and
+  records the copy into the next frame's command buffer, so a frame in flight never sees a
+  half-written image. The CPU renderer's tile cache already mixes each texture's version into
+  its hashes, so a replaced image is never skipped as unchanged.
+- **`renderer_texture_stats`** (`korvid/render/renderer.h`, new): whole uploads, updates in
+  place, and the bytes of both, for tests and the CLI.
+- **Krome hears a change.** `AssetReady`, `AssetReloaded` and `AssetFailed` for a texture a
+  node shows repaint every screen, and lay them out again when the size changed
+  (`krome_texture_changed`). That also fixes the hot reload of a file at a new size, which
+  before kept its old size until something else laid the screen out. A mask or an
+  own-alpha hit on a `/pixels` path is taken from the kept pixels, and again after each change.
+- **Not done:** a render-gate picture of a replaced image. The tests count the updates and
+  check the layout, the mask and the repaint; the picture is the eye's check, for kromedemo
+  when Blackwing's visualizer is there to show.
+- **Checked:** `asset_render_tests` (675: loaded before given; 600 gives at 76 x 16, 600 updates
+  and no upload, 600 `AssetReloaded`; a 4 x 2 palette image kept, its index past the palette
+  black; refusals; not reloaded with files; dropped, dropped again, given again), and
+  `krome_tests` (834: an image node measured at 10 x 4, repainted without a layout at the
+  same size, laid out at 20 x 6, its alpha mask taken again, dropped). Every suite on
+  linux-debug, linux-dev, linux-ship, and linux-debug under `--sanitize address,undefined`;
+  render-gate on Vulkan and the CPU renderer; `tools/doccheck.sh` reports nothing.

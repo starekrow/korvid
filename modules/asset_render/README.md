@@ -82,6 +82,22 @@ A sprite then carries `g.rock_material` in its `Sprite::material`. For a texture
 `asset_load_texture` and `asset_texture(engine, h)->texture` give the renderer's texture
 handle to put in a `MaterialDesc` of your own.
 
+**Pixels your program makes** (a visualizer, a cover it decoded) are a texture too, at a
+place under `/pixels` that no file is read from:
+
+```cpp
+AssetPixels p;
+p.width = 76; p.height = 16; p.rgba = vis_rgba;           // or index + palette, for a palette image
+asset_texture_set(e, "/pixels/vis", p);                    // first: Ready; then: replaced, AssetReloaded
+```
+
+Anything that takes a texture's path draws it: a Krome `image "/pixels/vis"` node, a material.
+Replaced at the same size, each call is one update of its bytes into the image already
+there, recorded into the next frame; at a new size, a new image behind the same slot, and
+Krome lays the node out again. `keep` keeps a copy on the CPU for a Krome hit by its alpha or a
+mask. `asset_texture_drop` takes it away: drawn as nothing, Failed, until it is given again. A
+path loaded before it is given is Failed (`NotFound`) and drawn as nothing until then.
+
 **Write the material file.** `assets/rock.material.json` in your module's directory;
 goldberg cooks it into the program's tree under the module's name, `<module>/rock.material.json`.
 Its `texture` is read where it is written, beside the file (`../shared/rock.png` and
@@ -133,12 +149,15 @@ Header `korvid/asset_render/texture.h`:
 |---|---|---|
 | `AssetState` | enum | `Pending`, `Ready`, `Failed` |
 | `AssetError` | enum | `None`, `NotFound`, `Read`, `Decode`, `Upload`, `Parse` |
-| `TextureAsset` | record | `path`, `state`, `error`, `texture` (render.texture), `io`, `width`, `height` |
+| `TextureAsset` | record | `path`, `state`, `error`, `texture` (render.texture), `io`, `width`, `height`; `given`, `pixels`, `index` for a program's pixels |
+| `AssetPixels` | record | `width`, `height`, `rgba`, or `index`, `palette` and `palette_count`; `keep` |
 | `AssetReady{asset}` | event | the asset turned Ready; `asset.kind()` says texture or material |
 | `AssetFailed{asset, error, reload}` | event | the asset failed; it keeps its placeholder. `reload`: a reload's read could not be used, and it keeps what it had |
 | `AssetReloaded{asset}` | event | the asset was made again from its changed file: the same handle, new contents |
 | `asset_load_texture(e, path[, scope])` | function | handle at once; null if the stack is not up or the path is too long |
 | `asset_texture(e, h)` | function | the record, or null if stale |
+| `asset_texture_set(e, path, pixels)` | function | a program's pixels as the texture at `/pixels/...`: made Ready, or replaced; the handle, or null said why |
+| `asset_texture_drop(e, path)` | function | a given texture's pixels taken away: Failed until given again; false when not given |
 | `asset_error_name(err)` | function | `"not found"`, `"decode error"`, ... |
 
 Header `korvid/asset_render/material.h`:

@@ -58,6 +58,7 @@ void   renderer_dev_stall(Renderer* r, RenderStall where, f64 seconds) {
 #endif
 }
 RendererGpuStats renderer_gpu_stats(const Renderer* r) { return r ? r->gpu_prof.last : RendererGpuStats{}; }
+RendererTextureStats renderer_texture_stats(const Renderer* r) { return r ? r->texture_stats : RendererTextureStats{}; }
 
 // ---- the render world -----------------------------------------------------------------------
 
@@ -234,6 +235,8 @@ bool renderer_texture_upload(Renderer* r, Handle texture, u32 width, u32 height,
     if (!rb_texture_create(r, *t)) return false;
     if (!rb_stage_texture(r, texture.index(), *t, (const u8*)pixels)) return false;
     rc_mark_slot_dirty(r, texture.index());
+    ++r->texture_stats.uploads;
+    r->texture_stats.bytes += bytes;
     return true;
 }
 
@@ -244,7 +247,11 @@ bool renderer_texture_update(Renderer* r, Handle texture, const void* pixels, u3
     // Not uploaded yet, or at another size, or a rectangle outside it: the whole image.
     if (t->width != width || t->height != height || x + w > width || y + h > height || !w || !h)
         return renderer_texture_upload(r, texture, width, height, pixels, bytes);
-    if (rb_stage_texture_region(r, texture.index(), *t, (const u8*)pixels, x, y, w, h)) return true;
+    if (rb_stage_texture_region(r, texture.index(), *t, (const u8*)pixels, x, y, w, h)) {
+        ++r->texture_stats.updates;
+        r->texture_stats.bytes += (u64)w * h * 4;
+        return true;
+    }
     return renderer_texture_upload(r, texture, width, height, pixels, bytes);
 }
 

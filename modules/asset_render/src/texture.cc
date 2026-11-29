@@ -18,6 +18,9 @@ namespace kv {
 
 namespace {
 
+// A program's own pixels (asset_texture_set): a place no mount can take, never read.
+bool pixels_path(const char* p) { return p && strncmp(p, "/pixels/", 8) == 0 && p[8]; }
+
 void* asset_resolve(kv_handle h, void* ctx) { return ((AssetRenderState*)ctx)->textures.get(Handle{h}); }
 const char* texture_path_of(void* ctx, Handle h) { auto* a = ((AssetRenderState*)ctx)->textures.get(h); return a ? a->path.c_str() : nullptr; }
 const char* asset_name_of(kv_handle h, void* ctx) { return texture_path_of(ctx, Handle{h}); }
@@ -121,11 +124,13 @@ u32 texture_reload(Engine& e, void* user, const char* path) {
     if (!path) {
         u32 n = 0;
         for (u32 i = 0; i < s.textures.len; ++i)
-            if (s.textures.is_alive(i) && asset_reread(e, s.general, s.textures.handle_at(i), asset_reread_of(s.textures.items[i]))) ++n;
+            if (s.textures.is_alive(i) && !pixels_path(s.textures.items[i].path.c_str()) &&
+                asset_reread(e, s.general, s.textures.handle_at(i), asset_reread_of(s.textures.items[i]))) ++n;
         return n;
     }
     LocalPath key_;
     path = asset_path_key(path, key_);
+    if (pixels_path(path)) return 0; // a program's pixels have no file to read again
     Handle h = s.by_path.find(path, texture_path_of, &s);
     TextureAsset* t = s.textures.get(h);
     return t && asset_reread(e, s.general, h, asset_reread_of(*t)) ? 1 : 0;
@@ -174,10 +179,18 @@ Handle asset_load_texture(Engine& e, const char* path) { return asset_load_textu
 
 namespace {
 
+void free_kept(AssetRenderState& s, TextureAsset& t) {
+    usize n = (usize)t.width * t.height;
+    if (t.pixels) free_in(s.general, (void*)t.pixels, n * 4);
+    if (t.index) free_in(s.general, (void*)t.index, n);
+    t.pixels = t.index = nullptr;
+}
+
 void texture_retire(Engine& e, void* user, Handle h) {
     AssetRenderState& s = *(AssetRenderState*)user;
     TextureAsset* t = s.textures.get(h);
     if (!t) return;
+    free_kept(s, *t);
     IoQueue* io = platform_io(e);
     if (io && !t->io.is_null()) io->cancel(t->io); // its completion is reaped as an orphan
     if (Renderer* r = renderer_get(e)) renderer_texture_destroy(r, t->texture);
@@ -212,6 +225,12 @@ Handle texture_load(Engine& e, AssetRenderState& st, const char* path) {
     if (h.is_null()) { renderer_texture_destroy(r, t.texture); t.path.free(); return Handle{}; }
     s->by_path.add(path, h);
 
+    if (pixels_path(path)) { // given by the program, not read: nothing there until it is
+        TextureAsset* rec = s->textures.get(h);
+        fail_asset(e, *s, h, *rec, AssetError::NotFound, "not given yet (asset_texture_set)");
+        return h;
+    }
+
     IoRequest req;
     req.path  = path;
     req.alloc = s->general;
@@ -225,6 +244,85 @@ Handle texture_load(Engine& e, AssetRenderState& st, const char* path) {
     }
     s->textures.get(h)->io = iq;
     return h;
+}
+
+Handle asset_texture_set(Engine& e, const char* path, const AssetPixels& px) {
+    AssetRenderState* s = asset_render_state(e);
+    Renderer* r = renderer_get(e);
+    if (!s || !r) { KV_ERROR("asset_render", "cannot give '%s': asset_render and the renderer must be up", path ? path : "?"); return Handle{}; }
+    LocalPath key_;
+    const char* key = path ? asset_path_key(path, key_) : nullptr;
+    if (!pixels_path(key)) { KV_ERROR("asset_render", "cannot give '%s': a program's pixels go under /pixels/", path ? path : "(null)"); return Handle{}; }
+    u32 w = px.width, h = px.height;
+    bool paletted = !px.rgba && px.index && px.palette && px.palette_count;
+    if (!w || !h || w > 16384 || h > 16384 || (!px.rgba && !paletted)) {
+        KV_ERROR("asset_render", "cannot give '%s': %ux%u, %s", key, w, h, px.rgba || paletted ? "not a size a texture takes" : "no pixels (rgba, or index and palette)");
+        return Handle{};
+    }
+    usize n = (usize)w * h;
+    // A palette image's colours, spread: what the texture shows. An index past the palette is black.
+    const u8* rgba = px.rgba;
+    u8* spread = nullptr;
+    if (paletted) {
+        spread = (u8*)alloc_in(s->general, n * 4);
+        if (!spread) { KV_ERROR("asset_render", "cannot give '%s': out of memory", key); return Handle{}; }
+        for (usize i = 0; i < n; ++i) {
+            u32 v = px.index[i];
+            if (v < px.palette_count) memcpy(spread + i * 4, px.palette + v * 4, 4);
+            else { spread[i * 4] = spread[i * 4 + 1] = spread[i * 4 + 2] = 0; spread[i * 4 + 3] = 255; }
+        }
+        rgba = spread;
+    }
+    Handle hd = texture_load(e, *s, key); // found, or made Failed (NotFound) until now
+    TextureAsset* t = s->textures.get(hd);
+    if (!t) { free_in(s->general, spread, n * 4); return Handle{}; }
+    if (!t->held) { t->held = true; asset_hold(e, asset_scope_global(e), hd); } // held for the run
+    bool was_ready = t->state == AssetState::Ready;
+    bool same = was_ready && t->width == w && t->height == h;
+    if (!same) free_kept(*s, *t);
+    bool ok = same ? renderer_texture_update(r, t->texture, rgba, w, h, 0, 0, w, h)
+                   : renderer_texture_upload(r, t->texture, w, h, rgba, n * 4);
+    if (ok && px.keep) {
+        if (!t->pixels) t->pixels = (const u8*)alloc_in(s->general, n * 4);
+        if (t->pixels) memcpy((void*)t->pixels, rgba, n * 4);
+        if (px.index && !t->index) t->index = (const u8*)alloc_in(s->general, n);
+        if (px.index && t->index) memcpy((void*)t->index, px.index, n);
+        else if (!px.index && t->index) { free_in(s->general, (void*)t->index, n); t->index = nullptr; }
+    } else if (ok) {
+        free_kept(*s, *t); // given without keep: nothing kept from before
+    }
+    free_in(s->general, spread, n * 4);
+    if (!ok) { KV_ERROR("asset_render", "cannot give '%s': the upload failed", key); return hd; }
+    t->width  = w;
+    t->height = h;
+    t->given  = true;
+    t->error  = AssetError::None;
+    if (was_ready) {
+        ++t->generation; // not asset_reloaded: a visualizer gives sixty a second, and each is not news for the log
+        e.events.emit(AssetReloaded{hd});
+    } else {
+        if (t->state == AssetState::Failed && s->failed) --s->failed;
+        t->state = AssetState::Ready;
+        ++s->loaded;
+        KV_INFO("asset_render", "'%s' given: %ux%u in slot %u", key, w, h, renderer_texture_slot(r, t->texture));
+        e.events.emit(AssetReady{hd});
+    }
+    return hd;
+}
+
+bool asset_texture_drop(Engine& e, const char* path) {
+    AssetRenderState* s = asset_render_state(e);
+    if (!s || !path) return false;
+    LocalPath key_;
+    const char* key = asset_path_key(path, key_);
+    Handle h = s->by_path.find(key, texture_path_of, s);
+    TextureAsset* t = s->textures.get(h);
+    if (!t || !t->given) return false;
+    free_kept(*s, *t);
+    t->given = false;
+    if (t->state == AssetState::Ready && s->loaded) --s->loaded;
+    fail_asset(e, *s, h, *t, AssetError::NotFound, "dropped (asset_texture_drop)");
+    return true;
 }
 
 const TextureAsset* asset_texture(Engine& e, Handle asset) {

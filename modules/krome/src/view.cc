@@ -1790,7 +1790,11 @@ void krome_view_frame(KromeModule& s) {
     for (KromeFont& f : s.fonts)
         if (!f.ready && ready_font(s, &f)) { f.ready = true; landed = true; }
     for (KromeImage& i : s.images)
-        if (!i.ready && image_done(s, &i)) { i.ready = true; landed = true; }
+        if (!i.ready && image_done(s, &i)) {
+            i.ready = true;
+            landed = true;
+            if (const TextureAsset* t = ready_texture(s, &i)) { i.w = t->width; i.h = t->height; }
+        }
     // A large shape a job has finished: its node draws now (its size was known all along).
     if (krome_shapes_land(s, renderer_get(*s.e)))
         for (KromeScreen* sc : s.screens) sc->repaint = true;
@@ -2148,6 +2152,28 @@ bool take_mask(KromeModule& s, KromeModule::Mask& m, const void* data, usize siz
     return true;
 }
 
+// A mask from a program's kept pixels: as take_mask makes one from a file.
+bool take_pixels(KromeModule& s, KromeModule::Mask& m, const TextureAsset& t) {
+    usize n = (usize)t.width * t.height;
+    if (m.alpha) {
+        u8* a = (u8*)alloc_in(s.general, n ? n : 1, 1);
+        if (!a) return false;
+        for (usize i = 0; i < n; ++i) a[i] = t.pixels[i * 4 + 3];
+        m.px = a;
+    } else {
+        m.px = (u8*)alloc_in(s.general, n * 4, 1);
+        if (!m.px) return false;
+        memcpy(m.px, t.pixels, n * 4);
+        if (t.index) {
+            m.index = (u8*)alloc_in(s.general, n, 1);
+            if (m.index) memcpy(m.index, t.index, n);
+        }
+    }
+    m.w = t.width;
+    m.h = t.height;
+    return true;
+}
+
 void free_mask(KromeModule& s, KromeModule::Mask& m) {
     usize n = (usize)m.w * m.h;
     if (m.px) free_in(s.general, m.px, m.alpha ? (n ? n : 1) : n * 4);
@@ -2175,6 +2201,13 @@ void krome_masks_pump(KromeModule& s) {
         for (const KromeModule::Provided& p : s.provided)
             if (p.path == m.path) { m.state = take_mask(s, m, p.data, p.size) ? 1 : 2; given = true; break; }
         if (given || !s.e) continue;
+        if (!strncmp(name_str(m.path), "/pixels/", 8)) { // a program's pixels, kept for it (asset_texture_set's keep)
+            const TextureAsset* t = asset_texture(*s.e, asset_load_texture(*s.e, name_str(m.path)));
+            if (!t || t->state != AssetState::Ready) continue; // not given yet: no hits until it is
+            if (!t->pixels) { krome_error(s, name_str(m.path), 0, nullptr, 0, "as a mask: given without keep, so its pixels are not kept"); m.state = 2; continue; }
+            m.state = take_pixels(s, m, *t) ? 1 : 2;
+            continue;
+        }
         if (m.blob.is_null()) {
             m.blob = asset_load_blob(*s.e, name_str(m.path));
             if (m.blob.is_null()) { krome_error(s, name_str(m.path), 0, nullptr, 0, "as a mask: cannot read it"); m.state = 2; continue; }
@@ -2229,6 +2262,33 @@ void krome_confine(KromeModule& s, Renderer* r, Name mask, rect2 mask_rect, cons
     b.mask_rect = mask_rect;
     b.mask_key = n.mask_key;
     b.mask_red = n.mask_match != KromeMaskMatch::Color;
+}
+
+void krome_texture_changed(KromeModule& s, Handle asset) {
+    if (!s.e) return;
+    for (KromeImage& i : s.images) {
+        if (i.asset != asset || i.shape) continue;
+        const TextureAsset* t = asset_texture(*s.e, asset);
+        u32 w = t && t->state == AssetState::Ready ? t->width : 0, h = t && t->state == AssetState::Ready ? t->height : 0;
+        bool resized = w != i.w || h != i.h;
+        i.w = w; i.h = h;
+        for (KromeScreen* sc : s.screens) {
+            sc->repaint = true;
+            if (resized) sc->tree.dirty = true;
+        }
+        // A mask of a program's pixels is taken again from them, when next asked.
+        const char* path = name_str(i.path);
+        if (strncmp(path, "/pixels/", 8) != 0) continue;
+        Renderer* r = renderer_get(*s.e);
+        for (KromeModule::Mask& m : s.masks) {
+            if (m.path != i.path) continue;
+            if (r && !m.tex.is_null()) renderer_texture_destroy(r, m.tex);
+            if (r && !m.tex_index.is_null()) renderer_texture_destroy(r, m.tex_index);
+            m.tex = m.tex_index = Handle{};
+            free_mask(s, m);
+            m.state = 0;
+        }
+    }
 }
 
 void krome_free_masks(KromeModule& s) {
