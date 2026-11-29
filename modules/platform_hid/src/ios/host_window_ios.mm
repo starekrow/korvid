@@ -450,6 +450,8 @@ bool HostWindow::touch_screen() const { return true; }
 f32 HostWindow::pixel_scale() const {
     return native_ ? (f32)((UIView*)native_).contentScaleFactor : 1.0f;
 }
+f32 HostWindow::backend_scale() const { return pixel_scale(); }
+bool HostWindow::set_scale(u32 n) { return n == 1; } // a phone's one window fills its screen: no scale of the program's
 
 void HostWindow::pump(EventBus& bus, Input& input) {
     input.raw.touches_settle(); // the touches that ended in the last pump are gone

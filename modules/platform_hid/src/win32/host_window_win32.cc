@@ -510,7 +510,8 @@ LRESULT CALLBACK window_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
 // The window's size for a client area of the desc's logical size at a DPI.
 SIZE outer_size(DWORD style, UINT dpi) {
     Win32Window& W = *t_win;
-    RECT r = {0, 0, MulDiv((int)W.desc.width, (int)dpi, 96), MulDiv((int)W.desc.height, (int)dpi, 96)};
+    int own = W.desc.scale >= 1 && W.desc.scale <= 8 ? (int)W.desc.scale : 1; // the program's scale (KR54)
+    RECT r = {0, 0, MulDiv((int)W.desc.width * own, (int)dpi, 96), MulDiv((int)W.desc.height * own, (int)dpi, 96)};
     if (!W.transparent) AdjustWindowRectExForDpi(&r, style, FALSE, 0, dpi); // a transparent window's frame is its client area
     return SIZE{r.right - r.left, r.bottom - r.top};
 }
@@ -556,7 +557,8 @@ void window_main(void* arg) {
         ex |= WS_EX_TOOLWINDOW;
         UINT pd = GetDpiForWindow(owner);
         if (pd) { dpi = pd; size = outer_size(style, dpi); }
-        POINT pt{MulDiv(w.desc.x, (int)dpi, 96), MulDiv(w.desc.y, (int)dpi, 96)};
+        int ps = (int)w.desc.parent->scale(); // the point is in the parent's units, its scale included
+        POINT pt{MulDiv(w.desc.x * ps, (int)dpi, 96), MulDiv(w.desc.y * ps, (int)dpi, 96)};
         ClientToScreen(owner, &pt);
         MONITORINFO mi{};
         mi.cbSize = sizeof mi;
@@ -693,6 +695,7 @@ bool HostWindow::open(const WindowDesc& desc) {
     }
     native_  = w.hwnd;
     parent_  = desc.parent;
+    scale_   = desc.scale >= 1 && desc.scale <= 8 ? desc.scale : 1;
     popup_focused_once_ = popup_asked_ = false;
     popup_unfocused_ = 0;
     surface_ = desc.surface;
@@ -945,11 +948,21 @@ void HostWindow::present_software() {
     ReleaseDC(h, dc);
 }
 
-// Physical pixels per logical unit: the window's DPI over 96.
-f32 HostWindow::pixel_scale() const {
+// Physical pixels per logical unit: the window's DPI over 96, times the program's scale (KR54).
+f32 HostWindow::backend_scale() const {
     Win32Window& W = g_wins[id_];
     if (!native_) return 1.0f;
     return (f32)atomic_load(&W.dpi, MO_ACQUIRE) / 96.0f;
+}
+f32 HostWindow::pixel_scale() const { return backend_scale() * (f32)scale_; }
+
+bool HostWindow::set_scale(u32 n) {
+    if (!native_ || n < 1 || n > 8) return false;
+    if (n == scale_) return true;
+    u32 w = (width_ + scale_ / 2) / scale_, h = (height_ + scale_ / 2) / scale_; // its size in the program's units, kept
+    scale_ = n;
+    if (bounds_[0] | bounds_[1] | bounds_[2] | bounds_[3]) hid_window_bounds(*this);
+    return resize(w * n, h * n);
 }
 
 void HostWindow::pump(EventBus& bus, Input& input) {
@@ -1226,7 +1239,7 @@ void hid_window_bounds(HostWindow& hw) {
     os_mutex_lock(&g_q.mu);
     for (u32 i = 0; i < 4; ++i) W.bounds[i] = hw.bounds_[i];
     os_mutex_unlock(&g_q.mu);
-    hw.bounds_scale_ = hw.pixel_scale();
+    hw.bounds_scale_ = hw.backend_scale();
     PostMessageW(W.hwnd, WM_KV_BOUNDS, 0, 0);
 }
 

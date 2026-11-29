@@ -1,6 +1,6 @@
 # Engine Slice 16 — Pictures a program makes, zips read as directories, and windows beside windows
 
-Nov 28, 2026 · @starekrow · reviewed Nov 28 (see Decided)
+Nov 28, 2026 · @starekrow · reviewed Nov 28 (see Decided) · built on Linux (see Status)
 
 ## Goal and exit criteria
 
@@ -335,7 +335,9 @@ Nov 28, 2026, at review.
 
 ## Status
 
-Reviewed Nov 28; being built on the branch `slice-16` (from `main`, 19e8dc4).
+Reviewed Nov 28; built Nov 28 on the branch `slice-16` (from `main`, 19e8dc4): milestones 1 to 4
+and 6 to 8, KR57's milestone 5 left out (Decided 7). The Win32 halves are written, not built;
+macOS's go through SDL and are not run.
 
 Two changes at review, after Decided: fuzzing is a heavy test and never part of
 `kormake test` (Decided 4 says how); and the ratio cap's default is 1,032 to 1, deflate's own
@@ -555,3 +557,36 @@ done, but for the inflate on the workers (above, not met). As above, and:
   linux-dev, linux-ship, and linux-debug under `--sanitize address,undefined`; render-gate on
   Vulkan and the CPU renderer; `tools/doccheck.sh` reports nothing. kromedemo's own slider
   pictures were not compared before and after.
+
+**Milestone 8, a window's own scale (KR54) and full resolution (Decided 5): built Nov 28, 2026.**
+As above, and:
+
+- **`WindowDesc::scale`**, `HostWindow::scale()` and `set_scale(n)`, 1 to 8. `pixel_scale()` is
+  `backend_scale()` (the display's: SDL's pixels per its window unit, Win32's DPI over 96)
+  times the program's. Every conversion inside the backends between framebuffer pixels and
+  the OS's units (the mouse, the mask, grips, bounds, the text area, positions, sizes) takes
+  `backend_scale()`, so only what lays out in logical pixels (Krome, the examples, the CPU
+  renderer's automatic scale) sees the program's. A popup's point is in its parent's units,
+  the parent's scale included. Android and iOS take 1.
+- **Krome** draws images and bitmap glyphs nearest in a window at a program's scale above 1.
+  A look's `smooth`, to keep one linear there, is not added: nothing asks for it yet.
+- **Full resolution on Linux**: `SDL_WINDOW_HIGH_PIXEL_DENSITY` everywhere SDL is the backend,
+  but for a software window off Apple. Found by render-gate: with it, arcfire on the CPU
+  renderer at this machine's Wayland scale of 2 presented a frame four times the size through
+  SDL's texture and EGL, 53 ms a present, and missed its screenshot frame. The CPU renderer
+  draws at half the pixels at 2 and above anyway, so the buffer at window size loses nothing
+  seen. A refinement of Decided 5, for review.
+- **Checked:** `platform_hid_tests` (`a window's own scale`, with a real window: 275 x 116 at 2
+  is 550 x 232 at a display scale of 1 under X11, and was 1,100 x 464 at the Wayland scale of
+  2 before software windows were exempted; `pixel_scale` the display's times 2; its logical
+  size 275 x 116; a popup at (20, 30) of it 40, 60 of the OS's units on X11; set back to 1 while
+  up), under Wayland and X11. Every suite on linux-debug, linux-dev, linux-ship, and
+  linux-debug under `--sanitize address,undefined`; render-gate on Vulkan and the CPU
+  renderer; `tools/doccheck.sh` reports nothing. Not checked: a mask's and Krome's hits at a
+  program's scale in a real window (they go by `pixel_scale`, which the test checks).
+
+**Found along the way, fixed apart** (1415697): testbed's four materials and stones's two
+still named their textures from the asset root (`testbed/ball.png`), which slice 15's
+`kvpaths migrate` missed, so testbed loaded none of its textures. A dry run of `migrate` over
+the tree found no others: the rest it would change are already written the new way, and
+`migrate` would wrongly rewrite them.

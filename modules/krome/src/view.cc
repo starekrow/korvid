@@ -405,6 +405,7 @@ struct Paint {
     u32               pressed = KROME_NONE;
     Name              mask;        // the nearest mask= above the node being painted (KR33)
     rect2             mask_rect;   // and the rect it is stretched over, physical pixels
+    bool              doubled = false; // the window is at a program's whole scale above 1 (KR54): images and bitmap glyphs nearest, as pixels
 };
 
 color faded(color c, f32 o) { c.a *= o; return c; }
@@ -546,7 +547,7 @@ void paint_text(Paint& p, const KromeNode& n, u32 node, const KromeLook& l, rect
             gl.texture = g->texture.is_null() ? slot : renderer_texture_slot(p.r, g->texture);
             gl.tint = c;
             gl.clip = clip;
-            gl.nearest = l.pixel; // a bitmap font under `pixel` stays square
+            gl.nearest = l.pixel || p.doubled; // a bitmap font under `pixel`, or at a program's scale, stays square
             p.list.glyph(gl);
         }
         return;
@@ -607,7 +608,7 @@ void paint_line(Paint& p, const KromeNode& n, const FontAsset* fa, const char* s
             gl.texture = g->texture.is_null() ? slot : renderer_texture_slot(p.r, g->texture);
             gl.tint = c;
             gl.clip = clip;
-            gl.nearest = pixel; // a bitmap font under `pixel` stays square
+            gl.nearest = pixel || p.doubled; // a bitmap font under `pixel`, or at a program's scale, stays square
             p.list.glyph(gl);
         }
         x += g->advance;
@@ -746,7 +747,7 @@ void paint_node(Paint& p, u32 node, const KromeLook* parent, rect2 clip_rect, u3
             b.texture = p.r ? renderer_texture_slot(p.r, img->texture) : 0;
             b.uv = pieces.uv[0];
             b.tile = pieces.tile;
-            b.nearest = l.pixel;
+            b.nearest = l.pixel || p.doubled;
             computed(p, n, b, l);
             if (!fill) b.fill = faded(l.tint, l.opacity);
         }
@@ -760,7 +761,7 @@ void paint_node(Paint& p, u32 node, const KromeLook* parent, rect2 clip_rect, u3
                 pb.uv = pieces.uv[i];
                 pb.textured = true;
                 pb.texture = p.r ? renderer_texture_slot(p.r, img->texture) : 0;
-                pb.nearest = l.pixel;
+                pb.nearest = l.pixel || p.doubled;
                 computed(p, n, pb, l);
                 pb.fill = faded(l.tint, l.opacity);
                 pb.clip = pc;
@@ -942,7 +943,7 @@ void paint_edit(Paint& p, const KromeNode& n, u32 node, const KromeLook& l, rect
         gl.texture = g->texture.is_null() ? slot : renderer_texture_slot(p.r, g->texture);
         gl.tint = c;
         gl.clip = clip;
-        gl.nearest = l.pixel; // a bitmap font under `pixel` stays square
+        gl.nearest = l.pixel || p.doubled; // a bitmap font under `pixel`, or at a program's scale, stays square
         p.list.glyph(gl);
     }
     if (!focused) return;
@@ -987,6 +988,7 @@ void pointer_states(Paint& p) {
 void paint_tree(KromeModule& s, KromeScreen& sc, const KromeTree& t, u32 overlay, UiList& list) {
     if (t.root == KROME_NONE) return;
     Paint p{s, sc, t, list, renderer_get(*s.e), overlay, {}, 0, KROME_NONE, Name{}, rect2{}};
+    if (HostWindow* w = s.e ? platform_window_by_id(*s.e, sc.window) : nullptr) p.doubled = w->scale() > 1;
     pointer_states(p);
     for (KromeModule::Play& pl : s.plays) if (pl.screen == sc.id && pl.overlay == overlay) pl.seen = false;
     for (KromeModule::Marquee& m : s.marquees) if (m.screen == sc.id && m.overlay == overlay) m.seen = false;

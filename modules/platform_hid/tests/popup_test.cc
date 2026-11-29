@@ -88,3 +88,51 @@ void test_popups(kv::TestCtx& c) {
     KV_CHECK(c, !platform_window_by_id(e, menu_id) && !platform_window_by_id(e, sub_id));
     engine_shutdown(e);
 }
+
+// A window's own whole scale (engine slice 16, KR54): 275 x 116 asked for 2 is 550 x 232 of
+// the OS's units, so its framebuffer is that times the display's scale; pixel_scale() is the
+// display's times 2; changed while it is up, it is a resize. A popup of it takes its point in
+// the parent's units, its scale included.
+void test_window_scale(kv::TestCtx& c) {
+    using namespace kv;
+    c.begin("a window's own scale");
+#if defined(KV_SANITIZE_ADDRESS)
+    KV_INFO("test", "a window's own scale: skipped under the address sanitizer (the desktop's libraries leak)");
+    return;
+#endif
+    const ModuleDesc* const list[] = {&platform_module, &platform_hid_module};
+    Engine e;
+    KV_CHECK(c, engine_init(e, list));
+    if (!platform_video_up(e)) { KV_INFO("test", "a window's own scale: no display, skipped"); engine_shutdown(e); return; }
+    auto pump = [&](u32 n) { for (u32 i = 0; i < n; ++i) { platform_pump(e); engine_frame(e, 1.0 / 60.0); time_sleep(0.01); } };
+    WindowDesc d;
+    d.title = "scale test";
+    d.width = 275; d.height = 116;
+    d.borderless = true;
+    d.scale = 2;
+    HostWindow* w = platform_open_window(e, d);
+    KV_CHECK(c, w != nullptr);
+    if (!w) { engine_shutdown(e); return; }
+    pump(10);
+    f32 k = w->backend_scale();
+    KV_INFO("test", "a window's own scale: %ux%u px, the display's scale %g, pixel_scale %g", w->width(), w->height(), k, w->pixel_scale());
+    auto near = [](f32 a, f32 b) { return a > b - 2.5f && a < b + 2.5f; };
+    KV_CHECK(c, w->scale() == 2 && near(w->pixel_scale(), 2 * k) && near((f32)w->width(), 550 * k) && near((f32)w->height(), 232 * k));
+    // Logical pixels, the window's framebuffer over pixel_scale: the 275 x 116 asked.
+    KV_CHECK(c, near((f32)w->width() / w->pixel_scale(), 275) && near((f32)w->height() / w->pixel_scale(), 116));
+    // A popup at (20, 30) of it: (40, 60) of the OS's units on X11, where positions are known.
+    WindowDesc m;
+    m.width = 100; m.height = 50;
+    m.parent = w;
+    m.x = 20; m.y = 30;
+    HostWindow* menu = platform_open_window(e, m);
+    pump(10);
+    i32 wx = 0, wy = 0, mx = 0, my = 0;
+    if (menu && w->position(&wx, &wy) && menu->position(&mx, &my)) KV_CHECK(c, near((f32)(mx - wx), 40 * k) && near((f32)(my - wy), 60 * k));
+    if (menu) platform_close_window(e, menu);
+    // Back to 1, while it is up: half the size, the same logical size.
+    KV_CHECK(c, w->set_scale(1) && !w->set_scale(0) && !w->set_scale(9));
+    pump(20);
+    KV_CHECK(c, w->scale() == 1 && near((f32)w->width(), 275 * k) && near((f32)w->width() / w->pixel_scale(), 275));
+    engine_shutdown(e);
+}

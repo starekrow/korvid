@@ -48,6 +48,12 @@ struct WindowDesc {
     // its id, once, which the program answers by closing it. `placed` is not read. Android and
     // iOS refuse a popup.
     HostWindow*   parent = nullptr;
+    // A whole multiple of the display's scale the window is laid out and drawn at (engine
+    // slice 16, KR54), 1 to 8: a 275 x 116 window at 2 is 550 x 232 window units, and
+    // pixel_scale() is the display's times 2, so what lays out in logical pixels (Krome) draws
+    // twice as large and its pointer's coordinates match. A popup's x and y are in its
+    // parent's units, its own scale included. Phones take 1.
+    u32           scale = 1;
 };
 
 // What a part of a window is for, when the OS asks what is under a point (HostWindow::grips):
@@ -145,8 +151,17 @@ struct HostWindow {
     // backend whose window has a thread of its own (Win32) never calls it. The module sets
     // this; a frame loop asks for it through platform_modal_frame.
     void on_modal(void (*fn)(void* ctx), void* ctx);
-    // Framebuffer pixels per window unit: what pointer coordinates are scaled by.
+    // Framebuffer pixels per window unit: what pointer coordinates are scaled by, and what
+    // logical pixels are drawn at. The display's own (a 2x panel: 2), times the program's
+    // whole scale (scale(), WindowDesc::scale).
     f32  pixel_scale() const;
+    // The program's whole scale (KR54), and a change of it while the window is up: the window
+    // takes its size in units times the new scale, a resize (WindowResized), its mask, grips
+    // and bounds given again. False outside 1 to 8, or where a window cannot be sized (a phone).
+    u32  scale() const { return scale_; }
+    bool set_scale(u32 n);
+    // The display's part of pixel_scale(): framebuffer pixels per the OS's own window unit.
+    f32  backend_scale() const;
     // The framebuffer's edges that the system covers or rounds off (a phone's camera
     // housing, its corners, the home indicator), in pixels: left, top, right, bottom. Zero
     // on the desktop. Controls drawn on the screen stay inside them.
@@ -292,6 +307,7 @@ struct HostWindow {
     u32   bounds_[4] = {};             // bounds()': min w, min h, max w, max h
     f32   bounds_scale_ = 0.0f;        // the backend's: the pixel scale they were last applied at
     HostWindow* parent_ = nullptr;     // a popup's parent
+    u32   scale_ = 1;                  // the program's whole scale (KR54)
     bool  popup_focused_once_ = false; // a popup has had the focus: losing it now asks it to close
     bool  popup_asked_ = false;        // its CloseRequested is sent
     u8    popup_unfocused_ = 0;        // pumps in a row that neither it nor its popups had the focus

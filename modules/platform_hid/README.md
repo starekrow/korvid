@@ -186,11 +186,24 @@ which a tiled or maximized window may not change. A program reads where it left 
 before it has an engine with `platform_user_dir_at` (platform), and the frame loop's `--pos`
 and `--size` pass both.
 
+**Scale** (engine slice 16, KR54 and Decided 5). A window's framebuffer is at the display's
+own pixels where SDL is the backend, Linux included (`SDL_WINDOW_HIGH_PIXEL_DENSITY`, Apple's
+alone before), so text drawn at a Wayland scale of 2 is crisp, not doubled by the compositor.
+A software window off Apple is the exception: the CPU renderer draws at half the pixels at 2
+and above by itself, and SDL presents a software frame on Wayland as a texture through EGL, so
+a full-size buffer cost four times the upload for nothing seen. `WindowDesc::scale` (1 to 8)
+and `HostWindow::set_scale(n)` are the program's own whole multiple on top, Winamp's double
+size: a 275 x 116 window at 2 is 550 x 232 window units. `pixel_scale()` is the display's
+(`backend_scale()`) times the program's (`scale()`), so what lays out in logical pixels, as
+Krome does, draws at it, and pointers, masks and grips match. A change of scale while the
+window is up is a resize, its bounds given again. Krome draws images and bitmap glyphs in a
+window at a program's scale above 1 nearest, as pixels. A phone takes 1.
+
 **Placing a window** (slice 13, KR42). `HostWindow::position(&x, &y)` is its top-left on the
 desktop, `move_to(x, y)` puts it there (at the window's next turn; `WindowMoved` says where,
 as it does for the OS's own moves), and `display_bounds` is its display's work area. All in
 desktop pixels: physical pixels on Win32, SDL's screen coordinates times the window's
-`pixel_scale` elsewhere. `MouseState::desktop_x` is the pointer there, from the platform as
+`backend_scale` elsewhere. `MouseState::desktop_x` is the pointer there, from the platform as
 each event was made (`GetMessagePos` on Win32, SDL's global state), which is what a drag
 that moves a window must go by: the pointer's place in the window moves as the window does,
 and a drag that adds it to the window's place runs away. `platform_can_place(e)` is false on

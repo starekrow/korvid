@@ -634,6 +634,8 @@ void HostWindow::text_input(bool on) {
 }
 bool HostWindow::touch_screen() const { return true; }
 f32  HostWindow::pixel_scale() const { return g_app.density; }
+f32  HostWindow::backend_scale() const { return g_app.density; }
+bool HostWindow::set_scale(u32 n) { return n == 1; } // a phone's one window fills its screen: no scale of the program's
 
 void HostWindow::pump(EventBus& bus, Input& input) {
     input.raw.touches_settle(); // the touches that ended in the last pump are gone

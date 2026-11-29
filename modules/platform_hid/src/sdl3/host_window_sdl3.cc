@@ -315,7 +315,7 @@ void sdl_wayland_input(SDL_Window* w, const SDL_Surface* shape) {
 // SDL's hit test asks in window units; the grips are framebuffer pixels.
 SDL_HitTestResult sdl_hit_test(SDL_Window*, const SDL_Point* p, void* data) {
     const HostWindow& w = *(const HostWindow*)data;
-    f32 k = w.pixel_scale();
+    f32 k = w.backend_scale();
     switch (w.grip_at((f32)p->x * k, (f32)p->y * k)) {
     case WindowGrip::Move: return SDL_HITTEST_DRAGGABLE;
     case WindowGrip::N:    return SDL_HITTEST_RESIZE_TOP;
@@ -387,7 +387,7 @@ bool hid_window_grips(HostWindow& hw) {
 void hid_window_bounds(HostWindow& hw) {
     SDL_Window* w = (SDL_Window*)hw.native_;
     if (!w) return;
-    f32 k = hw.pixel_scale();
+    f32 k = hw.backend_scale();
     hw.bounds_scale_ = k;
     auto up   = [&](u32 px) { return px ? (int)((f32)px / k + 0.999f) : 0; };
     auto down = [&](u32 px) { return px ? (int)((f32)px / k) : 0; };
@@ -407,14 +407,19 @@ bool HostWindow::open(const WindowDesc& desc) {
     // window's own scale and before the desktop maps it where it would.
     bool place = desc.placed && hid_backend_can_place();
     if (place) flags |= SDL_WINDOW_HIDDEN;
-#if defined(__APPLE__)
-    // Retina: without this the backing store is in window points and the system scales it
-    // up, so a 2x display shows a quarter of the pixels. With it the framebuffer is in
-    // pixels, which is what width() and height() promise, and pointers scale by
-    // pixel_scale(). (Linux at a Wayland scale renders at window size today; the flag
-    // would change that and every measurement made there, so it is not set there yet.)
-    flags |= SDL_WINDOW_HIGH_PIXEL_DENSITY;
+    // The display's own pixels, everywhere SDL is the backend (Apple's Retina, a Wayland
+    // output at a scale): without this the backing store is in window units and the
+    // compositor scales it up, blurred, so a 2x display shows a quarter of the pixels. With it
+    // the framebuffer is in pixels, which is what width() and height() promise, and pointers
+    // scale by backend_scale() (engine slice 16, Decided 5: text stays crisp; on Linux this
+    // was Apple's alone before). Not for a software window off Apple: the CPU renderer draws
+    // at half the pixels at 2 and above by itself, and SDL presents a software frame on
+    // Wayland as a texture through EGL, so a buffer at the display's pixels was four times the
+    // upload for nothing seen (arcfire on the CPU renderer at 2x: 53 ms a present).
+#if !defined(__APPLE__)
+    if (desc.surface != WindowSurface::Software)
 #endif
+        flags |= SDL_WINDOW_HIGH_PIXEL_DENSITY;
     bool x11_visual = false;
     if (desc.transparent && strcmp(SDL_GetCurrentVideoDriver(), "x11") == 0) {
         if (unsigned long id = x11_alpha_visual()) {
@@ -427,7 +432,9 @@ bool HostWindow::open(const WindowDesc& desc) {
     if (desc.parent) { // a popup menu: xdg_popup on Wayland, override-redirect on X11, a child window on macOS
         SDL_WindowFlags pf = SDL_WINDOW_POPUP_MENU | (flags & (SDL_WINDOW_VULKAN | SDL_WINDOW_METAL | SDL_WINDOW_TRANSPARENT | SDL_WINDOW_HIGH_PIXEL_DENSITY));
         SDL_Window* parent = (SDL_Window*)desc.parent->native_;
-        int ox = desc.x, oy = desc.y;
+        // SDL's units: the point in the parent's (its scale included), the size in this one's.
+        u32 ps = desc.parent->scale_, own = desc.scale >= 1 && desc.scale <= 8 ? desc.scale : 1;
+        int ox = desc.x * (int)ps, oy = desc.y * (int)ps, pw = (int)(desc.width * own), ph = (int)(desc.height * own);
         // Where a program places windows (X11, macOS), SDL leaves a popup where it is asked, cut
         // by the display's edge: kept on the parent's display here, flipped above its point
         // where the bottom would be cut, slid in where a side would. Wayland's compositor does
@@ -443,7 +450,7 @@ bool HostWindow::open(const WindowDesc& desc) {
                 py += uy;
             }
             if (known && SDL_GetDisplayUsableBounds(SDL_GetDisplayForWindow(parent), &wa)) {
-                int x = px + ox, y = py + oy, ww = (int)desc.width, wh = (int)desc.height;
+                int x = px + ox, y = py + oy, ww = pw, wh = ph;
                 if (y + wh > wa.y + wa.h) y = y - wh >= wa.y ? y - wh : wa.y + wa.h - wh;
                 if (x + ww > wa.x + wa.w) x = wa.x + wa.w - ww;
                 if (x < wa.x) x = wa.x;
@@ -452,10 +459,11 @@ bool HostWindow::open(const WindowDesc& desc) {
                 oy = y - py;
             }
         }
-        w = SDL_CreatePopupWindow(parent, ox, oy, (int)desc.width, (int)desc.height, pf);
+        w = SDL_CreatePopupWindow(parent, ox, oy, pw, ph, pf);
         place = false;
     } else {
-        w = SDL_CreateWindow(desc.title, (int)desc.width, (int)desc.height, flags);
+        u32 own = desc.scale >= 1 && desc.scale <= 8 ? desc.scale : 1;
+        w = SDL_CreateWindow(desc.title, (int)(desc.width * own), (int)(desc.height * own), flags);
     }
     if (x11_visual) SDL_ResetHint(SDL_HINT_VIDEO_X11_WINDOW_VISUALID);
     if (!w) {
@@ -464,6 +472,7 @@ bool HostWindow::open(const WindowDesc& desc) {
     }
     native_ = w;
     parent_ = desc.parent;
+    scale_  = desc.scale >= 1 && desc.scale <= 8 ? desc.scale : 1;
     popup_focused_once_ = popup_asked_ = false;
     popup_unfocused_ = 0;
     surface_    = desc.surface;
@@ -478,7 +487,7 @@ bool HostWindow::open(const WindowDesc& desc) {
         // In SDL's screen coordinates: desktop pixels over this window's scale. Used only if
         // the window there touches a display (one that has gone since the place was kept is
         // not used).
-        f32 k = pixel_scale();
+        f32 k = backend_scale();
         int sx = (int)((f32)desc.x / k), sy = (int)((f32)desc.y / k);
         int sw = (int)((f32)width_ / k), sh = (int)((f32)height_ / k);
         bool seen = false;
@@ -594,7 +603,7 @@ void HostWindow::text_input(bool on) {
 void HostWindow::text_area(rect2 r, f32 caret) {
     if (!native_) return;
     // SDL wants window units; the rect is framebuffer pixels.
-    f32 k = pixel_scale();
+    f32 k = backend_scale();
     SDL_Rect rr{(int)(r.x / k), (int)(r.y / k), (int)(r.w / k), (int)(r.h / k)};
     SDL_SetTextInputArea((SDL_Window*)native_, &rr, (int)(caret / k));
 }
@@ -647,10 +656,25 @@ bool HostWindow::capture_mouse(bool on) {
 }
 
 // Framebuffer pixels per window unit (2 on a scaled desktop); 1 when SDL has no answer.
-f32 HostWindow::pixel_scale() const {
+f32 HostWindow::backend_scale() const {
     int ww = 0, wh = 0;
     if (!native_ || !SDL_GetWindowSize((SDL_Window*)native_, &ww, &wh) || ww <= 0) return 1.0f;
     return (f32)width_ / (f32)ww;
+}
+
+f32 HostWindow::pixel_scale() const { return backend_scale() * (f32)scale_; }
+
+bool HostWindow::set_scale(u32 n) {
+    SDL_Window* w = (SDL_Window*)native_;
+    if (!w || n < 1 || n > 8) return false;
+    if (n == scale_) return true;
+    int ww = 0, wh = 0;
+    if (!SDL_GetWindowSize(w, &ww, &wh)) return false;
+    // Its size in the program's units, kept: drawn n times its units now.
+    int uw = (ww + (int)scale_ / 2) / (int)scale_, uh = (wh + (int)scale_ / 2) / (int)scale_;
+    scale_ = n;
+    if (bounds_[0] | bounds_[1] | bounds_[2] | bounds_[3]) hid_window_bounds(*this);
+    return SDL_SetWindowSize(w, uw * (int)n, uh * (int)n);
 }
 
 namespace {
@@ -692,7 +716,7 @@ void desktop_pointer(const HostWindow& w, MouseState& m) {
     if (!m.desktop) return;
     f32 gx = 0.0f, gy = 0.0f;
     SDL_GetGlobalMouseState(&gx, &gy);
-    f32 k = w.pixel_scale();
+    f32 k = w.backend_scale();
     m.desktop_x = gx * k;
     m.desktop_y = gy * k;
 }
@@ -747,7 +771,7 @@ void translate(HostWindow& main, const SDL_Event& e, EventBus& bus, Input& input
                 w.height_ = nh;
                 if (w.shape_.len) hid_window_shape(w); // the mask, scaled to the new size
                 // Bounds are pixels, SDL's are window units: a new scale changes them.
-                if ((w.bounds_[0] | w.bounds_[1] | w.bounds_[2] | w.bounds_[3]) && w.pixel_scale() != w.bounds_scale_) hid_window_bounds(w);
+                if ((w.bounds_[0] | w.bounds_[1] | w.bounds_[2] | w.bounds_[3]) && w.backend_scale() != w.bounds_scale_) hid_window_bounds(w);
                 bus.emit(WindowResized{nw, nh, id});
             }
             break;
@@ -757,7 +781,7 @@ void translate(HostWindow& main, const SDL_Event& e, EventBus& bus, Input& input
         // surface is suspended, which SDL gives as occluded.
         case SDL_EVENT_WINDOW_MOVED: // KR42: in desktop pixels, where a client is told its position
             if (hid_backend_can_place()) {
-                f32 k = w.pixel_scale();
+                f32 k = w.backend_scale();
                 bus.emit(WindowMoved{(i32)((f32)e.window.data1 * k), (i32)((f32)e.window.data2 * k), id});
             }
             break;
@@ -822,7 +846,7 @@ void translate(HostWindow& main, const SDL_Event& e, EventBus& bus, Input& input
 
         // SDL reports the pointer in window units; the engine works in framebuffer pixels.
         case SDL_EVENT_MOUSE_MOTION: {
-            f32 s = w.pixel_scale();
+            f32 s = w.backend_scale();
             MouseState& m = input.raw.mouse;
             f32 nx = e.motion.x * s, ny = e.motion.y * s;
             bool into = m.window != id; // into another window: its pixels, so no travel
@@ -844,7 +868,7 @@ void translate(HostWindow& main, const SDL_Event& e, EventBus& bus, Input& input
             default: goto done;
             }
             {
-                f32 s = w.pixel_scale();
+                f32 s = w.backend_scale();
                 MouseState& m = input.raw.mouse;
                 m.window = id;
                 m.x = e.button.x * s; m.y = e.button.y * s;
@@ -925,7 +949,7 @@ bool HostWindow::position(i32* x, i32* y) const {
         px += ux;
         py += uy;
     }
-    f32 k = pixel_scale();
+    f32 k = backend_scale();
     *x = (i32)((f32)px * k);
     *y = (i32)((f32)py * k);
     return true;
@@ -934,7 +958,7 @@ bool HostWindow::position(i32* x, i32* y) const {
 bool HostWindow::move_to(i32 x, i32 y) {
     SDL_Window* w = (SDL_Window*)native_;
     if (!w || !hid_backend_can_place()) return false;
-    f32 k = pixel_scale();
+    f32 k = backend_scale();
     return SDL_SetWindowPosition(w, (int)((f32)x / k), (int)((f32)y / k));
 }
 
@@ -942,7 +966,7 @@ bool HostWindow::move_to(i32 x, i32 y) {
 bool HostWindow::resize(u32 w, u32 h) {
     SDL_Window* win = (SDL_Window*)native_;
     if (!win || !w || !h) return false;
-    f32 k = pixel_scale();
+    f32 k = backend_scale();
     int sw = (int)((f32)w / k + 0.5f), sh = (int)((f32)h / k + 0.5f);
     return SDL_SetWindowSize(win, sw > 0 ? sw : 1, sh > 0 ? sh : 1);
 }
@@ -951,7 +975,7 @@ bool HostWindow::display_bounds(rect2* out) const {
     SDL_Window* w = (SDL_Window*)native_;
     SDL_Rect r;
     if (!w || !SDL_GetDisplayUsableBounds(SDL_GetDisplayForWindow(w), &r)) return false;
-    f32 k = pixel_scale();
+    f32 k = backend_scale();
     *out = rect2{(f32)r.x * k, (f32)r.y * k, (f32)r.w * k, (f32)r.h * k};
     return true;
 }
