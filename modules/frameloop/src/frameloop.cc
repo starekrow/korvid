@@ -114,6 +114,7 @@ struct FrameLoopState {
     HostWindow*     others[KV_WINDOWS] = {};
     u32             other_w[KV_WINDOWS] = {}, other_h[KV_WINDOWS] = {};
     f64             other_sized_at[KV_WINDOWS] = {}; // when each was last given a new size (kResizeEvery)
+    u32             other_tw[KV_WINDOWS] = {}, other_th[KV_WINDOWS] = {}; // each one's size as the last tick saw it
     bool            other_seen[KV_WINDOWS] = {};
     u64             main_ui_version = ~0ull;
     u32             main_sprites = 0;  // the sprites the main window last presented
@@ -173,13 +174,26 @@ bool others_want(Engine& engine, const FrameLoopState& s) {
         if (!o || !o->is_open()) continue;
         any = true;
         if (o->visible() != s.other_seen[i]) return true;
-        if (o->width() != s.other_w[i] || o->height() != s.other_h[i]) {
+        if (s.other_tw[i] != s.other_w[i] || s.other_th[i] != s.other_h[i]) {
             f64 due = s.other_sized_at[i] + kResizeEvery;
             if (now >= due) return true;
             engine_want_frame_at(engine, due);
         }
     }
     return any && s.renderer && now >= s.surface_retry_at && renderer_surface_pending(s.renderer);
+}
+
+// The ticks owed, and the other windows' sizes as they saw them: another window's surface
+// takes the size its lists were laid out for, not one that came since (engine slice 17,
+// KR67). A frame drawn between ticks at a newer size drew the last tick's lists into it,
+// and a window made smaller (Blackwing's playlist, laid out from its WindowResized events)
+// lost what was below the new edge until the next tick.
+u32 run_ticks(Engine& engine, FrameLoopState* s, f64 dt) {
+    u32 ran = engine_frame(engine, dt);
+    if (ran && s)
+        for (u32 i = 1; i < KV_WINDOWS; ++i)
+            if (const HostWindow* o = s->others[i]; o && o->is_open()) { s->other_tw[i] = o->width(); s->other_th[i] = o->height(); }
+    return ran;
 }
 
 // Wall clock in the exact format libwayland's WAYLAND_DEBUG uses (realtime microseconds
@@ -503,12 +517,12 @@ bool render_frame(Engine& engine, FrameLoopState& s) {
         HostWindow* o = s.others[i];
         if (!o || !o->is_open()) continue;
         others = true;
-        if (o->width() != s.other_w[i] || o->height() != s.other_h[i]) {
+        if (s.other_tw[i] != s.other_w[i] || s.other_th[i] != s.other_h[i]) {
             f64 now = time_now(), due = s.other_sized_at[i] + kResizeEvery;
             if (now >= due) {
-                renderer_surface_resize(s.renderer, i, o->width(), o->height());
-                s.other_w[i] = o->width();
-                s.other_h[i] = o->height();
+                renderer_surface_resize(s.renderer, i, s.other_tw[i], s.other_th[i]);
+                s.other_w[i] = s.other_tw[i];
+                s.other_h[i] = s.other_th[i];
                 s.other_sized_at[i] = now;
             } else engine_want_frame_at(engine, due); // drawn at the size it has till then
         }
@@ -603,7 +617,7 @@ void modal_frame(void* user) {
     f64 now = time_now();
     f64 dt  = now - s.prev;
     s.prev = now;
-    engine_frame(engine, dt);
+    run_ticks(engine, &s, dt);
     engine_frame_cycle(engine, dt);
     ++s.modal_frames;
     if (render_frame(engine, s)) ++s.frames_drawn;
@@ -729,7 +743,7 @@ bool decoupled_pass(Engine& engine, FrameLoopState& s, bool& slept, bool tick_al
     s.prev = now;
     slept = false;
     s.demand_last = now;
-    u32 ran = engine_frame(engine, dt);
+    u32 ran = run_ticks(engine, &s, dt);
     s.ticks_alone += ran;
     if (ran && renderer_sprite_count(s.renderer)) engine_want_frame(engine); // only a frame's extract can tell what they moved
     if (engine_work_pending(engine)) engine_work(engine, k_demand_work);
@@ -807,7 +821,7 @@ void run(Engine& engine, FrameLoopState& s) {
                 s.prev = now;
                 slept = false;
                 // Ticks that ran may have moved sprites, which only a frame's extract can tell.
-                if (engine_frame(engine, dt) && renderer_sprite_count(s.renderer)) engine_want_frame(engine);
+                if (run_ticks(engine, &s, dt) && renderer_sprite_count(s.renderer)) engine_want_frame(engine);
                 engine_work(engine, k_demand_work);
                 continue;
             }
@@ -844,7 +858,7 @@ void run(Engine& engine, FrameLoopState& s) {
         }
         f64 t_pumped = time_now();
         bool loading = (engine_holds(engine) & HoldLoading) != 0;
-        u32 ran = engine_frame(engine, dt);
+        u32 ran = run_ticks(engine, &s, dt);
         if (!loading) g_shot_ticks += ran; // the ticks a script counts: not the ones a load held, which follow the disk
         f64 t_ticked = time_now();
         // The Work cycle in the time before the frame is due:
@@ -1011,8 +1025,8 @@ HostWindow* frameloop_open_window(Engine& e, const WindowDesc& desc) {
         return nullptr;
     }
     s->others[w->id()] = w;
-    s->other_w[w->id()] = w->width();
-    s->other_h[w->id()] = w->height();
+    s->other_w[w->id()] = s->other_tw[w->id()] = w->width();
+    s->other_h[w->id()] = s->other_th[w->id()] = w->height();
     s->other_seen[w->id()] = true;
     engine_want_frame(e);
     return w;
@@ -1035,8 +1049,9 @@ void frameloop_set_config(const FrameLoopConfig& config) { g_config = config; }
 
 void frameloop_step(Engine& e, f64 dt) {
     platform_pump(e);
-    engine_frame(e, dt);
-    if (FrameLoopState* s = engine_module_state_as<FrameLoopState>(e, "frameloop")) render_frame(e, *s);
+    FrameLoopState* s = engine_module_state_as<FrameLoopState>(e, "frameloop");
+    run_ticks(e, s, dt);
+    if (s) render_frame(e, *s);
 }
 
 bool frameloop_flag(Engine& e, const char* flag) {
