@@ -123,6 +123,7 @@ struct FrameLoopState {
     RenderTimes     held_worst{};
     u64             not_taken    = 0; // renders that missed their deadline (RenderTimes::not_taken)
     u64             surfaces_passed = 0; // other windows passed over for want of an image (KR67)
+    f64             surface_retry_at = 0.0; // till then, lists a window passed over has yet to draw want no frame
     f64             no_frame_before = 0.0; // a present that blocked holds off the next frame till then
     AwakeHold       display_hold;        // the display held on while the game is being played (KR47)
     u64             held_off     = 0;   // presents that blocked and held off the next frame
@@ -154,7 +155,10 @@ bool any_shown(const FrameLoopState& s) {
 }
 
 // Whether another window has something to draw: a size its surface was not given, or lists
-// changed since it presented.
+// changed since it presented. Lists a window was passed over with (no image ready, KR67)
+// want no frame till its retry: else every pass drew again at once and found no image, a
+// spin as long as the compositor held them (every frame under FIFO, with a window drawn
+// each tick).
 bool others_want(const FrameLoopState& s) {
     bool any = false;
     for (u32 i = 1; i < KV_WINDOWS; ++i) {
@@ -163,7 +167,7 @@ bool others_want(const FrameLoopState& s) {
         any = true;
         if (o->width() != s.other_w[i] || o->height() != s.other_h[i] || o->visible() != s.other_seen[i]) return true;
     }
-    return any && s.renderer && renderer_surface_pending(s.renderer);
+    return any && s.renderer && time_now() >= s.surface_retry_at && renderer_surface_pending(s.renderer);
 }
 
 // Wall clock in the exact format libwayland's WAYLAND_DEBUG uses (realtime microseconds
@@ -537,7 +541,8 @@ bool render_frame(Engine& engine, FrameLoopState& s) {
     if (rt.surfaces_passed) {
         // Another window had no image ready (KR67): tried again soon, not waited for now.
         s.surfaces_passed += rt.surfaces_passed;
-        engine_want_frame_at(engine, time_now() + kRetrySurface);
+        s.surface_retry_at = time_now() + kRetrySurface;
+        engine_want_frame_at(engine, s.surface_retry_at);
     }
     if (rt.not_taken) {
         ++s.not_taken;
