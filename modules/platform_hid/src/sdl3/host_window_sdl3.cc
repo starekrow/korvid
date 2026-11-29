@@ -184,8 +184,10 @@ void sdl_x11_bounding(SDL_Window* w, const SDL_Surface* shape) {
     auto release = (FreePixmap)SDL_LoadFunction(x11, "XFreePixmap");
     auto combine = (CombineMask)SDL_LoadFunction(xext, "XShapeCombineMask");
     if (!create || !release || !combine) return;
-    constexpr int kShapeBounding = 0, kShapeSet = 0; // X11/extensions/shape.h's
-    if (!shape) { combine(dpy, win, kShapeBounding, 0, 0, 0, kShapeSet); return; }
+    constexpr int kShapeBounding = 0, kShapeInput = 2, kShapeSet = 0; // X11/extensions/shape.h's
+    // Cleared: both shapes back to the whole window, the input one too, which SDL's own
+    // X11 shape set (KR62: SDL is never handed a null shape to clear it).
+    if (!shape) { combine(dpy, win, kShapeBounding, 0, 0, 0, kShapeSet); combine(dpy, win, kShapeInput, 0, 0, 0, kShapeSet); return; }
     // A bitmap's rows are whole bytes, least significant bit first.
     u32 stride = ((u32)shape->w + 7) / 8;
     Array<u8> bits;
@@ -346,9 +348,14 @@ bool hid_window_shape(HostWindow& hw) {
         return false;
     }
     if (!hw.shape_.len) {
-        if (!hw.transparent_) sdl_x11_bounding(w, nullptr);
+        // Not SDL_SetWindowShape(w, NULL): SDL 3.4 hands the null to SDL_ConvertSurface, which
+        // reads it, and faults (KR62). SDL keeps the shape as the window's property, which its
+        // backends read (Cocoa at each mouse move, the resize path to apply it again):
+        // clearing that frees SDL's copy, and what was set from it is reset here.
+        SDL_ClearProperty(SDL_GetWindowProperties(w), SDL_PROP_WINDOW_SHAPE_POINTER);
+        sdl_x11_bounding(w, nullptr);
         sdl_wayland_input(w, nullptr);
-        return SDL_SetWindowShape(w, nullptr);
+        return true;
     }
     int ww = 0, wh = 0;
     if (!SDL_GetWindowSize(w, &ww, &wh) || ww <= 0 || wh <= 0) return false;
@@ -406,7 +413,7 @@ bool HostWindow::open(const WindowDesc& desc) {
     // A place to open at: made hidden, placed, then shown, so the place is given in this
     // window's own scale and before the desktop maps it where it would.
     bool place = desc.placed && hid_backend_can_place();
-    if (place) flags |= SDL_WINDOW_HIDDEN;
+    if (place || desc.hidden) flags |= SDL_WINDOW_HIDDEN;
     // The display's own pixels, everywhere SDL is the backend (Apple's Retina, a Wayland
     // output at a scale): without this the backing store is in window units and the
     // compositor scales it up, blurred, so a 2x display shows a quarter of the pixels. With it
@@ -483,6 +490,9 @@ bool HostWindow::open(const WindowDesc& desc) {
     height_  = (u32)ph;
     focused_ = (SDL_GetWindowFlags(w) & SDL_WINDOW_INPUT_FOCUS) != 0;
     transparent_ = desc.transparent && sdl_composited(w, x11_visual);
+    maximized_ = maximized_sent_ = (SDL_GetWindowFlags(w) & SDL_WINDOW_MAXIMIZED) != 0;
+    maximize_asked_ = 0;
+    if (desc.hidden && !desc.parent) hidden_ |= HiddenByProgram; // KR65: shown by show(true)
     if (place) {
         // In SDL's screen coordinates: desktop pixels over this window's scale. Used only if
         // the window there touches a display (one that has gone since the place was kept is
@@ -502,7 +512,7 @@ bool HostWindow::open(const WindowDesc& desc) {
         }
         if (seen) SDL_SetWindowPosition(w, sx, sy);
         else KV_INFO("window", "(%d, %d) is on no display now: the desktop places the window", desc.x, desc.y);
-        SDL_ShowWindow(w);
+        if (!desc.hidden) SDL_ShowWindow(w);
     }
 #if KV_LIVE_RESIZE_TIMER
     modal_timer_ = modal_timer_start(this);
@@ -625,6 +635,13 @@ void HostWindow::minimize(bool on) {
     if (!w) return;
     if (on) SDL_MinimizeWindow(w);
     else SDL_RestoreWindow(w);
+}
+
+// Wayland's xdg_toplevel.set_maximized and its configure's state; X11's _NET_WM_STATE.
+bool hid_window_maximize(HostWindow& hw, bool on) {
+    SDL_Window* w = (SDL_Window*)hw.native_;
+    if (!w) return false;
+    return on ? SDL_MaximizeWindow(w) : SDL_RestoreWindow(w);
 }
 
 void HostWindow::cursor(CursorShape shape) {
@@ -786,8 +803,14 @@ void translate(HostWindow& main, const SDL_Event& e, EventBus& bus, Input& input
             }
             break;
         case SDL_EVENT_WINDOW_MINIMIZED: w.set_hidden(bus, HostWindow::HiddenMinimized, true); break;
-        case SDL_EVENT_WINDOW_RESTORED:
-        case SDL_EVENT_WINDOW_MAXIMIZED: w.set_hidden(bus, HostWindow::HiddenMinimized, false); break;
+        case SDL_EVENT_WINDOW_RESTORED:  // from minimized or from maximized: neither now
+            w.set_hidden(bus, HostWindow::HiddenMinimized, false);
+            w.set_maximized(false);
+            break;
+        case SDL_EVENT_WINDOW_MAXIMIZED: // KR63: told at the pump's end, after its resize
+            w.set_hidden(bus, HostWindow::HiddenMinimized, false);
+            w.set_maximized(true);
+            break;
         case SDL_EVENT_WINDOW_HIDDEN:
             w.set_hidden(bus, HostWindow::HiddenUnmapped, true);
             if (w.parent_ && !w.popup_asked_) { w.popup_asked_ = true; bus.emit(CloseRequested{id}); } // taken away by the compositor (Wayland's popup_done)

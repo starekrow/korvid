@@ -36,6 +36,9 @@ HostWindow* hid_window(u32 id);
 bool hid_window_shape(HostWindow& w);
 bool hid_window_grips(HostWindow& w);
 void hid_window_bounds(HostWindow& w);
+// HostWindow::maximize's ask of the OS (visibility.cc keeps what was asked); false where the
+// platform cannot.
+bool hid_window_maximize(HostWindow& w, bool on);
 // What close() calls on every backend: the kept shape freed, the grips and bounds gone.
 void hid_window_parts_reset(HostWindow& w);
 

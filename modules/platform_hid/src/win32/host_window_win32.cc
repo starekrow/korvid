@@ -47,7 +47,7 @@ namespace kv {
 
 namespace {
 
-enum class WinMsgType : u8 { Close, Size, Focus, Key, Move, Button, Wheel, Char, Compose, Minimized, Moved };
+enum class WinMsgType : u8 { Close, Size, Focus, Key, Move, Button, Wheel, Char, Compose, Minimized, Moved, Maximized };
 
 // What the window thread saw, in the order it saw it.
 struct WinMsg {
@@ -336,6 +336,10 @@ LRESULT CALLBACK window_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         v.on   = wp == SIZE_MINIMIZED;
         post(v);
         if (wp == SIZE_MINIMIZED) return 0;
+        WinMsg x{};
+        x.type = WinMsgType::Maximized;
+        x.on   = wp == SIZE_MAXIMIZED;
+        post(x);
         WinMsg m{};
         m.type = WinMsgType::Size;
         m.a = LOWORD(lp);
@@ -615,7 +619,7 @@ void window_main(void* arg) {
             else KV_INFO("window", "(%d, %d) is on no monitor now: the desktop places the window", w.desc.x, w.desc.y);
         }
     }
-    ShowWindow(h, SW_SHOW);
+    if (!w.desc.hidden || owner) ShowWindow(h, SW_SHOW); // KR65: a window opened hidden waits for show(true)
     MSG m;
     while (GetMessageW(&m, nullptr, 0, 0) > 0) {
         TranslateMessage(&m);
@@ -695,6 +699,9 @@ bool HostWindow::open(const WindowDesc& desc) {
     }
     native_  = w.hwnd;
     parent_  = desc.parent;
+    maximized_ = maximized_sent_ = false;
+    maximize_asked_ = 0;
+    if (desc.hidden && !desc.parent) hidden_ |= HiddenByProgram; // KR65
     scale_   = desc.scale >= 1 && desc.scale <= 8 ? desc.scale : 1;
     popup_focused_once_ = popup_asked_ = false;
     popup_unfocused_ = 0;
@@ -806,6 +813,11 @@ bool HostWindow::clipboard_set(const char* utf8) {
 void HostWindow::minimize(bool on) {
     Win32Window& W = g_wins[id_];
     if (native_) ShowWindowAsync(W.hwnd, on ? SW_MINIMIZE : SW_RESTORE); // the window thread's to do
+}
+
+bool hid_window_maximize(HostWindow& hw, bool on) {
+    if (!hw.native_) return false;
+    return ShowWindowAsync(g_wins[hw.id_].hwnd, on ? SW_MAXIMIZE : SW_RESTORE) || true; // its return is whether it was visible before
 }
 
 void HostWindow::cursor(CursorShape shape) {
@@ -1002,6 +1014,9 @@ void HostWindow::pump(EventBus& bus, Input& input) {
             break;
         case WinMsgType::Minimized:
             w.set_hidden(bus, HiddenMinimized, m.on);
+            break;
+        case WinMsgType::Maximized: // KR63: told at the pump's end, after its resize
+            w.set_maximized(m.on);
             break;
         case WinMsgType::Moved:
             bus.emit(WindowMoved{(i32)m.x, (i32)m.y, id});

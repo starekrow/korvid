@@ -55,6 +55,7 @@ void hid_pump(Engine& e, void* user) {
     for (HostWindow& w : s.windows) {
         if (!w.is_open()) continue;
         w.send_visibility(e.events);
+        w.send_maximized(e.events);
         focused = focused || w.focused();
     }
     if (hid_backend_holds_unfocused()) engine_hold(e, HoldFocus, !focused);
@@ -187,6 +188,7 @@ constinit const EventTypeDesc k_events[] = {
     KV_EVENT(CloseRequested),
     KV_EVENT(WindowVisibility),
     KV_EVENT(WindowMoved),
+    KV_EVENT(WindowMaximized),
     KV_EVENT(KeyDown),
     KV_EVENT(KeyUp),
     KV_EVENT(MouseMoved),

@@ -795,6 +795,7 @@ void HostWindow::on_modal(void (*fn)(void* ctx), void* ctx) {
 
 // A window that is not a rectangle: not offered on a phone, where the window is the screen.
 bool hid_window_shape(HostWindow&) { return false; }
+bool hid_window_maximize(HostWindow&, bool) { return false; } // a phone's window is the screen's
 bool hid_window_grips(HostWindow&) { return false; }
 void hid_window_bounds(HostWindow&) {}
 

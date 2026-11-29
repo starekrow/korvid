@@ -236,6 +236,7 @@ bool parse_options(int argc, char** argv, FrameLoopConfig& cfg) {
         }
         else if (strcmp(argv[i], "--borderless") == 0) cfg.borderless = true;
         else if (strcmp(argv[i], "--transparent") == 0) cfg.transparent = true;
+        else if (strcmp(argv[i], "--hidden") == 0) cfg.hidden = true;
         else if (strcmp(argv[i], "--hitch-ms") == 0 && i + 1 < argc) g_hitch_ms = atof(argv[++i]);
         else if (strcmp(argv[i], "--dev-stall") == 0 && i + 1 < argc) {
             const char* v = argv[++i];
@@ -329,7 +330,7 @@ bool parse_options(int argc, char** argv, FrameLoopConfig& cfg) {
         }
         else {
             KV_ERROR("frameloop", "usage: %s [--run-seconds N] [--quiet] [--validation|--no-validation] "
-                                  "[--no-vsync] [--renderer auto|gpu|cpu] [--cpu-shaders all|none] [--cpu-scale auto|N] [--borderless] [--transparent] [--hitch-ms N] [--hash] [--hash-systems] [--trace-events] [--threads N] [--size WxH] [--rate X] [--early-reads order|snapshot|ktable] "
+                                  "[--no-vsync] [--renderer auto|gpu|cpu] [--cpu-shaders all|none] [--cpu-scale auto|N] [--borderless] [--transparent] [--hidden] [--hitch-ms N] [--hash] [--hash-systems] [--trace-events] [--threads N] [--size WxH] [--rate X] [--early-reads order|snapshot|ktable] "
                                   "[--profile FILE] [--prof-report] [--screenshot FILE] [--screenshot-frame N] [--screenshot-tick N] [--check-sort] [--cli-port N] [--cli-stdin] [--cli-ascii] [--pack FILE]... [--assets DIR] [--io sync|ring] [--idle-margin-ms N] [--no-idle] [--overlay] [--touchpad] [--capacity KTABLE=N]... [--sprite-rows N] [--spike-hunt] [--record FILE] [--replay FILE] [--goldberg PORT] [--no-goldberg]", argv[0]);
             return false;
         }
@@ -373,6 +374,7 @@ bool frameloop_startup(Engine& engine, ModuleInstance& self) {
     desc.vsync      = s->config.vsync;
     desc.borderless = s->config.borderless;
     desc.transparent = s->config.transparent;
+    desc.hidden      = s->config.hidden;
     s->window = platform_open_window(engine, desc);
     if (!s->window) return false;
 

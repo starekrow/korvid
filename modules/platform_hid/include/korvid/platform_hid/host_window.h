@@ -54,6 +54,10 @@ struct WindowDesc {
     // twice as large and its pointer's coordinates match. A popup's x and y are in its
     // parent's units, its own scale included. Phones take 1.
     u32           scale = 1;
+    // Opened hidden (engine slice 17, KR65): not shown until show(true), visible() false
+    // with the program's reason, so a program that draws in windows of its own shows no
+    // flash of this one. Ignored for a popup.
+    bool          hidden = false;
 };
 
 // What a part of a window is for, when the OS asks what is under a point (HostWindow::grips):
@@ -125,6 +129,10 @@ struct HostWindow {
     enum : u8 { HiddenMinimized = 1, HiddenUnmapped = 2, HiddenOccluded = 4, HiddenByProgram = 8 };
     void set_hidden(EventBus& bus, u8 reason, bool on);
     void send_visibility(EventBus& bus);
+    // The backend's: maximized or not, as the OS says it. The module's, after a pump:
+    // send_maximized emits WindowMaximized for a change, or for a request declined.
+    void set_maximized(bool on) { maximized_ = on; }
+    void send_maximized(EventBus& bus);
 
     // Translates OS events into bus events and updates input.raw. Call once per frame, on the
     // main window (id 0): it takes every open window's events, which on SDL and Win32 come in
@@ -207,6 +215,15 @@ struct HostWindow {
     // Minimizes the window, or restores it: for tests and demo scripts (KR21's). Wayland
     // restores nothing a program asks to: the user does. Nothing on a phone.
     void minimize(bool on);
+    // Maximizes the window, or restores it from maximized (engine slice 17, KR63): to the
+    // display's work area, as the OS or the compositor gives it (Wayland's
+    // xdg_toplevel.set_maximized). maximized() is what the OS last said. A change is one
+    // WindowMaximized at the pump after it, after any WindowResized; a request that comes to
+    // nothing within half a second (a compositor that declines, a tiling one) is one
+    // WindowMaximized saying the state as it is. False on a phone or a popup, or a window not
+    // open.
+    bool maximize(bool on);
+    bool maximized() const { return maximized_; }
     // While on, the pointer keeps reporting to this window outside it (a drag); false where
     // the platform cannot.
     bool capture_mouse(bool on);
@@ -287,6 +304,10 @@ struct HostWindow {
     bool  focused_    = false;
     u8    hidden_     = 0;    // Hidden* reasons in force
     WindowHidden hidden_sent_ = WindowHidden::None; // what the last WindowVisibility said
+    bool  maximized_      = false; // as the OS last said
+    bool  maximized_sent_ = false; // what the last WindowMaximized said
+    u8    maximize_asked_ = 0;     // 0: nothing asked; 1: maximize; 2: restore
+    f64   maximize_by_    = 0.0;   // when an unanswered request is told as declined
     f32   insets_[4]  = {};
     void (*modal_fn_)(void*) = nullptr;
     void* modal_ctx_  = nullptr;

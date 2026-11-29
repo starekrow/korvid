@@ -8,6 +8,7 @@ void test_text_events(kv::TestCtx&);
 void test_window_parts(kv::TestCtx&);
 void test_popups(kv::TestCtx&);
 void test_window_scale(kv::TestCtx&);
+void test_window_states(kv::TestCtx&);
 
 int main() {
     kv::TestCtx c;
@@ -17,6 +18,7 @@ int main() {
     test_window_parts(c);
     test_popups(c);
     test_window_scale(c);
+    test_window_states(c);
     int rc = kv::test_report(c, "platform_hid_tests");
     kv::names_shutdown();
     kv::mem_shutdown();

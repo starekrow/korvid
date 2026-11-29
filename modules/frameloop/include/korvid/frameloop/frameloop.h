@@ -51,6 +51,11 @@ struct FrameLoopConfig {
     // Where it composites, the loop clears each frame to nothing, whatever clear_color says,
     // and the renderer presents the frame's alpha.
     bool        transparent = false;
+    // --hidden: the main window opened hidden (WindowDesc::hidden, engine slice 17, KR65),
+    // shown only when something shows it (HostWindow::show). Hidden, it is not drawn; its
+    // renderer surface is made, so it draws at once when shown. For a program that draws in
+    // windows of its own and would otherwise flash this one.
+    bool        hidden = false;
     bool        validation = KV_DEBUG != 0;
     RendererBackend renderer = RendererBackend::Auto; // --renderer auto|gpu|cpu: which bound backend draws
     bool        cpu_shaders = true; // --cpu-shaders all|none: the CPU renderer runs game shaders (RendererDesc::cpu_shaders)

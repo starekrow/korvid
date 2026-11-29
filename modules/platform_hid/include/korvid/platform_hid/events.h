@@ -22,6 +22,10 @@ struct WindowVisibility { bool visible; WindowHidden why; u8 window = 0; };
 // desktop pixels (HostWindow::position). Where the platform gives no position (Wayland, a
 // phone), never sent.
 struct WindowMoved { i32 x, y; u8 window = 0; };
+// Maximized or not (engine slice 17, KR63), as the OS says it, at its size then in
+// framebuffer pixels: sent when it changes, after the pump's WindowResized, and once for a
+// HostWindow::maximize the OS did not carry out (it says the state as it is).
+struct WindowMaximized { bool maximized; u32 width, height; u8 window = 0; };
 
 struct KeyDown { Key key; u8 device; bool repeat; };
 struct KeyUp   { Key key; u8 device; };

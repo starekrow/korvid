@@ -55,7 +55,12 @@ focused one's, the clipboard the main one's. The frame loop quits on the main wi
 `CloseRequested` only. `window --two` shows it.
 
 `HostWindow::minimize(on)` minimizes or restores it, for tests (Wayland restores nothing
-a program asks to). A Vulkan window hands its native handle to the renderer; a software window can
+a program asks to). `maximize(on)` (engine slice 17, KR63) asks for the display's work area,
+or back from it, and `maximized()` is what the OS last said: `WindowMaximized{maximized,
+width, height, window}` comes at the pump after a change, after its `WindowResized`, and once
+for a request the OS did not carry out within half a second (a compositor that declines one).
+`WindowDesc::hidden` (KR65) opens a window hidden, `visible()` false with the program's
+reason, until `show(true)`. A Vulkan window hands its native handle to the renderer; a software window can
 only `present_blank`. **Waiting for it** (KR26): `HostWindow::wait(seconds)` blocks till the
 OS has something for the next pump or `wake()` is called, taking nothing off the queue,
 and the module gives it to `platform_wait` while the window is open. On SDL3 it is
@@ -245,8 +250,8 @@ Header `korvid/platform_hid/host_window.h`:
 
 | name | kind | what |
 |---|---|---|
-| `WindowDesc` | record | `title`, `width`, `height`, `vsync` (a preference the renderer reads), `surface` (`Software`, `Vulkan`, `Metal`, `D3D12`), `borderless`, `transparent`, `x`, `y`, `placed` (where it opens) |
-| `HostWindow` | record | `open(desc)`, `close()`, `is_open()`, `id()`, `show(on)`, `position(&x, &y)`, `move_to(x, y)`, `resize(w, h)`, `display_bounds(&rect)`, `width()`, `height()`, `vsync()`, `focused()`, `visible()`, `hidden_why()`, `minimize(on)`, `pump(bus, input)`, `wait(seconds)`, `wake()`, `input_delay()`, `present_blank()`, `native_handle()`; `transparent()`, `shape(alpha, w, h)`, `grips(list, count)`, `grip_at(x, y)`, `bounds(min_w, min_h, max_w, max_h)` |
+| `WindowDesc` | record | `title`, `width`, `height`, `vsync` (a preference the renderer reads), `surface` (`Software`, `Vulkan`, `Metal`, `D3D12`), `borderless`, `transparent`, `x`, `y`, `placed` (where it opens), `parent`, `scale`, `hidden` |
+| `HostWindow` | record | `open(desc)`, `close()`, `is_open()`, `id()`, `show(on)`, `position(&x, &y)`, `move_to(x, y)`, `resize(w, h)`, `display_bounds(&rect)`, `width()`, `height()`, `vsync()`, `focused()`, `visible()`, `hidden_why()`, `minimize(on)`, `maximize(on)`, `maximized()`, `pump(bus, input)`, `wait(seconds)`, `wake()`, `input_delay()`, `present_blank()`, `native_handle()`; `transparent()`, `shape(alpha, w, h)`, `grips(list, count)`, `grip_at(x, y)`, `bounds(min_w, min_h, max_w, max_h)` |
 | `KV_WINDOWS` | constant | 8: the most windows open at once |
 | `WindowGrip`, `WindowGripRect`, `KV_WINDOW_GRIPS` | enum, record, constant | `Move`, `N` ... `NW` by compass point, `None` (the program's); a rect in framebuffer pixels and its grip; 64 kept |
 
@@ -265,7 +270,7 @@ Header `korvid/platform_hid/input.h`:
 | `KV_MAX_GAMEPADS`, `KV_PAD_DEAD_ZONE` | constants | 4; 0.15 |
 
 Header `korvid/platform_hid/events.h`: `WindowResized{width, height, window}`, `FocusChanged{focused, window}`,
-`CloseRequested{window}`, `WindowVisibility{visible, why, window}`, `WindowMoved{x, y, window}` (`WindowHidden`: `None`, `Minimized`, `Occluded`, `Hidden`), `KeyDown{key, device, repeat}`, `KeyUp{key, device}`,
+`CloseRequested{window}`, `WindowVisibility{visible, why, window}`, `WindowMoved{x, y, window}`, `WindowMaximized{maximized, width, height, window}` (`WindowHidden`: `None`, `Minimized`, `Occluded`, `Hidden`), `KeyDown{key, device, repeat}`, `KeyUp{key, device}`,
 `MouseMoved{x, y, dx, dy, window}`, `MouseButtonDown{button, x, y, window}`, `MouseButtonUp{button, x, y, window}`,
 `MouseWheel{dx, dy, window}`, `GamepadConnected{pad}`, `GamepadDisconnected{pad}`,
 `PadButtonDown{button, pad}`, `PadButtonUp{button, pad}`.
