@@ -63,6 +63,14 @@ bool create_chain(Renderer* r, VkSurfaceKHR surface, Swapchain& s, u32 want_widt
     modes.push_n(mode_count);
     vkGetPhysicalDeviceSurfacePresentModesKHR(r->gpu, surface, &mode_count, modes.data);
     VkPresentModeKHR present_mode = VK_PRESENT_MODE_FIFO_KHR; // always available
+    // Another window than the main one is drawn when it changes, and paces nothing: under
+    // FIFO each of its images waits its turn, one a refresh, so changes that come faster (a
+    // live resize under GNOME, a configure every 3 ms with a fast mouse) queued up and the
+    // window fell further behind the pointer the longer it was dragged (engine slice 17,
+    // KR67). MAILBOX shows the newest at the next refresh, without tearing.
+    if (r->vsync && &s != &r->swapchain)
+        for (u32 i = 0; i < mode_count; ++i)
+            if (modes[i] == VK_PRESENT_MODE_MAILBOX_KHR) present_mode = modes[i];
     if (!r->vsync) {
         for (u32 i = 0; i < mode_count; ++i)
             if (modes[i] == VK_PRESENT_MODE_MAILBOX_KHR) present_mode = modes[i];
