@@ -45,7 +45,6 @@ Coverage-guided fuzzing would find what a mutation loop's few seeds never reach.
 | A zip mount fuzzed from the archive's bytes, for hours | under `address,undefined` and, mount and read together, `thread` | KR58, engine slice 16 | time |
 | Blackwing's skin corpus through BMP and the zip mount | every `.wsz` decoded and mounted, against the reference hashes | KR51, KR58 | the corpus is Blackwing's, and large; run from Blackwing's checkout |
 | A libFuzzer target per decoder | `-fsanitize=fuzzer` builds of the same entry points | engine slice 16, Decided 4 | needs a clang toolchain on Linux |
-| Present damage at 4K | the program's and the compositor's time, with and without damage | KR57, engine slice 16 | needs a 4K display and a compositor's own timings |
 | XML and D-Bus fuzzers for hours | as BMP | engine slices before 16 | time |
 
 ## See also

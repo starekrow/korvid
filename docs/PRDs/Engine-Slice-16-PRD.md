@@ -264,7 +264,7 @@ hole in what slice 15 shipped, so it goes first, before anything else in this sl
 | KR51 | `bmp_decode`; PNG's palette; `image_decode` by magic in every caller; bounded; a fuzz loop as a heavy test; the suite's loops moved out | P0 |
 | KR50 | `asset_texture_set` and `drop` under `/pixels`; one upload a frame at one size; Krome repaints and lays out on a change | P0 |
 | KR58 | The regular functions see mounts under `/assets` and `/user`; caps; names, times, listing; read-only; ranged; watched; fuzzed | P1 |
-| KR57 | The renderer finds damage; presents take it on Vulkan, D3D12, and the CPU renderer on SDL and Win32; the tile cache on every surface | P1 |
+| KR57 | The renderer finds damage; presents take it on Vulkan, D3D12, and the CPU renderer on SDL and Win32; the tile cache on every surface. Left out of the slice (Decided 7) | P1 |
 | KR53 | `WindowDesc::parent` and `popup` on SDL and Win32; dismissal; `krome_popup` | P1 |
 | KR52 | A look for `selected` with a pointer state | P2 |
 | KR55 | `frames=count,pitch` | P2 |
@@ -285,9 +285,7 @@ hole in what slice 15 shipped, so it goes first, before anything else in this sl
 4. **The zip** (KR58). pack's names and times first, then the caps, then the regular functions
    in platform, then the watch, then the fuzz loop. With 2 and 3, Blackwing's milestone 3 is
    unblocked and its `ui_wsz` reader interface can go.
-5. **Damage** (KR57). The CPU renderer on Linux first (the tile cache on every surface, rects
-   to the present, SDL's damage checked), then Vulkan, then the Win32 halves. The 4K numbers
-   at the end.
+5. **Damage** (KR57). Left out of the slice (Decided 7).
 6. **Popups** (KR53). SDL on Wayland and X11, then macOS and Win32, then `krome_popup`.
 7. **Krome's three** (KR52, KR55, KR56). Can run beside any milestone after 3.
 8. **Scale** (KR54).
@@ -324,6 +322,15 @@ Nov 28, 2026, at review.
    as on Apple. A program's whole scale (KR54) multiplies on top of it. This is milestone 8.
 6. **The last of two duplicate names wins**, as the pack does today, in a plain zip as in a
    `.kpak`. KR58 asked for the first; the rule is written in `zip.h` and the platform README.
+7. **KR57 is left out of this slice** (decided Nov 28, when milestone 5 began). Under Wayland,
+   SDL has no software framebuffer of its own: a `WAYLAND_DEBUG` log of a CPU-rendered
+   kromedemo shows `SDL_UpdateWindowSurface` uploading the frame to a texture and presenting
+   it through Mesa's EGL, the window's surface damaged whole on every present. Damage there
+   would need the engine's own `wl_shm` present beside SDL's surface, and a partial present
+   would be usable on too few paths to be worth that now. Wayland can be less thrifty than the
+   other platforms for a while. Nothing of milestone 5 is built, the Vulkan half and the tile
+   cache on every surface included; Blackwing keeps its workaround (the overlay refused while
+   the visualizer runs, and on the CPU renderer).
 
 ## Status
 
