@@ -265,6 +265,86 @@ void test_region(TestCtx& c) {
     engine_shutdown(e);
 }
 
+// An image at a whole pixel's place and size covers its last column and row whole (engine
+// slice 17, KR60): a 344 x 87 image at 1:1 on a magenta box, linear and nearest, reads back
+// exactly, every pixel. Before, the UI's pixel step came from two clip-space places near the
+// target's middle subtracted, a float's precision lost, so the last column's centre fell a
+// little past the image's edge and blended with the magenta by an amount that grew with x.
+void image_edges_at(TestCtx& c, u32 TW, u32 TH, u32 W, u32 H, f32 x0, f32 y0);
+void test_image_edges(TestCtx& c) {
+    c.begin("renderer-cpu an image's last column");
+    const u32 sizes[][2] = {{344, 87}, {92, 20}, {136, 36}, {275, 116}};
+    for (const auto& z : sizes) {
+        image_edges_at(c, z[0] + 8, z[1] + 8, z[0], z[1], 4, 4);
+        image_edges_at(c, z[0] * 2 + 50, z[1] + 30, z[0], z[1], 33, 11);
+    }
+}
+void image_edges_at(TestCtx& c, u32 TW, u32 TH, u32 W, u32 H, f32 x0, f32 y0) {
+    const ModuleDesc* const list[] = {&platform_module, &renderer_cpu_module};
+    Engine e;
+    KV_CHECK(c, engine_init(e, list));
+    RendererDesc d;
+    d.backend = RendererBackend::Cpu;
+    d.width = TW;
+    d.height = TH;
+    rb_cpu::Renderer* r = rb_cpu::renderer_create(e, d);
+    KV_CHECK(c, r != nullptr);
+    if (!r) { engine_shutdown(e); return; }
+    static u8 img[344 * 116 * 4];
+    for (u32 y = 0; y < H; ++y)
+        for (u32 x = 0; x < W; ++x) {
+            u8* p = img + (y * W + x) * 4;
+            p[0] = (u8)(x * 3); p[1] = (u8)(y * 5); p[2] = (u8)(x ^ y); p[3] = 255; // R, G, B: no two neighbours alike
+        }
+    TextureDesc td;
+    td.name = "test.edges";
+    Handle t = rb_cpu::renderer_texture_create(r, td);
+    KV_CHECK(c, rb_cpu::renderer_texture_upload(r, t, W, H, img, (usize)W * H * 4));
+    RenderView v;
+    v.clear_color = color{0, 0, 0, 1};
+    KV_CHECK(c, rb_cpu::renderer_render(r, v)); // the upload lands
+    UiList ui;
+    ui.init(mem_general());
+    for (u32 i = 0; i < 2; ++i) { // linear, then nearest
+        UiBox back;
+        back.rect = rect2{x0 - 4, y0 - 4, (f32)W + 8, (f32)H + 8};
+        back.fill = color{1, 0, 1, 1};
+        ui.box(back);
+        UiBox b;
+        b.rect = rect2{x0, y0, (f32)W, (f32)H};
+        b.fill = color{1, 1, 1, 1};
+        b.textured = true;
+        b.nearest = i == 1;
+        b.texture = rb_cpu::renderer_texture_slot(r, t);
+        b.uv = rect2{0, 0, 1, 1};
+        ui.box(b);
+        rb_cpu::renderer_ui_set(r, 0, ui);
+        KV_CHECK(c, rb_cpu::renderer_render(r, v));
+        ui.clear();
+        u32 wrong = 0, last_col = 0, last_row = 0, worst = 0;
+        for (u32 y = 0; y < H; ++y)
+            for (u32 x = 0; x < W; ++x) {
+                const u8* px = r->headless.data + ((u32)(y0 + (f32)y) * TW + (u32)x0 + x) * 4; // B, G, R, A
+                const u8* want = img + (y * W + x) * 4;
+                u32 dr = px[2] > want[0] ? px[2] - want[0] : want[0] - px[2];
+                u32 dg = px[1] > want[1] ? px[1] - want[1] : want[1] - px[1];
+                u32 db = px[0] > want[2] ? px[0] - want[2] : want[2] - px[0];
+                u32 dm = dr > dg ? (dr > db ? dr : db) : (dg > db ? dg : db);
+                if (!dm) continue;
+                ++wrong;
+                last_col += x == W - 1;
+                last_row += y == H - 1;
+                worst = dm > worst ? dm : worst;
+            }
+        KV_CHECK(c, wrong == 0);
+        if (wrong) KV_ERROR("test", "%ux%u at (%g, %g) in %ux%u, %s: %u pixels wrong (%u in the last column, %u in the last row), by %u at most",
+                            W, H, x0, y0, TW, TH, i ? "nearest" : "linear", wrong, last_col, last_row, worst);
+    }
+    ui.free();
+    rb_cpu::renderer_destroy(r);
+    engine_shutdown(e);
+}
+
 // The game shaders' registry (shader.h): the game's own form before Slang's, a skipped
 // shader found as skipped, an unknown one not at all.
 void own_form(const CpuShaderCall&) {}
@@ -293,6 +373,7 @@ int main() {
     test_headless(c);
     test_tile_cache(c);
     test_region(c);
+    test_image_edges(c);
     test_shader_registry(c);
     kv::names_shutdown();
     kv::mem_shutdown();

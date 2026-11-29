@@ -255,9 +255,12 @@ UiView ui_view(const Renderer* r) {
     };
     UiView v{};
     at(0.0f, 0.0f, &v.m[0], &v.m[1]);
-    at(1.0f, 0.0f, &v.m[2], &v.m[3]);
-    at(0.0f, 1.0f, &v.m[4], &v.m[5]);
-    v.m[2] -= v.m[0]; v.m[3] -= v.m[1]; v.m[4] -= v.m[0]; v.m[5] -= v.m[1];
+    // The steps of a UI pixel, from the matrix itself, not two places subtracted: those are
+    // near the target's middle, and their difference lost a float's precision, so a step of
+    // 1 came out 1 - 1e-4 or so and an image's last column fell short by a growing fraction
+    // of a pixel, blended with what was under it (engine slice 17, KR60).
+    v.m[2] = p.screen[0] * 0.5f * W;  v.m[3] = p.screen[1] * 0.5f * H;   // x: sx + 1
+    v.m[4] = -p.screen[2] * 0.5f * W; v.m[5] = -p.screen[3] * 0.5f * H;  // y: sy - 1
     f32 det = v.m[2] * v.m[5] - v.m[4] * v.m[3];
     v.ok = kv::fabs(det) > 1e-12f;
     if (!v.ok) return v;
