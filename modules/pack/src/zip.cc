@@ -140,6 +140,39 @@ const char* pack_entry_name(const PackTable& t, const PackEntry& e) { return t.n
 
 // ---- reading -----------------------------------------------------------------------------------
 
+// One end record at `at` of the tail read into *out; false with *error where it cannot be.
+static bool read_end_at(const u8* tail, usize at, u64 tail_offset, ZipTail* out, const char** error) {
+    const u8* p = tail + at;
+    *out = ZipTail{};
+    if (load_le16(p + 4) != 0 || load_le16(p + 6) != 0) return fail(error, "split archives are not supported");
+    out->count     = load_le16(p + 10);
+    out->cd_size   = load_le32(p + 12);
+    out->cd_offset = load_le32(p + 16);
+    bool overflow = out->count == 0xFFFF || out->cd_size == 0xFFFFFFFFu || out->cd_offset == 0xFFFFFFFFu;
+    if (at >= 20 && load_le32(p - 20) == kSigLoc64) {
+        out->needs_zip64 = true;
+        out->zip64_end   = load_le64(p - 20 + 8);
+    } else if (overflow) {
+        return fail(error, "Zip64 sizes without a Zip64 locator");
+    }
+    if (!out->needs_zip64 && out->cd_offset + out->cd_size > tail_offset + at) return fail(error, "central directory past the end record");
+    return true;
+}
+
+// Whether an end record found with bytes after it points at a central directory: its first
+// header's signature where the tail holds it, else a directory that ends where the record
+// (or the Zip64 records) begins, as every writer lays one out.
+static bool end_checks(const u8* tail, usize tail_len, usize at, u64 tail_offset, const ZipTail& t) {
+    if (t.needs_zip64) {
+        if (t.zip64_end < tail_offset || t.zip64_end - tail_offset + 4 > tail_len) return t.zip64_end + 56 + 20 == tail_offset + at;
+        return load_le32(tail + (t.zip64_end - tail_offset)) == kSigEnd64;
+    }
+    if (t.count == 0) return t.cd_size == 0 && t.cd_offset == tail_offset + at; // empty: nothing to point at but the record
+    if (t.cd_offset >= tail_offset && t.cd_offset - tail_offset + 4 <= tail_len)
+        return load_le32(tail + (t.cd_offset - tail_offset)) == kSigCentral;
+    return t.cd_offset + t.cd_size == tail_offset + at;
+}
+
 bool zip_find_end(const u8* tail, usize tail_len, u64 tail_offset, ZipTail* out, const char** error) {
     *out = ZipTail{};
     if (tail_len < 22) return fail(error, "too short to be a zip");
@@ -150,18 +183,21 @@ bool zip_find_end(const u8* tail, usize tail_len, u64 tail_offset, ZipTail* out,
         if (load_le32(p) != kSigEnd) continue;
         u16 comment = load_le16(p + 20);
         if (at + 22 + comment != tail_len) continue;
-        if (load_le16(p + 4) != 0 || load_le16(p + 6) != 0) return fail(error, "split archives are not supported");
-        out->count     = load_le16(p + 10);
-        out->cd_size   = load_le32(p + 12);
-        out->cd_offset = load_le32(p + 16);
-        bool overflow = out->count == 0xFFFF || out->cd_size == 0xFFFFFFFFu || out->cd_offset == 0xFFFFFFFFu;
-        if (at >= 20 && load_le32(p - 20) == kSigLoc64) {
-            out->needs_zip64 = true;
-            out->zip64_end   = load_le64(p - 20 + 8);
-        } else if (overflow) {
-            return fail(error, "Zip64 sizes without a Zip64 locator");
-        }
-        if (!out->needs_zip64 && out->cd_offset + out->cd_size > tail_offset + at) return fail(error, "central directory past the end record");
+        return read_end_at(tail, at, tail_offset, out, error);
+    }
+    // Bytes after it that its comment does not count (KR61: some tools append them). The
+    // last signature whose comment fits and whose central directory checks, as Python's
+    // zipfile and Info-ZIP find it; a signature in the junk that points at nothing is passed.
+    for (usize at = tail_len - 22 + 1; at-- > 0;) {
+        const u8* p = tail + at;
+        if (load_le32(p) != kSigEnd) continue;
+        u16 comment = load_le16(p + 20);
+        if (at + 22 + comment > tail_len) continue;
+        ZipTail t;
+        const char* why = nullptr;
+        if (!read_end_at(tail, at, tail_offset, &t, &why) || !end_checks(tail, tail_len, at, tail_offset, t)) continue;
+        t.trailing = tail_len - (at + 22 + comment);
+        *out = t;
         return true;
     }
     return fail(error, "no end of central directory record");

@@ -957,6 +957,7 @@ bool archive_open(IoMount& m, Allocator* a, const char* path, u64 base, u64 span
     buf = (u8*)alloc_in(a, buf_len ? buf_len : 1);
     if (!buf || !rd(buf, buf_len, size - buf_len)) return give_up("cannot read the end");
     if (!zip_find_end(buf, buf_len, size - buf_len, &tail, &why)) return give_up(why);
+    if (tail.trailing && !quiet) KV_INFO("io", "mount: '%s': %llu bytes after the zip's end record, passed over", path, (unsigned long long)tail.trailing);
     if (tail.needs_zip64) {
         u8 rec[56];
         if (tail.zip64_end + sizeof rec > size || !rd(rec, sizeof rec, tail.zip64_end)) return give_up("cannot read the Zip64 end");

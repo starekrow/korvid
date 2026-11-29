@@ -15,6 +15,9 @@ queue) does them with `pread`:
 1. The archive's last `KV_ZIP_TAIL_MAX` bytes: `zip_find_end` finds the end record
    (scanning back over any comment) and says where the central directory is, or, for a
    Zip64 archive, where the Zip64 end record is (`zip_read_zip64_end` on its 56 bytes).
+   Bytes after the record that its comment does not count (some tools append them) are
+   passed over, as Python's `zipfile` does: the last record whose central directory checks
+   is taken, and `ZipTail::trailing` says how many were skipped.
 2. The central directory: `zip_read_central` turns every file entry into a `PackEntry`
    (Zip64 sizes and offsets applied), normalizes and hashes its name, sorts by hash and
    keeps the last of a name given twice. Directory entries are skipped; names that climb

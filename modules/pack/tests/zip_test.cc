@@ -135,6 +135,39 @@ void test_zip(kv::TestCtx& c) {
     }
     pack_table_free(f, mem_general());
 
+    // Bytes after the end record that its comment does not count (KR61): three skins in
+    // Blackwing's thousand carry 13,840. The record is found by its central directory, the
+    // bytes said in ZipTail::trailing; a signature in the junk that points at no directory
+    // is passed over; with the true record gone, the junk's own is refused.
+    {
+        constexpr usize kJunk = 13840;
+        static u8 z[sizeof k_foreign + kJunk];
+        memcpy(z, k_foreign, sizeof k_foreign);
+        u32 seed = 12345;
+        for (usize i = 0; i < kJunk; ++i) { seed = seed * 1664525u + 1013904223u; z[sizeof k_foreign + i] = (u8)(seed >> 24) & 0x3f; } // never 'P'
+        auto end_record = [&](usize at, u32 cd_offset) { // a false one: 3 entries, 46 bytes, no comment
+            const u8 rec[22] = {0x50, 0x4b, 5, 6, 0, 0, 0, 0, 3, 0, 3, 0, 46, 0, 0, 0,
+                                (u8)cd_offset, (u8)(cd_offset >> 8), (u8)(cd_offset >> 16), (u8)(cd_offset >> 24), 0, 0};
+            memcpy(z + at, rec, sizeof rec);
+        };
+        PackTable j;
+        KV_CHECK(c, read_table(z, sizeof z, tail, j, &why) && tail.trailing == kJunk && j.count == 4 && pack_find(j, "maps/town.tmj"));
+        pack_table_free(j, mem_general());
+        end_record(sizeof k_foreign + 5000, 0); // points at a local header, not a central one
+        KV_CHECK(c, read_table(z, sizeof z, tail, j, &why) && tail.trailing == kJunk && j.count == 4);
+        pack_table_free(j, mem_general());
+        end_record(sizeof k_foreign + 6000, 7); // points at nothing
+        KV_CHECK(c, read_table(z, sizeof z, tail, j, &why) && tail.trailing == kJunk && j.count == 4);
+        pack_table_free(j, mem_general());
+        // The true record's signature broken: only the junk's are left, and neither checks.
+        for (usize at = sizeof k_foreign - 22 + 1; at-- > 0;)
+            if (z[at] == 0x50 && z[at + 1] == 0x4b && z[at + 2] == 5 && z[at + 3] == 6) { z[at] = 0; break; }
+        KV_CHECK(c, !read_table(z, sizeof z, tail, j, &why) && strcmp(why, "no end of central directory record") == 0);
+        // A plain zip still has nothing passed over.
+        KV_CHECK(c, read_table(k_foreign, sizeof k_foreign, tail, j, &why) && tail.trailing == 0);
+        pack_table_free(j, mem_general());
+    }
+
     // Mutations: flipped bytes and cut archives never read past what they were given.
     // (The checks are only that nothing crashes and that counts stay inside the input.)
     static u8 m[sizeof k_foreign];

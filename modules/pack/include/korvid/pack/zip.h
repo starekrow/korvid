@@ -79,6 +79,10 @@ struct ZipTail {
     bool zip64     = false;  // found through the Zip64 records
     u64  zip64_end = 0;      // when needs_zip64: the Zip64 end record's offset; read 56 bytes there
     bool needs_zip64 = false;
+    // Bytes after the end record (and its comment) that the record does not count, passed
+    // over: zip_find_end found the record by its central directory instead (KR61). Only
+    // within the tail it was given; the caller says them.
+    u64  trailing = 0;
 };
 
 // Paths.
