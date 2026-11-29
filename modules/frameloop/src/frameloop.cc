@@ -113,6 +113,7 @@ struct FrameLoopState {
     // when something of its own changed.
     HostWindow*     others[KV_WINDOWS] = {};
     u32             other_w[KV_WINDOWS] = {}, other_h[KV_WINDOWS] = {};
+    f64             other_sized_at[KV_WINDOWS] = {}; // when each was last given a new size (kResizeEvery)
     bool            other_seen[KV_WINDOWS] = {};
     u64             main_ui_version = ~0ull;
     u32             main_sprites = 0;  // the sprites the main window last presented
@@ -142,6 +143,10 @@ constexpr f64 kRetryNotTaken = 0.050;
 // of a 60 Hz refresh, so it is drawn about when the compositor gives the image back, without
 // spinning while it holds them.
 constexpr f64 kRetrySurface = 0.004;
+// Another window is given a new size this often at most (engine slice 17, KR67): a fast
+// mouse has GNOME configure a window being resized every few ms, and each size is a new
+// swapchain. One that comes sooner waits for a frame at this time, so the last always lands.
+constexpr f64 kResizeEvery = 0.010;
 // A present cannot be given a deadline: one that held the loop past kHeldRender holds off the
 // next frame this many times as long, the passes between ticking alone, so the ticks have at
 // least that share of the time. With presents that block for good it is a share, not all.
@@ -154,20 +159,27 @@ bool any_shown(const FrameLoopState& s) {
     return false;
 }
 
-// Whether another window has something to draw: a size its surface was not given, or lists
+// Whether another window has something to draw: a size its surface was not given (once it
+// may be given one, kResizeEvery; till then a frame is asked for at that time), or lists
 // changed since it presented. Lists a window was passed over with (no image ready, KR67)
 // want no frame till its retry: else every pass drew again at once and found no image, a
 // spin as long as the compositor held them (every frame under FIFO, with a window drawn
 // each tick).
-bool others_want(const FrameLoopState& s) {
+bool others_want(Engine& engine, const FrameLoopState& s) {
     bool any = false;
+    f64 now = time_now();
     for (u32 i = 1; i < KV_WINDOWS; ++i) {
         const HostWindow* o = s.others[i];
         if (!o || !o->is_open()) continue;
         any = true;
-        if (o->width() != s.other_w[i] || o->height() != s.other_h[i] || o->visible() != s.other_seen[i]) return true;
+        if (o->visible() != s.other_seen[i]) return true;
+        if (o->width() != s.other_w[i] || o->height() != s.other_h[i]) {
+            f64 due = s.other_sized_at[i] + kResizeEvery;
+            if (now >= due) return true;
+            engine_want_frame_at(engine, due);
+        }
     }
-    return any && s.renderer && time_now() >= s.surface_retry_at && renderer_surface_pending(s.renderer);
+    return any && s.renderer && now >= s.surface_retry_at && renderer_surface_pending(s.renderer);
 }
 
 // Wall clock in the exact format libwayland's WAYLAND_DEBUG uses (realtime microseconds
@@ -492,9 +504,13 @@ bool render_frame(Engine& engine, FrameLoopState& s) {
         if (!o || !o->is_open()) continue;
         others = true;
         if (o->width() != s.other_w[i] || o->height() != s.other_h[i]) {
-            renderer_surface_resize(s.renderer, i, o->width(), o->height());
-            s.other_w[i] = o->width();
-            s.other_h[i] = o->height();
+            f64 now = time_now(), due = s.other_sized_at[i] + kResizeEvery;
+            if (now >= due) {
+                renderer_surface_resize(s.renderer, i, o->width(), o->height());
+                s.other_w[i] = o->width();
+                s.other_h[i] = o->height();
+                s.other_sized_at[i] = now;
+            } else engine_want_frame_at(engine, due); // drawn at the size it has till then
         }
         if (o->visible() != s.other_seen[i]) {
             renderer_surface_visible(s.renderer, i, o->visible());
@@ -607,7 +623,7 @@ bool demand_frame(Engine& engine, FrameLoopState& s) {
     bool want = engine.frame_wanted || engine.ticks_wanted || s.demand_tail > 0; // ticks come with frames here
     if (in && memcmp(&before, &in->raw, sizeof before) != 0) want = true;
     if (s.window && (s.window->width() != s.presented_w || s.window->height() != s.presented_h)) want = true;
-    if (others_want(s)) want = true; // another window's size, or lists set outside a frame
+    if (others_want(engine, s)) want = true; // another window's size, or lists set outside a frame
     if (IoQueue* io = platform_io(engine)) if (io->pending() || io->completed_count()) want = true;
     if (engine_holds(engine) & HoldLoading) want = true;
     if (engine_wake(engine)) want = true; // a module's socket had something (engine_add_waker)
@@ -679,7 +695,7 @@ bool decoupled_pass(Engine& engine, FrameLoopState& s, bool& slept, bool tick_al
     if (shown && s.was_hidden) draw = true; // seen again: what it missed
     s.was_hidden = !shown;
     if (s.window && (s.window->width() != s.presented_w || s.window->height() != s.presented_h)) draw = true;
-    if (others_want(s)) draw = true;
+    if (others_want(engine, s)) draw = true;
     bool due = engine.frame_due > 0.0 && now >= engine.frame_due;
     if (due) draw = true;
     if (engine_wake(engine)) draw = true; // a module's socket had something (engine_add_waker)
