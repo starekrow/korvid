@@ -78,8 +78,8 @@ struct AssetKindDesc {
     // every record loaded from `path` (every record, for null); how many were asked. The
     // helpers in korvid/asset/reload.h do it the way the asset module's kinds do.
     u32         (*reload)(Engine& e, void* user, const char* path) = nullptr;
-    // Optional: the CLI's `scope load <scope> <path>` loads paths ending in `suffix`
-    // (".png") through this, into `scope`.
+    // Optional: the CLI's `scope load <scope> <path>` loads paths ending in one of `suffix`'s
+    // words (".png .bmp") through this, into `scope`.
     const char* suffix = nullptr;
     Handle      (*load)(Engine& e, void* user, const char* path, Handle scope) = nullptr;
     void*       user = nullptr;

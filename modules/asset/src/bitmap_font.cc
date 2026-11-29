@@ -11,7 +11,7 @@
 #include "korvid/core/memory.h"
 #include "korvid/core/sort.h"
 #include "korvid/core/utf8.h"
-#include "korvid/image/png.h"
+#include "korvid/image/image.h"
 #include "korvid/math/scalar.h"
 #include "korvid/platform/io.h"
 #include "asset_internal.h"
@@ -144,8 +144,8 @@ void submit(Engine& e, AssetState_& s, Handle h, FontBitmap& b, const char* path
 // The image is in: the page made, the table of glyphs, Ready.
 bool make(AssetState_& s, FontAsset& f, const u8* data, usize size, const char** why) {
     FontBitmap& b = *f.bitmap;
-    PngImage img;
-    if (!png_decode(data, size, s.general, img, why)) return false;
+    Image img; // PNG, JPEG or BMP, by its first bytes
+    if (!image_decode(data, size, ImageOptions{}, s.general, img, why)) return false;
     u32 cols = img.width / b.cell_w, rows = img.height / b.cell_h;
     bool ok = true;
     if ((u64)cols * rows < b.char_count) {

@@ -346,6 +346,20 @@ bool ends_with(const char* s, const char* suffix) {
     return n >= m && strcmp(s + n - m, suffix) == 0;
 }
 
+// Whether `s` ends in one of `suffixes`' words, separated by spaces (".png .bmp").
+bool ends_with_any(const char* s, const char* suffixes) {
+    usize n = strlen(s);
+    for (const char* w = suffixes; *w;) {
+        while (*w == ' ') ++w;
+        const char* e = w;
+        while (*e && *e != ' ') ++e;
+        usize m = (usize)(e - w);
+        if (m && n >= m && strncmp(s + n - m, w, m) == 0) return true;
+        w = e;
+    }
+    return false;
+}
+
 void cmd_scope_create(CliContext& ctx, Span<const char* const> args) {
     if (args.len != 1) { ctx.fail("scope create <name>"); return; }
     Handle h = asset_scope_create(*ctx.engine, args[0]);
@@ -365,7 +379,7 @@ void cmd_scope_load(CliContext& ctx, Span<const char* const> args) {
     Handle h;
     const AssetKindDesc* x = nullptr;
     for (u32 i = 0; i < s->external_count && !x; ++i)
-        if (s->external[i].load && s->external[i].suffix && ends_with(path, s->external[i].suffix)) x = &s->external[i];
+        if (s->external[i].load && s->external[i].suffix && ends_with_any(path, s->external[i].suffix)) x = &s->external[i];
     if (ends_with(path, ".ttf")) h = asset_load_font(e, path, FontDesc{}, sc);
     else if (ends_with(path, ".wav") || ends_with(path, ".ogg")) h = asset_load_sound(e, path, sc);
     else if (x) h = x->load(e, x->user, path, sc);

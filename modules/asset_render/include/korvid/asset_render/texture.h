@@ -34,8 +34,8 @@ struct TextureAsset {
     bool       reread = false, again = false; // the module's: a reload's read is out; read once more when it lands
 };
 
-// Starts loading the asset <path> as a PNG (8-bit samples, any color type, no
-// interlace). Returns the asset handle at once, or null if the renderer, the platform or
+// Starts loading the asset <path> as an image: PNG, JPEG or BMP, chosen by the file's first
+// bytes, never its name (korvid/image/image.h). Returns the asset handle at once, or null if the renderer, the platform or
 // asset_render is not up, or the tables are full.
 // The same path returns the same handle; a second call never starts a second read. The
 // scope (asset.scope) takes a reference; without one, the global scope does.

@@ -354,3 +354,36 @@ limit, not 1,000, since a solid-colour bitmap honestly compresses past 500 to 1 
   through `read_now`; `io mounts`' flipped byte now fails in ship too). Every suite on
   linux-debug, linux-dev, linux-ship, and linux-debug under `--sanitize address,undefined`;
   `tools/doccheck.sh` reports nothing new.
+
+**Milestone 2, BMP (KR51): built Nov 28, 2026.** As above, and:
+
+- **`bmp_decode`** (`korvid/image/bmp.h`): the core, info, V2 to V5 and OS/2 2.x headers; 1 to
+  32 bits; bit fields with and without alpha; both row orders; RLE8 and RLE4. A 16-bit
+  channel is scaled as Pillow scales it, rounded down (`v * 255 / 31`), so Blackwing's
+  reference decoder and the engine agree. A 32-bit `BI_RGB` file's fourth byte is ignored, as
+  Windows does. A pixel an RLE delta skips is index 0.
+- **`image_decode`** (`korvid/image/image.h`) picks PNG, JPEG or BMP by the first bytes.
+  asset_render's textures, Krome's masks and bitmap fonts call it, so JPEG reaches textures
+  here too. The texture kind's `suffix` is a list of words (`.png .jpg .jpeg .bmp`), read by
+  the CLI's `scope load`. kvimagetool and kvscript still read PNG and PPM alone.
+- **PNG** gives its palette (`PngImage::palette`, RGBA with tRNS's alpha) and takes
+  `max_pixels` (`KV_PNG_MAX_PIXELS`, 64 Mi pixels), which replaces its 16,384-a-side limit.
+- **Fuzzing is a heavy test.** core's `TestFuzz` (`test.h`) is a loop's switch, clock and
+  numbers: off unless `KV_FUZZ_SECONDS` is set, seeded from the clock or `KV_FUZZ_SEED`, the
+  seed logged. JPEG's, XML's and D-Bus's loops moved behind it (`DBUS_FUZZ_ROUNDS` is gone),
+  and BMP and PNG have one each. `kormake test` runs none of them.
+- **The reference**: `tests/make_bmp_data.py` writes 17 files from known pixels and checks 14
+  against Pillow 12.1. Pillow is wrong in three places, which the script names and which
+  are checked against their written pixels only: after an RLE delta it loses the rest of the
+  image, it refuses an RLE image that ends early, and in RLE4 it drops the last pixel of an
+  odd absolute run.
+- **Found on the way:** the first minute of BMP fuzzing stopped on a fault in the test's own
+  mutation (a header byte picked past a file already cut short), not the decoder's.
+- **Checked:** `image_tests` (each file's pixels, indexes and palette; `image_decode` on each
+  format and on neither; the cap through each decoder; 31 hand-made refusals, from a header
+  past the end to an RLE delta out of the image; the last row's missing padding read), and
+  `asset_render_tests` (a 3 x 2 BMP loaded as a texture). Every suite on linux-debug, linux-dev,
+  linux-ship, and linux-debug under `--sanitize address,undefined`. Each fuzz loop a minute
+  under the address and undefined sanitizers: JPEG 0.9 million mutated files, BMP 6.1 million,
+  PNG 42.5 million, XML and D-Bus, all clean. `tools/doccheck.sh` reports nothing new.
+  Blackwing's skin corpus is not run yet: it is the backlog's, from Blackwing's checkout.

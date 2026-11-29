@@ -20,8 +20,8 @@ The file loads in the background, and an event tells you when it is real.
    name the texture. The record is `Pending`. The renderer must be up.
 2. **A read is submitted** to the platform's `IoQueue`, as for every asset.
 3. **The pump reaps it.** In phase `PreSim`, on the main thread, after `asset.pump_scopes`,
-   `asset_render.pump` scans the completions for texture handles, decodes the PNG (the
-   image module's) and hands the pixels to `renderer_texture_upload`; the upload rides the
+   `asset_render.pump` scans the completions for texture handles, decodes the image (the
+   image module's `image_decode`: PNG, JPEG or BMP, by its first bytes) and hands the pixels to `renderer_texture_upload`; the upload rides the
    next frame's command buffer. `asset_render.pump_materials` runs after it, parses material
    files, loads the texture each names (step 1 again, deduplicated by path) and writes the
    renderer row.

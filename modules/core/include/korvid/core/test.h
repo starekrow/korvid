@@ -35,6 +35,8 @@
 #pragma once
 #include "korvid/core/format.h"
 #include "korvid/core/log.h"
+#include "korvid/core/time.h"
+#include <stdlib.h>
 #include <string.h>
 #if defined(__APPLE__)
 #include <TargetConditionals.h>
@@ -76,6 +78,42 @@ inline int test_report(const TestCtx& c, const char* exe) {
     else            KV_INFO ("test", "%s: %u checks passed", exe, c.checks);
     return c.failures ? 1 : 0;
 }
+
+// A fuzz loop's switch and clock. Fuzzing is a heavy test (docs/design/heavy-tests.md), never
+// part of `kormake test`: a loop runs only when KV_FUZZ_SECONDS names a number of seconds, and
+// then until that long has passed. Its seed is the clock's, or KV_FUZZ_SEED's, logged at the
+// start under the loop's name so a failure can be run again. A test keeps its hand-made bad
+// inputs outside the loop, so the regular run still checks each refusal.
+//
+//   TestFuzz f("bmp");
+//   while (f.more()) { u32 r = f.next(); ... }
+//   if (f.on) KV_CHECK(c, decoded > 0 && refused > 0);
+struct TestFuzz {
+    bool on     = false;
+    u64  seed   = 0;
+    u64  rounds = 0;  // how many times more() said yes
+    f64  until  = 0;
+    u64  state  = 0;
+
+    explicit TestFuzz(const char* name) {
+        const char* secs = getenv("KV_FUZZ_SECONDS");
+        f64 n = secs ? atof(secs) : 0;
+        if (n <= 0) return;
+        on = true;
+        until = time_now() + n;
+        const char* fixed = getenv("KV_FUZZ_SEED");
+        seed = fixed ? strtoull(fixed, nullptr, 0) : (u64)(time_now() * 1e9) ^ 0x9E3779B97F4A7C15ull;
+        state = seed ? seed : 1;
+        KV_INFO("test", "fuzz %s: %.0f seconds, KV_FUZZ_SEED=%llu", name, n, (unsigned long long)seed);
+    }
+    bool more() { if (!on || time_now() >= until) return false; ++rounds; return true; }
+    // xorshift64*: the loop's numbers, from the seed.
+    u32 next() {
+        state ^= state >> 12; state ^= state << 25; state ^= state >> 27;
+        return (u32)((state * 2685821657736338717ull) >> 32);
+    }
+    u32 below(u32 n) { return n ? next() % n : 0; }
+};
 
 // The path of `rel`, a file or directory of the source tree by its path from the root
 // ("modules/dejavu/assets/DejaVuSans.ttf"). The root is where this header is: the build

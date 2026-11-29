@@ -1,5 +1,5 @@
-// The parser on mutated documents: a few thousand deterministic cases a run, each a seed
-// document with bytes flipped, inserted, deleted, duplicated or cut. Every case must end
+// The parser on mutated documents, a heavy test (KV_FUZZ_SECONDS; docs/design/heavy-tests.md):
+// each case a seed document with bytes flipped, inserted, deleted, duplicated or cut. Every case must end
 // in a tree or an error with its place inside the input, and a failed case must leave no
 // allocation behind. Each case is parsed from an exact-size heap copy, so a sanitizer build
 // catches any read past the input.
@@ -28,10 +28,10 @@ const char* const k_seeds[] = {
 void test_xml_fuzz(kv::TestCtx& c) {
     using namespace kv;
     c.begin("xml fuzz");
-    Rng r = Rng::seeded(0x786d6c, 5);
+    TestFuzz r("xml");
     u32 cases = 0, parsed = 0, failed_clean = 0, bad = 0;
     char buf[4096];
-    for (u32 round = 0; round < 3000; ++round) {
+    for (u32 round = 0; r.more(); ++round) {
         const char* seed = k_seeds[round % KV_COUNTOF(k_seeds)];
         usize len = strlen(seed);
         memcpy(buf, seed, len);
@@ -65,6 +65,7 @@ void test_xml_fuzz(kv::TestCtx& c) {
         }
         free(exact);
     }
-    KV_CHECK(c, cases == 3000 && bad == 0 && failed_clean == cases - parsed);
+    if (!r.on) return;
+    KV_CHECK(c, bad == 0 && failed_clean == cases - parsed);
     KV_CHECK(c, parsed > 0 && parsed < cases); // the mutations reach both outcomes
 }

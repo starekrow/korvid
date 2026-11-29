@@ -147,45 +147,47 @@ void test_jpeg(kv::TestCtx& c) {
         KV_CHECK(c, !jpeg_decode(arith, sizeof arith, o, nullptr, img, &why) && strstr(why, "arithmetic"));
     }
 
-    // A mutation fuzzer: each file with bytes changed, inserted and cut, many times over.
-    // Nothing may read past the data or crash (run it under --sanitize address,undefined);
-    // each decode either fails with a reason or gives an image of the size it says.
+    // A mutation fuzzer, a heavy test (KV_FUZZ_SECONDS; docs/design/heavy-tests.md): each
+    // file with bytes changed, inserted and cut, over and over. Nothing may read past the data
+    // or crash (run it under --sanitize address,undefined); each decode either fails with a
+    // reason or gives an image of the size it says.
     {
         const Case all[] = {CASE(b444), CASE(b420), CASE(p420), CASE(pgray), CASE(rst), CASE(cmyk), CASE(exif6)};
-        u32 seed = 0x1234567u, decoded = 0, refused = 0;
-        auto rnd = [&]() { seed = seed * 1664525u + 1013904223u; return seed >> 8; };
+        TestFuzz f("jpeg");
+        u32 decoded = 0, refused = 0;
         static unsigned char buf[4096];
-        for (const Case& k : all) {
-            for (u32 round = 0; round < 400; ++round) {
-                usize n = k.size < sizeof buf ? k.size : sizeof buf;
-                memcpy(buf, k.data, n);
-                u32 edits = 1 + rnd() % 6;
-                for (u32 e = 0; e < edits; ++e) {
-                    u32 what = rnd() % 4, at = (u32)(rnd() % n);
-                    if (what == 0) buf[at] = (unsigned char)rnd();
-                    else if (what == 1) buf[at] ^= (unsigned char)(1u << (rnd() % 8));
-                    else if (what == 2 && n + 1 < sizeof buf) { memmove(buf + at + 1, buf + at, n - at); buf[at] = (unsigned char)rnd(); ++n; }
-                    else n = at > 2 ? at : n;
-                }
-                JpegOptions o;
-                o.scale = 1u << (rnd() % 4);
-                o.max_pixels = 1u << 20;
-                JpegImage img;
-                const char* why = nullptr;
-                if (jpeg_decode(buf, n, o, nullptr, img, &why)) {
-                    ++decoded;
-                    u64 sum = 0;
-                    for (u32 i = 0; i < img.width * img.height * 4; i += 61) sum += img.rgba[i]; // every byte it gave is there to read
-                    (void)sum;
-                    release(img);
-                } else {
-                    ++refused;
-                    KV_CHECK(c, why && why[0] && !img.rgba);
-                }
+        while (f.more()) {
+            const Case& k = all[f.below(KV_COUNTOF(all))];
+            usize n = k.size < sizeof buf ? k.size : sizeof buf;
+            memcpy(buf, k.data, n);
+            u32 edits = 1 + f.below(6);
+            for (u32 e = 0; e < edits; ++e) {
+                u32 what = f.below(4), at = f.below((u32)n);
+                if (what == 0) buf[at] = (unsigned char)f.next();
+                else if (what == 1) buf[at] ^= (unsigned char)(1u << f.below(8));
+                else if (what == 2 && n + 1 < sizeof buf) { memmove(buf + at + 1, buf + at, n - at); buf[at] = (unsigned char)f.next(); ++n; }
+                else n = at > 2 ? at : n;
+            }
+            JpegOptions o;
+            o.scale = 1u << f.below(4);
+            o.max_pixels = 1u << 20;
+            JpegImage img;
+            const char* why = nullptr;
+            if (jpeg_decode(buf, n, o, nullptr, img, &why)) {
+                ++decoded;
+                u64 sum = 0;
+                for (u32 i = 0; i < img.width * img.height * 4; i += 61) sum += img.rgba[i]; // every byte it gave is there to read
+                (void)sum;
+                release(img);
+            } else {
+                ++refused;
+                KV_CHECK(c, why && why[0] && !img.rgba);
             }
         }
-        KV_INFO("test", "jpeg fuzz: %u mutated files, %u decoded, %u refused", decoded + refused, decoded, refused);
-        KV_CHECK(c, decoded > 0 && refused > 0);
+        if (f.on) {
+            KV_INFO("test", "jpeg fuzz: %u mutated files, %u decoded, %u refused", decoded + refused, decoded, refused);
+            KV_CHECK(c, decoded > 0 && refused > 0);
+        }
     }
 
     // A real cover, timed, when one is named.

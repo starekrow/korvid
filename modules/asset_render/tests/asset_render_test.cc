@@ -127,6 +127,19 @@ void test_asset_render(TestCtx& c) {
     KV_CHECK(c, asset_load_material(e, ".//m.material.json") == mat && asset_material_find(e, "./m.material.json") == mat);
     KV_CHECK(c, asset_material(e, up) && asset_material(e, up)->state == AssetState::Ready && !strcmp(asset_material(e, up)->texture_path.c_str(), "/assets/c.png"));
 
+    // A BMP is a texture too, by its first bytes (engine slice 16, KR51): 3 x 2, 24 bits.
+    {
+        static const u8 bmp[] = {'B', 'M', 78, 0, 0, 0, 0, 0, 0, 0, 54, 0, 0, 0, 40, 0, 0, 0, 3, 0, 0, 0, 2, 0, 0, 0, 1, 0, 24, 0,
+                                 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                                 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0,   0, 0, 0, 255, 255, 255, 9, 9, 9, 0, 0, 0};
+        KV_CHECK(c, write_file("s.bmp", bmp, sizeof bmp));
+        u32 before = g_heard.ready;
+        Handle sb = asset_load_texture(e, "s.bmp");
+        KV_CHECK(c, until(e, [&] { return g_heard.ready > before; }));
+        const TextureAsset* st = asset_texture(e, sb);
+        KV_CHECK(c, st && st->state == AssetState::Ready && st->width == 3 && st->height == 2);
+    }
+
     // Nothing loaded from a path: nothing asked.
     KV_CHECK(c, asset_reload(e, "nothing/here.png") == 0);
 

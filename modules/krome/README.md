@@ -400,7 +400,7 @@ image's alpha there, through its region, frame and fit, is over a half, so a pre
 button's clear corner falls to what is under it. A shared mask: `mask="skin/map.png"` on any
 node stretches that image over its rect for the nodes inside, and each says which part is its
 own, `mask-color=#ff0000` (its colour there, exactly), `mask-value=12` (its red channel, for a
-mask that numbers its regions as greys) or `mask-index=12` (a palette PNG's index, as XMPlay
+mask that numbers its regions as greys) or `mask-index=12` (a palette PNG's or BMP's index, as XMPlay
 draws its maps); such a node is hit where the mask matches, whatever its own rect, and needs
 no size. Each mask is read as a blob and decoded by the image module into bytes Krome keeps,
 one copy a path however many nodes name it (an image's own alpha alone, a byte a pixel, for

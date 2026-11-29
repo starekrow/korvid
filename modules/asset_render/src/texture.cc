@@ -4,7 +4,7 @@
 #include "korvid/asset/reload.h"
 #include "korvid/asset/scope.h"
 #include "korvid/core/format.h"
-#include "korvid/image/png.h"
+#include "korvid/image/image.h"
 #include "korvid/core/engine.h"
 #include "korvid/core/hash.h"
 #include "korvid/core/log.h"
@@ -54,9 +54,9 @@ void land(Engine& e, AssetRenderState& s, Renderer* r, Handle h, TextureAsset& t
     }
     u64 hash = hash_bytes(c.bytes.data, c.bytes.size);
     if (re && hash == t.hash) { c.bytes.free(); asset_reload_unchanged(t.path.c_str()); return; }
-    PngImage img;
+    Image img; // PNG, JPEG or BMP, by the file's first bytes (engine slice 16, KR51)
     const char* why = nullptr;
-    bool ok = png_decode(c.bytes.data, c.bytes.size, s.general, img, &why);
+    bool ok = image_decode(c.bytes.data, c.bytes.size, ImageOptions{}, s.general, img, &why);
     c.bytes.free();
     if (!ok) {
         if (re) asset_reload_failed(e, h, t.path.c_str(), AssetError::Decode, why);
@@ -144,7 +144,7 @@ bool asset_textures_init(Engine& e, AssetRenderState& s, ModuleInstance& self) {
     if (!s.textures.init(4096, self.general.tag)) return false;
     AssetKindDesc k;
     k.kind = s.kind; k.refs = texture_refs; k.state = texture_state; k.bytes = texture_bytes; k.path = texture_path; k.retire = texture_retire;
-    k.reload = texture_reload; k.suffix = ".png"; k.load = texture_load; k.user = &s;
+    k.reload = texture_reload; k.suffix = ".png .jpg .jpeg .bmp"; k.load = texture_load; k.user = &s;
     if (!asset_kind_register(e, k)) { KV_ERROR("asset_render", "could not register textures with the asset module: is it up?"); return false; }
     return true;
 }

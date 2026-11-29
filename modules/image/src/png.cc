@@ -18,7 +18,7 @@ bool fail(const char** error, const char* why) { if (error) *error = why; return
 
 } // namespace
 
-bool png_decode(const void* data, usize size, Allocator* pixels, PngImage& out, const char** error, bool indexes) {
+bool png_decode(const void* data, usize size, Allocator* pixels, PngImage& out, const char** error, bool indexes, u64 max_pixels) {
     const u8* p = (const u8*)data;
     static const u8 sig[8] = {0x89, 'P', 'N', 'G', 13, 10, 26, 10};
     if (size < 8 + 25 || memcmp(p, sig, 8) != 0) return fail(error, "not a PNG");
@@ -45,7 +45,8 @@ bool png_decode(const void* data, usize size, Allocator* pixels, PngImage& out, 
         at += 12 + (usize)len; // length, tag, body, crc (not verified)
     }
     if (!seen_ihdr || !seen_iend) return fail(error, "missing IHDR or IEND");
-    if (w == 0 || h == 0 || w > 16384 || h > 16384) return fail(error, "unsupported size");
+    if (w == 0 || h == 0 || w > (1u << 24) || h > (1u << 24)) return fail(error, "unsupported size");
+    if ((u64)w * h > (max_pixels ? max_pixels : KV_PNG_MAX_PIXELS)) return fail(error, "too large");
     // 8-bit samples, or 1, 2 and 4 bits for gray and palette images (packed many to a
     // byte, most significant first): what pixel-art packs save as.
     bool packed = depth == 1 || depth == 2 || depth == 4;
@@ -148,6 +149,16 @@ bool png_decode(const void* data, usize size, Allocator* pixels, PngImage& out, 
     out.height = h;
     out.rgba   = rgba;
     out.index  = index;
+    out.palette_count = 0;
+    if (ctype == 3) { // the palette as RGBA, tRNS's alpha where it gives one
+        out.palette_count = plte_n < 256 ? plte_n : 256;
+        for (u32 i = 0; i < out.palette_count; ++i) {
+            out.palette[i * 4 + 0] = plte[i * 3 + 0];
+            out.palette[i * 4 + 1] = plte[i * 3 + 1];
+            out.palette[i * 4 + 2] = plte[i * 3 + 2];
+            out.palette[i * 4 + 3] = trns && i < trns_n ? trns[i] : 255;
+        }
+    }
     return true;
 }
 

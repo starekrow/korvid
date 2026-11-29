@@ -120,17 +120,17 @@ void gen_value(Rng& r, DbusWriter& w, const char* sig, u32* i, u32 depth) {
 
 void test_fuzz(TestCtx& c) {
     c.begin("dbus, fuzzed");
-    Rng r{0x9E3779B97F4A7C15ull};
+    // A heavy test (KV_FUZZ_SECONDS; docs/design/heavy-tests.md): its numbers from the run's seed.
+    TestFuzz f("dbus");
+    if (!f.on) return;
+    Rng r{f.seed | 1};
     Array<u8> bytes;
     Array<u8> mutated;
     DbusWriter w, back;
     u32 made = 0, made_ok = 0, copied_same = 0;
     u32 parsed = 0, refused = 0, read_whole = 0, unexplained = 0;
-    // DBUS_FUZZ_ROUNDS asks for a longer run (each round is a made message and 40 mutations).
-    const char* env = getenv("DBUS_FUZZ_ROUNDS");
-    u32 rounds = env && atoi(env) > 0 ? (u32)atoi(env) : 3000;
-    if (env) r.s ^= os_ticks();
-    for (u32 round = 0; round < rounds; ++round) {
+    u32 rounds = 0;
+    for (u32 round = 0; f.more(); ++round, ++rounds) { // each round a made message and 40 mutations
         char sig[200];
         u32 n = 0;
         u32 types = 1 + r.below(4);

@@ -5,7 +5,7 @@
 #include "internal.h"
 #include "korvid/asset/shape.h"
 #include "korvid/asset/blob.h"
-#include "korvid/image/png.h"
+#include "korvid/image/image.h"
 #include "korvid/typeset/typeset.h"
 #include "korvid/core/arena.h"
 #include "korvid/asset/font.h"
@@ -2123,12 +2123,14 @@ void krome_context_press(KromeModule& s, f32 x, f32 y) {
 namespace {
 
 // A mask's bytes decoded into what it keeps: an image's alpha alone, or its RGBA and (a
-// palette image) its indexes. False, said once, when they are no PNG.
+// palette image) its indexes. False, said once, when they are no image (PNG, JPEG or BMP).
 bool take_mask(KromeModule& s, KromeModule::Mask& m, const void* data, usize size) {
-    PngImage img;
+    Image img;
     const char* why = nullptr;
-    if (!png_decode(data, size, s.general, img, &why, !m.alpha)) {
-        krome_error(s, name_str(m.path), 0, nullptr, 0, "as a mask: %s", why ? why : "not a PNG");
+    ImageOptions o;
+    o.indexes = !m.alpha;
+    if (!image_decode(data, size, o, s.general, img, &why)) {
+        krome_error(s, name_str(m.path), 0, nullptr, 0, "as a mask: %s", why ? why : "not an image");
         return false;
     }
     usize n = (usize)img.width * img.height;

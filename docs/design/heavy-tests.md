@@ -22,8 +22,13 @@ A loop runs only when `KV_FUZZ_SECONDS=N` is set, for N seconds, with its seed t
 clock and printed at the start, so a failure can be run again with `KV_FUZZ_SEED`. A slice's
 checks run each loop it touches for 60 seconds under `--sanitize address,undefined`.
 
-Until engine slice 16's milestone 2, JPEG's, XML's and D-Bus's loops still run a fixed number
-of rounds in the regular suite; that milestone moves them behind `KV_FUZZ_SECONDS`.
+The loops: `image_tests` (JPEG, PNG, BMP), `xml_tests` and `platform_tests` (D-Bus). Run one
+for a minute under the sanitizers from its build directory:
+
+```
+kormake test --sanitize address,undefined
+KV_FUZZ_SECONDS=60 build/linux-debug+address+undefined/bin/image_tests
+```
 
 There is no libFuzzer target: it needs clang, and the Linux toolchain builds with gcc.
 Coverage-guided fuzzing would find what a mutation loop's few seeds never reach.
@@ -32,7 +37,7 @@ Coverage-guided fuzzing would find what a mutation loop's few seeds never reach.
 
 | what | owed | from | why it is not in `kormake test` |
 |---|---|---|---|
-| Every fuzz loop for a minute | each loop a slice touches, 60 seconds, `address,undefined` | engine slice 16, Decided 4 | random by design: a regular run is the same run each time |
+| Every fuzz loop for a minute | each loop a slice touches, 60 seconds, `address,undefined`. Last run Nov 28, 2026 (engine slice 16 M2): JPEG, PNG, BMP, XML, D-Bus clean | engine slice 16, Decided 4 | random by design: a regular run is the same run each time |
 | BMP decoder fuzzed for hours | hours under `address,undefined`; then a libFuzzer run | KR51, engine slice 16 | time |
 | PNG decoder fuzzed for hours | as BMP | engine slice 16 | time; PNG had no fuzzer before slice 16 |
 | JPEG decoder fuzzed for hours | as BMP | KR25, engine slice 11 | time |
