@@ -44,6 +44,7 @@ bool platform_startup(Engine&, ModuleInstance& self) {
         s->base_path.clear();
     }
     if (!s->io.init(&self.general, 4096, g_mounts.io_backend)) return false;
+    io_tree_attach(s->io); // its mounts are the process's tree: the regular file functions read /assets and /user through them (engine slice 16, KR58)
     // A task that finishes on the queue's workers ends a loop's wait: nobody polls for it.
     s->io.set_wake([](void* st) { platform_wake_state(*(PlatformState*)st); }, s);
     // The machine's sleep, heard by every program from the start (KR46), and keep-awake (KR47).

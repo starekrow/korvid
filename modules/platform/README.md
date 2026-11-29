@@ -342,6 +342,25 @@ lists one directory without its subdirectories, for a walk that picks its own or
 links marked, hidden entries with `IoListHidden`, sizes and times with `IoListSizes`
 (without them, POSIX asks nothing of a file), and a reason when it fails. A name comes
 back as the OS gave it, UTF-8 or not, and opens the same file.
+**The process's tree** (engine slice 16, KR58). The queue the platform module makes is
+attached as the process's tree (`io_tree_attach`), and the blocking functions above read
+through it any absolute path under `/assets` or `/user`: `io_read_file`, `io_stat_file`,
+`io_list_dir`, `io_list_files_stat`, `io_is_file` and `io_is_dir`, and the queue's own
+`read_file` and `stat_file`, on any thread. So a skin mounted at `/user/skins/blue`, a
+directory or a `.wsz`, is listed, statted and read by the same calls either way: a zip's
+entries are files, the directories its names imply are directories (listed once, whatever
+their case, as written), sizes are inflated sizes, and a range of a deflated entry is
+inflated whole, checked against its CRC, and cut. The tree is read-only: `io_write_file`,
+`IoFileWriter::open`, `io_make_dirs`, `io_remove`, `io_remove_tree`, `io_rename`,
+`io_copy_file`'s target and the queue's `write_file` fail `EROFS` under it. Every other path
+is the OS's; with no tree attached (a tool without an engine), every path is. Mounting,
+unmounting and every lookup hold the tree's lock; a regular function opens an archive again
+by its path for each read, and an unmounted pack's file stays open until no queued read
+borrows it, so neither a worker's read nor the queue's sees a mount go under it. An archive
+is held to `IoMountCaps` at mount (65,535 entries and 1 GiB claimed in all, or refused
+`EFBIG`) and per entry (above). Two entries whose names fold to one keep the last in the
+central directory, as a pack's index does.
+
 `io_make_temp_dir(prefix, out)` makes a fresh directory under the OS's temporary one, and
 `io_remove_tree(path)` removes a directory and all under it (a link inside goes as a link,
 never followed): a test's scratch, made and cleaned up.
@@ -358,6 +377,8 @@ Header `korvid/platform/io.h`:
 | `IoBudget` | record | `bytes_per_pump` (8 MB), `bytes_in_flight` (64 MB), `idle_bytes_per_call` (4 MB); 0 is unlimited |
 | `IoRequest` | record | `path` (copied, any length), `alloc` (the data's home; null: general), `priority`, `user`, `offset` and `length` (a part of the file, for `read_file`; 0: to the end) |
 | `IoStat`, `IoKind` | record, enum | `kind` (`None`, `File`, `Dir`, `Other`), `is_file()`, `is_dir()`, `size`, `mtime_ns`, `volume` (for equality: another disk at the same path differs; 0 where not asked): what a path names, following links |
+| `io_tree_attach(q)`, `io_tree_detach(q)`, `io_tree_attached(q)` | function | the queue whose mounts are the process's tree: the regular functions read `/assets` and `/user` through it |
+| `IoMountCaps` | record | `entry_bytes`, `ratio`, `entries`, `total_bytes`: what an archive mount may claim; `mount(src, at, flags, caps)` |
 | `IoDirEntry` | record | `name`, `st`, `is_link`, `hidden`, `utf8`: one entry of `io_list_dir` |
 | `io_list_dir(dir, flags, fn, user, err)` | function | one directory's entries in name order; flags (`IoListFlags`) `IoListHidden`, `IoListSizes`; false with the errno |
 | `IoCompletion` | record | `request`, `status`, `bytes` (a read's `IoBytes`: `data`, `size`, a NUL after, `free()`), `written`, `user`, `error` (errno), `stat` (a `stat_file`'s answer) |

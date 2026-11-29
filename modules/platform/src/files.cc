@@ -6,6 +6,8 @@
 #include "korvid/core/phase.h"
 #include "korvid/core/format.h"
 #include "korvid/core/memory.h"
+#include "korvid/core/path.h"
+#include "io_internal.h"
 #include <errno.h>
 
 namespace kv {
@@ -19,6 +21,8 @@ void IoBytes::free() {
 bool io_read_file(const char* path, IoBytes* out, Allocator* alloc, i32* err) {
     BlockingCall blocking("io_read_file", path);
     *out = IoBytes{};
+    LocalPath tree;
+    if (io_tree_of(path, tree)) return io_tree_read(tree.c_str(), out, alloc, err);
     i32 e = 0;
     Handle f = os_file_open(path, false, &e);
     if (!os_handle_open(f)) { if (err) *err = e; return false; }
@@ -54,6 +58,8 @@ bool io_write_file(const char* path, const void* data, usize size, i32* err) {
 bool IoFileWriter::open(const char* path) {
     BlockingCall blocking("IoFileWriter::open", path);
     error = 0;
+    LocalPath tree;
+    if (io_tree_of(path, tree)) { error = EROFS; file = Handle{}; return false; } // the tree is read, never written
     file = os_file_open(path, true, &error);
     return os_handle_open(file);
 }
@@ -91,6 +97,13 @@ bool io_stat_file(const char* path, IoStat* out, i32* err) {
     BlockingCall blocking("io_stat_file", path);
     OsStat st;
     *out = IoStat{};
+    LocalPath tree;
+    if (io_tree_of(path, tree)) {
+        i32 e = io_tree_stat(tree.c_str(), out);
+        if (!e && out->kind == IoKind::None) e = ENOENT;
+        if (e) { if (err) *err = e; return false; }
+        return true;
+    }
     if (!os_path_stat(path, &st, err)) return false;
     *out = st;
     return true;
@@ -98,6 +111,8 @@ bool io_stat_file(const char* path, IoStat* out, i32* err) {
 
 bool io_rename(const char* from, const char* to, i32* err) {
     BlockingCall blocking("io_rename", from);
+    { LocalPath tree_; if (io_tree_of(from, tree_)) { if (err) *err = EROFS; return false; } } // the tree is read, never written
+    { LocalPath tree_; if (io_tree_of(to, tree_)) { if (err) *err = EROFS; return false; } } // the tree is read, never written
     return os_rename(from, to, err);
 }
 
@@ -107,10 +122,14 @@ bool io_current_dir(PathBuf& out, i32* err) { return os_current_dir(out, err); }
 
 bool io_is_file(const char* path) {
     BlockingCall blocking("io_is_file", path);
+    LocalPath tree;
+    if (io_tree_of(path, tree)) { IoStat st; return io_tree_stat(tree.c_str(), &st) == 0 && st.kind == IoKind::File; }
     return os_path_kind(path) == OsPathKind::File;
 }
 bool io_is_dir(const char* path) {
     BlockingCall blocking("io_is_dir", path);
+    LocalPath tree;
+    if (io_tree_of(path, tree)) { IoStat st; return io_tree_stat(tree.c_str(), &st) == 0 && st.kind == IoKind::Dir; }
     return os_path_kind(path) == OsPathKind::Dir;
 }
 

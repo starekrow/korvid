@@ -39,6 +39,13 @@ struct IoEntry {
     usize      length;
     usize      unpacked;
     u32        crc;
+    // The process's tree (engine slice 16, KR58): `tree`, a stat answered from it, so never
+    // on the ring. `cut`: a range of a deflated entry, `cut_length` bytes at `cut_offset` of
+    // what inflates (0 meaning to its end), cut once it is whole.
+    bool       tree;
+    bool       cut;
+    u64        cut_offset;
+    usize      cut_length;
 };
 
 // Where read_asset looks: a directory, or a pack (a zip) whose table was read at mount.
@@ -65,6 +72,15 @@ struct IoMount {
         if (folds) { for (DirNames& d : *folds) { d.dir.free(); d.names.free(); } folds->free(); mem_free(folds); folds = nullptr; }
     }
 };
+
+// The process's tree (io_tree_attach): `path` an absolute path under /assets or /user while
+// a tree is attached, resolved into `tree`. False for every other path: the OS's.
+bool io_tree_of(const char* path, PathBuf& tree);
+// What the tree has at `tree`: as io_stat_errno does, 0 with kind None when nothing is there.
+i32  io_tree_stat(const char* tree, IoStat* out);
+bool io_tree_read(const char* tree, IoBytes* out, Allocator* alloc, i32* err);
+bool io_tree_list(const char* tree, u32 flags, bool (*fn)(void* user, const IoDirEntry& e), void* user, i32* err);
+i32  io_tree_walk(const char* tree, bool (*fn)(void* user, const char* relative, const IoStat& st), void* user, i32* err);
 
 // Whether an archive's entry claims more than its mount's caps allow: logged the first time
 // it is asked for, by `name`, and marked so it is logged once. The reads that would allocate

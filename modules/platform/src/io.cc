@@ -23,6 +23,46 @@ namespace kv {
 
 namespace {
 
+// The tree's lock, made at its first use (a function's static is made once, safely), and the
+// queue attached. Every change to an attached queue's mounts, and every lookup in them, holds it.
+OsMutex& tree_mutex() {
+    static struct Lock { OsMutex m; Lock() { os_mutex_init(&m); } } lock;
+    return lock.m;
+}
+IoQueue* g_tree = nullptr; // atomic: read by any thread, written by the attaching one
+
+// Holds the tree's lock for a scope when `q` is the attached queue; nothing otherwise.
+struct TreeGuard {
+    bool held = false;
+    explicit TreeGuard(const IoQueue* q) { if (q && atomic_load(&g_tree, MO_ACQUIRE) == q) { os_mutex_lock(&tree_mutex()); held = true; } }
+    ~TreeGuard() { if (held) os_mutex_unlock(&tree_mutex()); }
+};
+
+// Whether a read queued or in flight borrows `fd` (a pack's file).
+bool fd_borrowed(const IoQueue& q, Handle fd) {
+    for (u32 i = 0; i < q.entries->len; ++i) {
+        if (!q.entries->is_alive(i)) continue;
+        const IoEntry& e = q.entries->items[i];
+        if (e.fd_borrowed && e.status == IoStatus::Pending && e.fd == fd) return true;
+    }
+    return false;
+}
+
+// Unmounted packs' files, closed once nothing borrows them (all of them, at the queue's end).
+void close_retired(IoQueue& q, bool all) {
+    for (u32 i = q.retired_fds.len; i-- > 0;) {
+        if (!all && fd_borrowed(q, q.retired_fds[i])) continue;
+        os_file_close(q.retired_fds[i]);
+        q.retired_fds[i] = q.retired_fds.last();
+        q.retired_fds.pop();
+    }
+    if (all) q.retired_fds.free();
+}
+
+} // namespace
+
+namespace {
+
 constexpr u32 kRingEntries = 256;
 
 void* io_resolve(kv_handle h, void* ctx) { return ((IoQueue*)ctx)->entries->get(Handle{h}); }
@@ -178,6 +218,17 @@ void deliver(IoQueue& q, IoEntry& e, IoCompletion& c) {
         ++q.crc_failures;
         return;
     }
+    if (e.cut) { // a range of a deflated entry, cut from it now it is whole and checked
+        u64 off = e.cut_offset < b.size ? e.cut_offset : b.size;
+        usize len = (usize)(b.size - off);
+        if (e.cut_length && e.cut_length < len) len = e.cut_length;
+        u8* part = (u8*)alloc_in(a, len + 1);
+        if (!part) { fail(ENOMEM); return; }
+        memcpy(part, b.data + off, len);
+        free_in(a, b.data, b.size + 1);
+        b.data = part;
+        b.size = len;
+    }
     b.data[b.size] = 0;
 }
 
@@ -212,6 +263,7 @@ void perform_sync(IoQueue& q, Handle h, IoCompletion& out) {
     }
 
     if (e->write) {
+        if (e->fail_errno) { complete_failed(q, h, *e, out, e->fail_errno); drop_write_copy(*e); return; } // under the tree: EROFS
         i32 err = 0;
         Handle f = os_file_open(entry_file(*e), true, &err);
         if (!os_handle_open(f)) { complete_failed(q, h, *e, out, err); drop_write_copy(*e); return; }
@@ -405,11 +457,11 @@ usize admit(IoQueue& q, usize budget, bool idle, bool* capped) {
             continue;
         }
         if (e->priority == IoPriority::Idle && !idle) break; // sorted last: nothing admissible follows
-        if (e->stat && q.ring && (!io_ring_can_stat(q.ring) || q.stat_on_tasks) && q.tasks) {
+        if (e->stat && q.ring && (!io_ring_can_stat(q.ring) || q.stat_on_tasks || e->tree) && q.tasks) {
             if (!io_tasks_stat(q, h, *e)) { IoCompletion c{}; complete_failed(q, h, *e, c, ENOMEM); io_complete(q, c); }
             continue;
         }
-        if (!q.ring || (e->stat && (!io_ring_can_stat(q.ring) || q.stat_on_tasks))) {
+        if (!q.ring || (e->stat && (!io_ring_can_stat(q.ring) || q.stat_on_tasks || e->tree))) {
             // The synchronous path learns the size by reading; it stops once the budget is passed.
             IoCompletion c{};
             perform_sync(q, h, c);
@@ -451,6 +503,8 @@ usize admit(IoQueue& q, usize budget, bool idle, bool* capped) {
 
 i32 io_stat_errno(const char* path, IoStat* out) {
     *out = IoStat{};
+    LocalPath tree;
+    if (io_tree_of(path, tree)) return io_tree_stat(tree.c_str(), out);
     OsStat st;
     i32 err = 0;
     if (!os_path_stat(path, &st, &err)) return err == ENOENT || err == ENOTDIR ? 0 : (err ? err : EIO);
@@ -493,6 +547,7 @@ const PackTable* IoQueue::mount_table(u32 mount) const {
 }
 
 void IoQueue::free() {
+    io_tree_detach(*this);
     if (!entries) { *this = IoQueue{}; return; } // never set up
     // Tasks first: each is asked to stop, and the workers are joined before anything a
     // task might be using goes.
@@ -535,6 +590,7 @@ void IoQueue::free() {
         if (!e.in_flight) drop_stat_block(e);
         entry_free_path(e);
     }
+    close_retired(*this, true);
     for (IoMount& m : *mounts) {
         if (os_handle_open(m.fd)) os_file_close(m.fd);
         pack_table_free(m.table, mounts->allocator());
@@ -585,7 +641,49 @@ bool entry_start(IoQueue& q, IoEntry& e, const char* path, Allocator* alloc, IoP
 
 } // namespace
 
+namespace {
+
+// read_file of a path of the tree: read_asset's read of the same file, and for a range, the
+// part asked: a directory mount's file read as a range of it; a stored entry a range of the
+// archive in place; a deflated one inflated whole, checked, then cut (the CRC is of the whole).
+Handle read_tree(IoQueue& q, const IoRequest& req, const char* tree) {
+    IoRequest r = req;
+    r.path = tree;
+    r.offset = 0;
+    r.length = 0;
+    Handle h = q.read_asset(r);
+    if (!req.offset && !req.length) return h;
+    IoEntry* e = q.entries->get(h);
+    if (!e || e->fail_errno) return h;
+    if (!e->ranged) { // a file of a directory mount
+        e->ranged = true;
+        e->clip = true;
+        e->offset = req.offset;
+        e->length = req.length;
+        return h;
+    }
+    if (e->method == ZipStored) {
+        u64 size = e->length;
+        u64 off = req.offset < size ? req.offset : size;
+        u64 len = size - off;
+        if (req.length && req.length < len) len = req.length;
+        e->offset += off;
+        e->length = (usize)len;
+        e->size = (usize)len;
+        e->check = false; // a part: the CRC is the whole entry's
+        return h;
+    }
+    e->cut = true;
+    e->cut_offset = req.offset;
+    e->cut_length = req.length;
+    return h;
+}
+
+} // namespace
+
 Handle IoQueue::read_file(const IoRequest& req) {
+    LocalPath tree;
+    if (io_tree_of(req.path, tree)) return read_tree(*this, req, tree.c_str());
     IoEntry e;
     if (!entry_start(*this, e, req.path, req.alloc, req.priority, req.user, "read")) return Handle{};
     e.owner = req.owner;
@@ -603,6 +701,8 @@ Handle IoQueue::stat_file(const IoRequest& req) {
     if (!entry_start(*this, e, req.path, nullptr, req.priority, req.user, "stat")) return Handle{};
     e.owner = req.owner;
     e.stat = true;
+    LocalPath tree;
+    e.tree = io_tree_of(req.path, tree); // answered from the tree (io_stat_errno), never on the ring
     return queue_entry(*this, e);
 }
 
@@ -612,6 +712,8 @@ Handle IoQueue::write_file(const IoWriteRequest& req) {
     if (!entry_start(*this, e, req.path, req.alloc, req.priority, req.user, "write")) return Handle{};
     e.owner = req.owner;
     e.write    = true;
+    LocalPath tree;
+    if (io_tree_of(req.path, tree)) e.fail_errno = EROFS; // the tree is read, never written
     e.size     = req.size;
     e.buf      = (u8*)alloc_in(entry_alloc(e), req.size ? req.size : 1);
     if (!e.buf) { KV_ERROR("io", "write of '%s': out of memory", e.path.c_str()); entry_free_path(e); return Handle{}; }
@@ -730,7 +832,13 @@ i32 io_tree_path(const char* text, PathBuf& out) {
     return 0;
 }
 
-bool IoQueue::mount(const char* src, const char* at, u32 flags, i32* err) {
+namespace {
+void archive_close(IoMount& m, Allocator* a);
+} // namespace
+
+bool IoQueue::mount(const char* src, const char* at, u32 flags, i32* err) { return mount(src, at, flags, IoMountCaps{}, err); }
+
+bool IoQueue::mount(const char* src, const char* at, u32 flags, const IoMountCaps& caps, i32* err) {
     IoMount m{};
     if (!mount_place(at, m.at)) { KV_ERROR("io", "mount: '%s' is not a place under /assets or /user", at ? at : "?"); if (err) *err = EINVAL; m.free_paths(); return false; }
     OsPathKind k = src ? os_path_kind(src) : OsPathKind::None;
@@ -738,9 +846,24 @@ bool IoQueue::mount(const char* src, const char* at, u32 flags, i32* err) {
         m.at.free();
         IoMount pm{};
         if (!archive_open(pm, mounts->allocator(), src, 0, 0, nullptr, false, err)) return false;
+        // What the archive claims as a whole, against its caps: refused at mount.
+        u64 total = 0;
+        for (u32 i = 0; i < pm.table.count; ++i) total += pm.table.entries[i].size;
+        u64 claimed = (u64)pm.table.count + pm.table.skipped;
+        if (claimed > caps.entries || total > caps.total_bytes) {
+            KV_WARN("io", "mount: '%s' refused: %llu entries claiming %llu bytes, past its caps of %u entries and %llu bytes", src,
+                    (unsigned long long)claimed, (unsigned long long)total, caps.entries, (unsigned long long)caps.total_bytes);
+            archive_close(pm, mounts->allocator());
+            if (err) *err = EFBIG;
+            return false;
+        }
+        pm.caps = caps;
         mount_place(at, pm.at);
         pm.held = (flags & IoMountHeld) != 0; // a pack's entries are all inside it
-        mounts->push(pm);
+        {
+            TreeGuard g(this);
+            mounts->push(pm);
+        }
         if (pm.at.len() != 7) KV_INFO("io", "  at %s", pm.at.c_str());
         return true;
     }
@@ -755,7 +878,10 @@ bool IoQueue::mount(const char* src, const char* at, u32 flags, i32* err) {
         m.real.set(real.c_str(), mounts->allocator());
         if (m.real.len() && m.real.c_str()[m.real.len() - 1] != '/') m.real.append('/');
     }
-    mounts->push(m);
+    {
+        TreeGuard g(this);
+        mounts->push(m);
+    }
     if (m.held) KV_INFO("io", "mounted directory %s at %s, held inside %s", m.path.c_str(), m.at.c_str(), m.real.c_str());
     else KV_INFO("io", "mounted directory %s%s%s", m.path.c_str(), m.at.len() != 7 ? " at " : "", m.at.len() != 7 ? m.at.c_str() : "");
     return true;
@@ -766,11 +892,16 @@ bool IoQueue::mount_dir(const char* dir, i32* err) { return mount(dir, "/assets"
 bool IoQueue::unmount(const char* at) {
     LocalPath place;
     if (!at || !mounts || !mount_place(at, place)) return false;
+    TreeGuard g(this);
     for (u32 i = mounts->len; i-- > 0;) {
         IoMount& m = (*mounts)[i];
         if (strcmp(m.at.c_str(), place.c_str()) != 0) continue;
         KV_INFO("io", "unmounted %s %s (at %s)", m.is_pack ? "pack" : "directory", m.path.c_str(), m.at.c_str());
-        if (m.is_pack) { if (os_handle_open(m.fd)) os_file_close(m.fd); pack_table_free(m.table, mounts->allocator()); }
+        if (m.is_pack) {
+            // A read queued or in flight borrows the pack's file: it is closed once none does.
+            if (os_handle_open(m.fd)) { if (fd_borrowed(*this, m.fd)) retired_fds.push(m.fd); else os_file_close(m.fd); }
+            pack_table_free(m.table, mounts->allocator());
+        }
         m.free_paths();
         for (u32 j = i + 1; j < mounts->len; ++j) (*mounts)[j - 1] = (*mounts)[j];
         mounts->pop();
@@ -865,8 +996,15 @@ bool archive_open(IoMount& m, Allocator* a, const char* path, u64 base, u64 span
     const PackTable& t = m.table;
     char names[160] = "";
     if (t.skipped || t.duplicates || t.not_utf8)
-        format(names, sizeof names, "; names: %u skipped (unsafe or empty), %u duplicated (the last kept), %u not UTF-8 (kept as bytes)",
+        format(names, sizeof names, "; names: %u skipped (unsafe or empty), %u duplicated (the last kept), %u not UTF-8 (read as CP437)",
                  t.skipped, t.duplicates, t.not_utf8);
+    // An unsafe name is a sign of a hostile archive: each of the first few said by name.
+    if (!quiet && t.refused_count) {
+        u32 shown = 0;
+        for (const char* p = t.refused.data; p && p < t.refused.data + t.refused.len; p += strlen(p) + 1, ++shown)
+            KV_WARN("io", "mount: '%s': an entry named '%s' is outside the archive (absolute, a drive, or '..'): not listed, not read", path, p);
+        if (t.refused_count > shown) KV_WARN("io", "mount: '%s': %u more such entries", path, t.refused_count - shown);
+    }
     char where[160] = "";
     if (base || !m.prefix.empty())
         format(where, sizeof where, " (%s%.100s%s%s)", !m.prefix.empty() ? "under " : "", m.prefix.c_str(), base && !m.prefix.empty() ? ", " : "", base ? "an archive inside it" : "");
@@ -891,6 +1029,7 @@ bool IoQueue::mount_pack_at(const char* path, u64 base, u64 span, const char* pr
     IoMount m{};
     if (!archive_open(m, mounts->allocator(), path, base, span, prefix, false, err)) return false;
     m.at.set("/assets", mounts->allocator());
+    TreeGuard g(this);
     mounts->push(m);
     return true;
 }
@@ -1067,6 +1206,7 @@ Handle IoQueue::read_asset(const IoRequest& req) {
     entry_set_path(e, tree.c_str());
     PackEntry* pe = nullptr;
     i32 err = 0;
+    TreeGuard g(this); // a worker's lookup in the same table may be filling a directory's names
     i32 at = find_file(*this, tree.c_str(), full, &pe, &err);
     e.fail_errno = err;
     if (at < 0) return queue_entry(*this, e);
@@ -1112,6 +1252,7 @@ i32 IoQueue::locate(const char* path, u64* size, i32* err) {
     LocalPath tree, full;
     if (!mounts || io_tree_path(path, tree) != 0) { *err = EINVAL; return -1; }
     PackEntry* pe = nullptr;
+    TreeGuard g(this);
     i32 at = find_file(*this, tree.c_str(), full, &pe, err);
     if (at >= 0 && size) {
         if (pe) *size = pe->size;
@@ -1128,6 +1269,7 @@ bool IoQueue::read_now(const char* path, IoBytes* out, Allocator* alloc, i32* er
     LocalPath tree, full;
     if (!mounts || io_tree_path(path, tree) != 0) { *err = EINVAL; return false; }
     PackEntry* pe = nullptr;
+    TreeGuard g(this);
     i32 at = find_file(*this, tree.c_str(), full, &pe, err);
     if (at < 0) return false;
     if (!pe) return io_read_file(full.c_str(), out, alloc, err);
@@ -1136,6 +1278,7 @@ bool IoQueue::read_now(const char* path, IoBytes* out, Allocator* alloc, i32* er
 
 void IoQueue::list_now(u32 mount, const char* dir, void (*fn)(void* user, const char* name, u64 size), void* user) {
     BlockingMeant meant; // a person's request (the CLI)
+    TreeGuard g(this);
     if (!mounts || mount >= mounts->len) return;
     IoMount& m = (*mounts)[mount];
     LocalPath tree, rel;
@@ -1229,6 +1372,8 @@ bool name_only(void* user, const char* relative, const IoStat&) { NameOnly* c = 
 
 i32 io_list_files_stat(const char* dir, bool (*fn)(void* user, const char* relative, const IoStat& st), void* user, i32* err) {
     BlockingCall blocking("io_list_files", dir);
+    LocalPath tree;
+    if (io_tree_of(dir, tree)) return io_tree_walk(tree.c_str(), fn, user, err);
     usize n = dir ? strlen(dir) : 0;
     if (!n) { if (err) *err = ENOENT; return -1; }
     LocalPath full(dir);
@@ -1273,6 +1418,8 @@ int dir_item_cmp(const void* a, const void* b, void* ctx) {
 bool io_list_dir(const char* dir, u32 flags, bool (*fn)(void* user, const IoDirEntry& e), void* user, i32* err) {
     BlockingCall blocking("io_list_dir", dir);
     if (!dir || !dir[0]) { if (err) *err = ENOENT; return false; }
+    LocalPath tree;
+    if (io_tree_of(dir, tree)) return io_tree_list(tree.c_str(), flags, fn, user, err);
     DirList l{};
     l.flags = flags;
     i32 e = 0;
@@ -1293,6 +1440,16 @@ bool io_list_dir(const char* dir, u32 flags, bool (*fn)(void* user, const IoDirE
 
 bool io_read_each(const char* path, bool (*fn)(void* user, const u8* data, usize n), void* user, usize chunk, i32* err) {
     BlockingCall blocking("io_read_each", path);
+    LocalPath tree;
+    if (io_tree_of(path, tree)) { // read whole from the tree, then handed on in pieces
+        IoBytes b;
+        if (!io_tree_read(tree.c_str(), &b, nullptr, err)) return false;
+        usize step = chunk ? chunk : b.size;
+        bool more = true;
+        for (usize at = 0; more && at < b.size; at += step) more = fn(user, b.data + at, b.size - at < step ? b.size - at : step);
+        b.free();
+        return true;
+    }
     i32 e = 0;
     Handle f = os_file_open(path, false, &e);
     if (!os_handle_open(f)) { if (err) *err = e; return false; }
@@ -1334,6 +1491,7 @@ bool copy_piece(void* user, const u8* data, usize n) {
 
 bool io_copy_file(const char* from, const char* to, u8 hash[32], i32* err) {
     BlockingCall blocking("io_copy_file", from);
+    { LocalPath tree_; if (io_tree_of(to, tree_)) { if (err) *err = EROFS; return false; } } // the tree is read, never written
     i32 e = 0;
     Handle out = os_file_open(to, true, &e);
     if (!os_handle_open(out)) { if (err) *err = e; return false; }
@@ -1349,6 +1507,7 @@ bool io_copy_file(const char* from, const char* to, u8 hash[32], i32* err) {
 
 bool io_make_dirs(const char* path, i32* err) {
     BlockingCall blocking("io_make_dirs", path);
+    { LocalPath tree_; if (io_tree_of(path, tree_)) { if (err) *err = EROFS; return false; } } // the tree is read, never written
     // A copy to cut, on the stack when it fits and from the heap when not: a path is as
     // long as the OS allows, as everywhere else in io.
     char small[1024];
@@ -1386,6 +1545,7 @@ bool io_make_dirs(const char* path, i32* err) {
 
 bool io_remove(const char* path, i32* err) {
     BlockingCall blocking("io_remove", path);
+    { LocalPath tree_; if (io_tree_of(path, tree_)) { if (err) *err = EROFS; return false; } } // the tree is read, never written
     if (!path || !path[0]) { if (err) *err = ENOENT; return false; }
     i32 why = 0;
     if (os_remove(path, &why) || os_path_kind(path) == OsPathKind::None) return true;
@@ -1439,6 +1599,7 @@ bool remove_tree(Array<char>& full, u32 len, i32* why) {
 
 bool io_remove_tree(const char* path, i32* err) {
     BlockingCall blocking("io_remove_tree", path);
+    { LocalPath tree_; if (io_tree_of(path, tree_)) { if (err) *err = EROFS; return false; } } // the tree is read, never written
     usize n = path ? strlen(path) : 0;
     if (!n) { if (err) *err = ENOENT; return false; }
     Array<char> full;
@@ -1554,6 +1715,7 @@ const char* IoQueue::backend_name() const { return io_ring_name(ring); }
 void IoQueue::pump() {
     ++pumps;
     io_tasks_complete(*this);
+    close_retired(*this, false);
     bool capped = false;
     admit(*this, budget.bytes_per_pump, false, &capped);
     if (capped) ++pumps_capped;
@@ -1581,6 +1743,363 @@ usize IoQueue::idle_bytes_for(f64 seconds) const {
     f64 fit = seconds / idle_seconds_per_byte;
     usize bytes = fit >= (f64)most ? most : (usize)fit;
     return bytes < 16384 ? 16384 : bytes;
+}
+
+} // namespace kv
+
+// ---- the process's tree (engine slice 16, KR58) ----------------------------------------------
+
+namespace kv {
+
+namespace {
+
+// What the tree has at a path, copied out under the lock so it is read without it.
+struct TreeHit {
+    enum Kind : u8 { None, File, Entry, Dir } kind = None;
+    i32         err = 0;     // for None: ENOENT, or EACCES (a held directory's link out of it)
+    LocalPath   os;          // File: the file; Entry: the archive's file
+    LocalPath   shown;       // Entry: "<archive>:<entry>", for logs
+    u64         base = 0;    // Entry: where the archive starts in its file
+    PackEntry   entry{};     // Entry: a copy
+    i32         refused = 0; // Entry: why it cannot be read (ENOTSUP, EFBIG, EILSEQ), 0 if it can
+};
+
+// Whether `tree` (resolved, no trailing '/') is a directory of the tree: a mount's place or
+// above one, a directory of a directory mount, or a prefix of a pack's names.
+bool tree_is_dir(IoQueue& q, const char* tree) {
+    usize tn = strlen(tree);
+    LocalPath full, fold, name;
+    for (u32 i = q.mounts->len; i-- > 0;) {
+        IoMount& m = (*q.mounts)[i];
+        const char* place = m.at.c_str();
+        if (!strncmp(place, tree, tn) && (place[tn] == 0 || place[tn] == '/')) return true;
+        const char* rel = under(tree, m.at);
+        if (!rel) continue;
+        if (!m.is_pack) {
+            full.set(m.path.c_str(), m.path.len());
+            full.append(rel);
+            if (os_path_kind(full.c_str()) == OsPathKind::Dir) return true;
+            continue;
+        }
+        // A pack: an entry whose name begins with the directory's, whatever its case.
+        full.set(m.prefix.c_str(), m.prefix.len());
+        full.append(rel);
+        full.append('/');
+        utf8_fold(full.c_str(), full.len(), fold);
+        for (u32 k = 0; k < m.table.count; ++k) {
+            const PackEntry& e = m.table.entries[k];
+            if (e.name_len < fold.len()) continue;
+            name.set(m.table.names + e.name_off, fold.len());
+            LocalPath f;
+            utf8_fold(name.c_str(), name.len(), f);
+            if (!strcmp(f.c_str(), fold.c_str())) return true;
+        }
+    }
+    return false;
+}
+
+// Under the lock: what is at `tree`.
+void tree_hit(IoQueue& q, const char* tree, TreeHit& out) {
+    out.kind = TreeHit::None; out.err = 0; out.os.clear(); out.shown.clear(); out.base = 0; out.entry = PackEntry{}; out.refused = 0;
+    LocalPath full;
+    PackEntry* pe = nullptr;
+    i32 err = 0;
+    i32 at = find_file(q, tree, full, &pe, &err);
+    if (at >= 0) {
+        IoMount& m = (*q.mounts)[(u32)at];
+        if (!pe) { out.kind = TreeHit::File; out.os.set(full.c_str(), full.len()); return; }
+        out.kind = TreeHit::Entry;
+        out.os.set(m.path.c_str(), m.path.len());
+        out.shown.set(full.c_str(), full.len());
+        out.base = m.base;
+        if (pe->flags & PackEntryUnsupported) out.refused = ENOTSUP;
+        else if (io_entry_over_caps(m, *pe, full.c_str())) out.refused = EFBIG; // logged once, on the table's own entry
+        else if (pe->method == ZipStored && pe->csize != pe->size) out.refused = EILSEQ;
+        out.entry = *pe;
+        return;
+    }
+    if (err == EACCES) { out.err = EACCES; return; }
+    if (tree_is_dir(q, tree)) { out.kind = TreeHit::Dir; return; }
+    out.err = ENOENT;
+}
+
+IoQueue* tree_queue() { return atomic_load(&g_tree, MO_ACQUIRE); }
+
+// An entry's time, or its archive's where it has none (a .kpak's index keeps none).
+i64 entry_time(const PackEntry& e, const OsStat& archive) { return e.mtime_ns ? e.mtime_ns : archive.mtime_ns; }
+
+} // namespace
+
+void io_tree_attach(IoQueue& q) {
+    os_mutex_lock(&tree_mutex());
+    atomic_store(&g_tree, &q, MO_RELEASE);
+    os_mutex_unlock(&tree_mutex());
+}
+
+void io_tree_detach(IoQueue& q) {
+    os_mutex_lock(&tree_mutex());
+    if (atomic_load(&g_tree, MO_RELAXED) == &q) atomic_store(&g_tree, (IoQueue*)nullptr, MO_RELEASE);
+    os_mutex_unlock(&tree_mutex());
+}
+
+bool io_tree_attached(const IoQueue& q) { return atomic_load(&g_tree, MO_ACQUIRE) == &q; }
+
+bool io_tree_of(const char* path, PathBuf& tree) {
+    if (!path || path[0] != '/' || !tree_queue()) return false;
+    static const char* const tops[] = {"/assets", "/user"};
+    bool in = false;
+    for (const char* top : tops) {
+        usize n = strlen(top);
+        if (!strncmp(path, top, n) && (path[n] == 0 || path[n] == '/' || path[n] == '\\')) in = true;
+    }
+    if (!in) return false;
+    if (path_resolve("/", path, tree) != PathError::None) { tree.clear(); tree.set(path); } // a bad path is the tree's, and fails there
+    return true;
+}
+
+i32 io_tree_stat(const char* tree, IoStat* out) {
+    *out = IoStat{};
+    TreeHit hit;
+    {
+        IoQueue* q = tree_queue();
+        if (!q) return ENOENT;
+        TreeGuard g(q);
+        tree_hit(*q, tree, hit);
+    }
+    switch (hit.kind) {
+    case TreeHit::File: return io_stat_errno(hit.os.c_str(), out);
+    case TreeHit::Dir: out->kind = IoKind::Dir; return 0;
+    case TreeHit::Entry: {
+        OsStat archive;
+        if (!os_path_stat(hit.os.c_str(), &archive)) archive = OsStat{};
+        out->kind = IoKind::File;
+        out->size = hit.entry.size;
+        out->mtime_ns = entry_time(hit.entry, archive);
+        out->volume = archive.volume;
+        return 0;
+    }
+    default: return hit.err == ENOENT ? 0 : hit.err; // nothing there: kind None, as a stat says it
+    }
+}
+
+bool io_tree_read(const char* tree, IoBytes* out, Allocator* alloc, i32* err) {
+    *out = IoBytes{};
+    i32 unused = 0;
+    if (!err) err = &unused;
+    TreeHit hit;
+    {
+        IoQueue* q = tree_queue();
+        if (!q) { *err = ENOENT; return false; }
+        TreeGuard g(q);
+        tree_hit(*q, tree, hit);
+    }
+    switch (hit.kind) {
+    case TreeHit::File: return io_read_file(hit.os.c_str(), out, alloc, err); // an OS path: not the tree's
+    case TreeHit::Dir: *err = EISDIR; return false;
+    case TreeHit::None: *err = hit.err; return false;
+    default: break;
+    }
+    if (hit.refused) { *err = hit.refused; return false; }
+    // Opened again by its path: an unmount meanwhile closes nothing this read uses.
+    IoMount m{};
+    m.is_pack = true;
+    m.base = hit.base;
+    m.fd = os_file_open(hit.os.c_str(), false, err);
+    if (!os_handle_open(m.fd)) return false;
+    bool ok = read_entry_now(m, hit.entry, hit.shown.c_str(), out, alloc, err);
+    os_file_close(m.fd);
+    return ok;
+}
+
+namespace {
+
+// One directory of the tree, merged: what each mount has there, the newest first, each name
+// once whatever its case; then sorted bytewise.
+struct TreeItem { u32 at; IoDirEntry e; };
+struct TreeList {
+    Array<char> text;
+    Array<TreeItem> items;
+    Map<u64, u32> by_fold; // a name's folded hash: its first item
+    u32 flags = 0;
+    bool add(const char* name, usize n, const IoStat& st) {
+        if (!n) return false;
+        if (name[0] == '.' && !(flags & IoListHidden)) return false;
+        LocalPath own;
+        own.set(name, n);
+        u64 h = utf8_fold_hash(own.c_str());
+        for (u64 k = h;; ++k) { // a hash two names share: the next slot
+            const u32* got = by_fold.find(k);
+            if (!got) { by_fold.set(k, items.len); break; }
+            if (utf8_fold_equal(text.data + items[*got].at, own.c_str())) return false; // a newer mount has it
+        }
+        TreeItem it{text.len, IoDirEntry{}};
+        memcpy(text.push_n((u32)n + 1), own.c_str(), n + 1);
+        it.e.st = st;
+        it.e.hidden = name[0] == '.';
+        it.e.utf8 = utf8_valid(own.c_str(), n);
+        items.push(it);
+        return true;
+    }
+    void free() { text.free(); items.free(); by_fold.free(); }
+};
+
+void tree_list_os(void* user, const OsDirEntry& oe) {
+    TreeList& l = *(TreeList*)user;
+    IoStat st = oe.st;
+    l.add(oe.name, strlen(oe.name), st);
+}
+
+int tree_item_cmp(const void* a, const void* b, void* ctx) {
+    const char* t = (const char*)ctx;
+    return strcmp(t + ((const TreeItem*)a)->at, t + ((const TreeItem*)b)->at);
+}
+
+// Under the lock: every mount's part of `tree` into `l`. False when `tree` is no directory.
+bool tree_gather(IoQueue& q, const char* tree, TreeList& l) {
+    usize tn = strlen(tree);
+    bool any = false;
+    LocalPath full, fold, name, f;
+    IoStat dir;
+    dir.kind = IoKind::Dir;
+    for (u32 i = q.mounts->len; i-- > 0;) {
+        IoMount& m = (*q.mounts)[i];
+        const char* place = m.at.c_str();
+        // A mount whose place is below: the next of its place's names, a directory.
+        if (!strncmp(place, tree, tn) && place[tn] == '/') {
+            const char* rest = place + tn + 1;
+            const char* slash = strchr(rest, '/');
+            l.add(rest, slash ? (usize)(slash - rest) : strlen(rest), dir);
+            any = true;
+            continue;
+        }
+        const char* rel = !strcmp(place, tree) ? "" : under(tree, m.at);
+        if (!rel) continue;
+        if (!m.is_pack) {
+            full.set(m.path.c_str(), m.path.len());
+            full.append(rel);
+            if (os_dir_list(full.c_str(), (l.flags & IoListSizes) != 0, tree_list_os, &l, nullptr)) any = true;
+            continue;
+        }
+        OsStat archive;
+        if (!os_path_stat(m.path.c_str(), &archive)) archive = OsStat{};
+        full.set(m.prefix.c_str(), m.prefix.len());
+        full.append(rel);
+        if (full.len()) full.append('/');
+        utf8_fold(full.c_str(), full.len(), fold);
+        for (u32 k = 0; k < m.table.count; ++k) {
+            const PackEntry& e = m.table.entries[k];
+            const char* nm = m.table.names + e.name_off;
+            if (e.name_len <= fold.len()) continue;
+            if (fold.len()) {
+                name.set(nm, fold.len());
+                utf8_fold(name.c_str(), name.len(), f);
+                if (strcmp(f.c_str(), fold.c_str()) != 0) continue;
+            }
+            any = true;
+            const char* rest = nm + fold.len();
+            const char* slash = strchr(rest, '/');
+            if (slash) { l.add(rest, (usize)(slash - rest), dir); continue; } // a directory only its entries' names have
+            IoStat st;
+            st.kind = IoKind::File;
+            st.size = e.size;
+            st.mtime_ns = entry_time(e, archive);
+            st.volume = archive.volume;
+            l.add(rest, strlen(rest), st);
+        }
+    }
+    return any || tree_is_dir(q, tree);
+}
+
+} // namespace
+
+bool io_tree_list(const char* tree, u32 flags, bool (*fn)(void* user, const IoDirEntry& e), void* user, i32* err) {
+    TreeList l;
+    l.flags = flags;
+    bool ok = false;
+    i32 why = ENOENT;
+    {
+        IoQueue* q = tree_queue();
+        if (q) {
+            TreeGuard g(q);
+            ok = tree_gather(*q, tree, l);
+            if (!ok) {
+                TreeHit hit;
+                tree_hit(*q, tree, hit);
+                why = hit.kind == TreeHit::File || hit.kind == TreeHit::Entry ? ENOTDIR : hit.err ? hit.err : ENOENT;
+            }
+        }
+    }
+    if (ok) { // the callbacks outside the lock: they may read the tree themselves
+        if (l.items.len > 1) kv::sort(l.items.data, l.items.len, sizeof(TreeItem), tree_item_cmp, l.text.data);
+        for (TreeItem& it : l.items) {
+            it.e.name = l.text.data + it.at;
+            if (!fn(user, it.e)) break;
+        }
+    } else if (err) {
+        *err = why;
+    }
+    l.free();
+    return ok;
+}
+
+namespace {
+
+struct TreeWalk {
+    bool (*fn)(void*, const char*, const IoStat&);
+    void* user;
+    LocalPath tree; // the directory being listed
+    LocalPath rel;  // its path below the walk's root
+    i32 count = 0;
+    bool stop = false;
+    Array<char> dirs; // this level's directories, NUL-ended, walked after its files
+};
+
+bool tree_walk_one(void* user, const IoDirEntry& e) {
+    TreeWalk& w = *(TreeWalk*)user;
+    usize n = strlen(e.name);
+    if (e.st.kind == IoKind::Dir) { memcpy(w.dirs.push_n((u32)n + 1), e.name, n + 1); return true; }
+    if (e.st.kind != IoKind::File) return true;
+    ++w.count;
+    u32 base = w.rel.len();
+    if (base) w.rel.append('/');
+    w.rel.append(e.name, n);
+    if (!w.fn(w.user, w.rel.c_str(), e.st)) w.stop = true;
+    w.rel.truncate(base);
+    return !w.stop;
+}
+
+bool tree_walk_dir(TreeWalk& w, i32* err) {
+    Array<char> mine = w.dirs;
+    w.dirs = Array<char>{};
+    bool ok = io_tree_list(w.tree.c_str(), IoListSizes, tree_walk_one, &w, err);
+    Array<char> sub = w.dirs;
+    w.dirs = mine;
+    for (u32 at = 0; ok && !w.stop && at < sub.len; at += (u32)strlen(sub.data + at) + 1) {
+        const char* d = sub.data + at;
+        u32 tl = w.tree.len(), rl = w.rel.len();
+        w.tree.append('/');
+        w.tree.append(d);
+        if (rl) w.rel.append('/');
+        w.rel.append(d);
+        tree_walk_dir(w, nullptr);
+        w.tree.truncate(tl);
+        w.rel.truncate(rl);
+    }
+    sub.free();
+    return ok;
+}
+
+} // namespace
+
+i32 io_tree_walk(const char* tree, bool (*fn)(void* user, const char* relative, const IoStat& st), void* user, i32* err) {
+    TreeWalk w;
+    w.fn = fn;
+    w.user = user;
+    w.tree.set(tree);
+    while (w.tree.len() > 1 && w.tree.c_str()[w.tree.len() - 1] == '/') w.tree.truncate(w.tree.len() - 1);
+    bool ok = tree_walk_dir(w, err);
+    w.dirs.free();
+    return ok ? w.count : -1;
 }
 
 } // namespace kv

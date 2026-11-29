@@ -18,6 +18,7 @@
 // normalized path (core's fixed 64-bit hash) and compare the name, so a hash shared by
 // two paths never returns the wrong file.
 #pragma once
+#include "korvid/core/array.h"
 #include "korvid/core/memory.h"
 #include "korvid/core/path.h"
 
@@ -32,7 +33,7 @@ enum ZipMethod : u16 { ZipStored = 0, ZipDeflate = 8 };
 
 enum PackEntryFlags : u16 {
     PackEntryUnsupported = 1, // encrypted, or a method other than stored and deflate: reads fail
-    PackEntryNotUtf8     = 2, // the name had no UTF-8 flag and is not valid UTF-8: kept as bytes
+    PackEntryNotUtf8     = 2, // the name had no UTF-8 flag and is not valid UTF-8: read as CP437, as DOS wrote it
     PackEntryOverCap     = 4, // past its mount's caps (platform's IoMountCaps): reads fail, logged once
 };
 
@@ -46,7 +47,12 @@ struct PackEntry {
     u16 method;        // ZipMethod
     u16 flags;         // PackEntryFlags
     u32 name_off, name_len; // in the table's names
+    i64 mtime_ns = 0;  // modified, ns since 1970: the extended timestamp (0x5455) where it has one, else its DOS time as local time; 0 for none (a .kpak's index)
 };
+
+// How many names a table keeps of those it refused (an absolute path, a drive letter, a ".."):
+// the first few, for the mount's log; refused_count counts every one.
+constexpr u32 KV_PACK_REFUSED_KEPT = 8;
 
 // One archive's entries, sorted by hash (then by name), one per name.
 struct PackTable {
@@ -62,6 +68,8 @@ struct PackTable {
     u32*       fold_entry = nullptr;
     // What a mount reports.
     u32 deflated = 0, unaligned = 0, unsupported = 0, not_utf8 = 0, duplicates = 0, skipped = 0;
+    u32         refused_count = 0; // names refused as unsafe (counted in skipped too)
+    Array<char> refused;           // the first KV_PACK_REFUSED_KEPT of them, each NUL-ended
 };
 
 // Where the central directory is.

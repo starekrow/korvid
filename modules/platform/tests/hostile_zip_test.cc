@@ -10,61 +10,14 @@
 #include "korvid/core/test.h"
 #include "korvid/core/time.h"
 #include "korvid/inflate/inflate.h"
+#include "zip_builder.h"
 #include <errno.h>
 #include <string.h>
 
 namespace {
 
 using namespace kv;
-
-void put16(Array<u8>& b, u32 v) { b.push((u8)v); b.push((u8)(v >> 8)); }
-void put32(Array<u8>& b, u32 v) { put16(b, v & 0xffff); put16(b, v >> 16); }
-
-struct ZipEntry {
-    const char* name;
-    u16         method;  // 0 stored, 8 deflate
-    Array<u8>   data;    // as stored
-    u32         size;    // what it claims, inflated
-    u32         crc;
-    u32         offset = 0;
-};
-
-// A zip of the entries as they claim to be: local headers, the data, the central directory.
-void zip_of(Array<ZipEntry>& entries, Array<u8>& out) {
-    out.clear();
-    for (ZipEntry& e : entries) {
-        e.offset = out.len;
-        put32(out, 0x04034b50); put16(out, 20); put16(out, 0x0800); put16(out, e.method);
-        put32(out, 0); put32(out, e.crc); put32(out, e.data.len); put32(out, e.size);
-        put16(out, (u32)strlen(e.name)); put16(out, 0);
-        for (const char* p = e.name; *p; ++p) out.push((u8)*p);
-        for (u8 v : e.data) out.push(v);
-    }
-    u32 cd = out.len;
-    for (ZipEntry& e : entries) {
-        put32(out, 0x02014b50); put16(out, 20); put16(out, 20); put16(out, 0x0800); put16(out, e.method);
-        put32(out, 0); put32(out, e.crc); put32(out, e.data.len); put32(out, e.size);
-        put16(out, (u32)strlen(e.name)); put16(out, 0); put16(out, 0); put16(out, 0); put16(out, 0);
-        put32(out, 0); put32(out, e.offset);
-        for (const char* p = e.name; *p; ++p) out.push((u8)*p);
-    }
-    u32 cd_size = out.len - cd;
-    put32(out, 0x06054b50); put16(out, 0); put16(out, 0); put16(out, entries.len); put16(out, entries.len);
-    put32(out, cd_size); put32(out, cd); put16(out, 0);
-}
-
-// Raw deflate of `n` bytes of `src`: zlib's framing taken off.
-void deflated(const u8* src, usize n, Array<u8>& out) {
-    usize cap = deflate_bound(n);
-    Array<u8> z{};
-    z.resize_fill((u32)cap, 0);
-    void* state = mem_alloc(KV_DEFLATE_STATE_BYTES);
-    usize got = deflate_zlib(src, n, z.data, cap, state);
-    mem_free(state);
-    out.clear();
-    for (usize i = 2; i + 4 < got; ++i) out.push(z.data[i]);
-    z.free();
-}
+using namespace kv::zipb;
 
 IoStatus read_one(IoQueue& q, const char* path, Array<u8>& out, i32* err) {
     IoRequest r;
@@ -98,7 +51,8 @@ void test_io_mount_caps(kv::TestCtx& c) {
     u32 crc = crc32(0, text, sizeof text);
     Array<ZipEntry> es{};
     auto add = [&](const char* name, u16 method, u32 size, u32 crc_of) {
-        ZipEntry e{name, method, {}, size, crc_of};
+        ZipEntry e{};
+        e.name = name; e.method = method; e.size = size; e.crc = crc_of;
         es.push(e);
         return &es[es.len - 1];
     };
@@ -146,8 +100,7 @@ void test_io_mount_caps(kv::TestCtx& c) {
         got.free();
         q.free();
     }
-    for (ZipEntry& e : es) e.data.free();
-    es.free();
+    free_entries(es);
     zip.free();
     KV_CHECK(c, io_remove_tree(dir.c_str()));
 }

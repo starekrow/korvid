@@ -419,3 +419,53 @@ limit, not 1,000, since a solid-colour bitmap honestly compresses past 500 to 1 
   same size, laid out at 20 x 6, its alpha mask taken again, dropped). Every suite on
   linux-debug, linux-dev, linux-ship, and linux-debug under `--sanitize address,undefined`;
   render-gate on Vulkan and the CPU renderer; `tools/doccheck.sh` reports nothing.
+
+**Milestone 4, the zip (KR58), first part: built Nov 28, 2026.** The process's tree, decided
+Nov 28 after the milestone stopped on it: the regular functions are free functions any
+thread calls, and the mounts were one queue's, main-thread only and unlocked. One queue's
+mounts are now the process's tree, under a lock. As above, and:
+
+- **`io_tree_attach(queue)`** (`korvid/platform/io.h`): the platform module attaches its
+  queue; a test or a tool attaches its own, and `IoQueue::free` detaches it. With none
+  attached, every path is the OS's, so a tool without an engine is as it was.
+- **The regular functions read the tree** for an absolute path under `/assets` or `/user`:
+  `io_read_file`, `io_stat_file`, `io_list_dir`, `io_list_files_stat`, `io_list_files`,
+  `io_read_each`, `io_is_file`, `io_is_dir`, `io_copy_file`'s source, and the queue's
+  `read_file` and `stat_file` (a tree stat goes to the sync path or the workers, never to the
+  ring). A listing is every mount's part of the directory, the newest first, each name once
+  whatever its case, sorted; the callbacks run outside the lock.
+- **Read-only:** `io_write_file`, `IoFileWriter::open`, `io_make_dirs`, `io_remove`,
+  `io_remove_tree`, `io_rename`, `io_copy_file`'s target and the queue's `write_file` fail
+  `EROFS` under the tree.
+- **The lock.** Mount, unmount and every lookup, the queue's own included, hold it while the
+  queue is attached: a case-insensitive lookup fills a directory mount's name cache, so a
+  lookup also changes the table. A regular function opens an archive again by its path for
+  each read, so nothing it uses is closed under it.
+- **Found on the way:** `unmount` closed a pack's file at once, while a queued read could
+  still borrow it, and that read would then fail or, with the number reused, read another
+  file. An unmounted pack's file is now kept (`IoQueue::retired_fds`) until no queued or
+  in-flight read borrows it.
+- **Ranges.** A range of a directory mount's file is the OS's ranged read. A range of a stored
+  entry is a range of the archive in place, without the CRC, which is the whole entry's. A
+  deflated entry is inflated whole, checked, then cut.
+- **The caps at mount:** `IoMountCaps::entries` (65,535) and `total_bytes` (1 GiB claimed in
+  all), refused at mount with `EFBIG`; `mount(src, at, flags, caps)`.
+- **Names and times** (pack): a name without the UTF-8 flag that is not UTF-8 is read as CP437;
+  `PackEntry::mtime_ns` is the extended timestamp's, else the DOS time read as local time; the
+  first eight unsafe names are kept on the table and logged by the mount.
+- **Not yet, the second part:** the watch (`IoMountWatch`); a fuzz loop over a mount's bytes;
+  `list_now` naming a pack's directory once per entry under it (the CLI's merge hides it).
+- **Not met:** KR58 asks that a deflated entry be inflated on the queue's workers, never on the
+  thread that pumps. It is inflated where `read_asset`'s always was: the sync backend's
+  `deliver`, on the pumping thread. Moving every pack read's inflate to the workers is its own
+  change.
+- **Checked:** `platform_tests` (2,312). `io tree`: a skin as a directory and as a zip, the
+  zip with no directory entries, given the same listing, the same walk, the same stats and
+  bytes; a name found whatever its case; a CP437 name; an extended timestamp; three names that
+  climb out, unlisted and unread; an encrypted entry listed and refused; every write refused;
+  the queue's ranges of a stored entry, a deflated one and a directory's file, and its stats; a
+  pack unmounted under a queued read, which completes; a thread reading 17,190 times while
+  this one mounted and unmounted 300 times, none wrong. `io tree, hostile archives`: past the
+  entries cap, a bomb by its total, a truncated central directory, a bad CRC. Every suite on
+  linux-debug, linux-dev, linux-ship, and linux-debug under `--sanitize address,undefined`;
+  platform under `--sanitize thread`; `tools/doccheck.sh` reports nothing.

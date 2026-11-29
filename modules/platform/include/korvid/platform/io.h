@@ -150,10 +150,14 @@ struct IoMount; // a directory or a pack that read_asset looks in (src/io_intern
 // allocated for it: an archive is often a stranger's (a skin a user dropped in), and a zip's
 // sizes are its own word. An entry past `entry_bytes`, or deflated past `ratio` times its
 // stored size, is listed with its size but fails to read with EFBIG, logged once by name.
-// Every archive mount is held to the defaults (engine slice 16, Z1).
+// An archive past `entries`, or whose entries claim more than `total_bytes` inflated, is
+// refused at mount with EFBIG. A mount without caps of its own has the defaults (engine
+// slice 16, Z1 and KR58).
 struct IoMountCaps {
     u64 entry_bytes = 256ull << 20; // one entry, inflated
     u32 ratio       = 1032;         // inflated to stored, for a deflated entry: deflate's own limit, so only a lie is refused
+    u32 entries     = 65535;        // entries in the archive
+    u64 total_bytes = 1ull << 30;   // every entry's claimed size, summed
 };
 
 struct IoCompletion {
@@ -183,6 +187,7 @@ struct IoQueue {
     void*               wake_user = nullptr;
     u32                 tasks_pending = 0, tasks_done = 0, tasks_failed = 0;
     Array<IoMount>*     mounts = nullptr; // searched last first: the queue's own (mount_count, mount_table)
+    Array<Handle>       retired_fds; // unmounted packs' files, closed once no read queued or in flight borrows them
     Array<Handle>       queued;    // submitted, not yet performed or handed to the ring
     Array<IoCompletion> completed; // finished, not yet reaped: the requests with no owner
     Array<IoOwned>*     owned = nullptr; // each owner's list, made at its first request
@@ -242,6 +247,8 @@ struct IoQueue {
     // made complete as they were. mount_dir, mount_pack and mount_pack_at are mounts at /assets.
     enum MountFlags : u32 { IoMountHeld = 1 };
     bool   mount(const char* dir_or_pack, const char* at, u32 flags = 0, i32* err = nullptr);
+    // The same, an archive held to `caps` rather than the defaults.
+    bool   mount(const char* dir_or_pack, const char* at, u32 flags, const IoMountCaps& caps, i32* err = nullptr);
     bool   unmount(const char* at);
     bool   mount_dir(const char* dir, i32* err = nullptr);
     // With a prefix, only the entries under it are mounted, named without it: the part of
@@ -338,6 +345,26 @@ struct IoQueue {
     // Requests neither completed nor reaped: queued plus in flight.
     u32    pending() const { return queued.len + in_flight + tasks_pending; }
 };
+
+// ---- The process's tree ---------------------------------------------------------------
+// One queue's mounts are the process's tree (engine slice 16, KR58): the paths under /assets
+// and /user that the regular functions below read through it, on any thread, as they read
+// the OS's. io_read_file, io_stat_file, io_list_dir, io_list_files_stat (and io_list_files,
+// io_is_file, io_is_dir), and the queue's read_file and stat_file, given an absolute path under
+// /assets or /user, read the tree: a directory mount's files as the OS has them, a zip's
+// entries as files and their names' directories as directories (each listed once, whatever
+// its case, as written). io_write_file, IoFileWriter::open, io_make_dirs, io_remove,
+// io_remove_tree, io_rename and the queue's write_file fail EROFS under them: the tree is read
+// whole, never written. Every other path is the OS's, as before; with no tree attached, every
+// path is, so a tool without an engine sees its own directories named /assets and /user.
+//
+// The platform module attaches its queue; a test or a tool attaches its own. A mount, an
+// unmount and every lookup take the tree's lock, so a worker's read never sees a mount half
+// made or one gone; an archive read through a regular function is opened again by its path,
+// so an unmount does not close it under the read.
+void io_tree_attach(IoQueue& q);
+void io_tree_detach(IoQueue& q); // only if it is the one attached; IoQueue::free does it too
+bool io_tree_attached(const IoQueue& q);
 
 // ---- Errors ---------------------------------------------------------------------------
 // One convention for every blocking call in this header that can fail: its last parameter

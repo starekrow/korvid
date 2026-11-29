@@ -9,6 +9,7 @@
 #include "korvid/inflate/inflate.h"
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 namespace kv {
 
@@ -29,6 +30,51 @@ constexpr u32 kIndexMagic = 0x5849504B; // "KPIX"
 constexpr usize kIndexHeader = 32, kIndexEntry = 48;
 
 bool fail(const char** error, const char* why) { if (error) *error = why; return false; }
+
+constexpr u16 kExtraTime = 0x5455; // Info-ZIP's extended timestamp: flags, then the modification time (UTC seconds)
+
+// IBM PC code page 437, 0x80 to 0xFF, as Unicode: what a zip's name means without the UTF-8
+// flag, as DOS and the zip tools of its day wrote it (APPNOTE.TXT, appendix D).
+constexpr u16 kCp437[128] = {
+    0x00c7, 0x00fc, 0x00e9, 0x00e2, 0x00e4, 0x00e0, 0x00e5, 0x00e7, 0x00ea, 0x00eb, 0x00e8, 0x00ef, 0x00ee, 0x00ec, 0x00c4, 0x00c5,
+    0x00c9, 0x00e6, 0x00c6, 0x00f4, 0x00f6, 0x00f2, 0x00fb, 0x00f9, 0x00ff, 0x00d6, 0x00dc, 0x00a2, 0x00a3, 0x00a5, 0x20a7, 0x0192,
+    0x00e1, 0x00ed, 0x00f3, 0x00fa, 0x00f1, 0x00d1, 0x00aa, 0x00ba, 0x00bf, 0x2310, 0x00ac, 0x00bd, 0x00bc, 0x00a1, 0x00ab, 0x00bb,
+    0x2591, 0x2592, 0x2593, 0x2502, 0x2524, 0x2561, 0x2562, 0x2556, 0x2555, 0x2563, 0x2551, 0x2557, 0x255d, 0x255c, 0x255b, 0x2510,
+    0x2514, 0x2534, 0x252c, 0x251c, 0x2500, 0x253c, 0x255e, 0x255f, 0x255a, 0x2554, 0x2569, 0x2566, 0x2560, 0x2550, 0x256c, 0x2567,
+    0x2568, 0x2564, 0x2565, 0x2559, 0x2558, 0x2552, 0x2553, 0x256b, 0x256a, 0x2518, 0x250c, 0x2588, 0x2584, 0x258c, 0x2590, 0x2580,
+    0x03b1, 0x00df, 0x0393, 0x03c0, 0x03a3, 0x03c3, 0x00b5, 0x03c4, 0x03a6, 0x0398, 0x03a9, 0x03b4, 0x221e, 0x03c6, 0x03b5, 0x2229,
+    0x2261, 0x00b1, 0x2265, 0x2264, 0x2320, 0x2321, 0x00f7, 0x2248, 0x00b0, 0x2219, 0x00b7, 0x221a, 0x207f, 0x00b2, 0x25a0, 0x00a0
+};
+
+// A CP437 name as UTF-8, into `out`.
+void cp437_to_utf8(const u8* s, usize n, PathBuf& out) {
+    out.clear();
+    char b[4];
+    for (usize i = 0; i < n; ++i) {
+        u32 c = s[i] < 0x80 ? s[i] : kCp437[s[i] - 0x80];
+        usize k = 0;
+        if (c < 0x80) b[k++] = (char)c;
+        else if (c < 0x800) { b[k++] = (char)(0xC0 | (c >> 6)); b[k++] = (char)(0x80 | (c & 63)); }
+        else { b[k++] = (char)(0xE0 | (c >> 12)); b[k++] = (char)(0x80 | ((c >> 6) & 63)); b[k++] = (char)(0x80 | (c & 63)); }
+        out.append(b, k);
+    }
+}
+
+// A DOS date and time as nanoseconds since 1970, read as the local time it was written in
+// (as unzip reads it). 0 for a date that is not one.
+i64 dos_time_ns(u16 time, u16 date) {
+    struct tm t{};
+    t.tm_year = 80 + (date >> 9);
+    t.tm_mon  = ((date >> 5) & 15) - 1;
+    t.tm_mday = date & 31;
+    t.tm_hour = time >> 11;
+    t.tm_min  = (time >> 5) & 63;
+    t.tm_sec  = (time & 31) * 2;
+    t.tm_isdst = -1;
+    if (t.tm_mon < 0 || t.tm_mon > 11 || t.tm_mday == 0) return 0;
+    time_t s = mktime(&t);
+    return s == (time_t)-1 ? 0 : (i64)s * 1000000000;
+}
 
 int compare_entry(const void* a, const void* b, void* ctx) {
     const PackEntry& x = *(const PackEntry*)a; const PackEntry& y = *(const PackEntry*)b;
@@ -137,22 +183,25 @@ bool zip_read_central(const u8* cd, usize cd_len, const ZipTail& tail, Allocator
     if (tail.count > cd_len / 46) return fail(error, "more entries than the central directory holds");
     u32 count = (u32)tail.count;
     PackEntry* entries = (PackEntry*)alloc_in(a, sizeof(PackEntry) * (count ? count : 1));
-    // Names: at most the directory's own size, plus a NUL each.
-    char* names = (char*)alloc_in(a, cd_len + count + 1);
-    if (!entries || !names) { free_in(a, entries, sizeof(PackEntry) * (count ? count : 1)); free_in(a, names, cd_len + count + 1); return fail(error, "out of memory"); }
+    // Names: at most three times the directory's own size (a CP437 byte is up to three of
+    // UTF-8), plus a NUL each.
+    usize names_cap = cd_len * 3 + count + 1;
+    char* names = (char*)alloc_in(a, names_cap);
+    if (!entries || !names) { free_in(a, entries, sizeof(PackEntry) * (count ? count : 1)); free_in(a, names, names_cap); return fail(error, "out of memory"); }
     usize at = 0, names_len = 0;
     u32 n = 0, skipped = 0;
     LocalPath raw, normed;
     for (u32 i = 0; i < count; ++i) {
-        if (at + 46 > cd_len || load_le32(cd + at) != kSigCentral) { free_in(a, entries, sizeof(PackEntry) * (count ? count : 1)); free_in(a, names, cd_len + count + 1); return fail(error, "bad central directory entry"); }
+        if (at + 46 > cd_len || load_le32(cd + at) != kSigCentral) { free_in(a, entries, sizeof(PackEntry) * (count ? count : 1)); free_in(a, names, names_cap); return fail(error, "bad central directory entry"); }
         const u8* h = cd + at;
-        u16 gp = load_le16(h + 8), method = load_le16(h + 10);
+        u16 gp = load_le16(h + 8), method = load_le16(h + 10), dtime = load_le16(h + 12), ddate = load_le16(h + 14);
+        i64 mtime_ns = 0;
         u32 crc = load_le32(h + 16);
         u64 csize = load_le32(h + 20), size = load_le32(h + 24);
         u16 name_len = load_le16(h + 28), extra_len = load_le16(h + 30), comment_len = load_le16(h + 32);
         u64 offset = load_le32(h + 42);
         usize next = at + 46 + name_len + extra_len + comment_len;
-        if (next > cd_len) { free_in(a, entries, sizeof(PackEntry) * (count ? count : 1)); free_in(a, names, cd_len + count + 1); return fail(error, "central directory entry runs past the directory"); }
+        if (next > cd_len) { free_in(a, entries, sizeof(PackEntry) * (count ? count : 1)); free_in(a, names, names_cap); return fail(error, "central directory entry runs past the directory"); }
         // Zip64 values, in order, for the fields that overflowed.
         const u8* x = h + 46 + name_len;
         for (usize xa = 0; xa + 4 <= extra_len;) {
@@ -164,6 +213,8 @@ bool zip_read_central(const u8* cd, usize cd_len, const ZipTail& tail, Allocator
                 if (size == 0xFFFFFFFFu && vi + 8 <= sz) { size = load_le64(v + vi); vi += 8; }
                 if (csize == 0xFFFFFFFFu && vi + 8 <= sz) { csize = load_le64(v + vi); vi += 8; }
                 if (offset == 0xFFFFFFFFu && vi + 8 <= sz) { offset = load_le64(v + vi); vi += 8; }
+            } else if (id == kExtraTime && sz >= 5 && (x[xa + 4] & 1)) {
+                mtime_ns = (i64)load_le32(x + xa + 5) * 1000000000;
             }
             xa += 4 + sz;
         }
@@ -172,23 +223,35 @@ bool zip_read_central(const u8* cd, usize cd_len, const ZipTail& tail, Allocator
         if (dir) continue;
         if (name_len == 0 || memchr(h + 46, 0, name_len)) { ++skipped; continue; }
         raw.set((const char*)h + 46, name_len);
-        if (!pack_normalize(raw.c_str(), normed)) { ++skipped; continue; }
+        // A name without the UTF-8 flag that is not UTF-8 is CP437, as old tools wrote it.
+        bool cp437 = !(gp & kFlagUtf8) && !utf8_valid(raw.c_str(), raw.len());
+        if (cp437) cp437_to_utf8(h + 46, name_len, raw);
+        if (!pack_normalize(raw.c_str(), normed)) {
+            if (out->refused_count++ < KV_PACK_REFUSED_KEPT) { // a few kept by name, for the mount's log
+                out->refused.alloc = a;
+                if (char* d = out->refused.push_n((u32)raw.len())) memcpy(d, raw.c_str(), raw.len());
+                out->refused.push('\0');
+            }
+            ++skipped;
+            continue;
+        }
         const char* norm = normed.c_str();
         if (strcmp(norm, KV_PACK_INDEX_NAME) != 0 && strncmp(norm, ".kpak/", 6) == 0) { ++skipped; continue; } // reserved
         u16 flags = 0;
         if ((gp & 1) || (method != ZipStored && method != ZipDeflate)) flags |= PackEntryUnsupported;
-        if (!(gp & kFlagUtf8) && !utf8_valid(norm, strlen(norm))) flags |= PackEntryNotUtf8;
+        if (cp437) flags |= PackEntryNotUtf8;
         usize nl = strlen(norm);
         PackEntry& e = entries[n++];
         e = PackEntry{};
         e.hash = pack_path_hash(norm);
         e.header_offset = offset;
         e.size = size; e.csize = csize; e.crc = crc; e.method = method; e.flags = flags;
+        e.mtime_ns = mtime_ns ? mtime_ns : dos_time_ns(dtime, ddate);
         e.name_off = (u32)names_len; e.name_len = (u32)nl;
         memcpy(names + names_len, norm, nl + 1);
         names_len += nl + 1;
     }
-    out->entries = entries; out->count = n; out->names = names; out->names_len = cd_len + count + 1; // the allocations' sizes, for the free
+    out->entries = entries; out->count = n; out->names = names; out->names_len = names_cap; // the allocations' sizes, for the free
     out->alloc_count = count ? count : 1;
     out->skipped = skipped;
     sort_and_dedupe(*out);
@@ -295,6 +358,7 @@ void pack_table_free(PackTable& t, Allocator* a) {
     if (t.fold_entry) free_in(a, t.fold_entry, sizeof(u32) * n);
     if (t.entries) free_in(a, t.entries, sizeof(PackEntry) * t.alloc_count);
     if (t.names) free_in(a, t.names, t.names_len);
+    t.refused.free();
     t = PackTable{};
 }
 

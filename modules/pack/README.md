@@ -20,7 +20,10 @@ queue) does them with `pread`:
    keeps the last of a name given twice. Directory entries are skipped; names that climb
    out (`..`), are absolute or empty are skipped and counted; encrypted entries and
    methods other than stored and deflate are kept but marked unsupported; names without
-   the UTF-8 flag that are not valid UTF-8 are kept as bytes and counted.
+   the UTF-8 flag that are not valid UTF-8 are read as CP437, as DOS and its zip tools wrote
+   them, and counted. The first few unsafe names are kept on the table (`refused`) for the
+   mount to log. Each entry's time is its extended timestamp (`0x5455`, UTC) where it has
+   one, else its DOS date and time read as local time, as unzip reads them.
 3. If `.kpak/index` is there: its bytes to `kpak_read_index`. The index records the
    central directory's offset and size when it was written; if they still match, its
    table (every data offset known) replaces step 2's. If not, the archive was edited
