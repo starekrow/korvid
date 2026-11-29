@@ -320,9 +320,15 @@ void sdl_wayland_input(SDL_Window* w, const SDL_Surface* shape) {
     l.marshal(region, kRegionDestroy, nullptr, l.version(region), kMarshalDestroy);
 }
 
-// SDL's hit test asks in window units; the grips are framebuffer pixels.
+// SDL's hit test asks in window units; the grips are framebuffer pixels. Nothing is a grip
+// while a button is held (engine slice 17, KR66): SDL 3.4's Wayland backend tests again at
+// the release, from where the last motion was, so a press on a button dragged onto a title
+// bar was let go as the start of a move. SDL swallowed the release, the compositor began a
+// move that waited for one, and the pointer stayed confined until the next click. A press
+// on a grip is still one: SDL tests it from the motion before, with no button held.
 SDL_HitTestResult sdl_hit_test(SDL_Window*, const SDL_Point* p, void* data) {
     const HostWindow& w = *(const HostWindow*)data;
+    if (SDL_GetMouseState(nullptr, nullptr) != 0) return SDL_HITTEST_NORMAL;
     f32 k = w.backend_scale();
     switch (w.grip_at((f32)p->x * k, (f32)p->y * k)) {
     case WindowGrip::Move: return SDL_HITTEST_DRAGGABLE;
