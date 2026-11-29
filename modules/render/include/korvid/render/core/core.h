@@ -213,6 +213,7 @@ struct SurfaceCore {
     u64   drawn_version = 0;      // the world's ui_surface_version it last presented
     u64   drawing_version = 0;    // the one the frame recording now draws
     bool  have_image = false;     // rb_surface_acquire's answer, and the image's size
+    bool  passed = false;         // rb_surface_acquire's: no image ready now, not waited for (KR67)
     u32   width = 0, height = 0;
 };
 
@@ -294,6 +295,8 @@ struct RenderCore {
     // backend's rb_frame_wait or rb_frame_acquire sets not_taken instead of failing.
     f64  deadline  = 0.0;
     bool not_taken = false;
+    // When the main window's acquire gives up: the deadline, or sooner by RenderView::main_wait.
+    f64  acquire_by = 0.0;
 
     // The surfaces (SurfaceCore): what each has presented, 0 the main window's; the one a
     // Surface pass draws into; and whether this frame leaves the main window alone
@@ -309,6 +312,17 @@ inline u64 rc_timeout_ns(const RenderCore* r) {
     if (r->deadline <= 0.0) return ~0ull;
     f64 left = r->deadline - time_now();
     return left > 0.0 ? (u64)(left * 1e9) : 0ull;
+}
+// The main window's acquire's, by acquire_by (KR67).
+inline u64 rc_acquire_timeout_ns(const RenderCore* r) {
+    if (r->acquire_by <= 0.0) return ~0ull;
+    f64 left = r->acquire_by - time_now();
+    return left > 0.0 ? (u64)(left * 1e9) : 0ull;
+}
+inline u32 rc_acquire_timeout_ms(const RenderCore* r) {
+    if (r->acquire_by <= 0.0) return ~0u;
+    f64 left = r->acquire_by - time_now();
+    return left > 0.0 ? (u32)(left * 1e3) + 1u : 0u;
 }
 // The same in whole milliseconds, rounded up, for Win32's waits: INFINITE (~0u) with none.
 inline u32 rc_timeout_ms(const RenderCore* r) {

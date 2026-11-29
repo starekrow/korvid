@@ -216,6 +216,7 @@ bool rb_surface_acquire(Renderer* r, FrameInFlight& f, Surface& s, f64* waited) 
     format(label, sizeof label, "surface %u", r->surface_at);
     if ((s.resized || !s.chain.handle) && !create_chain(r, s.surface, s.chain, s.want_width, s.want_height, s.transparent, s.generation, label)) return false;
     s.have_image = false;
+    s.passed = false;
     s.width  = s.chain.extent.width;
     s.height = s.chain.extent.height;
     if (!s.chain.handle || !r->ui_pipeline) return true;
@@ -226,9 +227,12 @@ bool rb_surface_acquire(Renderer* r, FrameInFlight& f, Surface& s, f64* waited) 
     }
     KV_ZONE_WAIT("acquire surface");
     f64 t = time_now();
-    VkResult acq = vkAcquireNextImageKHR(r->device, s.chain.handle, rc_timeout_ns(r), s.acquire[&f - r->frames], VK_NULL_HANDLE, &s.image);
+    // Not waited for (engine slice 17, KR67): with FIFO a compositor that holds this window's
+    // images (a resize under GNOME) would hold every window and the ticks for the frame's
+    // whole deadline, every frame. No image now is drawn at a later frame.
+    VkResult acq = vkAcquireNextImageKHR(r->device, s.chain.handle, 0, s.acquire[&f - r->frames], VK_NULL_HANDLE, &s.image);
     *waited += time_now() - t;
-    if (acq == VK_TIMEOUT || acq == VK_NOT_READY) return true; // no image by the deadline: drawn at a later frame
+    if (acq == VK_TIMEOUT || acq == VK_NOT_READY) { s.passed = true; return true; }
     if (acq == VK_ERROR_OUT_OF_DATE_KHR) { s.resized = true; return true; } // rebuilt at its next frame
     if (acq != VK_SUCCESS && acq != VK_SUBOPTIMAL_KHR) {
         KV_ERROR("vulkan", "vkAcquireNextImageKHR (surface %u): %s", r->surface_at, vk_result_name(acq));

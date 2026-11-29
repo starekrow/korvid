@@ -76,6 +76,12 @@ struct RenderView {
     // and the lists kept for the next try. A present that blocks is not bounded by it; where
     // a backend cannot bound a wait its page says so (engine slice 14, KR45).
     f64   deadline = 0.0;
+    // The longest the main window's image is waited for, in seconds, within the deadline; 0:
+    // to the deadline (engine slice 17, KR67). The frame loop gives a tick while other windows
+    // are open, so a main window the compositor holds cannot keep them waiting. The other
+    // windows' images are never waited for: one not ready is drawn at a later frame
+    // (RenderTimes::surfaces_passed).
+    f64   main_wait = 0.0;
     // Screen-space sprites are placed in window pixels, center origin, +y up; the renderer
     // knows the window's size and needs nothing more for them.
 };
@@ -174,6 +180,9 @@ struct RenderTimes {
     // The frame missed RenderView::deadline: the slot's previous frame was not done, or the
     // window gave no image in time. Nothing of the main window was drawn; try again later.
     bool not_taken = false;
+    // Other windows whose image was not ready, passed over this frame and drawn at a later
+    // one (KR67): the caller asks for a frame soon.
+    u32  surfaces_passed = 0;
 };
 RenderTimes renderer_last_times(const Renderer* r);
 

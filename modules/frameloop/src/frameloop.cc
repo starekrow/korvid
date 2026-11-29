@@ -122,6 +122,7 @@ struct FrameLoopState {
     u64             held_renders = 0;
     RenderTimes     held_worst{};
     u64             not_taken    = 0; // renders that missed their deadline (RenderTimes::not_taken)
+    u64             surfaces_passed = 0; // other windows passed over for want of an image (KR67)
     f64             no_frame_before = 0.0; // a present that blocked holds off the next frame till then
     AwakeHold       display_hold;        // the display held on while the game is being played (KR47)
     u64             held_off     = 0;   // presents that blocked and held off the next frame
@@ -136,6 +137,10 @@ constexpr u64 kHeldLogged = 5;
 // again after kRetryNotTaken, the passes between ticking alone under decoupled pacing.
 constexpr f64 kDeadlineTicks = 2.0;
 constexpr f64 kRetryNotTaken = 0.050;
+// Another window passed over for want of an image (KR67) is tried again this soon: a quarter
+// of a 60 Hz refresh, so it is drawn about when the compositor gives the image back, without
+// spinning while it holds them.
+constexpr f64 kRetrySurface = 0.004;
 // A present cannot be given a deadline: one that held the loop past kHeldRender holds off the
 // next frame this many times as long, the passes between ticking alone, so the ticks have at
 // least that share of the time. With presents that block for good it is a share, not all.
@@ -524,8 +529,16 @@ bool render_frame(Engine& engine, FrameLoopState& s) {
         else ++s.main_skipped;
     }
     view.deadline = time_now() + kDeadlineTicks * engine.clock.tick_dt;
+    // Beside other windows the main one's image is waited for a tick at most (KR67), so a
+    // main window the compositor holds cannot hold them for the whole deadline.
+    view.main_wait = others ? engine.clock.tick_dt : 0.0;
     renderer_render(s.renderer, view);
     RenderTimes rt = renderer_last_times(s.renderer);
+    if (rt.surfaces_passed) {
+        // Another window had no image ready (KR67): tried again soon, not waited for now.
+        s.surfaces_passed += rt.surfaces_passed;
+        engine_want_frame_at(engine, time_now() + kRetrySurface);
+    }
     if (rt.not_taken) {
         ++s.not_taken;
         engine_want_frame_at(engine, time_now() + kRetryNotTaken);
@@ -915,6 +928,9 @@ void run(Engine& engine, FrameLoopState& s) {
     if (s.not_taken)
         KV_INFO("frameloop", "%llu frames not taken: no image from the display within %.0f ticks, each tried again after %.0f ms",
                 (unsigned long long)s.not_taken, kDeadlineTicks, kRetryNotTaken * 1e3);
+    if (s.surfaces_passed)
+        KV_INFO("frameloop", "%llu draws of other windows passed over: no image ready, each tried again after %.0f ms",
+                (unsigned long long)s.surfaces_passed, kRetrySurface * 1e3);
     if (s.held_renders) {
         const RenderTimes& w = s.held_worst;
         KV_INFO("frameloop", "%llu renders held the loop %.0f ms or more; the worst: %.1f ms, fence %.1f, acquire %.1f, present %.1f, other windows %.1f",

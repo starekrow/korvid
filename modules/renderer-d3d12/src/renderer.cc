@@ -176,7 +176,7 @@ bool rb_frame_acquire(Renderer* r, FrameInFlight& f, f64* waited) {
         f64 t = time_now();
         // By the frame's deadline (a second at most, as before): no buffer by then, and the
         // frame is not taken, since a present into a buffer not yet free would block.
-        u32 ms = rc_timeout_ms(r);
+        u32 ms = rc_acquire_timeout_ms(r); // the deadline, or main_wait beside other windows (KR67)
         DWORD w = WaitForSingleObjectEx(r->swapchain.waitable, ms < 1000u ? ms : 1000u, TRUE);
         *waited += time_now() - t;
         if (w == WAIT_TIMEOUT) {

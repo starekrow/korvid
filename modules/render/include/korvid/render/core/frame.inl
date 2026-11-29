@@ -187,7 +187,8 @@ bool acquire_surfaces(Renderer* r, FrameInFlight& f, bool ui_ok, f64* waited) {
         bool ok = rb_surface_acquire(r, f, sf, waited);
         r->surface_at = 0;
         if (!ok) return false;
-        if (!sf.have_image) continue; // no area (minimized): drawn when it has one
+        if (sf.passed) ++r->last_times.surfaces_passed; // no image ready: drawn at a later frame (KR67)
+        if (!sf.have_image) continue; // no area (minimized), or passed: drawn when it has one
         sf.drawing_version = version;
         f.surfaces |= 1u << s;
     }
@@ -273,6 +274,11 @@ bool renderer_render(Renderer* r, const RenderView& view) {
         t = time_now();
         // No image by the deadline: the frame runs its uploads and presents nothing (not taken).
         if (rc::dev_stall(r, RenderStall::Acquire)) { r->main_skipped = true; r->not_taken = true; }
+        {   // KR67: beside other windows, the main one's image waited for no longer than main_wait
+            f64 now = time_now();
+            r->acquire_by = r->deadline;
+            if (view.main_wait > 0.0 && (r->deadline <= 0.0 || now + view.main_wait < r->deadline)) r->acquire_by = now + view.main_wait;
+        }
         bool acquired = rb_frame_acquire(r, f, &waited);
         lap(times.acquire);
         if (!acquired) return false;

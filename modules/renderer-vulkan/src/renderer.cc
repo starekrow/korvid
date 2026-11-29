@@ -194,11 +194,12 @@ bool rb_frame_acquire(Renderer* r, FrameInFlight& f, f64* waited) {
     if (f.have_image) {
         KV_ZONE_WAIT("acquire");
         f64 t = time_now();
-        VkResult acq = vkAcquireNextImageKHR(r->device, r->swapchain.handle, rc_timeout_ns(r), f.acquire,
+        VkResult acq = vkAcquireNextImageKHR(r->device, r->swapchain.handle, rc_acquire_timeout_ns(r), f.acquire,
                                              VK_NULL_HANDLE, &f.image);
         *waited += time_now() - t;
         if (acq == VK_TIMEOUT || acq == VK_NOT_READY) {
-            // No image by the deadline (a display that is not taking frames): the semaphore
+            // No image by the deadline, or by main_wait beside other windows (a display that
+            // is not taking frames): the semaphore
             // was not signaled; the frame runs its uploads and is not taken.
             f.have_image = false;
             r->not_taken = true;

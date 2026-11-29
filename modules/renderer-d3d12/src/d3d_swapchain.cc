@@ -183,15 +183,16 @@ bool rb_surface_acquire(Renderer* r, FrameInFlight&, Surface& s, f64* waited) {
         if (!make_chain(r, s.chain, (HWND)s.native, s.want_width, s.want_height, s.transparent, kRtvSurfaces + r->surface_at * kBackBuffers, label)) return false;
     }
     s.have_image = s.chain.handle != nullptr && r->ui_pipeline != nullptr;
+    s.passed = false;
     s.width  = s.chain.width;
     s.height = s.chain.height;
     if (s.have_image) {
         KV_ZONE_WAIT("acquire surface");
         f64 t = time_now();
-        u32 ms = rc_timeout_ms(r);
-        DWORD w = WaitForSingleObjectEx(s.chain.waitable, ms < 1000u ? ms : 1000u, TRUE);
+        // Not waited for (KR67): one window's held buffers cannot hold the others.
+        DWORD w = WaitForSingleObjectEx(s.chain.waitable, 0, TRUE);
         *waited += time_now() - t;
-        if (w == WAIT_TIMEOUT) s.have_image = false; // no buffer by the deadline: drawn at a later frame
+        if (w == WAIT_TIMEOUT) { s.have_image = false; s.passed = true; } // no buffer now: drawn at a later frame
         else s.image = s.chain.handle->GetCurrentBackBufferIndex();
     }
     return true;
