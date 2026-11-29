@@ -38,6 +38,8 @@ struct TreeGuard {
     ~TreeGuard() { if (held) os_mutex_unlock(&tree_mutex()); }
 };
 
+constexpr f64 kWatchEvery = 0.25; // seconds between looks at a watched archive's file (IoMountWatch)
+
 // Whether a read queued or in flight borrows `fd` (a pack's file).
 bool fd_borrowed(const IoQueue& q, Handle fd) {
     for (u32 i = 0; i < q.entries->len; ++i) {
@@ -591,6 +593,8 @@ void IoQueue::free() {
         entry_free_path(e);
     }
     close_retired(*this, true);
+    for (IoMountChange& ch : changes) ch.at.free();
+    changes.free();
     for (IoMount& m : *mounts) {
         if (os_handle_open(m.fd)) os_file_close(m.fd);
         pack_table_free(m.table, mounts->allocator());
@@ -860,6 +864,12 @@ bool IoQueue::mount(const char* src, const char* at, u32 flags, const IoMountCap
         pm.caps = caps;
         mount_place(at, pm.at);
         pm.held = (flags & IoMountHeld) != 0; // a pack's entries are all inside it
+        if (flags & IoMountWatch) { // its file looked at again from time to time (the pump), read again when it changes
+            OsStat st;
+            pm.watch = true;
+            if (os_path_stat(src, &st)) { pm.watched_mtime = st.mtime_ns; pm.watched_size = st.size; }
+            pm.next_check = time_now() + kWatchEvery;
+        }
         {
             TreeGuard g(this);
             mounts->push(pm);
@@ -1303,6 +1313,7 @@ void IoQueue::list_now(u32 mount, const char* dir, void (*fn)(void* user, const 
     }
     LocalPath want, name;
     want.setf("%s%s", m.prefix.c_str(), rel.c_str());
+    Map<u64, u32> dirs_said; // a directory only entries' names have: named once, not once an entry under it
     for (u32 i = 0; i < m.table.count; ++i) {
         const PackEntry& pe = m.table.entries[i];
         const char* n = m.table.names + pe.name_off;
@@ -1310,9 +1321,16 @@ void IoQueue::list_now(u32 mount, const char* dir, void (*fn)(void* user, const 
         const char* rest = n + want.len();
         if (!*rest) continue;
         const char* slash = strchr(rest, '/');
-        if (slash) { name.set(rest, (usize)(slash - rest) + 1); fn(user, name.c_str(), 0); }
+        if (slash) {
+            name.set(rest, (usize)(slash - rest) + 1);
+            u64 hd = utf8_fold_hash(name.c_str());
+            if (dirs_said.find(hd)) continue;
+            dirs_said.set(hd, 1);
+            fn(user, name.c_str(), 0);
+        }
         else fn(user, rest, pe.size);
     }
+    dirs_said.free();
 }
 
 const char* IoQueue::mount_place_of(u32 mount) const { return mounts && mount < mounts->len ? (*mounts)[mount].at.c_str() : nullptr; }
@@ -1712,10 +1730,56 @@ void IoQueue::drain(const void* owner) {
 
 const char* IoQueue::backend_name() const { return io_ring_name(ring); }
 
+namespace {
+
+// The watched archives' files, looked at every kWatchEvery: one that changed is read again,
+// its new table taken under the tree's lock (its old file kept for reads that borrow it), and
+// one that is gone or no longer a usable zip is unmounted. Each is one IoMountChange.
+void watch_mounts(IoQueue& q) {
+    if (!q.mounts) return;
+    f64 now = time_now();
+    for (u32 i = q.mounts->len; i-- > 0;) {
+        IoMount& m = (*q.mounts)[i];
+        if (!m.watch || now < m.next_check) continue;
+        m.next_check = now + kWatchEvery;
+        OsStat st;
+        bool there = os_path_stat(m.path.c_str(), &st) && st.kind == IoKind::File;
+        if (there && st.mtime_ns == m.watched_mtime && st.size == m.watched_size) continue;
+        IoMountChange ch;
+        ch.at.set(m.at.c_str());
+        IoMount fresh{};
+        if (there && archive_open(fresh, q.mounts->allocator(), m.path.c_str(), 0, 0, m.prefix.empty() ? nullptr : m.prefix.c_str(), false, nullptr)) {
+            TreeGuard g(&q);
+            if (fd_borrowed(q, m.fd)) q.retired_fds.push(m.fd); else os_file_close(m.fd);
+            pack_table_free(m.table, q.mounts->allocator());
+            m.table = fresh.table;
+            m.fd = fresh.fd;
+            fresh.table = PackTable{};
+            fresh.free_paths();
+            m.watched_mtime = st.mtime_ns;
+            m.watched_size = st.size;
+            ++m.generation;
+            KV_INFO("io", "mount %s: '%s' changed: read again (%u entries)", m.at.c_str(), m.path.c_str(), m.table.count);
+        } else {
+            KV_WARN("io", "mount %s: '%s' is %s: unmounted", m.at.c_str(), m.path.c_str(), there ? "no longer a usable zip" : "gone");
+            LocalPath place;
+            place.set(m.at.c_str());
+            ch.gone = true;
+            q.unmount(place.c_str());
+        }
+        q.changes.push(ch); // its path is the list's now
+    }
+}
+
+} // namespace
+
 void IoQueue::pump() {
     ++pumps;
+    for (IoMountChange& ch : changes) ch.at.free();
+    changes.clear();
     io_tasks_complete(*this);
     close_retired(*this, false);
+    watch_mounts(*this);
     bool capped = false;
     admit(*this, budget.bytes_per_pump, false, &capped);
     if (capped) ++pumps_capped;

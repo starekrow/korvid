@@ -343,3 +343,137 @@ void test_io_tree_hostile(kv::TestCtx& c) {
     q.free();
     KV_CHECK(c, io_remove_tree(dir.c_str()));
 }
+
+namespace {
+
+struct Names { u32 sub = 0, files = 0; };
+void count_names(void* user, const char* name, u64) {
+    Names& n = *(Names*)user;
+    if (!strcmp(name, "sub/")) ++n.sub; else ++n.files;
+}
+
+bool read_each_walked(void* user, const char* rel, const IoStat&) {
+    LocalPath p;
+    p.setf("%s/%s", (const char*)user, rel);
+    IoBytes b;
+    i32 err = 0;
+    if (io_read_file(p.c_str(), &b, nullptr, &err)) b.free();
+    return true;
+}
+
+} // namespace
+
+// A watched archive (IoMountWatch): replaced, read again, a read made before completing as it
+// was; made unusable, unmounted. And list_now names a directory once, not once an entry.
+void test_io_tree_watch(kv::TestCtx& c) {
+    using namespace kv;
+    c.begin("io tree, a watched archive");
+    LocalPath dir;
+    KV_CHECK(c, io_make_temp_dir("korvid-watch", dir));
+    char path[600], next[600];
+    format(path, sizeof path, "%s/skin.wsz", dir.c_str());
+    format(next, sizeof next, "%s/next.wsz", dir.c_str());
+    auto write_zip = [&](const char* to, const char* text, usize n) {
+        Array<ZipEntry> es{};
+        es.push(file_entry("region.txt", text, n, false));
+        es.push(file_entry("sub/a.txt", "a", 1, false));
+        es.push(file_entry("sub/b.txt", "b", 1, false));
+        Array<u8> z{};
+        zip_of(es, z);
+        bool ok = io_write_file(to, z.data, z.len);
+        free_entries(es);
+        z.free();
+        return ok;
+    };
+    KV_CHECK(c, write_zip(path, "[Normal]", 8));
+    IoQueue q;
+    KV_CHECK(c, q.init(nullptr, 64, IoBackend::Sync));
+    io_tree_attach(q);
+    i32 err = 0;
+    KV_CHECK(c, q.mount(path, "/user/w", IoQueue::IoMountHeld | IoQueue::IoMountWatch, &err));
+    Names n;
+    q.list_now(q.mount_count() - 1, "/user/w", count_names, &n);
+    KV_CHECK(c, n.sub == 1 && n.files == 1);
+    IoBytes b;
+    KV_CHECK(c, io_read_file("/user/w/region.txt", &b) && b.size == 8);
+    b.free();
+    // Replaced, under a read already queued.
+    IoRequest r;
+    r.path = "/user/w/region.txt";
+    Handle early = q.read_asset(r);
+    KV_CHECK(c, write_zip(next, "[Changed!!]", 11) && io_rename(next, path));
+    bool changed = false;
+    for (u32 i = 0; i < 200 && !changed; ++i) {
+        q.pump();
+        for (const IoMountChange& ch : q.mount_changes()) if (!strcmp(ch.at.c_str(), "/user/w") && !ch.gone) changed = true;
+        if (!changed) time_sleep(0.01);
+    }
+    KV_CHECK(c, changed);
+    IoCompletion done = wait_for(q, early);
+    KV_CHECK(c, done.status == IoStatus::Done && done.bytes.size == 8); // read from the archive it was made against
+    done.bytes.free();
+    KV_CHECK(c, io_read_file("/user/w/region.txt", &b) && b.size == 11 && !memcmp(b.data, "[Changed!!]", 11));
+    b.free();
+    // No longer a zip: unmounted, said.
+    KV_CHECK(c, io_write_file(path, "not a zip at all", 16));
+    bool gone = false;
+    for (u32 i = 0; i < 200 && !gone; ++i) {
+        q.pump();
+        for (const IoMountChange& ch : q.mount_changes()) if (ch.gone) gone = true;
+        if (!gone) time_sleep(0.01);
+    }
+    KV_CHECK(c, gone && !io_read_file("/user/w/region.txt", &b, nullptr, &err) && err == ENOENT);
+    q.free();
+    KV_CHECK(c, io_remove_tree(dir.c_str()));
+}
+
+// A mount and its reads from mutated archive bytes: a heavy test (KV_FUZZ_SECONDS;
+// docs/design/heavy-tests.md). Each archive mounts or is refused with a reason, and every
+// entry it lists is read or refused, never out of bounds (run under --sanitize address,undefined).
+void test_io_tree_fuzz(kv::TestCtx& c) {
+    using namespace kv;
+    c.begin("io tree, fuzzed");
+    TestFuzz f("zip mount");
+    if (!f.on) return;
+    static const char bmp[] = "BM pretend bitmap bytes, long enough to deflate deflate deflate deflate";
+    Array<ZipEntry> es{};
+    es.push(file_entry("Main.bmp", bmp, sizeof bmp - 1, true));
+    es.push(file_entry("region.txt", "[Normal]", 8, false));
+    es.push(file_entry("sub/x.txt", "hello there", 11, true));
+    Array<u8> seed{}, buf{};
+    zip_of(es, seed);
+    LocalPath dir;
+    KV_CHECK(c, io_make_temp_dir("korvid-zipfuzz", dir));
+    LocalPath path;
+    path.setf("%s/f.zip", dir.c_str());
+    IoQueue q;
+    KV_CHECK(c, q.init(nullptr, 64, IoBackend::Sync));
+    io_tree_attach(q);
+    u32 mounted = 0, refused = 0;
+    while (f.more()) {
+        buf.clear();
+        for (u8 v : seed) buf.push(v);
+        for (u32 e = 0, edits = 1 + f.below(6); e < edits; ++e) {
+            u32 at = f.below(buf.len);
+            switch (f.below(4)) {
+            case 0: buf[at] = (u8)f.next(); break;
+            case 1: buf[at] ^= (u8)(1u << f.below(8)); break;
+            case 2: { static const u8 v[] = {0, 0xff, 0x7f, 0x80, 1}; buf[at] = v[f.below(5)]; break; }
+            default: if (at > 22) buf.len = at; break;
+            }
+        }
+        if (!io_write_file(path.c_str(), buf.data, buf.len)) continue;
+        i32 err = 0;
+        if (!q.mount(path.c_str(), "/user/fz", 0, &err)) { ++refused; KV_CHECK(c, err != 0); continue; }
+        ++mounted;
+        io_list_files_stat("/user/fz", read_each_walked, (void*)"/user/fz");
+        KV_CHECK(c, q.unmount("/user/fz"));
+    }
+    KV_INFO("test", "zip mount fuzz: %u archives, %u mounted, %u refused", mounted + refused, mounted, refused);
+    KV_CHECK(c, mounted > 0 && refused > 0);
+    q.free();
+    free_entries(es);
+    seed.free();
+    buf.free();
+    io_remove_tree(dir.c_str());
+}

@@ -63,6 +63,12 @@ struct IoMount {
     PathBuf   real;
     PackTable table;
     IoMountCaps caps;      // an archive's: what an entry may claim (engine slice 16, Z1)
+    // IoMountWatch: the archive's file as last read, and when the pump next looks at it.
+    bool      watch = false;
+    i64       watched_mtime = 0;
+    u64       watched_size = 0;
+    f64       next_check = 0;
+    u32       generation = 0;  // times read again after its file changed
     // A directory's listings by name, for a path whose case is not the file's (engine slice
     // 15, P6): made at a directory's first miss, made again when its time changes.
     struct DirNames { PathBuf dir; i64 mtime_ns; Array<char> names; };

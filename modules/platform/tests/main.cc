@@ -10,6 +10,8 @@ void test_io_mount_case(kv::TestCtx&);
 void test_io_mount_caps(kv::TestCtx&);
 void test_io_tree(kv::TestCtx&);
 void test_io_tree_hostile(kv::TestCtx&);
+void test_io_tree_watch(kv::TestCtx&);
+void test_io_tree_fuzz(kv::TestCtx&);
 void test_io_make_dirs(kv::TestCtx&);
 void test_io_remove_tree(kv::TestCtx&);
 void test_io_now(kv::TestCtx&);
@@ -62,6 +64,8 @@ int main(int argc, char** argv) {
     test_io_mount_caps(c);
     test_io_tree(c);
     test_io_tree_hostile(c);
+    test_io_tree_watch(c);
+    test_io_tree_fuzz(c);
     test_io_make_dirs(c);
     test_io_remove_tree(c);
     test_io_now(c);

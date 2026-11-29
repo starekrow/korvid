@@ -359,7 +359,10 @@ by its path for each read, and an unmounted pack's file stays open until no queu
 borrows it, so neither a worker's read nor the queue's sees a mount go under it. An archive
 is held to `IoMountCaps` at mount (65,535 entries and 1 GiB claimed in all, or refused
 `EFBIG`) and per entry (above). Two entries whose names fold to one keep the last in the
-central directory, as a pack's index does.
+central directory, as a pack's index does. Mounted with `IoMountWatch`, an archive's file is
+looked at again by the pump every quarter second: replaced, its new central directory is
+read under the lock (a read made before completes from the old file), and gone or no longer
+a zip, it is unmounted; either is an `IoMountChange` in `mount_changes()` until the next pump.
 
 `io_make_temp_dir(prefix, out)` makes a fresh directory under the OS's temporary one, and
 `io_remove_tree(path)` removes a directory and all under it (a link inside goes as a link,

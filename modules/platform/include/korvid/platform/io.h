@@ -146,6 +146,13 @@ struct IoTasks; // the workers, their lists and the lanes
 struct IoEntry; // a request while the queue has it: its path, its state, the backend's bookkeeping (src/io_internal.h)
 struct IoMount; // a directory or a pack that read_asset looks in (src/io_internal.h)
 
+// A watched archive's mount, changed (IoQueue::mount_changes): read again from its new file,
+// or, `gone`, unmounted because the file is gone or no longer a usable zip.
+struct IoMountChange {
+    PathBuf at;
+    bool    gone = false;
+};
+
 // What a mounted archive may claim, checked from its central directory before a byte is
 // allocated for it: an archive is often a stranger's (a skin a user dropped in), and a zip's
 // sizes are its own word. An entry past `entry_bytes`, or deflated past `ratio` times its
@@ -188,6 +195,7 @@ struct IoQueue {
     u32                 tasks_pending = 0, tasks_done = 0, tasks_failed = 0;
     Array<IoMount>*     mounts = nullptr; // searched last first: the queue's own (mount_count, mount_table)
     Array<Handle>       retired_fds; // unmounted packs' files, closed once no read queued or in flight borrows them
+    Array<IoMountChange> changes;    // what the last pump found of watched mounts (IoMountWatch): read with mount_changes()
     Array<Handle>       queued;    // submitted, not yet performed or handed to the ring
     Array<IoCompletion> completed; // finished, not yet reaped: the requests with no owner
     Array<IoOwned>*     owned = nullptr; // each owner's list, made at its first request
@@ -245,11 +253,18 @@ struct IoQueue {
     //   see nothing outside `at`).
     // `unmount` takes the newest mount at `at` away: false when there is none. Reads already
     // made complete as they were. mount_dir, mount_pack and mount_pack_at are mounts at /assets.
-    enum MountFlags : u32 { IoMountHeld = 1 };
+    //   IoMountWatch: an archive's file is looked at again by the pump, every quarter second.
+    //   Replaced, the mount reads its new central directory under the tree's lock, reads made
+    //   before complete as they were, and one IoMountChange says so; gone, or no longer a
+    //   usable zip, it is unmounted with a log line and an IoMountChange with `gone`. A
+    //   directory mount ignores the flag: watch its directory with an FsWatcher.
+    enum MountFlags : u32 { IoMountHeld = 1, IoMountWatch = 2 };
     bool   mount(const char* dir_or_pack, const char* at, u32 flags = 0, i32* err = nullptr);
     // The same, an archive held to `caps` rather than the defaults.
     bool   mount(const char* dir_or_pack, const char* at, u32 flags, const IoMountCaps& caps, i32* err = nullptr);
     bool   unmount(const char* at);
+    // What the last pump found of the watched mounts (IoMountWatch), until the next pump.
+    Span<const IoMountChange> mount_changes() const { return changes.span(); }
     bool   mount_dir(const char* dir, i32* err = nullptr);
     // With a prefix, only the entries under it are mounted, named without it: the part of
     // a larger archive that is this program's (an Android package's "assets/").

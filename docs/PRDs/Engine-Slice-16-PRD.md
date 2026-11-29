@@ -469,3 +469,24 @@ mounts are now the process's tree, under a lock. As above, and:
   entries cap, a bomb by its total, a truncated central directory, a bad CRC. Every suite on
   linux-debug, linux-dev, linux-ship, and linux-debug under `--sanitize address,undefined`;
   platform under `--sanitize thread`; `tools/doccheck.sh` reports nothing.
+
+**Milestone 4, the zip (KR58), second part: built Nov 28, 2026.** With it the milestone is
+done, but for the inflate on the workers (above, not met). As above, and:
+
+- **`IoMountWatch`**: a pack's file is looked at by the pump every quarter second (its time
+  and size), not through an `FsWatcher` on its directory, which is a recursive watch and might
+  be a user's whole downloads directory. Replaced, the mount reads the new central directory
+  and takes it under the tree's lock, the old file kept for reads that borrow it; gone, or no
+  longer a usable zip, it is unmounted with a log line. Either is one `IoMountChange`
+  (`IoQueue::mount_changes()`, until the next pump). A directory mount ignores the flag: an
+  `FsWatcher` on the directory is the way to watch one, as `krome_dir` does.
+- **`list_now`** names a directory that only entries' names have once, not once an entry under it.
+- **The fuzz loop**, a heavy test: an archive's bytes mutated, mounted or refused with a reason,
+  every file it lists read or refused.
+- **Checked:** `platform_tests` (2,325: `io tree, a watched archive`: replaced under a queued
+  read, which completes from the old file, then read new; made unusable, unmounted; `list_now`
+  naming `sub/` once). Every suite on linux-debug, and linux-debug under `--sanitize
+  address,undefined`; platform under `--sanitize thread`; the mount fuzz loop for a minute
+  under the address and undefined sanitizers: 19,035 archives, 5,912 mounted and read, 13,123
+  refused, all clean. `tools/doccheck.sh` reports nothing. Blackwing's corpus through the
+  mount is the backlog's, from Blackwing's checkout.
