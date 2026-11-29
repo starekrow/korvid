@@ -48,6 +48,20 @@ struct Broken {
     Broken& cut(usize to) { n = to; return *this; }
 };
 
+// Decoded with `clipped` runs clipped at their row's end (KR59), the bottom row's indexes
+// these, and every other row the file's own (`whole`'s indexes).
+bool clipped_to(const Broken& f, u32 clipped, const u8 bottom[7], const u8* whole) {
+    BmpOptions o;
+    o.indexes = true;
+    BmpImage img;
+    const char* why = nullptr;
+    if (!bmp_decode(f.b, f.n, o, nullptr, img, &why)) { KV_WARN("test", "bmp refused: %s", why); return false; }
+    bool ok = img.width == 7 && img.height == 5 && img.clipped_runs == clipped &&
+              memcmp(img.index + 4 * 7, bottom, 7) == 0 && memcmp(img.index, whole, 4 * 7) == 0;
+    release(img);
+    return ok;
+}
+
 // Refused, with this reason, and nothing allocated.
 bool refused(const Broken& f, const char* reason, u64 max_pixels = 64ull << 20) {
     BmpOptions o;
@@ -154,11 +168,23 @@ void test_bmp(kv::TestCtx& c) {
     }
     KV_CHECK(c, refused(Broken(k_bmp_bf565, sizeof k_bmp_bf565).set32(54, 0xf00f), "a mask whose bits are not one run"));
     KV_CHECK(c, refused(Broken(k_bmp_bf565, sizeof k_bmp_bf565).cut(60), "the masks run past the end"));
-    // RLE: a run past its row, past the image, a delta out of it, a top-down RLE image, an end
+    // RLE: a run past the image, a delta out of it, a top-down RLE image, an end
     // missing. rle8's data begins at 1078: an encoded run (4, 5), then an absolute run of 3.
     const usize rle_at = 1078, rle_size = sizeof k_bmp_rle8;
-    KV_CHECK(c, refused(Broken(k_bmp_rle8, rle_size).set(rle_at, 8), "an RLE run past its row"));
-    KV_CHECK(c, refused(Broken(k_bmp_rle8, rle_size).set(rle_at + 3, 4), "an RLE run past its row"));     // absolute, 4 after 4
+    // A run past its row is clipped at the row's end, and the decode goes on (KR59): an encoded
+    // run of 8 in a 7-wide row, which leaves the absolute run after it no room; an absolute run
+    // of 4 after 4, its fourth byte (the old padding) read and dropped; RLE4's run of 6, then
+    // its odd absolute run of 3 cut to 1.
+    {
+        const u8 eight[7] = {5, 5, 5, 5, 5, 5, 5}, four[7] = {5, 5, 5, 5, 1, 2, 3}, six4[7] = {5, 9, 5, 9, 5, 9, 1};
+        KV_CHECK(c, clipped_to(Broken(k_bmp_rle8, rle_size).set(rle_at, 8), 2, eight, k_bmp_rle8_index));
+        KV_CHECK(c, clipped_to(Broken(k_bmp_rle8, rle_size).set(rle_at + 3, 4), 1, four, k_bmp_rle8_index));
+        KV_CHECK(c, clipped_to(Broken(k_bmp_rle4, sizeof k_bmp_rle4).set(118, 6), 1, six4, k_bmp_rle4_index));
+        BmpImage img;
+        const char* why = nullptr;
+        KV_CHECK(c, bmp_decode(k_bmp_rle8, rle_size, BmpOptions{}, nullptr, img, &why) && img.clipped_runs == 0);
+        release(img);
+    }
     KV_CHECK(c, refused(Broken(k_bmp_rle8, rle_size).set(rle_at + 12, 9), "an RLE delta past the image")); // dx 9 of a 7-wide row
     KV_CHECK(c, refused(Broken(k_bmp_rle8, rle_size).set(rle_at + 13, 9), "an RLE delta past the image")); // dy 9 of 5 rows
     KV_CHECK(c, refused(Broken(k_bmp_rle8, rle_size).set32(22, (u32)-5), "a top-down RLE image"));

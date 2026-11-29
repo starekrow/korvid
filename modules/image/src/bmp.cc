@@ -128,6 +128,7 @@ bool bmp_decode(const void* data, usize size, const BmpOptions& opt, Allocator* 
         index = (u8*)alloc_in(a, n_px);
         if (!index) { free_in(a, rgba, n_px * 4); return bmp_fail(error, "out of memory"); }
     }
+    u32 clipped = 0; // RLE runs clipped at their row's end (KR59)
     auto give_up = [&](const char* why) {
         free_in(a, rgba, n_px * 4);
         if (index) free_in(a, index, n_px);
@@ -174,7 +175,7 @@ bool bmp_decode(const void* data, usize size, const BmpOptions& opt, Allocator* 
         for (u32 y = 0; y < H; ++y) for (u32 x = 0; x < W; ++x) put_index(x, y, 0);
         const u8* s = p + data_at;
         const u8* end = p + size;
-        u32 x = 0, row = 0; // row counts up from the bottom
+        u32 x = 0, row = 0; // row counts up from the bottom; x never passes W
         bool done = false;
         while (!done) {
             if (end - s < 2) return give_up("the RLE data ends without an end of image");
@@ -182,12 +183,14 @@ bool bmp_decode(const void* data, usize size, const BmpOptions& opt, Allocator* 
             s += 2;
             if (count) { // an encoded run
                 if (row >= H) return give_up("an RLE run past the image");
-                if (x + count > W) return give_up("an RLE run past its row");
-                for (u32 i = 0; i < count; ++i) {
+                // Past its row: clipped at the row's end, as Windows draws it (KR59).
+                u32 keep = count;
+                if (x + count > W) { keep = W - x; ++clipped; }
+                for (u32 i = 0; i < keep; ++i) {
                     u32 v = comp == BiRle8 ? value : (i & 1 ? value & 15 : value >> 4);
                     put_index(x + i, H - 1 - row, v);
                 }
-                x += count;
+                x += keep;
                 continue;
             }
             switch (value) {
@@ -207,12 +210,13 @@ bool bmp_decode(const void* data, usize size, const BmpOptions& opt, Allocator* 
                 usize padded = (bytes + 1) & ~(usize)1;
                 if ((usize)(end - s) < bytes) return give_up("an RLE run past the end");
                 if (row >= H) return give_up("an RLE run past the image");
-                if (x + n > W) return give_up("an RLE run past its row");
-                for (u32 i = 0; i < n; ++i) {
+                u32 keep = n; // past its row: its bytes read, the pixels past the row's end dropped
+                if (x + n > W) { keep = W - x; ++clipped; }
+                for (u32 i = 0; i < keep; ++i) {
                     u32 v = comp == BiRle8 ? s[i] : (i & 1 ? s[i / 2] & 15 : s[i / 2] >> 4);
                     put_index(x + i, H - 1 - row, v);
                 }
-                x += n;
+                x += keep;
                 s += (usize)(end - s) < padded ? bytes : padded; // the last run's pad may be missing
                 break;
             }
@@ -223,6 +227,7 @@ bool bmp_decode(const void* data, usize size, const BmpOptions& opt, Allocator* 
 
     img.width = W;
     img.height = H;
+    img.clipped_runs = clipped;
     img.rgba = rgba;
     img.index = index;
     out = img;

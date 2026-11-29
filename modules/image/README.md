@@ -86,8 +86,10 @@ eight bits as Pillow scales it, rounded down (31 of 31 is 255). A 32-bit `BI_RGB
 byte is unused and its alpha 255, as Windows reads it; a mask gives alpha. A pixel an RLE delta
 or early end skips is index 0. A hostile file is checked before each read and each write: the
 size against `max_pixels` from the header, a palette larger than its depth, pixel data that
-begins or runs past the file (the last row's padding may be missing), an RLE run or delta past
-its row or the image, each refused with its reason. `tests/make_bmp_data.py` writes the test
+begins or runs past the file (the last row's padding may be missing), an RLE run past the
+image or a delta past its row or the image, each refused with its reason. An RLE run past its
+own row's end is clipped there and the decode goes on, as Windows draws it: nine sheets in
+Blackwing's thousand skins have one (`BmpImage::clipped_runs` counts them). `tests/make_bmp_data.py` writes the test
 files from known pixels and checks each against Pillow, except where Pillow 12 is itself wrong
 (an RLE delta, an early end, RLE4's odd absolute runs), which the script names.
 

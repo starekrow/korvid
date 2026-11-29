@@ -34,6 +34,10 @@ struct BmpImage {
     u8  palette[256 * 4] = {};     // a palette image's colours, RGBA (alpha 255)
     u32 palette_count = 0;         // 0 for an image with no palette
     u32 bits   = 0;                // the file's depth: 1, 4, 8, 16, 24 or 32
+    // RLE runs, encoded or absolute, that went past their row's end and were clipped there,
+    // as Windows draws them (the run does not wrap to the next row). A run past the image's
+    // last row is still an error.
+    u32 clipped_runs = 0;
 };
 
 // Decodes [data, data + size) into `out`, whose pixels come from `pixels` (null: the general
