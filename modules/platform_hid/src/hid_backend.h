@@ -36,6 +36,14 @@ HostWindow* hid_window(u32 id);
 bool hid_window_shape(HostWindow& w);
 bool hid_window_grips(HostWindow& w);
 void hid_window_bounds(HostWindow& w);
+// The bounds across a change of the program's scale (KR71), the part every backend shares.
+// `given` at scale `from`, as they are at scale `to`, into `out`: from what was given each
+// time, so no scale in between is left in them. 0 stays no bound; a least is never under 1.
+void hid_bounds_at(const u32 given[4], u32 from, u32 to, u32 out[4]);
+// set_scale's, its scale_ set and before its resize: bounds that hold neither size back.
+void hid_bounds_loosen(HostWindow& w, u32 from);
+// From the pump, after its events: exact again, once the new size is heard.
+void hid_bounds_settle(HostWindow& w);
 // HostWindow::maximize's ask of the OS (visibility.cc keeps what was asked); false where the
 // platform cannot.
 bool hid_window_maximize(HostWindow& w, bool on);

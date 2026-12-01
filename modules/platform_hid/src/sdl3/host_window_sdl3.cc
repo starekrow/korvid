@@ -410,8 +410,17 @@ void hid_window_bounds(HostWindow& hw) {
     hw.bounds_scale_ = k;
     auto up   = [&](u32 px) { return px ? (int)((f32)px / k + 0.999f) : 0; };
     auto down = [&](u32 px) { return px ? (int)((f32)px / k) : 0; };
-    SDL_SetWindowMinimumSize(w, up(hw.bounds_[0]), up(hw.bounds_[1]));
-    SDL_SetWindowMaximumSize(w, down(hw.bounds_[2]), down(hw.bounds_[3]));
+    int lo[2] = {up(hw.bounds_[0]), up(hw.bounds_[1])}, hi[2] = {down(hw.bounds_[2]), down(hw.bounds_[3])};
+    // Only what changed: a compositor answers a bound it has already with a configure.
+    int was_lo[2] = {}, was_hi[2] = {};
+    SDL_GetWindowMinimumSize(w, &was_lo[0], &was_lo[1]);
+    SDL_GetWindowMaximumSize(w, &was_hi[0], &was_hi[1]);
+    bool send_hi = hi[0] != was_hi[0] || hi[1] != was_hi[1];
+    // SDL refuses a least over the most it has: then the most goes first.
+    bool hi_first = (was_hi[0] && lo[0] > was_hi[0]) || (was_hi[1] && lo[1] > was_hi[1]);
+    if (send_hi && hi_first) SDL_SetWindowMaximumSize(w, hi[0], hi[1]);
+    if (lo[0] != was_lo[0] || lo[1] != was_lo[1]) SDL_SetWindowMinimumSize(w, lo[0], lo[1]);
+    if (send_hi && !hi_first) SDL_SetWindowMaximumSize(w, hi[0], hi[1]);
 }
 
 bool HostWindow::open(const WindowDesc& desc) {
@@ -701,8 +710,9 @@ bool HostWindow::set_scale(u32 n) {
     if (!SDL_GetWindowSize(w, &ww, &wh)) return false;
     // Its size in the program's units, kept: drawn n times its units now.
     int uw = (ww + (int)scale_ / 2) / (int)scale_, uh = (wh + (int)scale_ / 2) / (int)scale_;
+    u32 from = scale_;
     scale_ = n;
-    if (bounds_[0] | bounds_[1] | bounds_[2] | bounds_[3]) hid_window_bounds(*this);
+    hid_bounds_loosen(*this, from);
     return SDL_SetWindowSize(w, uw * (int)n, uh * (int)n);
 }
 

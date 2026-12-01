@@ -139,5 +139,30 @@ void test_window_scale(kv::TestCtx& c) {
     KV_CHECK(c, w->set_scale(1) && !w->set_scale(0) && !w->set_scale(9));
     pump(20);
     KV_CHECK(c, w->scale() == 1 && near((f32)w->width(), 275 * k) && near((f32)w->width() / w->pixel_scale(), 275));
+    // Bounds given once (KR71): a least alone, then held to one size, through 1, 2, 3 and 1.
+    // At each the window is its size at that scale, stays it, and is held to it.
+    auto sized = [&](u32 n) { return near((f32)w->width(), 275 * k * (f32)n) && near((f32)w->height(), 116 * k * (f32)n); };
+    auto shown = [&](u32 n) { for (u32 i = 0; i < n; ++i) { w->present_blank(); pump(1); } }; // drawn: Wayland maps it
+    shown(10);
+    for (u32 pass = 0; pass < 2; ++pass) {
+        u32 bw = (u32)(275 * k), bh = (u32)(116 * k);
+        w->bounds(bw, bh, pass ? bw : 0, pass ? bh : 0);
+        const u32 steps[] = {2, 1, 2, 3, 1};
+        for (u32 n : steps) {
+            KV_CHECK(c, w->set_scale(n));
+            shown(20);
+            bool then = sized(n);
+            shown(60);
+            KV_CHECK(c, then && sized(n));
+            KV_CHECK(c, w->bounds_[0] == bw * n && w->bounds_[1] == bh * n && w->bounds_[2] == (pass ? bw * n : 0) && w->bounds_settle_by_ == 0.0);
+            // Given again at what they are, as Krome does: nothing moves.
+            w->bounds(bw * n, bh * n, pass ? bw * n : 0, pass ? bh * n : 0);
+            shown(10);
+            KV_CHECK(c, sized(n));
+        }
+        // And back to what was given at 1, whatever was given on the way.
+        w->bounds(0, 0, 0, 0);
+        pump(10);
+    }
     engine_shutdown(e);
 }

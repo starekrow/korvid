@@ -201,7 +201,7 @@ and `HostWindow::set_scale(n)` are the program's own whole multiple on top, Wina
 size: a 275 x 116 window at 2 is 550 x 232 window units. `pixel_scale()` is the display's
 (`backend_scale()`) times the program's (`scale()`), so what lays out in logical pixels, as
 Krome does, draws at it, and pointers, masks and grips match. A change of scale while the
-window is up is a resize, its bounds given again. Krome draws images and bitmap glyphs in a
+window is up is a resize, its bounds scaled with it (KR71): given once, at the scale then. Krome draws images and bitmap glyphs in a
 window at a program's scale above 1 nearest, as pixels. A phone takes 1.
 
 **Placing a window** (slice 13, KR42). `HostWindow::position(&x, &y)` is its top-left on the

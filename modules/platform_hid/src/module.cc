@@ -56,6 +56,7 @@ void hid_pump(Engine& e, void* user) {
         if (!w.is_open()) continue;
         w.send_visibility(e.events);
         w.send_maximized(e.events);
+        hid_bounds_settle(w);
         focused = focused || w.focused();
     }
     if (hid_backend_holds_unfocused()) engine_hold(e, HoldFocus, !focused);

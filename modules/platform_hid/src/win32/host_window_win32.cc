@@ -972,8 +972,9 @@ bool HostWindow::set_scale(u32 n) {
     if (!native_ || n < 1 || n > 8) return false;
     if (n == scale_) return true;
     u32 w = (width_ + scale_ / 2) / scale_, h = (height_ + scale_ / 2) / scale_; // its size in the program's units, kept
+    u32 from = scale_;
     scale_ = n;
-    if (bounds_[0] | bounds_[1] | bounds_[2] | bounds_[3]) hid_window_bounds(*this);
+    hid_bounds_loosen(*this, from);
     return resize(w * n, h * n);
 }
 

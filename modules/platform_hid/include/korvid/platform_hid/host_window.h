@@ -164,8 +164,9 @@ struct HostWindow {
     // whole scale (scale(), WindowDesc::scale).
     f32  pixel_scale() const;
     // The program's whole scale (KR54), and a change of it while the window is up: the window
-    // takes its size in units times the new scale, a resize (WindowResized), its mask, grips
-    // and bounds given again. False outside 1 to 8, or where a window cannot be sized (a phone).
+    // takes its size in units times the new scale, a resize (WindowResized), its mask and grips
+    // given again and its bounds scaled: loosened to take the resize, then exact once the new
+    // size is heard (or after half a second, where it never is). False outside 1 to 8, or where a window cannot be sized (a phone).
     u32  scale() const { return scale_; }
     bool set_scale(u32 n);
     // The display's part of pixel_scale(): framebuffer pixels per the OS's own window unit.
@@ -252,8 +253,9 @@ struct HostWindow {
     // What the last grips() list says is under (x, y), framebuffer pixels: None when no rect
     // holds it. What a backend answers the OS with, from the thread that pumps.
     WindowGrip grip_at(f32 x, f32 y) const;
-    // What a resize, the OS's or the user's, is held to, in framebuffer pixels: 0 for no
-    // bound. Kept, and given again as the scale changes.
+    // What a resize, the OS's or the user's, is held to, in framebuffer pixels at the scale
+    // now: 0 for no bound. Kept, and scaled with set_scale (KR71), so a program gives them
+    // once; a new scale of the display's leaves them the pixels they are.
     void bounds(u32 min_w, u32 min_h, u32 max_w, u32 max_h);
 
     // ---- where the window is (docs/PRDs/Engine-Slice-13-PRD.md, KR42) -----------------
@@ -325,7 +327,11 @@ struct HostWindow {
     u32   shape_w_ = 0, shape_h_ = 0;
     WindowGripRect grips_[KV_WINDOW_GRIPS] = {}; // grips()'s list
     u32   grip_count_ = 0;
-    u32   bounds_[4] = {};             // bounds()': min w, min h, max w, max h
+    u32   bounds_[4] = {};             // what the backend holds the window to now: min w, min h, max w, max h
+    u32   bounds_given_[4] = {};       // bounds()', as given
+    u32   bounds_given_scale_ = 1;     // the program's scale they were given at
+    f64   bounds_settle_by_ = 0.0;     // set_scale loosened them (KR71): exact again by then, or at a new size; 0: exact
+    u32   bounds_settle_w_ = 0, bounds_settle_h_ = 0; // the size it was loosened at
     f32   bounds_scale_ = 0.0f;        // the backend's: the pixel scale they were last applied at
     HostWindow* parent_ = nullptr;     // a popup's parent
     u32   scale_ = 1;                  // the program's whole scale (KR54)

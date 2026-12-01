@@ -2,9 +2,28 @@
 // a point answers, a rect of the program's (None) over a grip keeps the point the program's,
 // and a window that is not open takes no shape and no grips.
 #include "korvid/platform_hid/host_window.h"
+#include "../src/hid_backend.h"
 #include "korvid/core/test.h"
 
+// Bounds at another scale (KR71): from what was given, whatever scales came between.
+static void test_bounds_at(kv::TestCtx& c) {
+    using namespace kv;
+    c.begin("bounds across scales");
+    const u32 given[4] = {1100, 464, 0, 1001};
+    u32 out[4];
+    hid_bounds_at(given, 2, 1, out);
+    KV_CHECK(c, out[0] == 550 && out[1] == 232 && out[2] == 0 && out[3] == 501);
+    hid_bounds_at(given, 2, 3, out);
+    KV_CHECK(c, out[0] == 1650 && out[1] == 696 && out[2] == 0 && out[3] == 1502);
+    hid_bounds_at(given, 2, 2, out);
+    KV_CHECK(c, out[0] == 1100 && out[3] == 1001);
+    const u32 small[4] = {1, 0, 1, 0};
+    hid_bounds_at(small, 8, 1, out);
+    KV_CHECK(c, out[0] == 1 && out[1] == 0 && out[2] == 1 && out[3] == 0);
+}
+
 void test_window_parts(kv::TestCtx& c) {
+    test_bounds_at(c);
     using namespace kv;
     c.begin("window parts");
     HostWindow w;
