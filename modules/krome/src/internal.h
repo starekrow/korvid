@@ -346,6 +346,7 @@ struct KromeModule {
     KromeTarget         under;    // the deepest node under the pointer
     KromeTarget         captured; // the node a press went down on, until the release
     bool                down = false, escape = false;
+    bool                holds = false; // the press held may hold the pointer in its window (press_holds)
     // The lists handed to the renderer, by layer: so a layer whose screens are gone is cleared.
     Array<i32>          layers;
     UiList              list;
@@ -624,6 +625,7 @@ struct KromeCallArgs {
 // wheel's, when it did not take it.
 bool krome_behave(KromeModule& s, const KromeTarget& t, KromeCall call, const KromeCallArgs& a);
 bool krome_behaviour_known(KromeModule& s, Name name);
+bool krome_behaviour_drags(KromeModule& s, Name name); // it has a drag call
 // A node fired in an overlay a behaviour opened: its pick, with the node's id and value (its
 // @key=value's value, else its id, else its text). True when the pick took it.
 bool krome_pick(KromeModule& s, KromeScreen& sc, KromeTree& tree, u32 node);
@@ -651,7 +653,7 @@ void krome_free_behaviours(KromeModule& s);
 // The Lua side (lua.cc): a prelude's script run, its behaviours into the registry; the call.
 // `again`: a reload's run, whose behaviours replace those of the same names.
 bool krome_lua_prelude(KromeModule& s, const char* source, usize len, const char* chunk, bool again = false);
-bool krome_lua_has_behaviour(KromeModule& s, Name name);
+bool krome_lua_has_behaviour(KromeModule& s, Name name, const char* call = nullptr); // and, with `call`, that function in it
 bool krome_lua_behave(KromeModule& s, KromeScreen& sc, KromeTree& tree, u32 overlay, u32 node, KromeCall call, f32 x, f32 y, const KromeCallArgs& a, bool* taken);
 // Timers (KR35): those due on the clock called, in the pump before layout (one that came due
 // more than once while its window was hidden fires once); a screen's dropped when it closes

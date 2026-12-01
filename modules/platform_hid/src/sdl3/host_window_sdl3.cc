@@ -736,22 +736,60 @@ void HostWindow::cursor(CursorShape shape) {
     if (c) SDL_SetCursor(c);
 }
 
-// A drag that leaves the window: SDL counts motion outside a window that holds no capture
-// as the pointer leaving, and lets go of its buttons, so a press is cut at the edge. Where
-// SDL cannot capture (Wayland), the pointer is confined to the window instead while the
-// button is down: the drag goes on, the cursor held at the edge, until the release.
-bool HostWindow::capture_mouse(bool on) {
-    if (!native_) return false;
-    static int capture = -1; // -1 not tried; 1 SDL captures; 0 it cannot: confine instead
-    if (capture != 0) {
-        bool ok = SDL_CaptureMouse(on);
-        if (capture < 0 && on) {
-            capture = ok ? 1 : 0;
-            if (!ok) KV_INFO("input", "mouse capture: %s; a press confines the pointer to the window instead", SDL_GetError());
-        }
-        if (capture == 1) return ok;
-    }
-    return SDL_SetWindowMouseGrab((SDL_Window*)native_, on);
+namespace {
+
+// A window with SDL's own frame, where there is one to have (Wayland, libdecor).
+bool sdl_framed(const HostWindow& hw) {
+    return !hw.parent_ && !(SDL_GetWindowFlags((SDL_Window*)hw.native_) & (SDL_WINDOW_BORDERLESS | SDL_WINDOW_FULLSCREEN));
+}
+
+// How far apart those two are, in nanoseconds: 2,000 to 81,000 measured for a cut (GNOME 50,
+// SDL 3.4.2), 630,000 and more for a real release with the pointer thrown out of the window
+// in the same pump, whose time is the compositor's.
+constexpr u64 kCutGap = 200000;
+
+// Wayland: whether a button came up because the pointer went onto the window's frame, not
+// because it was let go. SDL lets every button go and then says the pointer left, in one
+// handler: the ups and the leave are next to each other in its queue, at one time.
+bool sdl_cut_release(const HostWindow& hw, const SDL_Event& up) {
+    if (strcmp(SDL_GetCurrentVideoDriver(), "wayland") != 0 || !sdl_framed(hw) || SDL_GetWindowMouseGrab((SDL_Window*)hw.native_)) return false;
+    SDL_Event next[8];
+    int n = SDL_PeepEvents(next, 8, SDL_PEEKEVENT, SDL_EVENT_FIRST, SDL_EVENT_LAST);
+    int i = 0;
+    while (i < n && next[i].type == SDL_EVENT_MOUSE_BUTTON_UP) ++i;
+    return i < n && next[i].type == SDL_EVENT_WINDOW_MOUSE_LEAVE && next[i].window.windowID == up.button.windowID &&
+           next[i].window.timestamp - up.button.timestamp < kCutGap;
+}
+
+// (x, y) one unit past the window's nearest edge: where a cut drag went, as near as is known.
+void sdl_past_edge(const HostWindow& hw, f32* x, f32* y) {
+    int ww = 0, wh = 0;
+    if (!SDL_GetWindowSize((SDL_Window*)hw.native_, &ww, &wh)) return;
+    f32 l = *x, t = *y, r = (f32)ww - *x, b = (f32)wh - *y;
+    if (l <= t && l <= r && l <= b) *x = -1.0f;
+    else if (r <= t && r <= b)      *x = (f32)ww + 1.0f;
+    else if (t <= b)                *y = -1.0f;
+    else                            *y = (f32)wh + 1.0f;
+}
+
+} // namespace
+
+// A drag that leaves the window. Where SDL captures (X11, macOS) it is asked to. Wayland has
+// no capture: the compositor keeps sending a held button's motion to the surface that was
+// pressed, wherever the pointer is, and SDL (3.4) passes it on, so nothing is taken there and
+// the pointer goes free (KR73). But for a window with SDL's own frame (libdecor, on GNOME):
+// the frame is surfaces of its own, and mutter moves the pointer onto them mid-press, which
+// SDL takes as the pointer leaving and lets go of its buttons (sdl_cut_release). There, and if
+// the press asks (`hold`), the pointer is confined to the window while the button is down: the
+// drag goes on, the cursor held at the edge, until the release.
+bool HostWindow::capture_mouse(bool on, bool hold) {
+    SDL_Window* w = (SDL_Window*)native_;
+    if (!w) return false;
+    if (strcmp(SDL_GetCurrentVideoDriver(), "wayland") != 0) return SDL_CaptureMouse(on);
+    bool framed = sdl_framed(*this);
+    if (on && framed && !hold) return false;
+    if (on && !framed) return true;
+    return SDL_SetWindowMouseGrab(w, on);
 }
 
 // Framebuffer pixels per window unit (2 on a scaled desktop); 1 when SDL has no answer.
@@ -977,9 +1015,11 @@ void translate(HostWindow& main, const SDL_Event& e, EventBus& bus, Input& input
                 f32 s = w.backend_scale();
                 MouseState& m = input.raw.mouse;
                 m.window = id;
-                m.x = e.button.x * s; m.y = e.button.y * s;
-                desktop_pointer(w, m);
                 bool down = e.type == SDL_EVENT_MOUSE_BUTTON_DOWN;
+                f32 bx = e.button.x, by = e.button.y;
+                if (!down && sdl_cut_release(w, e)) sdl_past_edge(w, &bx, &by); // not where it was pressed: no click
+                m.x = bx * s; m.y = by * s;
+                desktop_pointer(w, m);
                 m.set(b, down);
                 if (down) bus.emit(MouseButtonDown{b, m.x, m.y, id});
                 else      bus.emit(MouseButtonUp{b, m.x, m.y, id});

@@ -839,7 +839,7 @@ void HostWindow::cursor(CursorShape shape) {
 
 // The window keeps the mouse whenever a button is held (post_button), which is what a drag
 // asks for.
-bool HostWindow::capture_mouse(bool) { return native_ != nullptr; }
+bool HostWindow::capture_mouse(bool, bool) { return native_ != nullptr; }
 
 
 void HostWindow::close() {

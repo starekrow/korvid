@@ -413,10 +413,13 @@ void platform_cursor(Engine& e, CursorShape shape) {
     if (HostWindow* w = pointer_window(*s)) w->cursor(shape);
 }
 
-void platform_capture_mouse(Engine& e, bool on) {
+void platform_capture_mouse(Engine& e, bool on, bool hold) {
     HidState* s = state(e);
     if (!s) return;
-    if (HostWindow* w = pointer_window(*s)) w->capture_mouse(on);
+    // Let go by the window that took it: the release may come over another.
+    HostWindow* w = on ? pointer_window(*s) : &s->windows[s->capture_window];
+    if (on && w) s->capture_window = w->id();
+    if (w && w->is_open()) w->capture_mouse(on, hold);
 }
 
 void InputState::type(const char* utf8) {

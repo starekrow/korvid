@@ -47,6 +47,7 @@ struct HidState {
     bool         pointer_override = false; // input_pointer_override's, for the next sample
     f32          pointer_x = 0.0f, pointer_y = 0.0f, pointer_wheel = 0.0f;
     u8           pointer_window = 0;
+    u8           capture_window = 0; // the window platform_capture_mouse was last given on: it lets go
     u8           pointer_buttons = 0;
     HidPress     presses[KV_HID_PRESSES] = {}; // the CLI's, being held
     u32          press_count = 0;
@@ -104,8 +105,11 @@ bool platform_clipboard_get(Engine& e, Array<char>& out);
 void platform_clipboard_set(Engine& e, const char* utf8);
 // The pointer's shape over the window it is in (MouseState::window).
 void platform_cursor(Engine& e, CursorShape shape);
-// The pointer held to the window it is in while on, so a drag goes on outside it (Krome's presses).
-void platform_capture_mouse(Engine& e, bool on);
+// The pointer kept by the window it is in while on, so a drag goes on outside it (Krome's
+// presses). Off is for the window that took it, wherever the pointer is by then.
+// `hold`: where the only way is to hold the pointer inside the window (HostWindow::
+// capture_mouse), it may be.
+void platform_capture_mouse(Engine& e, bool on, bool hold = false);
 // Puts the pointer at (x, y) (framebuffer pixels, top-left origin) with these buttons held
 // (MouseButton bits) and this much wheel, as if from the mouse, into the next sample; it
 // stays there until the mouse or another override moves it. For demo scripts and tests.

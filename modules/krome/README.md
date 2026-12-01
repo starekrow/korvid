@@ -418,6 +418,15 @@ rect and a mask's share is nowhere. A share with no `mask=` above it, and `mask-
 what is not an image, are errors. Capture, the release and Tab follow the node as before;
 the window's grips still see rects.
 
+**A drag past the window's edge.** A press is heard to its release wherever the pointer goes.
+One kind of window cannot give that: SDL's own frame on GNOME's Wayland cuts a drag that crosses
+it, and the pointer has to be held inside instead. What was pressed decides whether it is (engine
+slice 18, KR73): yes for what has a drag (a slider, a dial, a splitter, a table's column or any
+behaviour with a `drag`, a scrollbar, a text's selection, `marquee-drag`, `grip=drag`), no for a
+button, a `hit` or nothing. `hold` on a node says yes though it has none, `nohold` no though it
+has. A drag cut there is a release just outside the window, so never a click. On every other
+window and platform neither word does anything: the pointer goes free.
+
 **Screens that share a window** (engine slice 18, KR69). A node is hit on its whole rect, and a
 screen's root is the window, so the topmost screen takes every press. The flag `passthrough`
 lets the pointer through a node wherever none of its children is hit: to what is behind it, and
@@ -518,7 +527,7 @@ kromescreens do). They are drawn on a 20 px grid: 20 is their size, and smaller 
 
 Flags: `fill`, `clip`, `scroll`, `disabled`, `selected`, `hidden`, the alignments,
 `subpixel`, `nowrap`, `multiline`, `readonly`, `focusable`, `nofocus`, `secret`, `tabs`,
-`pixel` (inherited), `across`, `marquee-drag`, `mask-alpha`, `passthrough`. The
+`pixel` (inherited), `across`, `marquee-drag`, `mask-alpha`, `passthrough`, `hold`, `nohold`. The
 vocabulary is fixed (`modules/kimb`); `prop name type` in a prelude types a definition's
 parameter.
 

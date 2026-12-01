@@ -272,6 +272,11 @@ bool krome_behaviour(Engine& e, const char* name, const KromeBehaviourDesc& desc
 
 bool krome_behaviour_known(KromeModule& s, Name name) { return cc_behaviour(s, name) || krome_lua_has_behaviour(s, name); }
 
+bool krome_behaviour_drags(KromeModule& s, Name name) {
+    if (const KromeBehaviourDesc* d = cc_behaviour(s, name)) return d->drag != nullptr;
+    return krome_lua_has_behaviour(s, name, "drag");
+}
+
 bool krome_prelude_scripts(KromeModule& s, const KimbScope& scope) {
     // The first in a scope is the screen's own file, whose scripts are its handlers.
     for (u32 i = 1; i < scope.count; ++i) {

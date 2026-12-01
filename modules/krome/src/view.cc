@@ -1314,6 +1314,17 @@ KromeTarget pressable(KromeModule& s, KromeTarget t) {
     return found == KROME_NONE ? KromeTarget{} : t;
 }
 
+// Whether a press on `t` is one whose drag matters past the window's edge: its own word, or
+// that it has a drag (an edit selects, a marquee moves, a behaviour says).
+bool press_holds(KromeModule& s, const KromeTarget& t) {
+    KromeTree* tree = t.node != KROME_NONE ? krome_target_tree(s, t, nullptr) : nullptr;
+    if (!tree) return false;
+    const KromeNode& n = tree->nodes[t.node];
+    if (n.flags & KROME_NOHOLD) return false;
+    return (n.flags & (KROME_HOLD | KROME_MARQUEE_DRAG)) || n.type == KromeType::Edit || n.grip == KromeGrip::Drag ||
+           (!n.behave.is_null() && krome_behaviour_drags(s, n.behave));
+}
+
 void repaint(KromeModule& s, const KromeTarget& t) {
     if (!t.screen) return;
     if (KromeScreen* sc = krome_screen_by_id(s, t.screen)) sc->repaint = true;
@@ -1973,8 +1984,7 @@ void krome_pointer(KromeModule& s, f32 x, f32 y, bool down, f32 wheel, bool esca
     follow_tip(s, under, down && !s.down);
     follow_hover(s, under);
 
-    // The pointer held to the window while the button is: a drag goes on outside it.
-    if (down != s.down) platform_capture_mouse(*s.e, down);
+    if (!down && s.down) platform_capture_mouse(*s.e, false);
     if (down && !s.down) {
         // A press outside the light overlays closes them, and goes no further.
         KromeScreen* light = light_overlays_screen(s);
@@ -1988,6 +1998,10 @@ void krome_pointer(KromeModule& s, f32 x, f32 y, bool down, f32 wheel, bool esca
         } else {
             s.captured = pressable(s, under);
         }
+        // The window hears the pointer outside it until the release. Whether the pointer may be
+        // held inside for that, where the platform has no other way, is what was pressed to say.
+        s.holds = on_bar || press_holds(s, s.captured);
+        platform_capture_mouse(*s.e, true, s.holds);
         // A press on an edit gives it the keyboard, on anything else focusable the focus; a
         // press anywhere else takes it away.
         KromeScreen* psc = nullptr;

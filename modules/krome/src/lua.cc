@@ -1483,11 +1483,12 @@ bool krome_lua_prelude(KromeModule& s, const char* source, usize len, const char
     return ok;
 }
 
-bool krome_lua_has_behaviour(KromeModule& s, Name name) {
+bool krome_lua_has_behaviour(KromeModule& s, Name name, const char* call) {
     lua_State* L = s.L;
     if (!L || s.lua_behaviours == LUA_NOREF) return false;
     lua_rawgeti(L, LUA_REGISTRYINDEX, s.lua_behaviours);
     bool has = lua_getfield(L, -1, name_str(name)) == LUA_TTABLE;
+    if (has && call) { has = lua_getfield(L, -1, call) == LUA_TFUNCTION; lua_pop(L, 1); }
     lua_pop(L, 2);
     return has;
 }

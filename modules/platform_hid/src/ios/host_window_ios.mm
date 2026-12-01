@@ -443,7 +443,7 @@ bool HostWindow::clipboard_get(Array<char>&) { return false; }
 bool HostWindow::clipboard_set(const char*) { return false; }
 void HostWindow::cursor(CursorShape) {}
 void HostWindow::minimize(bool) {}
-bool HostWindow::capture_mouse(bool) { return false; }
+bool HostWindow::capture_mouse(bool, bool) { return false; }
 
 bool HostWindow::touch_screen() const { return true; }
 

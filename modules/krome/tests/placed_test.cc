@@ -716,6 +716,49 @@ void test_passthrough(TestCtx& c) {
     engine_shutdown(e);
 }
 
+// What a press may hold the pointer in its window for (KR73): what has a drag, or says so.
+void test_holds(TestCtx& c) {
+    c.begin("krome placed: what holds the pointer");
+    Engine e;
+    KV_CHECK(c, engine_init(e, k_list));
+    KromeModule& s = *krome_state(e);
+    krome_viewport(e, 300, 200, 1.0f);
+    krome_clear_errors(e);
+    static const KromeBehaviourDesc drags = {.drag = [](KromeWidget&, f32, f32) {}};
+    static const KromeBehaviourDesc still = {.press = [](KromeWidget&, f32, f32, u32) {}};
+    KV_CHECK(c, krome_behaviour(e, "t-drags", drags) && krome_behaviour(e, "t-still", still));
+    Name scn = open_kim(c, e, "t/ho.kim",
+        "screen main { box dir=stack {\n"
+        "  hit x=0 y=0 w=20 h=20 -> a\n"
+        "  hit x=20 y=0 w=20 h=20 hold -> a\n"
+        "  hit x=40 y=0 w=20 h=20 behave=t-drags\n"
+        "  hit x=60 y=0 w=20 h=20 behave=t-still\n"
+        "  hit x=80 y=0 w=20 h=20 behave=t-drags nohold\n"
+        "  edit x=100 y=0 w=60 h=20 id=ed\n"
+        "  box x=0 y=40 w=60 h=40 scroll { box w=60 h=300 }\n"
+        "  hit x=160 y=0 w=20 h=20 disabled hold -> a\n"
+        "} }\n", "main");
+    frames(e, 3);
+    KV_CHECK(c, krome_ready(e, scn));
+    auto holds = [&](f32 x, f32 y) {
+        krome_pointer(s, x, y, false, 0.0f, false);
+        krome_pointer(s, x, y, true, 0.0f, false);
+        bool h = s.holds;
+        krome_pointer(s, x, y, false, 0.0f, false);
+        return h;
+    };
+    KV_CHECK(c, !holds(10, 10));
+    KV_CHECK(c, holds(30, 10));
+    KV_CHECK(c, holds(50, 10));
+    KV_CHECK(c, !holds(70, 10));
+    KV_CHECK(c, !holds(90, 10));
+    KV_CHECK(c, holds(120, 10));
+    KV_CHECK(c, !holds(170, 10)); // disabled: nothing is pressed
+    KV_CHECK(c, !holds(250, 150));
+    KV_CHECK(c, holds(57, 45) && !holds(20, 60)); // the scroll's bar, and its content
+    engine_shutdown(e);
+}
+
 // A look inside a mask (KR33): the box's mask words, with a renderer to hold the mask.
 void test_mask_looks(TestCtx& c) {
     c.begin("krome placed: looks in masks");
@@ -1134,6 +1177,7 @@ void test_placed(TestCtx& c) {
     test_masks(c);
     test_masks_kim(c);
     test_passthrough(c);
+    test_holds(c);
     test_mask_looks(c);
     test_given_pixels(c);
     test_slice16_looks(c);

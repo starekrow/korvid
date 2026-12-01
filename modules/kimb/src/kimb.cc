@@ -287,7 +287,7 @@ constinit const KimbKernelProp k_props[] = {
 
 const char* const k_nodes[] = {"box", "text", "image", "hit", "edit"};
 const char* const k_flags[] = {"fill", "clip", "scroll", "disabled", "selected", "hidden", "left", "center", "right", "top", "middle", "bottom",
-                               "subpixel", "nowrap", "multiline", "readonly", "focusable", "nofocus", "secret", "tabs", "pixel", "across", "marquee-drag", "mask-alpha", "passthrough"};
+                               "subpixel", "nowrap", "multiline", "readonly", "focusable", "nofocus", "secret", "tabs", "pixel", "across", "marquee-drag", "mask-alpha", "passthrough", "hold", "nohold"};
 const char* const k_states[] = {"hover", "pressed", "focused", "disabled", "selected", "selected-hover", "selected-pressed"};
 
 bool in(const char* w, const char* const* list, u32 n) {

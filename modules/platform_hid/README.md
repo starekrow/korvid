@@ -50,7 +50,7 @@ they came (SDL has one queue; on Win32 each window has its thread, and they shar
 queue). `HostWindow::show(on)` hides a window and shows it again without closing it: its
 size, shape and grips are kept, and `WindowVisibility` says `Hidden`. The keyboard and
 typed text go to whichever window has the focus, unnamed: Krome keeps one focus across
-them. The cursor and capture are the pointer's window's, the input method's area the
+them. The cursor is the pointer's window's, capture the pressed one's to its release, the input method's area the
 focused one's, the clipboard the main one's. The frame loop quits on the main window's
 `CloseRequested` only. `window --two` shows it.
 
@@ -325,6 +325,10 @@ What the module registers with the engine:
 - **Sampled input is per tick, raw is per frame.** A system sees `sampled`; render-rate
   code may read `raw`. A key pressed and released between two ticks is seen only as its
   `KeyDown` and `KeyUp` events.
+- **A drag goes on outside its window**, to the release, whatever takes the focus. Under X11 with
+  XInput2 the engine grabs the pointer for it (KR74); under Wayland the compositor does, and the
+  pointer is never confined (KR73), but in a window with SDL's own frame (GNOME's), where a drag
+  onto the frame would be cut: there it is held inside the window until the release.
 - **Mouse resizing on GNOME Wayland stalls the pump** for the whole drag: SDL's libdecor
   repaints the frame inside every configure. Keyboard resizes and borderless windows are
   fine, and a borderless window resized by its own grips is too; `host_window.h` has the

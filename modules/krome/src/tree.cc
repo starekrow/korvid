@@ -555,7 +555,7 @@ const char* KromeTree::flag(u32 node, const char* w) {
                                {"multiline", KROME_MULTILINE}, {"readonly", KROME_READONLY},
                                {"focusable", KROME_FOCUSABLE}, {"nofocus", KROME_NOFOCUS}, {"secret", KROME_SECRET}, {"tabs", KROME_TABS},
                                {"pixel", KROME_PIXEL}, {"across", KROME_ACROSS}, {"marquee-drag", KROME_MARQUEE_DRAG},
-                               {"mask-alpha", KROME_MASK_ALPHA}, {"passthrough", KROME_PASSTHROUGH}};
+                               {"mask-alpha", KROME_MASK_ALPHA}, {"passthrough", KROME_PASSTHROUGH}, {"hold", KROME_HOLD}, {"nohold", KROME_NOHOLD}};
     for (const Bit& b : bits) if (!strcmp(w, b.word)) { n.flags |= b.bit; dirty = true; return nullptr; }
     if (!strcmp(w, "left"))   { n.align_x = KromeAlign::Start; dirty = true; return nullptr; }
     if (!strcmp(w, "center")) { n.align_x = KromeAlign::Center; dirty = true; return nullptr; }

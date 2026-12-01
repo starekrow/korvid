@@ -242,8 +242,11 @@ struct HostWindow {
     // hidden, minimized or not open.
     bool raise();
     // While on, the pointer keeps reporting to this window outside it (a drag); false where
-    // the platform cannot.
-    bool capture_mouse(bool on);
+    // the platform cannot. Nothing is taken on Wayland, whose compositor does so by itself
+    // while a button is held. But a window with SDL's frame there (GNOME's) loses a drag that
+    // goes onto the frame: with `hold` the pointer is held inside the window instead, and
+    // without it the button comes up just outside, as MouseButtonUp's place says.
+    bool capture_mouse(bool on, bool hold = false);
 
     // ---- a window that is not a rectangle --------------------------------------------
     // Whether what is drawn clear shows what is behind: asked for (WindowDesc::transparent)
