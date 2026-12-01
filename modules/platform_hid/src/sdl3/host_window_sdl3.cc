@@ -460,6 +460,94 @@ void hid_window_bounds(HostWindow& hw) {
     if (send_hi && !hi_first) SDL_SetWindowMaximumSize(w, hi[0], hi[1]);
 }
 
+namespace {
+
+// X11 with XInput2 (KR74): SDL takes no grab at a press, relying on the one the server gives
+// a button that is down, and lets go of that one itself as a window gains the focus, which a
+// press on a window without it does. Then the drag is cut where the pointer leaves. So the
+// engine grabs the pointer itself, an XInput2 grab, whose events SDL goes on reading (under a
+// core grab the server sends core ones, which it does not), and again when it may have lost
+// it. Not with XInput2 off in SDL, which then grabs for itself; nor below SDL 3.4, which was
+// not looked at. Through SDL's Xlib and libXi, opened by name; the numbers are XI2.h's.
+struct XiMask { int deviceid; int mask_len; unsigned char* mask; };
+struct XiLib {
+    bool  tried = false;
+    int   (*client_pointer)(void*, unsigned long, int*) = nullptr;
+    int   (*grab)(void*, int, unsigned long, unsigned long, unsigned long, int, int, int, XiMask*) = nullptr;
+    int   (*ungrab)(void*, int, unsigned long) = nullptr;
+    int   (*flush)(void*) = nullptr;
+    int   (*query)(void*, unsigned long, unsigned long*, unsigned long*, int*, int*, int*, int*, unsigned*) = nullptr;
+};
+XiLib       g_xi;
+HostWindow* g_x11_grab = nullptr; // the window that holds the grab, while it is wanted
+bool        g_x11_regrab = false; // an event heard since that may have cost it
+
+bool xi_up() {
+    if (g_xi.tried) return g_xi.grab != nullptr;
+    g_xi.tried = true;
+#if !defined(__APPLE__)
+    if (SDL_GetVersion() < SDL_VERSIONNUM(3, 4, 0) || !SDL_GetHintBoolean("SDL_VIDEO_X11_XINPUT2", true)) return false;
+    SDL_SharedObject* x11 = SDL_LoadObject("libX11.so.6");
+    SDL_SharedObject* xi  = SDL_LoadObject("libXi.so.6");
+    if (!x11 || !xi) return false;
+    g_xi.client_pointer = (decltype(g_xi.client_pointer))SDL_LoadFunction(xi, "XIGetClientPointer");
+    g_xi.ungrab         = (decltype(g_xi.ungrab))SDL_LoadFunction(xi, "XIUngrabDevice");
+    g_xi.flush          = (decltype(g_xi.flush))SDL_LoadFunction(x11, "XFlush");
+    g_xi.query          = (decltype(g_xi.query))SDL_LoadFunction(x11, "XQueryPointer");
+    auto grab           = (decltype(g_xi.grab))SDL_LoadFunction(xi, "XIGrabDevice");
+    if (g_xi.client_pointer && g_xi.ungrab && g_xi.flush && g_xi.query) g_xi.grab = grab;
+#endif
+    return g_xi.grab != nullptr;
+}
+
+void* x11_of(HostWindow& hw, unsigned long* win) {
+    SDL_PropertiesID props = SDL_GetWindowProperties((SDL_Window*)hw.native_);
+    *win = (unsigned long)SDL_GetNumberProperty(props, SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0);
+    return SDL_GetPointerProperty(props, SDL_PROP_WINDOW_X11_DISPLAY_POINTER, nullptr);
+}
+
+void x11_ungrab() {
+    HostWindow* hw = g_x11_grab;
+    g_x11_grab = nullptr;
+    g_x11_regrab = false;
+    unsigned long win = 0;
+    void* dpy = hw && hw->native_ ? x11_of(*hw, &win) : nullptr;
+    int dev = 0;
+    if (!dpy || !g_xi.client_pointer(dpy, 0, &dev)) return;
+    g_xi.ungrab(dpy, dev, 0);
+    g_xi.flush(dpy);
+}
+
+// Grabs, or grabs again. With no button down any more there is nothing to hold, and a grab
+// would keep the desktop's pointer.
+bool x11_grab(HostWindow& hw) {
+    unsigned long win = 0, root = 0, child = 0;
+    void* dpy = x11_of(hw, &win);
+    int dev = 0, rx, ry, wx, wy;
+    unsigned state = 0;
+    if (!dpy || !win || !g_xi.client_pointer(dpy, 0, &dev)) return false;
+    g_x11_grab = &hw;
+    g_x11_regrab = false;
+    constexpr unsigned kButtons = 0x1f00; // X.h's Button1Mask to Button5Mask
+    if (!g_xi.query(dpy, win, &root, &child, &rx, &ry, &wx, &wy, &state) || !(state & kButtons)) { x11_ungrab(); return false; }
+    unsigned char bits[4] = {};
+    bits[0] = 1 << 4 | 1 << 5 | 1 << 6; // XI_ButtonPress, XI_ButtonRelease, XI_Motion
+    XiMask m{dev, sizeof bits, bits};
+    int got = g_xi.grab(dpy, dev, win, 0, 0, 1, 1, 0, &m); // both modes XIGrabModeAsync; owner_events off: all of it the window's
+    if (got != 0) { x11_ungrab(); return false; } // another program's, or the window is not seen
+    return true;
+}
+
+// After a pump's events: the grab is taken again if it may be gone, and let go once nothing
+// is held, whether or not anyone said so.
+void x11_grab_keep(const Input& input) {
+    if (!g_x11_grab) return;
+    if (!g_x11_grab->native_ || !input.raw.mouse.buttons) x11_ungrab();
+    else if (g_x11_regrab) x11_grab(*g_x11_grab);
+}
+
+} // namespace
+
 bool HostWindow::open(const WindowDesc& desc) {
     KV_ASSERT(!native_);
     if (!hid_video_up()) return false; // the module starts headless
@@ -587,6 +675,7 @@ void HostWindow::close() {
     modal_timer_stop(modal_timer_);
     modal_timer_ = nullptr;
 #endif
+    if (g_x11_grab == this) x11_ungrab();
     SDL_DestroyWindow((SDL_Window*)native_);
     native_ = nullptr;
     width_ = height_ = 0;
@@ -785,6 +874,12 @@ void sdl_past_edge(const HostWindow& hw, f32* x, f32* y) {
 bool HostWindow::capture_mouse(bool on, bool hold) {
     SDL_Window* w = (SDL_Window*)native_;
     if (!w) return false;
+    if (strcmp(SDL_GetCurrentVideoDriver(), "x11") == 0 && xi_up()) {
+        bool ok = SDL_CaptureMouse(on); // SDL's own word for it: motion outside the window is the window's
+        if (!on) x11_ungrab();
+        else ok = x11_grab(*this) || ok;
+        return ok;
+    }
     if (strcmp(SDL_GetCurrentVideoDriver(), "wayland") != 0) return SDL_CaptureMouse(on);
     bool framed = sdl_framed(*this);
     if (on && framed && !hold) return false;
@@ -940,15 +1035,26 @@ void translate(HostWindow& main, const SDL_Event& e, EventBus& bus, Input& input
         case SDL_EVENT_WINDOW_OCCLUDED:  w.set_hidden(bus, HostWindow::HiddenOccluded, true); break;
         case SDL_EVENT_WINDOW_EXPOSED:   w.set_hidden(bus, HostWindow::HiddenOccluded, false); break;
 
+        case SDL_EVENT_WINDOW_MOUSE_ENTER:
+        case SDL_EVENT_WINDOW_MOUSE_LEAVE: g_x11_regrab = true; break;
+
         case SDL_EVENT_WINDOW_FOCUS_GAINED:
             w.focused_ = true;
+            g_x11_regrab = true;
             if (w.parent_) w.popup_focused_once_ = true;
             bus.emit(FocusChanged{true, id});
             break;
 
         case SDL_EVENT_WINDOW_FOCUS_LOST:
             w.focused_ = false;
-            input.raw.clear(); // keys released while unfocused never report an up edge
+            g_x11_regrab = true;
+            {
+                // Keys released while unfocused never report an up edge. The buttons of a press
+                // in another of the program's windows, which may be what took the focus, stay.
+                u8 held = input.raw.mouse.window != id ? input.raw.mouse.buttons : 0;
+                input.raw.clear();
+                input.raw.mouse.buttons = held;
+            }
             bus.emit(FocusChanged{false, id});
             break;
 
@@ -1044,6 +1150,7 @@ void translate(HostWindow& main, const SDL_Event& e, EventBus& bus, Input& input
 void HostWindow::pump(EventBus& bus, Input& input) {
     SDL_Event e;
     while (SDL_PollEvent(&e)) translate(*this, e, bus, input);
+    x11_grab_keep(input);
 }
 
 // SDL_PeepEvents takes from SDL's queue without pumping the OS for more.
@@ -1130,6 +1237,7 @@ bool HostWindow::display_bounds(rect2* out) const {
 void HostWindow::show(bool on) {
     SDL_Window* w = (SDL_Window*)native_;
     if (!w) return;
+    if (!on && g_x11_grab == this) x11_ungrab();
     if (on) SDL_ShowWindow(w); else SDL_HideWindow(w);
     // X11's manager drops a window's state as it is hidden, and SDL gives it only a change.
     if (on && above_) { SDL_SetWindowAlwaysOnTop(w, false); SDL_SetWindowAlwaysOnTop(w, true); }
