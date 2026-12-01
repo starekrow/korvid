@@ -47,6 +47,10 @@ void hid_bounds_settle(HostWindow& w);
 // HostWindow::maximize's ask of the OS (visibility.cc keeps what was asked); false where the
 // platform cannot.
 bool hid_window_maximize(HostWindow& w, bool on);
+// HostWindow::keep_above's and raise's ask of the OS, for a window that is open and no popup
+// (and, for raise, shown); false where the platform will not be asked.
+bool hid_window_above(HostWindow& w, bool on);
+bool hid_window_raise(HostWindow& w);
 // What close() calls on every backend: the kept shape freed, the grips and bounds gone.
 void hid_window_parts_reset(HostWindow& w);
 

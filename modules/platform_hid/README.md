@@ -59,6 +59,21 @@ a program asks to). `maximize(on)` (engine slice 17, KR63) asks for the display'
 or back from it, and `maximized()` is what the OS last said: `WindowMaximized{maximized,
 width, height, window}` comes at the pump after a change, after its `WindowResized`, and once
 for a request the OS did not carry out within half a second (a compositor that declines one).
+`keep_above(on)` and `WindowDesc::above` (engine slice 18, KR68) keep it above other programs'
+windows, and `raise()` (KR72) puts it over them once, the focus left where it is. Both are
+false where the platform will not be asked (Wayland, a phone), so a program greys its item. A
+program whose windows rise together raises the others as one takes the focus:
+
+```cpp
+void on_focus(TickContext&, Span<const FocusChanged> evs) {
+    for (const FocusChanged& f : evs) {
+        if (!f.focused) continue;
+        for (HostWindow* w : g_windows) if (w && w->id() != f.window) w->raise();
+        for (HostWindow* w : g_windows) if (w && w->id() == f.window) w->raise(); // the one clicked, last
+    }
+}
+```
+
 `WindowDesc::hidden` (KR65) opens a window hidden, `visible()` false with the program's
 reason, until `show(true)`. A Vulkan window hands its native handle to the renderer; a software window can
 only `present_blank`. **Waiting for it** (KR26): `HostWindow::wait(seconds)` blocks till the
@@ -251,7 +266,7 @@ Header `korvid/platform_hid/host_window.h`:
 | name | kind | what |
 |---|---|---|
 | `WindowDesc` | record | `title`, `width`, `height`, `vsync` (a preference the renderer reads), `surface` (`Software`, `Vulkan`, `Metal`, `D3D12`), `borderless`, `transparent`, `x`, `y`, `placed` (where it opens), `parent`, `scale`, `hidden` |
-| `HostWindow` | record | `open(desc)`, `close()`, `is_open()`, `id()`, `show(on)`, `position(&x, &y)`, `move_to(x, y)`, `resize(w, h)`, `display_bounds(&rect)`, `width()`, `height()`, `vsync()`, `focused()`, `visible()`, `hidden_why()`, `minimize(on)`, `maximize(on)`, `maximized()`, `pump(bus, input)`, `wait(seconds)`, `wake()`, `input_delay()`, `present_blank()`, `native_handle()`; `transparent()`, `shape(alpha, w, h)`, `grips(list, count)`, `grip_at(x, y)`, `bounds(min_w, min_h, max_w, max_h)` |
+| `HostWindow` | record | `open(desc)`, `close()`, `is_open()`, `id()`, `show(on)`, `position(&x, &y)`, `move_to(x, y)`, `resize(w, h)`, `display_bounds(&rect)`, `width()`, `height()`, `vsync()`, `focused()`, `visible()`, `hidden_why()`, `minimize(on)`, `maximize(on)`, `maximized()`, `keep_above(on)`, `kept_above()`, `raise()`, `pump(bus, input)`, `wait(seconds)`, `wake()`, `input_delay()`, `present_blank()`, `native_handle()`; `transparent()`, `shape(alpha, w, h)`, `grips(list, count)`, `grip_at(x, y)`, `bounds(min_w, min_h, max_w, max_h)` |
 | `KV_WINDOWS` | constant | 8: the most windows open at once |
 | `WindowGrip`, `WindowGripRect`, `KV_WINDOW_GRIPS` | enum, record, constant | `Move`, `N` ... `NW` by compass point, `None` (the program's); a rect in framebuffer pixels and its grip; 64 kept |
 

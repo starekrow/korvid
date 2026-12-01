@@ -533,5 +533,7 @@ bool hid_window_shape(HostWindow&) { return false; }
 bool hid_window_maximize(HostWindow&, bool) { return false; } // a phone's window is the screen's
 bool hid_window_grips(HostWindow&) { return false; }
 void hid_window_bounds(HostWindow&) {}
+bool hid_window_above(HostWindow&, bool) { return false; }
+bool hid_window_raise(HostWindow&) { return false; }
 
 } // namespace kv

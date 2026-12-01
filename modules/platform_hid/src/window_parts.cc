@@ -89,6 +89,17 @@ void hid_bounds_settle(HostWindow& w) {
     hid_window_bounds(w);
 }
 
+bool HostWindow::keep_above(bool on) {
+    if (!native_ || parent_ || !hid_window_above(*this, on)) return false;
+    above_ = on;
+    return true;
+}
+
+bool HostWindow::raise() {
+    if (!native_ || parent_ || (hidden_ & (HiddenByProgram | HiddenMinimized))) return false;
+    return hid_window_raise(*this);
+}
+
 namespace {
 HostWindow* g_windows = nullptr; // the module's list (hid_windows_set)
 }
@@ -106,6 +117,7 @@ void hid_window_parts_reset(HostWindow& w) {
     w.bounds_settle_by_ = 0.0;
     w.bounds_scale_ = 0.0f;
     w.transparent_ = false;
+    w.above_ = false;
 }
 
 } // namespace kv

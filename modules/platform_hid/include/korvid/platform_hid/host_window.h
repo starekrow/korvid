@@ -58,6 +58,9 @@ struct WindowDesc {
     // with the program's reason, so a program that draws in windows of its own shows no
     // flash of this one. Ignored for a popup.
     bool          hidden = false;
+    // Opened kept above other programs' windows (engine slice 18, KR68), where the platform
+    // lets a program ask: kept_above() says whether it did. Ignored for a popup.
+    bool          above = false;
 };
 
 // What a part of a window is for, when the OS asks what is under a point (HostWindow::grips):
@@ -225,6 +228,19 @@ struct HostWindow {
     // open.
     bool maximize(bool on);
     bool maximized() const { return maximized_; }
+    // Kept above other programs' ordinary windows while on (engine slice 18, KR68), through a
+    // hide and a show, its popups with it. False, and nothing changed, where the platform does
+    // not let a program ask: Wayland, a phone, an X11 window manager that does not offer it
+    // (or none), a popup, a window not open. So keep_above(false) on a window that is not
+    // above says whether it may be asked. The OS may still put some windows over it (a
+    // fullscreen one, another kept above).
+    bool keep_above(bool on);
+    bool kept_above() const { return above_; }
+    // Puts the window over the program's others and other programs', without giving it the
+    // focus (engine slice 18, KR72). True is that it was asked: a window manager may refuse.
+    // False on Wayland (only the user raises there), a phone, for a popup, and for a window
+    // hidden, minimized or not open.
+    bool raise();
     // While on, the pointer keeps reporting to this window outside it (a drag); false where
     // the platform cannot.
     bool capture_mouse(bool on);
@@ -327,6 +343,7 @@ struct HostWindow {
     u32   shape_w_ = 0, shape_h_ = 0;
     WindowGripRect grips_[KV_WINDOW_GRIPS] = {}; // grips()'s list
     u32   grip_count_ = 0;
+    bool  above_ = false;              // kept_above()'s
     u32   bounds_[4] = {};             // what the backend holds the window to now: min w, min h, max w, max h
     u32   bounds_given_[4] = {};       // bounds()', as given
     u32   bounds_given_scale_ = 1;     // the program's scale they were given at

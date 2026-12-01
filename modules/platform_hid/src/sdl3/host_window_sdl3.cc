@@ -134,6 +134,43 @@ bool sdl_composited(SDL_Window* w, bool x11_alpha) {
 #endif
 }
 
+// Whether X11's window manager says it keeps windows above others: _NET_WM_STATE_ABOVE in
+// the root's _NET_SUPPORTED, and one running (_NET_SUPPORTING_WM_CHECK names its window).
+// SDL sets the state whether or not any manager reads it.
+bool sdl_x11_may_keep_above(SDL_Window* w) {
+#if defined(__APPLE__)
+    (void)w;
+    return true;
+#else
+    SDL_PropertiesID props = SDL_GetWindowProperties(w);
+    void* dpy = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_X11_DISPLAY_POINTER, nullptr);
+    int screen = (int)SDL_GetNumberProperty(props, SDL_PROP_WINDOW_X11_SCREEN_NUMBER, 0);
+    static SDL_SharedObject* x11 = SDL_LoadObject("libX11.so.6");
+    if (!dpy || !x11) return false;
+    using InternAtom = unsigned long (*)(void*, const char*, int);
+    using Root = unsigned long (*)(void*, int);
+    using GetProperty = int (*)(void*, unsigned long, unsigned long, long, long, int, unsigned long, unsigned long*, int*, unsigned long*, unsigned long*, unsigned char**);
+    using Free = int (*)(void*);
+    auto intern = (InternAtom)SDL_LoadFunction(x11, "XInternAtom");
+    auto root   = (Root)SDL_LoadFunction(x11, "XRootWindow");
+    auto get    = (GetProperty)SDL_LoadFunction(x11, "XGetWindowProperty");
+    auto freed  = (Free)SDL_LoadFunction(x11, "XFree");
+    if (!intern || !root || !get || !freed) return false;
+    constexpr unsigned long kAtom = 4, kWindow = 33; // Xatom.h's XA_ATOM, XA_WINDOW
+    auto holds = [&](const char* prop, unsigned long type, unsigned long want) {
+        unsigned long got = 0, n = 0, after = 0;
+        int fmt = 0;
+        unsigned char* data = nullptr;
+        bool yes = false;
+        if (get(dpy, root(dpy, screen), intern(dpy, prop, 0), 0, 4096, 0, type, &got, &fmt, &n, &after, &data) == 0 && data && fmt == 32)
+            for (unsigned long i = 0; i < n && !yes; ++i) yes = !want || ((unsigned long*)data)[i] == want;
+        if (data) freed(data);
+        return yes;
+    };
+    return holds("_NET_SUPPORTING_WM_CHECK", kWindow, 0) && holds("_NET_SUPPORTED", kAtom, intern(dpy, "_NET_WM_STATE_ABOVE", 0));
+#endif
+}
+
 // A 32-bit TrueColor visual's id on X11, for SDL_HINT_VIDEO_X11_WINDOW_VISUALID, so a
 // transparent Vulkan window has alpha to present: from a connection of its own, since
 // SDL's display is not to be had before a window. 0 where there is none or no Xlib.
@@ -514,6 +551,7 @@ bool HostWindow::open(const WindowDesc& desc) {
     maximized_ = maximized_sent_ = (SDL_GetWindowFlags(w) & SDL_WINDOW_MAXIMIZED) != 0;
     maximize_asked_ = 0;
     if (desc.hidden && !desc.parent) hidden_ |= HiddenByProgram; // KR65: shown by show(true)
+    if (desc.above) keep_above(true); // KR68
     if (place) {
         // In SDL's screen coordinates: desktop pixels over this window's scale. Used only if
         // the window there touches a display (one that has gone since the place was kept is
@@ -656,6 +694,29 @@ void HostWindow::minimize(bool on) {
     if (!w) return;
     if (on) SDL_MinimizeWindow(w);
     else SDL_RestoreWindow(w);
+}
+
+// SDL's return says nothing of the backend's (it is true on Wayland, which sets no flag), so
+// the platform is asked first, and the flag read after.
+bool hid_window_above(HostWindow& hw, bool on) {
+    SDL_Window* w = (SDL_Window*)hw.native_;
+    if (!hid_backend_can_place()) return false; // Wayland, and what else gives a program no place
+    if (strcmp(SDL_GetCurrentVideoDriver(), "x11") == 0 && !sdl_x11_may_keep_above(w)) return false;
+    SDL_SetWindowAlwaysOnTop(w, on);
+    return ((SDL_GetWindowFlags(w) & SDL_WINDOW_ALWAYS_ON_TOP) != 0) == on;
+}
+
+// Not on Wayland, where SDL asks for activation instead: only the user raises there.
+bool hid_window_raise(HostWindow& hw) {
+    if (!hid_backend_can_place()) return false;
+    const char* was = SDL_GetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_RAISED);
+    char kept[8] = "";
+    if (was) SDL_strlcpy(kept, was, sizeof kept);
+    SDL_SetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_RAISED, "0"); // the focus stays where it is
+    bool ok = SDL_RaiseWindow((SDL_Window*)hw.native_);
+    if (was) SDL_SetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_RAISED, kept);
+    else SDL_ResetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_RAISED);
+    return ok;
 }
 
 // Wayland's xdg_toplevel.set_maximized and its configure's state; X11's _NET_WM_STATE.
@@ -1030,6 +1091,8 @@ void HostWindow::show(bool on) {
     SDL_Window* w = (SDL_Window*)native_;
     if (!w) return;
     if (on) SDL_ShowWindow(w); else SDL_HideWindow(w);
+    // X11's manager drops a window's state as it is hidden, and SDL gives it only a change.
+    if (on && above_) { SDL_SetWindowAlwaysOnTop(w, false); SDL_SetWindowAlwaysOnTop(w, true); }
     hidden_ = on ? (u8)(hidden_ & ~HiddenByProgram) : (u8)(hidden_ | HiddenByProgram);
 }
 bool HostWindow::touch_screen() const { return false; }

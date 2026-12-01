@@ -702,6 +702,7 @@ bool HostWindow::open(const WindowDesc& desc) {
     maximized_ = maximized_sent_ = false;
     maximize_asked_ = 0;
     if (desc.hidden && !desc.parent) hidden_ |= HiddenByProgram; // KR65
+    if (desc.above) keep_above(true); // KR68
     scale_   = desc.scale >= 1 && desc.scale <= 8 ? desc.scale : 1;
     popup_focused_once_ = popup_asked_ = false;
     popup_unfocused_ = 0;
@@ -813,6 +814,16 @@ bool HostWindow::clipboard_set(const char* utf8) {
 void HostWindow::minimize(bool on) {
     Win32Window& W = g_wins[id_];
     if (native_) ShowWindowAsync(W.hwnd, on ? SW_MINIMIZE : SW_RESTORE); // the window thread's to do
+}
+
+// Posted to the window's thread, as move_to is. Its other SetWindowPos calls keep the order.
+bool hid_window_above(HostWindow& hw, bool on) {
+    return SetWindowPos(g_wins[hw.id_].hwnd, on ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS) != 0;
+}
+bool hid_window_raise(HostWindow& hw) {
+    return SetWindowPos(g_wins[hw.id_].hwnd, HWND_TOP, 0, 0, 0, 0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS) != 0;
 }
 
 bool hid_window_maximize(HostWindow& hw, bool on) {
