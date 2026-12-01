@@ -757,6 +757,16 @@ void node(Build& b, const KimbFile& f, const JsonValue& n, u32 parent, const Kro
         if (!above) error(b, fr, f.file, line, "%s= is a share of a mask, and no node above this one has mask=", words[(u32)t.nodes[id].mask_match]);
     }
     if ((t.nodes[id].flags & KROME_MASK_ALPHA) && type != KromeType::Image) error(b, fr, f.file, line, "mask-alpha is an image's own alpha, and this is not an image");
+    // The pointer goes through a passthrough node, so nothing it would take can be its own.
+    if (t.nodes[id].flags & KROME_PASSTHROUGH) {
+        const KromeNode& pn = t.nodes[id];
+        const char* what = type == KromeType::Hit ? "a hit is pressed" : type == KromeType::Edit ? "an edit is pressed" :
+                           !pn.event.is_null() ? "its event needs a press" : !pn.binding.is_null() ? "its binding needs a press" :
+                           !pn.behave.is_null() ? "its behaviour needs a press" : pn.grip != KromeGrip::None ? "a grip is pressed" :
+                           (pn.flags & (KROME_SCROLL | KROME_SCROLL_X | KROME_SCROLL_Y)) ? "what scrolls takes the wheel" :
+                           (pn.flags & KROME_MARQUEE_DRAG) ? "marquee-drag needs a press" : nullptr;
+        if (what) error(b, fr, f.file, line, "passthrough lets the pointer through, and %s", what);
+    }
     // A marquee is a one-line text's.
     if (t.nodes[id].marquee > 0.0f && (type != KromeType::Text || !(t.nodes[id].flags & KROME_NOWRAP))) {
         error(b, fr, f.file, line, "marquee= moves a one-line text, and this is %s", type != KromeType::Text ? "not a text" : "a text without nowrap");

@@ -418,6 +418,15 @@ rect and a mask's share is nowhere. A share with no `mask=` above it, and `mask-
 what is not an image, are errors. Capture, the release and Tab follow the node as before;
 the window's grips still see rects.
 
+**Screens that share a window** (engine slice 18, KR69). A node is hit on its whole rect, and a
+screen's root is the window, so the topmost screen takes every press. The flag `passthrough`
+lets the pointer through a node wherever none of its children is hit: to what is behind it, and
+through a root to the screens below. So two screens can each draw a part of one window and each
+take the presses, hovers and wheel on its own. A modal overlay still hides what is under it, and
+the topmost screen keeps the keyboard. With an event, a binding, a behaviour, a grip, `scroll`
+or `marquee-drag`, or on a hit or an edit, it is an error: the node could never be pressed. A
+plain root, without it, still takes a press on its background, as a screen over another should.
+
 A share's computed look (`gain`, `hue`, `saturation`: `hover { gain=1.2 }` on a masked
 button) applies only where the mask is its own: Krome uploads the mask once as the renderer's
 texture, its bytes as they are (a palette's indexes in red), and the box carries its slot, its
@@ -509,7 +518,7 @@ kromescreens do). They are drawn on a 20 px grid: 20 is their size, and smaller 
 
 Flags: `fill`, `clip`, `scroll`, `disabled`, `selected`, `hidden`, the alignments,
 `subpixel`, `nowrap`, `multiline`, `readonly`, `focusable`, `nofocus`, `secret`, `tabs`,
-`pixel` (inherited), `across`, `marquee-drag`, `mask-alpha`. The
+`pixel` (inherited), `across`, `marquee-drag`, `mask-alpha`, `passthrough`. The
 vocabulary is fixed (`modules/kimb`); `prop name type` in a prelude types a definition's
 parameter.
 

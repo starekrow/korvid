@@ -629,6 +629,93 @@ void test_masks_kim(TestCtx& c) {
     engine_shutdown(e);
 }
 
+// Screens that share a window (KR69): each pressed, dragged, hovered and wheeled where it draws.
+void test_passthrough(TestCtx& c) {
+    c.begin("krome placed: passthrough");
+    Engine e;
+    KV_CHECK(c, engine_init(e, k_list));
+    KromeModule& s = *krome_state(e);
+    krome_viewport(e, 300, 200, 1.0f);
+    krome_clear_errors(e);
+    Name a = open_kim(c, e, "t/pa.kim",
+        "screen main { box dir=stack passthrough {\n"
+        "  box x=10 y=10 w=80 h=60 scroll id=roll { box w=80 h=300 { hit id=one w=80 h=300 -> one } }\n"
+        "} }\n", "main");
+    Name b = open_kim(c, e, "t/pb.kim",
+        "screen main { box dir=stack passthrough {\n"
+        "  box x=150 y=10 w=100 h=100 passthrough dir=stack { hit id=two x=20 y=20 w=40 h=40 -> two }\n"
+        "} }\n", "main");
+    frames(e, 3);
+    KV_CHECK(c, krome_ready(e, a) && krome_ready(e, b));
+    u32 sa = krome_screen(s, a)->id, sb = krome_screen(s, b)->id;
+    auto under = [&](f32 x, f32 y) { krome_pointer(s, x, y, false, 0.0f, false); return s.under; };
+    auto is = [&](const KromeTarget& t, Name scn, const char* id) {
+        KromeScreen* sc = krome_screen(s, scn);
+        return t.screen == sc->id && t.node != KROME_NONE && sc->tree.nodes[t.node].id == name_intern(id);
+    };
+    // Each where it draws; neither anywhere else, b's clear box (over nothing) included.
+    KV_CHECK(c, is(under(40, 40), a, "one"));       // under b, which is on top
+    KV_CHECK(c, is(under(185, 45), b, "two"));
+    KV_CHECK(c, !under(120, 150).screen);
+    KV_CHECK(c, !under(155, 15).screen);
+    // Pressed and dragged across the other: the press's own, to the release.
+    krome_pointer(s, 40, 40, true, 0.0f, false);
+    KV_CHECK(c, s.captured.screen == sa && is(s.captured, a, "one"));
+    krome_pointer(s, 185, 45, true, 0.0f, false);
+    KV_CHECK(c, is(s.captured, a, "one"));
+    krome_pointer(s, 185, 45, false, 0.0f, false);
+    krome_pointer(s, 185, 45, true, 0.0f, false);
+    KV_CHECK(c, s.captured.screen == sb && is(s.captured, b, "two"));
+    krome_pointer(s, 185, 45, false, 0.0f, false);
+    // A press on neither captures nothing.
+    krome_pointer(s, 120, 150, true, 0.0f, false);
+    KV_CHECK(c, !s.captured.screen);
+    krome_pointer(s, 120, 150, false, 0.0f, false);
+    // The wheel over a's, with b on top.
+    under(40, 40);
+    krome_pointer(s, 40, 40, false, -1.0f, false);
+    frames(e, 2);
+    f32 rolled = rect_of(e, a, "one").y;
+    KV_CHECK(c, rolled < 10.0f);
+    // A modal over b, its root passthrough, hides what is under it all the same.
+    KimErrors errs;
+    Array<u8> k{};
+    const char* modal = "screen m { box dir=stack passthrough { box id=mod x=200 y=150 w=40 h=20 } }\n";
+    KV_CHECK(c, kim_compile(modal, strlen(modal), "t/pm.kim", k, errs) && errs.count == 0);
+    krome_provide(e, "t/pm.kimb", k.data, k.len);
+    k.free();
+    const char* lua = "return { on = { go = function() open_overlay(kim('t/pm.kimb', 'm'), { modal = true }) end },\n"
+                      "  root = box { dir = 'stack', passthrough = true, hit { id = 'go', event = 'go', x = 260, y = 150, w = 30, h = 30 } } }";
+    krome_provide(e, "t/pl.lua", lua, strlen(lua));
+    Name l = krome_open(e, "t/pl.lua");
+    for (u32 i = 0; i < 100 && !krome_ready(e, l); ++i) frames(e, 1);
+    frames(e, 3);
+    KV_CHECK(c, krome_ready(e, l) && is(under(275, 165), l, "go") && is(under(185, 45), b, "two"));
+    krome_pointer(s, 275, 165, true, 0.0f, false);
+    krome_pointer(s, 275, 165, false, 0.0f, false);
+    frames(e, 3);
+    KV_CHECK(c, krome_screen(s, l)->overlays.len == 1);
+    KromeTarget m = under(185, 45);
+    KV_CHECK(c, m.screen == krome_screen(s, l)->id && m.overlay && m.node == KROME_NONE);
+    krome_close(e, l);
+    krome_close(e, b);
+    krome_close(e, a);
+    frames(e, 2);
+    // What could never be pressed.
+    Name bad = open_kim(c, e, "t/pe.kim",
+        "screen main { box dir=stack {\n"
+        "  box passthrough -> no\n"
+        "  box passthrough scroll\n"
+        "  hit passthrough\n"
+        "} }\n", "main");
+    frames(e, 3);
+    KV_CHECK(c, krome_ready(e, bad));
+    KV_CHECK(c, has_error(e, "t/pe.kim:2: passthrough lets the pointer through, and its event needs a press"));
+    KV_CHECK(c, has_error(e, "t/pe.kim:3: passthrough lets the pointer through, and what scrolls takes the wheel"));
+    KV_CHECK(c, has_error(e, "t/pe.kim:4: passthrough lets the pointer through, and a hit is pressed"));
+    engine_shutdown(e);
+}
+
 // A look inside a mask (KR33): the box's mask words, with a renderer to hold the mask.
 void test_mask_looks(TestCtx& c) {
     c.begin("krome placed: looks in masks");
@@ -1046,6 +1133,7 @@ void test_placed(TestCtx& c) {
     test_marquee_kim(c);
     test_masks(c);
     test_masks_kim(c);
+    test_passthrough(c);
     test_mask_looks(c);
     test_given_pixels(c);
     test_slice16_looks(c);

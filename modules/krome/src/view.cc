@@ -1077,7 +1077,8 @@ bool in_own_alpha(HitCtx& h, const KromeTree& t, u32 node, const KromeNode& n, r
 
 // The deepest node under (x, y), physical pixels; later children are over earlier ones. A
 // node's own place is its rect, but for one that is its share of a mask above it (whatever
-// its rect), and one with `mask-alpha`, its image's opaque part.
+// its rect), and one with `mask-alpha`, its image's opaque part. One with `passthrough` has
+// none: its children's alone.
 u32 hit_node(HitCtx& h, const KromeTree& t, u32 node, f32 x, f32 y, f32 scale, rect2 clip) {
     const KromeNode& n = t.nodes[node];
     if ((n.flags & KROME_HIDDEN) || !inside(clip, x, y)) return KROME_NONE;
@@ -1091,6 +1092,7 @@ u32 hit_node(HitCtx& h, const KromeTree& t, u32 node, f32 x, f32 y, f32 scale, r
         if (hn != KROME_NONE) best = hn;
     }
     if (best != KROME_NONE) return best;
+    if (n.flags & KROME_PASSTHROUGH) return KROME_NONE; // what is behind it: a sibling, the parent, a screen below
     if (n.mask_match != KromeMaskMatch::None) return in_shared_mask(h, n, x, y) ? node : KROME_NONE;
     if (!inside(r, x, y)) return KROME_NONE;
     if ((n.flags & KROME_MASK_ALPHA) && !in_own_alpha(h, t, node, n, r, x, y)) return KROME_NONE;

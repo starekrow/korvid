@@ -152,6 +152,7 @@ constexpr u32 KROME_PIXEL     = 1u << 17; // its images, and those of everything
 constexpr u32 KROME_ACROSS    = 1u << 18; // its strip's frames are laid across the image, not down it
 constexpr u32 KROME_MARQUEE_DRAG = 1u << 19; // a marquee the pointer drags; it moves on again when released
 constexpr u32 KROME_MASK_ALPHA = 1u << 20; // an image node is in only where its image is more than half opaque (KR33)
+constexpr u32 KROME_PASSTHROUGH = 1u << 21; // takes no pointer itself: where no child is hit it goes to what is behind, under a root the screens below (KR69)
 
 // What part of a shared mask a node is (KR33): its colour there, its red channel, or (a palette
 // image) its index.
