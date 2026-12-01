@@ -17,6 +17,8 @@ bool os_exe_name(PathBuf& out);
 // to put it in.
 enum class UserDir : u8;
 bool os_user_dir(UserDir which, const char* org, const char* app, PathBuf& out);
+// What is between an org and an app in that path: nothing after an empty org (KR70).
+inline const char* os_org_sep(const char* org) { return org[0] ? "/" : ""; }
 
 // The archive the program's own files are inside, when they are not in a directory: on
 // Android the installed package (an .apk, a zip), whose entries under "assets/" are what

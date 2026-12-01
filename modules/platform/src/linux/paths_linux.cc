@@ -49,8 +49,8 @@ bool os_user_dir(UserDir which, const char* org, const char* app, PathBuf& out) 
     const char* dflt = which == UserDir::Settings ? ".config" : which == UserDir::Cache ? ".cache" : ".local/share";
     const char* xdg  = getenv(var);
     const char* home = getenv("HOME");
-    if (xdg && xdg[0] == '/') out.setf("%s/%s/%s/", xdg, org, app);
-    else if (home && home[0]) out.setf("%s/%s/%s/%s/", home, dflt, org, app);
+    if (xdg && xdg[0] == '/') out.setf("%s/%s%s%s/", xdg, org, os_org_sep(org), app);
+    else if (home && home[0]) out.setf("%s/%s/%s%s%s/", home, dflt, org, os_org_sep(org), app);
     else { KV_WARN("platform", "no preference path: neither %s nor HOME is set", var); return false; }
     if (!io_make_dirs(out.c_str())) { KV_WARN("platform", "no preference path: cannot create %s", out.c_str()); return false; }
     return true;

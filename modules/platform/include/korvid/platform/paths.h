@@ -42,7 +42,8 @@ bool        platform_assets_dir(PathBuf& out);
 //            is cfprefsd's, for the defaults system's plists only)
 //   Android  the app's files dir      the app's files dir             the app's cache dir
 // Where Settings and Data are one directory, the two kinds share it. The first call fixes
-// the names for the process.
+// the names for the process. An empty org ("") is a program with no organisation: its
+// directories are <app>/ alone (KR70). A null org or app is "korvid". An app is not empty.
 enum class UserDir : u8 { Settings, Data, Cache };
 const char* platform_user_dir(Engine& e, UserDir which, const char* org, const char* app);
 // The same directory with no engine (KR44), into `out`: for a program that reads its own

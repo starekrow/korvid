@@ -93,9 +93,9 @@ bool os_user_dir(UserDir which, const char* org, const char* app, PathBuf& out) 
     const char* root = g_internal[0] ? g_internal : getenv("TMPDIR");
     if (!root || !root[0]) { KV_WARN("platform", "no preference path: not an app, and TMPDIR is not set"); return false; }
     const char* slash = g_internal[0] ? strrchr(g_internal, '/') : nullptr;
-    if (which == UserDir::Cache && slash) out.setf("%.*s/cache/%s/%s/", (int)(slash - g_internal), g_internal, org, app);
-    else if (which == UserDir::Cache) out.setf("%s/cache/%s/%s/", root, org, app);
-    else out.setf("%s/%s/%s/", root, org, app);
+    if (which == UserDir::Cache && slash) out.setf("%.*s/cache/%s%s%s/", (int)(slash - g_internal), g_internal, org, os_org_sep(org), app);
+    else if (which == UserDir::Cache) out.setf("%s/cache/%s%s%s/", root, org, os_org_sep(org), app);
+    else out.setf("%s/%s%s%s/", root, org, os_org_sep(org), app);
     if (!io_make_dirs(out.c_str())) { KV_WARN("platform", "no preference path: cannot create %s", out.c_str()); return false; }
     return true;
 }

@@ -59,7 +59,7 @@ bool os_user_dir(UserDir which, const char* org, const char* app, PathBuf& out) 
     bool ok = narrow(dir, base, true);
     CoTaskMemFree(dir);
     if (!ok) { KV_WARN("platform", "no preference path: the folder's name is not UTF-16"); return false; }
-    out.setf(cache ? "%s/%s/%s/cache/" : "%s/%s/%s/", base.c_str(), org, app);
+    out.setf(cache ? "%s/%s%s%s/cache/" : "%s/%s%s%s/", base.c_str(), org, os_org_sep(org), app);
     if (!io_make_dirs(out.c_str())) { KV_WARN("platform", "no preference path: cannot create %s", out.c_str()); return false; }
     return true;
 }

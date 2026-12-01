@@ -79,7 +79,7 @@ bool os_user_dir(UserDir which, const char* org, const char* app, PathBuf& out) 
         home = pw ? pw->pw_dir : nullptr;
     }
     if (!home || !home[0]) { KV_WARN("platform", "no preference path: no home directory"); return false; }
-    out.setf("%s/Library/%s/%s/%s/", home, which == UserDir::Cache ? "Caches" : "Application Support", org, app);
+    out.setf("%s/Library/%s/%s%s%s/", home, which == UserDir::Cache ? "Caches" : "Application Support", org, os_org_sep(org), app);
     if (!io_make_dirs(out.c_str())) { KV_WARN("platform", "no preference path: cannot create %s", out.c_str()); return false; }
     return true;
 }

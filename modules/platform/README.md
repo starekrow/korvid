@@ -282,7 +282,7 @@ the bytes at submission (the caller's buffer is free to go), creates or truncate
 at the pump under the same priorities and budget as reads (`IORING_OP_WRITE` on io_uring;
 the blocking layer's own write on the synchronous path), and completes with the bytes written and no data. A save or a
 settings file is a write to `platform_user_dir(e, UserDir::Data, org, app)`, the per-user directory
-for the names given ($XDG_DATA_HOME, or ~/.local/share, then `<org>/<app>/`) (created on first use).
+for the names given ($XDG_DATA_HOME, or ~/.local/share, then `<org>/<app>/`, or `<app>/` for an empty org) (created on first use).
 
 **A part of a file** is the same request with `offset` and `length`: `read_file` reads
 `length` bytes from `offset` (0 for either: from the start, to the end), cut to the file

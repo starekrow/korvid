@@ -77,6 +77,15 @@ void test_user_dirs(kv::TestCtx& c) {
         KV_CHECK(c, platform_user_dir_at(UserDir::Settings, "Org", "Early", at) && !strcmp(at.c_str(), want) && io_is_dir(want));
         format(want, sizeof want, "%s/cache/Org/Early/", root.c_str());
         KV_CHECK(c, platform_user_dir_at(UserDir::Cache, "Org", "Early", at) && !strcmp(at.c_str(), want));
+        // No organisation (KR70): the app alone, and no "//". A null one is still korvid.
+        format(want, sizeof want, "%s/conf/Alone/", root.c_str());
+        KV_CHECK(c, platform_user_dir_at(UserDir::Settings, "", "Alone", at) && !strcmp(at.c_str(), want) && io_is_dir(want));
+        format(want, sizeof want, "%s/data/Alone/", root.c_str());
+        KV_CHECK(c, platform_user_dir_at(UserDir::Data, "", "Alone", at) && !strcmp(at.c_str(), want) && io_is_dir(want));
+        format(want, sizeof want, "%s/cache/Alone/", root.c_str());
+        KV_CHECK(c, platform_user_dir_at(UserDir::Cache, "", "Alone", at) && !strcmp(at.c_str(), want) && io_is_dir(want));
+        format(want, sizeof want, "%s/data/korvid/Alone/", root.c_str());
+        KV_CHECK(c, platform_user_dir_at(UserDir::Data, nullptr, "Alone", at) && !strcmp(at.c_str(), want));
         LocalPath org, deep;
         for (u32 i = 0; i < 6; ++i) { if (i) org.append('/'); for (u32 k = 0; k < 100; ++k) org.append((char)('a' + i)); }
         KV_CHECK(c, platform_user_dir_at(UserDir::Data, org.c_str(), "Early", deep) && deep.len() == root.len() + strlen("/data/") + org.len() + strlen("/Early/") && io_is_dir(deep.c_str()));
@@ -96,6 +105,9 @@ void test_user_dirs(kv::TestCtx& c) {
         format(want, sizeof want, "%s/.cache/Org/App/", root.c_str());
         KV_CHECK(c, !strcmp(platform_user_dir(e, UserDir::Cache, "Org", "App"), want) && io_is_dir(want));
         engine_shutdown(e);
+        LocalPath at;
+        format(want, sizeof want, "%s/.local/share/Alone/", root.c_str());
+        KV_CHECK(c, platform_user_dir_at(UserDir::Data, "", "Alone", at) && !strcmp(at.c_str(), want) && io_is_dir(want));
     }
     if (home_copy[0]) setenv("HOME", home_copy, 1);
     for (u32 i = 0; i < 3; ++i) { if (had[i]) setenv(vars[i], saved[i], 1); else unsetenv(vars[i]); }
@@ -118,6 +130,9 @@ void test_user_dirs(kv::TestCtx& c) {
         format(want, sizeof want, "%s/Library/Caches/Org/App/", root.c_str());
         KV_CHECK(c, !strcmp(platform_user_dir(e, UserDir::Cache, "Org", "App"), want) && io_is_dir(want));
         engine_shutdown(e);
+        LocalPath at;
+        format(want, sizeof want, "%s/Library/Application Support/Alone/", root.c_str());
+        KV_CHECK(c, platform_user_dir_at(UserDir::Data, "", "Alone", at) && !strcmp(at.c_str(), want) && io_is_dir(want));
     }
     if (home_copy[0]) setenv("HOME", home_copy, 1); else unsetenv("HOME");
     KV_CHECK(c, io_remove_tree(root.c_str()));
