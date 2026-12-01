@@ -401,10 +401,17 @@ void test_cook(TestCtx& c) {
     t.put("assets/goldberg.berg", "{}");
     KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir.c_str(), "--out", out, "--watch", "none") == 0 && strcmp(t.read("out/g/b.png"), "the b") == 0);
     // Two sources whose outputs differ only in case: one file to a pack, refused, naming both (P6).
+    // A directory that folds case (APFS and NTFS as made) cannot hold the two: B.png is b.png.
     t.put("assets/B.png", "the other b");
-    KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir.c_str(), "--out", out, "--watch", "none") == 1);
-    KV_CHECK(c, has(g_err.data, "which differ only in case") && has(g_err.data, "g/b.png") && has(g_err.data, "g/B.png"));
-    io_remove(t.path("assets/B.png"));
+    if (strcmp(t.read("assets/b.png"), "the b") == 0) {
+        KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir.c_str(), "--out", out, "--watch", "none") == 1);
+        KV_CHECK(c, has(g_err.data, "which differ only in case") && has(g_err.data, "g/b.png") && has(g_err.data, "g/B.png"));
+        io_remove(t.path("assets/B.png"));
+    } else {
+        KV_INFO("test", "skipped: two names that differ only in case, on a directory that folds case");
+        io_remove(t.path("assets/B.png"));
+        t.put("assets/b.png", "the b");
+    }
     KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir.c_str(), "--out", out, "--watch", "none") == 0);
 
     // The state deleted: always safe. Everything is cooked again, nothing is lost.

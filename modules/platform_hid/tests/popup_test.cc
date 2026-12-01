@@ -35,6 +35,11 @@ void test_popups(kv::TestCtx& c) {
     HostWindow* win = platform_open_window(e, d);
     KV_CHECK(c, win && !win->popup());
     pump(10);
+    // Near the display's top, so the menu (1,200 pixels at a scale of 2) fits below its point
+    // and is placed there, not moved up to stay on the display. Where a program cannot place a
+    // window (Wayland), there are no positions to compare below.
+    rect2 top;
+    if (win && win->display_bounds(&top)) { win->move_to((i32)top.x + 40, (i32)top.y + 40); pump(10); }
     WindowDesc m;
     m.width = 160; m.height = 600;
     m.parent = win;

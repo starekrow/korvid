@@ -78,6 +78,7 @@ void test_keep_awake(kv::TestCtx& c) {
     engine_shutdown(e); // lets go of what is held
 }
 
+#if defined(__linux__) // the stand-in logind is Linux's; test_sleep skips elsewhere
 namespace {
 
 using namespace kv;
@@ -141,6 +142,7 @@ bool closed_within(NetSocket& kept, f64 seconds) {
 }
 
 } // namespace
+#endif
 
 void test_sleep(kv::TestCtx& c) {
     using namespace kv;

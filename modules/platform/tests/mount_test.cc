@@ -12,6 +12,7 @@
 #include "korvid/core/time.h"
 #include "korvid/pack/zip.h"
 #include "foreign_zip.h"
+#include <limits.h> // PATH_MAX
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
@@ -278,10 +279,16 @@ void test_io_mount_long(kv::TestCtx& c) {
         got.free();
         q.free();
     }
-    // A tree 40 directories of 100 bytes deep: 4,000 bytes below the root, listed whole.
+    // A tree of 100-byte directories as deep as the OS's path limit lets it go (38: 3,838
+    // bytes below the root on Linux; macOS's PATH_MAX is 1,024), listed whole. Past the
+    // limit is the OS's error, said as the OS's (engine slice 15).
+    u32 levels = 38;
+#if defined(PATH_MAX)
+    while (levels > 1 && dir.len() + levels * 101 + sizeof "/leaf.txt" >= PATH_MAX) --levels;
+#endif
     LocalPath deep;
     deep.set(dir.c_str());
-    for (u32 i = 0; i < 38; ++i) { deep.append('/'); for (u32 k = 0; k < 100; ++k) deep.append((char)('a' + i % 26)); }
+    for (u32 i = 0; i < levels; ++i) { deep.append('/'); for (u32 k = 0; k < 100; ++k) deep.append((char)('a' + i % 26)); }
     KV_CHECK(c, io_make_dirs(deep.c_str()));
     deep.append("/leaf.txt");
     KV_CHECK(c, io_write_file(deep.c_str(), "x", 1));
