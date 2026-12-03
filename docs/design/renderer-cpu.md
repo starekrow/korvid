@@ -538,3 +538,33 @@ neither (docs/design/render3-seam.md).
   `cubes3`, `ortho3` and `debug3` a few pixels at texel edges under nearest sampling. By FLIP
   the worst is a mean of 0.0014 and a 99.9th percentile of 0.061. Fast draws a different
   picture by design (half the pixels, nearest), kept exact against `references/cpu-fast`.
+
+## 3D slice 2: improvements to make
+
+Slice 2's light made the shading the CPU renderer's 3D frame (`docs/design/render3-notes.md`,
+"3D slice 2"). Stacks sampled at Good on orbit put 80% of the busy time in `shade` and what it
+calls, 38% in `brdf`, 7% in the fog and 8% in the rasterizer. The close skipped a point light
+at or past its range (exactly zero there, the same bytes), which took Good from 30.4 ms to
+19.8 ms and Fast from 9.4 to 7.0. Still to do, roughly by what each should buy:
+
+- **Shade eight pixels at once.** `shade` is scalar code at about 1,000 cycles a pixel. Its
+  pixels could be gathered by triangle within a tile and shaded in AVX2 lanes, built as
+  `renderer-cpu-raster`'s kernels are (the `fast` profile, a base path and an AVX2 path, chosen
+  at start-up, the same bytes on each). This is the step that puts a lit game at 60 fps at
+  Good.
+- **Lights by tile.** The cull keeps four lights an instance; a large instance (orbit's floor
+  and walls) carries lights that reach only some of its tiles. Testing each chosen light's
+  sphere against the tile's bounds once, before its pixels, would drop most of them before
+  any pixel.
+- **The fog's `exp`** is the engine's deterministic software `exp`, once a pixel. It could be
+  taken a tile at a time from the distances' range where the fog changes little across a tile,
+  or done in the SIMD lanes with the rest.
+- **The composite** (from slice 1) is still about 29 ms of tile work a frame at either setting:
+  a float tonemap a pixel at the output's size. It takes the SIMD lanes as the shading does;
+  None and Filmic could use a table per channel.
+- **Constant work hoisted per triangle**, where it is not already: whatever a material's
+  factors decide, and the maps a material does not have, out of the per-pixel path (not yet
+  measured).
+
+Each is held to the same rule as the rest of the renderer: the CPU's references the same bytes
+on every ISA path, and within the render gate's FLIP limits of Vulkan's.
