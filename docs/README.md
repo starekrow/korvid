@@ -58,7 +58,7 @@ most.
 | module | what it is |
 |---|---|
 | [core](../modules/core/README.md) | The engine's floor: memory, handles, modules, the tick and its phases, the scheduler, events, ktables, jobs, timers, the profiler. |
-| [math](../modules/math/README.md) | 2D math as plain structs: vectors, points, rectangles, colors, affine transforms, deterministic scalar functions. |
+| [math](../modules/math/README.md) | 2D and 3D math as plain structs: vectors, points, rectangles, colors, matrices, quaternions, placements, shapes, deterministic scalar functions. |
 
 **The world**
 
@@ -71,6 +71,16 @@ most.
 | [tilemap](../modules/tilemap/README.md) | Tiled maps as assets, drawn as sprites and queried by cell, layer and property. |
 | [level](../modules/level/README.md) | Places to be: a catalog of levels, loaded behind a fade with the sim held. |
 | [bulletml](../modules/bulletml/README.md) | BulletML patterns compiled to ops, with plain-data runners a game steps every tick. |
+
+**3D** (`docs/PRDs/3D-Roadmap.md`)
+
+| module | what it is |
+|---|---|
+| [scene3](../modules/scene3/README.md) | `Transform3` and the 3D hierarchy: any entity can be the child of one with a `Transform3`. |
+| [mesh3](../modules/mesh3/README.md) | The `Mesh3` component, its extract to the renderer, and shapes made in code. |
+| [render3](../modules/render3/README.md) | The 3D render interface: meshes, unlit materials, instances by delta, one view, the tonemaps. |
+| [camera3](../modules/camera3/README.md) | The 3D camera: following, orbiting, resolved at the frame's alpha; a free camera in dev builds. |
+| [debug3](../modules/debug3/README.md) | Lines, boxes, spheres and the rest in 3D, in dev and debug builds only. |
 
 **Words, UI and pictures**
 

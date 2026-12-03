@@ -417,7 +417,11 @@ Choices the draft made that the slice can still turn:
 
 ## Status
 
-Milestones 1 to 4 done on Linux.
+Milestones 1, 2, 3, 4 and 6 done on Linux; milestone 5 (D3D12 and Metal) not started, waiting
+for their machines: their 3D halves keep the 3D world and draw no view, and the gallery skips
+the 3D scenes there (`renderer3_supported`). The slice does not close until it is done and
+`tools/render-gate.sh` and `tools/determinism-check.sh` pass on Windows and macOS; orbit's
+tick-600 hash is pinned to Linux's for them.
 
 Milestone 1: the 3D math (`korvid/math/math3.h`, tested, the chain hash the same in debug,
 dev and ship), `Placement2` moved to `korvid/math/placement2.h`, `scene3`, and the seam: the
@@ -460,3 +464,9 @@ by FLIP. Its limits come from Vulkan against the CPU at Good: the worst scene's 
 99th percentile 0.040, 99.9th 0.061, set at 0.005, 0.08 and 0.15. One GPU only was at hand.
 The world image is `f32`, not the 16-bit the draft named, and the tonemaps run per pixel:
 `docs/design/renderer-cpu.md`, "3D slice 1", has why.
+
+Milestone 6: the numbers (`docs/design/render3-notes.md`: Vulkan and the CPU renderer at both
+settings with 10,000 moving instances, the perceptual measures, a 2D program's size), the 3D
+path in `docs/design/renderer.md`, the module READMEs, the task index, and the roadmap
+corrected ("Found in slice 1"). Not done: the profiler's GPU spans for the 3D passes, a
+`--check-sort` for the draw groups, a scene with the composite inside the post pass's target.

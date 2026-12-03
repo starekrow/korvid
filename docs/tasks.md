@@ -62,6 +62,15 @@ the [module catalog](README.md#modules) has everything.
 - **Write a custom shader for a material:** [render](../modules/render/README.md)
 - **Take a screenshot from the command line:** [frameloop](../modules/frameloop/README.md#using-it), `--screenshot`
 
+## 3D
+
+- **Draw meshes made in code:** [mesh3](../modules/mesh3/README.md), `Mesh3`, `shape3_box`, `renderer3_mesh_create`; [render3](../modules/render3/README.md), `Material3Desc`
+- **Place things in 3D and parent them:** [scene3](../modules/scene3/README.md), `Transform3`, `Local3`, `Parent`; [math](../modules/math/README.md#3d), `Placement3`, `quat`
+- **Follow the player with a 3D camera, or fly one:** [camera3](../modules/camera3/README.md), `Camera3`, `camera3_orbit`, F8
+- **Draw debug shapes in 3D:** [debug3](../modules/debug3/README.md), `debug3_box`, `debug3_axes`
+- **Put sprites under or over the 3D world:** [render3](../modules/render3/README.md), `View3::layer`
+- **See all of it in one program:** [orbit](../examples/orbit/README.md)
+
 ## Movement and collision
 
 - **Detect when two things touch:** [collision](../modules/collision/README.md), `Collider2`, `OverlapBegin`, `OverlapEnd`
@@ -101,4 +110,4 @@ the [module catalog](README.md#modules) has everything.
 
 ## Not built yet
 
-- **3D, physics, more animation types:** on the roadmap in [the project README](../README.md); 3D is planned in [the 3D roadmap](PRDs/3D-Roadmap.md)
+- **Models, lighting, 3D collision, skins, particles:** planned in [the 3D roadmap](PRDs/3D-Roadmap.md); physics and more animation types are on the roadmap in [the project README](../README.md)

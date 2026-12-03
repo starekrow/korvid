@@ -259,6 +259,40 @@ for each, its drawable presented by the frame's command buffer with the main one
 renderer draws into the window's software frame, the main target set aside for the pass, at
 the surface's own pixels, with no render scale and no tile cache.
 
+## The 3D path
+
+3D slice 1 (`docs/PRDs/3D-Slice-1-PRD.md`). Meshes are drawn the way sprites are, and only in a
+program that links `render3`.
+
+- **Where it lives.** The types and the GPU-free world (`korvid/render/types3.h`, `world3.h`,
+  `rw3_`) are `render`'s, so the backends see them; the functions a game calls (`renderer3_`)
+  are `render3`'s; each backend's 3D half is a source of its own (`src/render3.cc`), out of its
+  unity file. The core's frame calls the half through one hook per backend, `rc_hook3`, null
+  unless `render3` is linked (`docs/design/render3-seam.md`).
+- **The world.** Meshes packed into one vertex and one index array; materials as rows (sized
+  for slice 2's PBR fields); instances as persistent rows keyed by entity, with previous and
+  current placement and a tick stamp, written by `Mesh3Delta`s, so a Tick copies nothing and
+  only rows that were set upload. Each instance belongs to a draw group (a mesh and a
+  material) whose live count the world keeps; the groups with instances, by pipeline (opaque,
+  then mask; one- then two-sided) and material, are the draw order, made again only when a
+  group empties or fills.
+- **The frame** (the hook's points): Begin (whether a view draws, and its world layer), the
+  rows that changed among the uploads, the cull, scan and scatter after the sprite sort (each
+  live row interpolated by alpha, lerp and nlerp, its mesh's sphere against the frustum, a
+  rank in its group; one indexed indirect draw per group; the visible rows packed by group),
+  the world pass before the sprites' (an RGBA16F target and a D32F depth, reverse-Z, one
+  multi-draw-indirect per pipeline), and the composite in whichever pass draws the world
+  layer, before its buckets: exposure, the tonemap (None, Neutral, Filmic), premultiplied over
+  the layers below. Debug lines (dev and debug builds) follow the composite, as quads in clip
+  space tested against the world's depth.
+- **The colors.** Factors and vertex colors are linear; a base color texture is sampled as
+  sRGB; the world is linear until the composite; the output's encode is the one everything
+  gets.
+- **On the CPU** the same steps run in C++ (`docs/design/renderer-cpu.md`, "3D slice 1"): the
+  world into a float image at the target's size or half (`cpu_quality`), the composite and the
+  debug lines as span-function quads in the pass's own draws.
+- **Numbers**: `docs/design/render3-notes.md`.
+
 ## The core and the backends
 
 Slice 9 (docs/PRDs/Engine-Slice-9-PRD.md). Three backends draw this renderer: `renderer-vulkan` (Linux, Windows,

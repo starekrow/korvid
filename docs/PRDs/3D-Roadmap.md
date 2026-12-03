@@ -135,14 +135,17 @@ Correct from the first slice, so no later slice changes how existing content loo
   guesses from pixels.
 - **Lighting is linear**, into a 16-bit float target. Vertex colors and material factors
   are linear, as glTF defines them.
-- **One tonemap, one encode**, at the end of the world: exposure, a tonemap curve (a
-  filmic one by default, chosen per view) and the sRGB encode of the output. Fog and
+- **One tonemap, one encode**, at the end of the world: exposure, a tonemap curve (Khronos
+  PBR Neutral by default, so unlit colors look as authored; None and an ACES-fit Filmic as
+  well; chosen per view) and the sRGB encode of the output. Fog and
   particles happen before it, in linear light.
 - **2D above the world is unchanged.** Sprites drawn after the tonemap blend into the
   output as they do today.
-- **The CPU renderer** follows the same steps and may approximate them: a lower-precision
-  world target, the tonemap and encode as tables, dithering where banding shows. Its output
-  is checked against the GPU's with a perceptual measure, not bit for bit.
+- **The CPU renderer** follows the same steps and may approximate them. Slice 1 found it
+  needs few approximations: a float world image (more precise than the GPU's, not less), the
+  tonemap per pixel (Neutral looks at all three channels at once, so a table per channel
+  cannot serve it), and at its Fast setting half the resolution and nearest sampling. Its
+  output is checked against the GPU's with a perceptual measure (FLIP), not bit for bit.
 
 **The CPU renderer has a quality setting**, from *fast enough* to *good enough*: the world's
 resolution against the window's, antialiasing, the texture filter, and where the color
@@ -484,8 +487,28 @@ Dec 2, 2026, the open questions answered:
 - **The model format is `.mok`**, Korvid model.
 - **A depth prepass**: no position yet; whichever the slices find pays.
 
+## Found in slice 1
+
+Dec 2, 2026, at slice 1's close (`3D-Slice-1-PRD.md`, `docs/design/render3-notes.md`):
+
+- **The seam** is a hook, not a binding per program: `dispatch.cc` is not built per program,
+  and the backends are unity builds. The 3D types and the GPU-free world live in `render`, so
+  the backends see them; `render3` holds only what a game calls.
+- **Debug drawing goes through an append resource**, so calls from any system on any thread
+  need no lock and no order, and a ship build keeps only the module's record.
+- **Systems name 3D columns through filters** (`*[Transform3].Transform3`): the plain form
+  refuses a program that has no 3D ktable, and every 3D module must link into such programs.
+- **The perceptual limits**: Vulkan against the CPU renderer at Good shows a worst FLIP mean of
+  0.0014 and 99.9th percentile of 0.061 on the gallery's 3D scenes; the gate holds them to
+  0.005 and 0.15. Two GPUs against each other are still to be measured.
+- **The CPU renderer's composite** is the larger part of its 3D frame (a float tonemap a
+  pixel); the world's tiles at Good the next.
+- **D3D12 and Metal** keep the 3D world and draw no view yet: slice 1's milestone 5 waits for
+  their machines.
+
 ## Open
 
-- [ ] How a backend keeps its 3D code out of a 2D build (TD1): the first slice's first
-      milestone.
+- [x] How a backend keeps its 3D code out of a 2D build (TD1): one hook per backend, set
+      when `render3` is linked, and each backend's 3D half in sources compiled alone
+      (`docs/design/render3-seam.md`). Slice 1, milestone 1.
 - [ ] The Effekseer subset: which of its nodes, curves and renderers the engine draws.
