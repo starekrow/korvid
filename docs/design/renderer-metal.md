@@ -136,6 +136,54 @@ messages; 96 to 121 fps with vsync on a 120 Hz panel, 350 to 500 without.
   arcfire, the testbed with and without `--check-sort`). Milestone 3's near-100 fps did not
   come back and was not explained; nothing since touched the frame's pacing.
 
+## 3D (3D slice 1, milestone 5)
+
+`src/render3.mm`, compiled alone as the seam asks (`docs/design/render3-seam.md`), is
+renderer-vulkan's `render3.cc` with Metal's calls: the same tables, cull, scan and scatter
+(`cull3.metallib`, one serial compute encoder), the world target (RGBA16Float) and its
+reverse-Z depth (Depth32Float), the composite and the debug lines. What differs:
+
+- **Clip space.** `rw3_view_block`'s projection is Vulkan's (y down); the backend negates its
+  y row before writing the view block, as the sprite pass negates ortho2d. The frustum's
+  planes are the same planes either way. The mesh's triangles stay counter-clockwise in
+  Metal's window, so the front face is `MTLWindingCounterClockwise`.
+- **Indirect draws.** `cs_scan` writes Vulkan's `VkDrawIndexedIndirectCommand`, which is
+  `MTLDrawIndexedPrimitivesIndirectArguments` field for field, so the shader is shared. Metal
+  has no multi-draw: one `drawIndexedPrimitives` per group in the draw order. Slang's MSL
+  takes `[[instance_id]] - [[base_instance]]` for `SV_InstanceID`, as SPIR-V's, so
+  `gOrder[base + iid]` reads the same row.
+- **Two mesh pipelines, not four.** One- and two-sided are the encoder's cull mode on Metal,
+  so the four pipeline slots share two pipeline states.
+- **The textures.** `mesh3.slang` declares the sprites' argument buffer (`BindlessSet`) under
+  `KV_TARGET_METAL`, as `sprite_fragment.slangh` does: MSL refuses the unbounded array. It is
+  buffer 12, after the twelve tables; the vertices are buffer 30, out of Slang's way. The
+  frame's argument buffer is bound there and its textures made resident with
+  `rb_use_textures`. A dev build checks the indices against the reflection of `cull3`,
+  `mesh3`, `composite3` and `debug3`.
+- **The depth read.** debug3's lines read the world's depth as a `texture2d<float>`, which
+  Metal allows for Depth32Float; clean under `MTL_DEBUG_LAYER` and `MTL_SHADER_VALIDATION`.
+- **Include order.** The engine's headers come before Metal's in `render3.mm`:
+  `<os/object.h>` defines `os_release` as a macro, which takes `os_memory.h`'s function.
+
+**Against Vulkan.** The gallery's 3D scenes on the M3 Max are run to run identical and
+committed as references. `depth3` and `tonemap3_none` match Vulkan's and the CPU's exactly;
+the rest differ by one unit in a channel at most, except a handful of edge pixels. The floors
+of `cubes3`, `ortho3` and `debug3` are where it shows: their yellow is (192, 165, 19) here
+and (192, 166, 18) on Vulkan and the CPU, whose exact value is 165.53 and 18.45. A probe
+writing values across every 8-bit step into a `BGRA8Unorm_sRGB` target found Apple's encode
+rounding 923 of 4,096 the other way from the exact curve, at most 0.047 of a unit past the
+half (18.453 written as 19, 165.516 as 165); its sRGB decode of 8-bit texels is within
+0.02% of the curve. So it is the hardware's encode, not this half, and nothing short of
+encoding in the shader, which would change every 2D picture, moves it. Since a fifth of
+those pictures is that one color, FLIP's mean is 0.015 against Vulkan's (and the CPU's),
+over the 0.005 the CPU and Vulkan were held to; the 99th and 99.9th percentiles, 0.054 and
+0.10 at worst, are within theirs. The render gate holds a GPU backend other than Vulkan to
+a mean of 0.02 and the same percentiles.
+
+**On iOS** the 3D half builds for the device and the Simulator. The Simulator's GPU cannot
+run this renderer (above), so there the CPU renderer draws `orbit`, at a third of the
+window's pixels.
+
 ## Open, not blocking
 
 - **Read-only buffers are `device`, not `const device`.** Metal warns "writable resources in

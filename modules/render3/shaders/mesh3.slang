@@ -5,8 +5,21 @@
 // target holds it in RGBA16F until the composite tonemaps it.
 #include "render3_common.slangh"
 
+#if defined(KV_TARGET_METAL)
+// The sprites' argument buffer, as sprite_fragment.slangh declares it (MSL has no unbounded
+// texture array): samplers then textures, kMaxTextures of them. renderer-metal binds the
+// frame's at the buffer index after the tables.
+struct BindlessSet {
+    SamplerState samplers[2];    // nearest, linear
+    Texture2D    textures[1024]; // kMaxTextures
+};
+ParameterBlock<BindlessSet> gBindless;
+#define gSamplers gBindless.samplers
+#define gTextures gBindless.textures
+#else
 [[vk::binding(0, 1)]] SamplerState gSamplers[2]  KV_REG(s0);             // nearest, linear
 [[vk::binding(1, 1)]] Texture2D    gTextures[]   KV_REG_SPACE(t0, space1);
+#endif
 
 struct MeshIn {
     [[vk::location(0)]] float3 position : POSITION;

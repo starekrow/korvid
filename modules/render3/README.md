@@ -62,7 +62,7 @@ Header `korvid/render3/render3.h`:
 
 | name | kind | what |
 |---|---|---|
-| `renderer3_supported` | function | whether the drawing backend has its 3D half (Vulkan and the CPU renderer; D3D12 and Metal from 3D slice 1's milestone 5) |
+| `renderer3_supported` | function | whether the drawing backend has its 3D half (Vulkan, Metal and the CPU renderer; D3D12 from 3D slice 1's milestone 5) |
 | `renderer3_mesh_create`, `renderer3_mesh_destroy`, `renderer3_mesh_bounds` | functions | meshes; destruction deferred past the frames in flight |
 | `renderer3_material_create`, `renderer3_material_set`, `renderer3_material_destroy`, `renderer3_default_material` | functions | unlit materials; row 0 the default |
 | `renderer3_apply`, `renderer3_instance_count` | functions | instances by `Mesh3Delta` |
