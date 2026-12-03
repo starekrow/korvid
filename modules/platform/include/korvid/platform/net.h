@@ -236,6 +236,62 @@ bool net_connect_local_now(u16 port, NetSocket* out, f64 seconds, i32* err = nul
 // Closes a socket nobody adopted (one accept returned that is being turned away).
 void net_close(Handle fd);
 
+// ---- Names (net slice 1, N5) -------------------------------------------------------------
+// A host name's addresses, with a deadline that is kept. The OS's lookup blocks for as long
+// as its resolver likes and cannot be stopped; this one costs the caller `seconds` and no
+// more (less than 0: as long as it takes).
+//
+//   NetAddrs found; i32 err = 0;
+//   if (!net_lookup_now("example.com", 443, &found, 5.0, NetFamily::None, &err)) ... os_error_text(err)
+//   for (u32 i = 0; i < found.count; ++i) if (net_connect_now(found.at[i], &sock, 5.0)) break;
+//
+// - A literal address is parsed, not looked up, and `localhost` (and any name ending
+//   `.localhost`) is 127.0.0.1 and ::1 without asking anyone: a machine with no resolver,
+//   or a wrong hosts file, still reaches itself.
+// - The name is ASCII, as DNS holds it: letters, digits, hyphens and dots, 253 bytes at
+//   most. Anything else is Err::Invalid, with a log line naming the host and
+//   idna_to_ascii (the idna module), which turns a name as people write it into this.
+//   So is a name whose last part is a number (`1.2.3`): an address written wrongly,
+//   which some resolvers would take as one nobody meant.
+// - The order is the OS's: it sorts by RFC 6724 and knows the machine's routes. Duplicates
+//   are dropped, and a family the machine has no address of is not asked for.
+// - False, with *err: Err::NoName (no such host, or no address of the family asked for),
+//   Err::Again (the resolver could not answer now), Err::TimedOut, Err::Busy, Err::Invalid.
+//
+// On POSIX the lookup runs on a helper thread the caller waits on; at the deadline the
+// helper is left to finish and free what it holds. At most kNetLookupsLeft may be left
+// behind at once: the next lookup fails at once with Err::Busy and a log line, since a
+// resolver that has stopped answering should not be given a thread per call. Windows'
+// lookup can be cancelled, and is.
+//
+// A blocking call: a dev or debug build warns when a paced loop's system makes it.
+struct NetAddrs {
+    NetAddr at[16];
+    u32     count = 0;
+    bool    more  = false; // the OS had others, past the 16
+};
+constexpr u32 kNetLookupsLeft = 8;
+// Every address is given `port`. `only`: one family's addresses, or None for both.
+bool net_lookup_now(const char* host, u16 port, NetAddrs* out, f64 seconds,
+                    NetFamily only = NetFamily::None, i32* err = nullptr);
+
+// ---- This machine's addresses (net slice 1, N8) ------------------------------------------
+// One of an interface's addresses: an interface with three has three of these, with one
+// name and index.
+struct NetInterface {
+    char    name[64] = {};     // "eth0", "lo"; on Windows the adapter's friendly name
+    u32     index = 0;         // what a NetAddr's `scope` holds
+    NetAddr addr;              // port 0; a link-local IPv6 one has its scope
+    u8      prefix = 0;        // the network's bits: 24 for 192.168.1.9/24
+    NetAddr broadcast;         // IPv4, where the interface has one; else family None
+    bool    up = false, loopback = false, multicast = false, point_to_point = false;
+};
+// Calls `fn` once for each address this machine has, in the OS's order, until it says
+// false. How many calls were made, or -1 with *err. Blocking, and cheap: for a host that
+// wants to say where it can be reached, and to pick an interface for a link-local
+// address or a multicast group.
+i32 net_interfaces(bool (*fn)(void* user, const NetInterface& i), void* user, i32* err = nullptr);
+
 // ---- Unix-domain sockets, for a thread of its own (KR49) ------------------------------
 // A stream socket to a name on this machine, for code that speaks a local protocol (D-Bus,
 // a desktop portal) from a thread of its own rather than once per frame: its wait is exact

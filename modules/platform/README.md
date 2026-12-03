@@ -72,6 +72,24 @@ char shown[kNetAddrText];
 net_addr_format(a, shown, sizeof shown);             // "10.0.0.2:7000", "[fe80::1%2]:7000"
 ```
 
+**Names** (`net.h`, net slice 1). `net_lookup_now` gives a host name's addresses under a
+deadline that is kept: the OS's lookup cannot be stopped, so on POSIX it runs on a helper
+thread that is left to finish when the caller's time is up (8 left behind at most, then
+`Err::Busy`), and on Windows it is cancelled. A literal address is parsed and `localhost`
+is loopback, with no resolver asked. The name is ASCII, as DNS holds it: one that is not
+is `Err::Invalid`, and the `idna` module is what turns a name as people write it into that.
+A name that does not exist is `Err::NoName`.
+
+```cpp
+NetAddrs found; i32 err = 0;
+if (!net_lookup_now(host, 443, &found, 5.0, NetFamily::None, &err)) return fail(os_error_text(err));
+for (u32 i = 0; i < found.count; ++i) if (net_connect_now(found.at[i], &sock, 5.0)) break;
+```
+
+`net_interfaces` lists this machine's addresses, one call for each, with the interface's
+name and index, the prefix and (IPv4) the broadcast address: for a host that wants to say
+where it can be reached.
+
 **Unix-domain sockets** (`net.h`, KR49) are for the other way of using a socket: a thread of
 its own that speaks a local protocol (D-Bus, a desktop portal). `net_connect_unix_now`
 reaches a name (a path, or Linux's abstract namespace), `net_socket_pair` makes two ends
@@ -463,6 +481,8 @@ Header `korvid/platform/net.h`:
 | `NetSocket` | record | `adopt(handle)`, `read(buf, cap)` (bytes, 0, or -1 closed), `read(buf, cap, seconds)` (waits for bytes or the end), `write(data, size)`, `write_str(s)`, `write_now(data, size, seconds)` (blocks till the kernel has it all; false: over, or with `seconds`, the time ran out and the rest is queued), `flush()`, `shut_write(seconds)` (half-close: what is queued, then no more; reads go on), `set_nodelay(on)`, `pending()`, `room()`, `close()`, `is_open()`, `link()`, `out_limit`, `closed`, `shut`, `error`, `peer`, `local`, `bytes_in`, `bytes_out`, `dropped` |
 | `net_connect(addr, &sock, &err)`, `net_connect_now(addr, &sock, seconds, &err)` | functions | a connect to an address of either family: non-blocking, or waiting for the answer (false: refused, or `Err::TimedOut`). A link-local IPv6 address with no scope is `Err::Invalid` |
 | `net_connect_local(port, &sock)`, `net_connect_local_now(port, &sock, seconds, &err)` | functions | the same to `127.0.0.1`, for tools and tests |
+| `net_lookup_now(host, port, &addrs, seconds, only, &err)`, `NetAddrs` (`at[16]`, `count`, `more`), `kNetLookupsLeft` | function, record, constant | a name's addresses in the OS's order, each at `port`, waiting no longer than `seconds`; false with `Err::NoName`, `Again`, `TimedOut`, `Busy` or `Invalid`. Literals and `localhost` need no resolver |
+| `net_interfaces(fn, user, &err)`, `NetInterface` | function, record | `fn` once for each address of this machine (`name`, `index`, `addr`, `prefix`, `broadcast`, `up`, `loopback`, `multicast`, `point_to_point`); the count, or -1 |
 | `net_connect_unix_now(name, NetUnixName::Path or Abstract, &sock, seconds, &err)`, `net_socket_pair(&a, &b, &err)` | functions | a Unix-domain socket by name (ENOENT, ECONNREFUSED, ENAMETOOLONG; Abstract is Linux's), or two connected ends (POSIX; EAFNOSUPPORT on Windows) |
 | `NetSocket::read_with(buf, cap, handles, cap, &got)`, `write_now_with(data, size, handles, count, seconds)`, `handles_dropped` | methods, field | descriptors across a Unix-domain socket: those received become handles (a socket, a pipe, else a file) the caller owns; at most `kNetMaxHandles` (16) a time |
 | `NetWaker` (`open`, `close`, `wake`, `is_open`), `net_wait(sock, want_write, &waker, seconds)`, `kNetReadable`, `kNetWritable`, `kNetWoken` | record, function, constants | a thread's exact wait on its socket, ended by another thread's `wake()`: what happened, or 0 when the time ran out |
