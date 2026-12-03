@@ -1154,6 +1154,56 @@ View3 scene_sky3(Gallery& g, Sky3 kind) {
     return v;
 }
 
+
+// MSAA: thin wires at angles, poles to the horizon and a chain-link fence (a mask material, its
+// holes cut by alpha) in front of a lit wall, at `samples` a pixel.
+Handle fence_texture(Gallery& g) {
+    const u32 n = 64;
+    u8 px[n * n * 4];
+    for (u32 y = 0; y < n; ++y)
+        for (u32 x = 0; x < n; ++x) {
+            // Two diagonal wires a cell, each a few texels wide with a soft edge in alpha.
+            i32 a = (i32)((x + y) % 32), b = (i32)((x + n - y) % 32);
+            i32 da = a < 16 ? a : 32 - a, db = b < 16 ? b : 32 - b;
+            i32 d = da < db ? da : db;
+            u8 alpha = d <= 1 ? 255 : d == 2 ? 160 : d == 3 ? 60 : 0;
+            u8* q = px + (y * n + x) * 4;
+            q[0] = 200; q[1] = 205; q[2] = 210; q[3] = alpha;
+        }
+    return make_texture(g, "gallery.fence", n, n, px);
+}
+
+View3 scene_msaa3(Gallery& g, u32 samples) {
+    Handle wall = lit3(g, "wall", color_rgba(0.35f, 0.4f, 0.5f), 0.0f, 0.8f);
+    Handle wire = lit3(g, "wire", color_rgba(0.95f, 0.9f, 0.8f), 1.0f, 0.3f);
+    Material3Desc d;
+    d.name = "fence";
+    d.unlit = false;
+    d.metallic = 1.0f;
+    d.roughness = 0.4f;
+    d.base_color_map = texture_map3(fence_texture(g), Filter3::Linear);
+    d.base_color_map.min = Filter3::Trilinear;
+    d.base_color_map.scale[0] = 6.0f;
+    d.base_color_map.scale[1] = 3.0f;
+    d.alpha_mode = AlphaMode3::Mask;
+    d.double_sided = true;
+    Handle fence = renderer3_material_create(g.r, d);
+    put3(g, g.box, wall, placement3_at(point3{0, 1.5f, -6}, quat{}, vec3{14, 5, 0.2f}));
+    put3(g, g.plane, fence, placement3_at(point3{1.5f, 1.2f, -3}, quat_axis_angle(vec3_y(), -0.5f) * quat_axis_angle(vec3_x(), KV_PI * 0.5f),
+                                          vec3{6, 1, 3}));
+    for (u32 i = 0; i < 7; ++i) // wires from near to far, turned a little more each
+        put3(g, g.box, wire, placement3_at(point3{-2.5f, 0.4f + 0.45f * (f32)i, -2.0f - 0.3f * (f32)i}, quat_axis_angle(vec3_z(), 0.05f + 0.12f * (f32)i),
+                                           vec3{5, 0.02f, 0.02f}));
+    for (u32 i = 0; i < 12; ++i) // poles to the horizon
+        put3(g, g.box, wire, placement3_at(point3{-6.0f + 0.15f * (f32)i, 1.0f, -5.5f + 0.3f * (f32)i}, quat{}, vec3{0.03f, 2.0f, 0.03f}));
+    View3 v = look(point3{0, 1.6f, 3}, point3{0, 1.2f, -4});
+    studio(v, 3.0f);
+    v.samples = samples;
+    v.clear = true;
+    v.clear_color = color_rgba(0.05f, 0.05f, 0.06f);
+    return v;
+}
+
 // ---- the run ---------------------------------------------------------------------------------
 
 // A window whose framebuffer is kWidth x kHeight pixels on this display.
@@ -1252,22 +1302,25 @@ int run(int argc, char** argv) {
         // The 3D scenes, where the backend draws 3D (3D slice 1).
         if (renderer3_supported(g.r)) {
             make_meshes3(g);
-            auto scene3 = [&](const char* name, auto build) {
+            // Slice 1's scenes keep one sample, so their pictures stay what slice 1 made them
+            // (and comparable with the CPU's until it antialiases); slice 2's take the default.
+            auto scene3 = [&](const char* name, auto build, bool slice1 = false) {
                 if (!want(name)) return;
                 clear(g); clear3(g); tick(g);
                 View3 v = build(g);
+                if (slice1) v.samples = 1;
                 flush(g); flush3(g);
                 renderer3_view(g.r, &v);
                 shoot(g, name, view_of(0.0f));
             };
-            scene3("cubes3", scene_cubes3);
-            scene3("ortho3", scene_ortho3);
-            scene3("depth3", scene_depth3);
-            scene3("tonemap3_none", [](Gallery& gg) { return scene_tonemap3(gg, Tonemap3::None); });
-            scene3("tonemap3_neutral", [](Gallery& gg) { return scene_tonemap3(gg, Tonemap3::Neutral); });
-            scene3("tonemap3_filmic", [](Gallery& gg) { return scene_tonemap3(gg, Tonemap3::Filmic); });
+            scene3("cubes3", scene_cubes3, true);
+            scene3("ortho3", scene_ortho3, true);
+            scene3("depth3", scene_depth3, true);
+            scene3("tonemap3_none", [](Gallery& gg) { return scene_tonemap3(gg, Tonemap3::None); }, true);
+            scene3("tonemap3_neutral", [](Gallery& gg) { return scene_tonemap3(gg, Tonemap3::Neutral); }, true);
+            scene3("tonemap3_filmic", [](Gallery& gg) { return scene_tonemap3(gg, Tonemap3::Filmic); }, true);
 #if KV_DEV
-            scene3("debug3", scene_debug3);
+            scene3("debug3", scene_debug3, true);
             g.debug3.free();
 #endif
             // 3D slice 2: mip levels and samplers; light, fog and sky; the sample models.
@@ -1280,6 +1333,8 @@ int run(int argc, char** argv) {
             scene3("fog3_exp2", [](Gallery& gg) { return scene_fog3(gg, Fog3::Exp2); });
             scene3("sky3_gradient", [](Gallery& gg) { return scene_sky3(gg, Sky3::Gradient); });
             scene3("sky3_cube", [](Gallery& gg) { return scene_sky3(gg, Sky3::Cubemap); });
+            scene3("msaa3_1x", [](Gallery& gg) { return scene_msaa3(gg, 1); });
+            scene3("msaa3_4x", [](Gallery& gg) { return scene_msaa3(gg, 4); });
             const char* const models[][2] = {{"models3_transform", "TextureTransformTest"}, {"models3_settings", "TextureSettingsTest"},
                                              {"models3_coords", "TextureCoordinateTest"}, {"models3_orientation", "OrientationTest"},
                                              {"models3_alpha", "AlphaBlendModeTest"}, {"models3_spheres", "MetalRoughSpheres"},

@@ -6,6 +6,7 @@
 // Lambert diffuse, GGX specular with the height-correlated Smith visibility and Schlick's
 // Fresnel, under the view's ambient (its specular by an analytic fit of the split sum), its
 // directional lights and the instance's point lights; then its emission; then the view's fog.
+// A mask material takes its coverage from its alpha under MSAA.
 // The world target holds it in RGBA16F until the composite tonemaps it.
 #include "render3_common.slangh"
 
@@ -211,10 +212,29 @@ float4 fs_opaque(MeshVaryings i, bool front : SV_IsFrontFace) : SV_Target {
     return float4(shade(i, front).rgb, 1.0);
 }
 
+struct MaskOut {
+    float4 color    : SV_Target;
+    uint   coverage : SV_Coverage;
+};
+
+// A mask material: under one sample, what falls below the cutoff is discarded; under more,
+// alpha to coverage, done here so the target's alpha stays 1: the alpha sharpened about the
+// cutoff over a pixel's change of it, as that many of the samples.
 [shader("fragment")]
-float4 fs_mask(MeshVaryings i, bool front : SV_IsFrontFace) : SV_Target {
+MaskOut fs_mask(MeshVaryings i, bool front : SV_IsFrontFace) {
     GpuMaterial3 m = gMaterials3[i.material];
     float alpha = (i.color * map_texel(m.maps[0], i)).a;
-    if (alpha < m.alpha_cutoff) discard;
-    return float4(shade(i, front).rgb, 1.0);
+    uint n = (uint)gView[0].forward.w;
+    MaskOut o;
+    o.coverage = 0xFFFFFFFFu;
+    if (n <= 1u) {
+        if (alpha < m.alpha_cutoff) discard;
+    } else {
+        float a = (alpha - m.alpha_cutoff) / max(fwidth(alpha), 1e-4) + 0.5;
+        uint k = (uint)round(saturate(a) * (float)n);
+        if (k == 0u) discard;
+        o.coverage = (1u << k) - 1u;
+    }
+    o.color = float4(shade(i, front).rgb, 1.0);
+    return o;
 }

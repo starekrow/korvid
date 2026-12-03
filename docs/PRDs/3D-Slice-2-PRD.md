@@ -417,3 +417,22 @@ Found on the way:
 - **Four lights an instance shows its seams** on anything large: the floor in `lights3` is
   tiles, and still shows where neighbouring tiles chose differently. The clustered list the
   PRD leaves for later is what removes it.
+
+Milestone 4 done on Linux (Vulkan):
+
+- `View3::samples` (and `Camera3::samples`), 4 by default: the world target and its depth
+  multisampled and resolved by dynamic rendering as the pass ends (color by average, depth by
+  its nearest sample where the device can), so the composite and debug3 read single-sampled
+  images as before. Mask materials take coverage from alpha in the shader (`SV_Coverage`),
+  not the hardware's alpha to coverage, which would write fractional alpha into the target the
+  composite reads as coverage.
+- The gallery's `msaa3_1x` and `msaa3_4x`. Slice 1's scenes are drawn at one sample, so their
+  pictures stay byte-identical (and within the CPU's limits until the CPU antialiases);
+  slice 2's take the default.
+
+Found on the way:
+
+- **The sprites' push block was pushed once a frame**, at the sort, and the world pass binds
+  pipelines of another layout, which leaves push constants undefined; at one sample it held by
+  luck, and RADV's depth resolve took it away (the sprites under the world vanished). The world
+  pass now marks the block stale, as the composite did.

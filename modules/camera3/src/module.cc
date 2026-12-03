@@ -46,6 +46,7 @@ View3 view_of(const Camera3& c, const Placement3& p) {
     v.exposure = c.exposure;
     v.tonemap = c.tonemap;
     v.view_mask = c.view_mask;
+    v.samples = c.samples;
     v.env = c.env;
     return v;
 }

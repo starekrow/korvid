@@ -102,12 +102,13 @@ else fail "gallery differs from references/cpu"; cat "$out/compare.log"; fi
 # The 3D scenes (3D slice 1) against Vulkan's by the perceptual measure; the rest as before.
 mkdir -p "$out/3d"
 for f in "$out"/gallery_*3.ppm "$out"/gallery_*3_*.ppm; do [ -f "$f" ] && mv "$f" "$out/3d/"; done
-# 3D slice 2's light, fog, sky and minified textures, until the CPU draws them (its milestone
-# 5): exact against references/cpu above, and not yet held to Vulkan's.
+# 3D slice 2's light, fog, sky, minified textures and antialiasing, until the CPU draws them
+# (its milestone 5): exact against references/cpu above, and not yet held to Vulkan's.
 mkdir -p "$out/3d-later"
 rm -f "$out/3d-later"/*.ppm
-for s in mips3 pbr3 lights3 normal3 fog3_linear fog3_exp fog3_exp2 sky3_gradient sky3_cube models3_transform models3_settings \
-         models3_coords models3_orientation models3_alpha models3_spheres models3_normals models3_mirror models3_emissive; do
+for s in mips3 pbr3 lights3 normal3 fog3_linear fog3_exp fog3_exp2 sky3_gradient sky3_cube msaa3_1x msaa3_4x models3_transform \
+         models3_settings models3_coords models3_orientation models3_alpha models3_spheres models3_unlit models3_normals \
+         models3_mirror models3_emissive; do
     [ -f "$out/3d/gallery_$s.ppm" ] && mv "$out/3d/gallery_$s.ppm" "$out/3d-later/"
 done
 printf 'note against Vulkan'"'"'s, not yet (3D slice 2'"'"'s milestone 5 brings them to the CPU): %s\n' "$(cd "$out/3d-later" && ls | sed 's/^gallery_//; s/[.]ppm$//' | tr '\n' ' ')"

@@ -185,6 +185,8 @@ struct Renderer : RenderCore {
     VkPhysicalDeviceMemoryProperties mem_props{};
     bool                     multi_draw_indirect = false;
     f32                      max_anisotropy = 0.0f; // 0: none; render3's trilinear samplers use up to 8
+    VkSampleCountFlags       msaa_counts = VK_SAMPLE_COUNT_1_BIT; // render3's world target and depth both take these
+    bool                     depth_resolve_max = false;          // a multisampled depth resolves to its nearest (else its first) sample
     bool                     debug_utils = false; // VK_EXT_debug_utils: names and labels for capture tools
     GpuProfiler              gpu_prof;
 

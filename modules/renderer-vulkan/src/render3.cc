@@ -88,7 +88,9 @@ struct R3 {
     Buffer                debug_lines[kFramesInFlight];
 #endif
 
-    Image3     target, depth;
+    Image3     target, depth;  // single-sampled: what the composite and debug3 read
+    Image3     ms_target, ms_depth; // multisampled, resolved into the two above; none at 1 sample
+    u32        samples = 1;     // the mesh and sky pipelines' and the multisampled images' count
     VkExtent2D extent{0, 0};
     bool       drawing = false; // this frame draws a view
     u32        warned_unorm = 0; // texture slots whose UNORM format was logged (a few)
@@ -176,7 +178,8 @@ bool fit_tables(Renderer* r, R3& s) {
     return true;
 }
 
-bool make_image(Renderer* r, Image3& img, VkFormat format, VkImageUsageFlags usage, VkImageAspectFlags aspect, VkExtent2D e, const char* name) {
+bool make_image(Renderer* r, Image3& img, VkFormat format, VkImageUsageFlags usage, VkImageAspectFlags aspect, VkExtent2D e, const char* name,
+                u32 samples = 1) {
     VkImageCreateInfo ici{};
     ici.sType         = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
     ici.imageType     = VK_IMAGE_TYPE_2D;
@@ -184,7 +187,7 @@ bool make_image(Renderer* r, Image3& img, VkFormat format, VkImageUsageFlags usa
     ici.extent        = {e.width, e.height, 1};
     ici.mipLevels     = 1;
     ici.arrayLayers   = 1;
-    ici.samples       = VK_SAMPLE_COUNT_1_BIT;
+    ici.samples       = (VkSampleCountFlagBits)samples;
     ici.tiling        = VK_IMAGE_TILING_OPTIMAL;
     ici.usage         = usage;
     ici.sharingMode   = VK_SHARING_MODE_EXCLUSIVE;
@@ -224,16 +227,23 @@ void destroy_image_now(Renderer* r, Image3& img) {
     img = Image3{};
 }
 
-// The targets for an output of this size: made again when it moved.
+// The targets for an output of this size and samples: made again when either moved.
 bool fit_targets(Renderer* r, R3& s, u32 width, u32 height) {
-    if (s.target.image && s.extent.width == width && s.extent.height == height) return true;
+    bool ms = s.samples > 1;
+    if (s.target.image && s.extent.width == width && s.extent.height == height && (s.ms_target.image != VK_NULL_HANDLE) == ms) return true;
     if (s.target.image) { retire_image(r, s.target); retire_image(r, s.depth); }
+    if (s.ms_target.image) { retire_image(r, s.ms_target); retire_image(r, s.ms_depth); }
     VkExtent2D e{width, height};
     if (!make_image(r, s.target, kWorldFormat, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT, e, "world3 target") ||
         !make_image(r, s.depth, kDepthFormat, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, e, "world3 depth"))
         return false;
+    if (ms && (!make_image(r, s.ms_target, kWorldFormat, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT, VK_IMAGE_ASPECT_COLOR_BIT, e,
+                           "world3 target (samples)", s.samples) ||
+               !make_image(r, s.ms_depth, kDepthFormat, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, e,
+                           "world3 depth (samples)", s.samples)))
+        return false;
     s.extent = e;
-    KV_INFO("vulkan", "world3 target %ux%u", width, height);
+    KV_INFO("vulkan", "world3 target %ux%u, %u samples", width, height, s.samples);
     return true;
 }
 
@@ -348,7 +358,7 @@ bool make_compute(Renderer* r, R3& s, const char* entry, VkPipeline* out) {
 // sky: no vertex layout, tested for equality with the cleared depth and not written.
 VkPipeline make_graphics(Renderer* r, VkPipelineLayout layout, VkShaderModule vm, const char* vs, VkShaderModule fm, const char* fs,
                          u32 mesh, bool cull, VkFormat color_format, const VkPipelineColorBlendAttachmentState& attachment, const char* label,
-                         bool sky = false) {
+                         bool sky = false, u32 samples = 1) {
     VkPipelineShaderStageCreateInfo stages[2]{};
     stages[0].sType  = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     stages[0].stage  = VK_SHADER_STAGE_VERTEX_BIT;
@@ -396,7 +406,7 @@ VkPipeline make_graphics(Renderer* r, VkPipelineLayout layout, VkShaderModule vm
     raster.lineWidth   = 1.0f;
     VkPipelineMultisampleStateCreateInfo multisample{};
     multisample.sType                = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
-    multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    multisample.rasterizationSamples = (VkSampleCountFlagBits)samples;
     VkPipelineDepthStencilStateCreateInfo depth{};
     depth.sType            = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
     depth.depthTestEnable  = mesh || sky ? VK_TRUE : VK_FALSE;
@@ -437,12 +447,8 @@ VkPipeline make_graphics(Renderer* r, VkPipelineLayout layout, VkShaderModule vm
     return out;
 }
 
-bool make_pipelines(Renderer* r, R3& s) {
-    if (!rb_load_shader(r, "cull3.spv", &s.cull_shader) || !rb_load_shader(r, "mesh3.spv", &s.mesh_shader) ||
-        !rb_load_shader(r, "composite3.spv", &s.composite_shader) || !rb_load_shader(r, "sky3.spv", &s.sky_shader))
-        return false;
-    if (!make_compute(r, s, "cs_cull", &s.cs_cull) || !make_compute(r, s, "cs_scan", &s.cs_scan) || !make_compute(r, s, "cs_scatter", &s.cs_scatter))
-        return false;
+// The pipelines that draw into the world target, at its samples.
+bool make_world_pipelines(Renderer* r, R3& s) {
     VkPipelineColorBlendAttachmentState none{};
     none.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
     static const char* const names[kR3Pipelines] = {"mesh3 opaque", "mesh3 opaque two-sided", "mesh3 mask", "mesh3 mask two-sided",
@@ -450,11 +456,38 @@ bool make_pipelines(Renderer* r, R3& s) {
     for (u32 p = 0; p < kR3Pipelines; ++p) {
         bool q = p >= 4;
         s.pipes[p] = make_graphics(r, s.layout, s.mesh_shader, q ? "vs_mesh_q" : "vs_mesh", s.mesh_shader, (p & 2) ? "fs_mask" : "fs_opaque", q ? 2 : 1,
-                                   (p & 1) == 0, kWorldFormat, none, names[p]);
+                                   (p & 1) == 0, kWorldFormat, none, names[p], false, s.samples);
         if (!s.pipes[p]) return false;
     }
-    s.sky = make_graphics(r, s.layout, s.sky_shader, "vs_sky", s.sky_shader, "fs_sky", 0, false, kWorldFormat, none, "sky3", true);
+    s.sky = make_graphics(r, s.layout, s.sky_shader, "vs_sky", s.sky_shader, "fs_sky", 0, false, kWorldFormat, none, "sky3", true, s.samples);
     return s.sky != VK_NULL_HANDLE;
+}
+
+bool make_pipelines(Renderer* r, R3& s) {
+    if (!rb_load_shader(r, "cull3.spv", &s.cull_shader) || !rb_load_shader(r, "mesh3.spv", &s.mesh_shader) ||
+        !rb_load_shader(r, "composite3.spv", &s.composite_shader) || !rb_load_shader(r, "sky3.spv", &s.sky_shader))
+        return false;
+    if (!make_compute(r, s, "cs_cull", &s.cs_cull) || !make_compute(r, s, "cs_scan", &s.cs_scan) || !make_compute(r, s, "cs_scatter", &s.cs_scatter))
+        return false;
+    return make_world_pipelines(r, s);
+}
+
+// The samples a view asks for, as the device has them: the most it takes at or below.
+u32 samples_for(const Renderer* r, u32 asked) {
+    u32 n = asked >= 8 ? 8 : asked >= 4 ? 4 : asked >= 2 ? 2 : 1;
+    while (n > 1 && !(r->msaa_counts & n)) n /= 2;
+    return n;
+}
+
+// The world pipelines and targets at the view's samples: made again when they move.
+bool fit_samples(Renderer* r, R3& s, u32 asked) {
+    u32 n = samples_for(r, asked);
+    if (n == s.samples) return true;
+    for (VkPipeline& p : s.pipes) { if (p) rb_defer_destroy(r, Garbage::PipelineKind, (u64)p); p = VK_NULL_HANDLE; }
+    if (s.sky) rb_defer_destroy(r, Garbage::PipelineKind, (u64)s.sky);
+    s.sky = VK_NULL_HANDLE;
+    s.samples = n;
+    return make_world_pipelines(r, s);
 }
 
 // The composite draws into the swapchain's format (the post target has the same).
@@ -501,6 +534,8 @@ void destroy_now(Renderer* r, R3& s) {
     for (Buffer& b : s.lights) rb_destroy_buffer(r, b);
     destroy_image_now(r, s.target);
     destroy_image_now(r, s.depth);
+    destroy_image_now(r, s.ms_target);
+    destroy_image_now(r, s.ms_depth);
     VkPipeline pipes[] = {s.cs_cull, s.cs_scan, s.cs_scatter, s.composite, s.sky};
     for (VkPipeline p : pipes) if (p) vkDestroyPipeline(r->device, p, nullptr);
     for (VkPipeline p : s.pipes) if (p) vkDestroyPipeline(r->device, p, nullptr);
@@ -695,6 +730,7 @@ void compute(Renderer* r, R3& s, FrameInFlight& f, const RenderView& view) {
     u32 lights = rw3_light_table(w, view.alpha, (GpuLight3*)s.lights[fi].mapped, kR3MaxLights);
     GpuView3 block;
     rw3_view_block(w, (f32)f.width / (f32)(f.height ? f.height : 1), view.alpha, lights, block);
+    block.forward[3] = (f32)s.samples;
     if (w.view.env.sky == Sky3::Cubemap)
         for (u32 k = 0; k < 6; ++k) block.sky_slots[k] = w.view.env.sky_faces[k].is_null() ? 0 : renderer_texture_slot(r, w.view.env.sky_faces[k]);
     memcpy(s.views[fi].mapped, &block, sizeof block);
@@ -739,10 +775,22 @@ void world_pass(Renderer* r, R3& s, FrameInFlight& f) {
     // The last frame's composite read the target; what it held is not wanted.
     image_barrier(cmd, s.target.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, 0, VK_IMAGE_LAYOUT_UNDEFINED,
                   VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-    image_barrier(cmd, s.depth.image, VK_IMAGE_ASPECT_DEPTH_BIT, VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
-                  VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-                  VK_IMAGE_LAYOUT_UNDEFINED, VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
-                  VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL);
+    // A resolve writes its destination, depth too, in the color attachment output stage.
+    const VkPipelineStageFlags2 depth_stages = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT |
+                                               VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+    const VkAccessFlags2 depth_access = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
+                                        VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+    image_barrier(cmd, s.depth.image, VK_IMAGE_ASPECT_DEPTH_BIT, depth_stages | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                  VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                  VK_IMAGE_LAYOUT_UNDEFINED, depth_stages, depth_access, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL);
+    bool ms = s.samples > 1;
+    if (ms) { // the samples: last frame's are not wanted either
+        image_barrier(cmd, s.ms_target.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                      VK_IMAGE_LAYOUT_UNDEFINED, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                      VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        image_barrier(cmd, s.ms_depth.image, VK_IMAGE_ASPECT_DEPTH_BIT, depth_stages, depth_access, VK_IMAGE_LAYOUT_UNDEFINED, depth_stages,
+                      depth_access, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL);
+    }
     const View3& v = w.view;
     VkRenderingAttachmentInfo color{};
     color.sType       = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
@@ -758,6 +806,18 @@ void world_pass(Renderer* r, R3& s, FrameInFlight& f) {
     depth.loadOp      = VK_ATTACHMENT_LOAD_OP_CLEAR;
     depth.storeOp     = VK_ATTACHMENT_STORE_OP_STORE; // debug3 tests against it after the composite
     depth.clearValue.depthStencil = {0.0f, 0};          // reverse-Z: far
+    if (ms) { // drawn into the samples, resolved into the target (their average) and the depth (the nearest, where the device can)
+        color.imageView = s.ms_target.view;
+        color.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        color.resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT;
+        color.resolveImageView = s.target.view;
+        color.resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        depth.imageView = s.ms_depth.view;
+        depth.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        depth.resolveMode = r->depth_resolve_max ? VK_RESOLVE_MODE_MAX_BIT : VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
+        depth.resolveImageView = s.depth.view;
+        depth.resolveImageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+    }
     VkRenderingInfo ri{};
     ri.sType                = VK_STRUCTURE_TYPE_RENDERING_INFO;
     ri.renderArea           = {{0, 0}, s.extent};
@@ -804,10 +864,14 @@ void world_pass(Renderer* r, R3& s, FrameInFlight& f) {
                   VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     // The depth, for debug3's lines to test against after the composite.
-    image_barrier(cmd, s.depth.image, VK_IMAGE_ASPECT_DEPTH_BIT, VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
-                  VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+    image_barrier(cmd, s.depth.image, VK_IMAGE_ASPECT_DEPTH_BIT, VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                  VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
+                  VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
                   VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL);
     rb_label_end(r, cmd);
+    // Other layouts were bound, and a resolve may use push constants of the driver's own: the
+    // sprites push theirs again (their block is otherwise pushed once a frame, at the sort).
+    f.push_stale = true;
 }
 
 #if KV_DEV
@@ -961,7 +1025,7 @@ bool frame3(Renderer* r, FrameInFlight* f, const RenderView& view, Rc3Point at, 
 #endif
             return false;
         }
-        if (!fit_targets(r, *s, f->width, f->height) || !fit_composite(r, *s)) return false;
+        if (!fit_samples(r, *s, s->world.view.samples) || !fit_targets(r, *s, f->width, f->height) || !fit_composite(r, *s)) return false;
         s->drawing = true;
         *layer = s->world.view.layer;
         return true;

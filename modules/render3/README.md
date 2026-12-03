@@ -51,6 +51,15 @@ the camera) in linear light; then the sky where nothing was drawn (a gradient, o
 as a cubemap), fogged toward the horizon if the view asks. Under no light a lit material is
 its emission alone, and slice 1's views (no light, unlit materials) draw as they did.
 
+**MSAA** (3D slice 2). The world target and its depth take `View3::samples` a pixel (4 by
+default; the most the device has at or below), resolved as the pass ends: color to the
+samples' average, depth to their nearest where the device can (else the first), into the
+single-sampled target the composite reads and the depth debug3 tests against, so the resolve
+is before the tonemap. A mask material takes coverage from its alpha (sharpened about its
+cutoff over a pixel's change of it) through the shader's coverage output rather than the
+hardware's alpha to coverage, so the target's alpha, which the composite reads as the world's
+coverage, stays 1. One sample is slice 1's path exactly.
+
 **The color pipeline.** Factors and vertex colors are linear; the base color texture is
 sampled as sRGB (one made `RGBA8_UNORM` is logged by name and read as it is); the world stays
 linear until the tonemap: `None` clamps, `Neutral` (Khronos PBR Neutral, the default) leaves
@@ -131,12 +140,13 @@ What the module registers with the engine: nothing but its startup. Its shaders 
 - **The CPU renderer draws light, fog and sky from 3D slice 2's milestone 5**: until then it
   draws every material unlit, with no sky.
 - **One view a frame.** `View3` is a record so slice 5 can draw several.
+- **Changing `samples` makes the world's pipelines and targets again** on the next frame
+  (logged); it is a setting, not a per-frame choice.
 
 ## Not in this module
 
 The `Mesh3` component and its extract (`mesh3`), cameras (`camera3`), debug drawing
-(`debug3`), models from files (`model3`), point lights as components (`light3`), MSAA (3D
-slice 2's milestone 4).
+(`debug3`), models from files (`model3`), point lights as components (`light3`).
 
 ## Seen in
 

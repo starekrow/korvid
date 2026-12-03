@@ -98,7 +98,7 @@ struct GpuView3 {
     u32 lights;        // the frame's light table's length
     u32 suns;          // directional lights, up to 4
     f32 camera[4];     // xyz; w 1 for orthographic (the view's direction is then `forward`)
-    f32 forward[4];    // the camera's -z in the world
+    f32 forward[4];    // the camera's -z in the world; w the samples a pixel (the backend's)
     f32 inv_view_proj[16]; // clip to world, column-major: the sky's directions
     f32 ambient[4];        // linear
     f32 ambient_ground[4];

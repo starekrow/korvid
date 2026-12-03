@@ -51,7 +51,7 @@ struct GpuView3 {
     float  alpha;
     uint   tick, rows, draws, view_mask, groups, lights, suns;
     float4 camera;       // xyz; w 1 orthographic
-    float4 forward;      // the camera's -z
+    float4 forward;      // the camera's -z; w the samples a pixel
     float4 inv_view_proj[4];
     float4 ambient, ambient_ground, ambient_up; // ambient_up.w 1: a hemisphere
     float4 sun_dir[4];   // toward the light

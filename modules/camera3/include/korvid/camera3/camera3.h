@@ -35,6 +35,7 @@ struct Camera3 {
     f32         exposure = 1.0f;
     Tonemap3    tonemap = Tonemap3::Neutral;
     u32         view_mask = 0xFFFFFFFFu;
+    u32         samples = 4;               // MSAA (View3's, 3D slice 2)
     Environment3 env;                      // the view's light, fog and sky (3D slice 2)
 };
 

@@ -214,6 +214,10 @@ struct View3 {
     Tonemap3    tonemap  = Tonemap3::Neutral;
     u32         view_mask = 0xFFFFFFFFu;
 
+    // Samples a pixel in the world target and its depth (3D slice 2): 1, 2, 4 or 8, the most
+    // the device has at or below it; resolved before the tonemap. Mask materials take
+    // coverage from their alpha under more than one.
+    u32         samples = 4;
     Environment3 env;                 // its light, fog and sky (3D slice 2)
 };
 

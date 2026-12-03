@@ -283,6 +283,16 @@ bool rb_create_device(Renderer* r) {
         // Anisotropic filtering for render3's trilinear samplers (3D slice 2); the sprites' samplers do not use it.
         f2.features.samplerAnisotropy = have.samplerAnisotropy;
         r->max_anisotropy = have.samplerAnisotropy ? (props.limits.maxSamplerAnisotropy < 8.0f ? props.limits.maxSamplerAnisotropy : 8.0f) : 0.0f;
+        // render3's MSAA (3D slice 2): the counts its color and depth both take, and whether a
+        // multisampled depth resolves to its nearest sample (the max, reverse-Z) or only its first.
+        r->msaa_counts = props.limits.framebufferColorSampleCounts & props.limits.framebufferDepthSampleCounts;
+        VkPhysicalDeviceDepthStencilResolveProperties dsr{};
+        dsr.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_STENCIL_RESOLVE_PROPERTIES;
+        VkPhysicalDeviceProperties2 p2{};
+        p2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+        p2.pNext = &dsr;
+        vkGetPhysicalDeviceProperties2(r->gpu, &p2);
+        r->depth_resolve_max = (dsr.supportedDepthResolveModes & VK_RESOLVE_MODE_MAX_BIT) != 0;
 #if KV_PROFILE
         r->gpu_prof.statistics = have.pipelineStatisticsQuery == VK_TRUE; // the frame's shader invocations, for overdraw
         f2.features.pipelineStatisticsQuery = have.pipelineStatisticsQuery;
