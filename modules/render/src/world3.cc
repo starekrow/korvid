@@ -101,6 +101,7 @@ bool rw3_init(RenderWorld3& w, Allocator* general) {
     w.vertices.alloc = w.indices.alloc = general;
     w.free_vertices.alloc = w.free_indices.alloc = w.retiring_vertices.alloc = w.retiring_indices.alloc = general;
     w.groups.alloc = w.draw_order.alloc = general;
+    w.debug_lines.alloc = general;
     w.instance_dirty.alloc = w.material_dirty.alloc = w.mesh_dirty.alloc = general;
     if (!w.meshes.init(kR3MaxMeshes, general->tag) || !w.materials.init(kR3MaxMaterials, general->tag) ||
         !w.instances.init(kR3MaxInstances, general->tag))
@@ -120,6 +121,7 @@ void rw3_free(RenderWorld3& w) {
     w.vertices.free(); w.indices.free();
     w.free_vertices.free(); w.free_indices.free(); w.retiring_vertices.free(); w.retiring_indices.free();
     w.groups.free(); w.draw_order.free();
+    w.debug_lines.free();
     w.instance_dirty.free(); w.material_dirty.free(); w.mesh_dirty.free();
 }
 

@@ -65,5 +65,34 @@ if [ $quick -eq 0 ]; then
     done
 fi
 
+# orbit (3D slice 1): its demo through scene3's composition, every tick hashed, on 1 and 16
+# threads, debug and ship, and on the CPU renderer; and its hash at tick 600 against the one
+# Linux gave, which every platform must give.
+if [ $quick -eq 0 ]; then
+    for c in debug ship; do
+        (cd examples && kormake orbit "$c" >/dev/null 2>&1) || { echo "determinism-check: orbit $c does not build" >&2; exit 2; }
+    done
+    orbit() { # name, exe, args...
+        local name=$1 exe=$2; shift 2
+        timeout 120 "$exe" --demo --bench 500 --rate 4 --no-vsync --run-ticks 700 --hash "$@" 2>&1 |
+            awk '/^\[ INFO\] hash: tick / {print $5, $6}' > "$tmp/orbit_$name"
+    }
+    orbit t1       build/$host-debug/bin/orbit --threads 1
+    orbit t16      build/$host-debug/bin/orbit --threads 16
+    orbit ship_t16 build/$host-ship/bin/orbit --threads 16
+    orbit ship_cpu build/$host-ship/bin/orbit --threads 16 --renderer cpu
+    for n in t16 ship_t16 ship_cpu; do
+        result=$(awk 'NR == FNR {h[$1] = $2; next} ($1 in h) {n++; if (h[$1] != $2 && !d) d = $1} END {printf "%d %s", n, d ? d : "-"}' "$tmp/orbit_t1" "$tmp/orbit_$n")
+        common=${result% *}; first=${result#* }
+        if [ "$common" -lt 600 ]; then echo "orbit $n: only $common ticks in common with t1: did it run?"; failed=1
+        elif [ "$first" != "-" ]; then echo "orbit $n: differs from t1 at tick $first"; failed=1
+        else echo "orbit $n: the same as t1, $common ticks"; fi
+    done
+    want=ced437a2798c100d
+    got=$(awk '$1 == "600" {print $2}' "$tmp/orbit_t1")
+    if [ "$got" = "$want" ]; then echo "orbit: tick 600 hashes to $got, as on Linux"
+    else echo "orbit: tick 600 hashes to ${got:-nothing}, not $want (Linux's)"; failed=1; fi
+fi
+
 if [ $failed -ne 0 ]; then echo "determinism-check: failed" >&2; exit 1; fi
 echo "determinism-check: ok"

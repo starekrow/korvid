@@ -139,6 +139,7 @@ struct RenderWorld3 {
     bool           has_view = false;
     View3          view;
     u32            frames_in_flight = 2;
+    Array<DebugLine3> debug_lines;     // drawn by the next frame with a view, then cleared (dev and debug builds)
     u64            rows_uploaded = 0;
     u64            deltas_applied = 0;
 };

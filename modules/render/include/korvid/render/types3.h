@@ -102,6 +102,20 @@ struct View3 {
 mat4 view3_view(const View3& v);
 mat4 view3_projection(const View3& v, f32 aspect);
 
+// ---- debug lines ---------------------------------------------------------------------
+// A line segment as debug3 hands it over (dev and debug builds): drawn after the composite
+// into the output, `color` exactly as given (not tonemapped), `width` pixels wide, tested
+// against the world's depth unless `on_top`. The GPU's row: mirrored by render3's
+// shaders/debug3.slang.
+struct DebugLine3 {
+    f32 a[3];
+    f32 width;   // pixels
+    f32 b[3];
+    f32 on_top;  // 1: drawn over everything; 0: hidden behind the world
+    f32 color[4];
+};
+static_assert(sizeof(DebugLine3) == 48, "the GPU's row");
+
 // ---- counters -------------------------------------------------------------------------
 struct Render3Stats {
     u32 instances = 0, groups = 0, draws = 0, meshes = 0, materials = 0;

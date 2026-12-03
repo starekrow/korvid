@@ -25,6 +25,7 @@
 #include "korvid/render/ui.h"
 #include "korvid/render3/render3.h"
 #include "korvid/mesh3/shapes.h"
+#include "korvid/debug3/debug3.h"
 #include "korvid/math/math3.h"
 #include "korvid/patherizer/patherizer.h"
 #include "korvid/core/memory.h"
@@ -53,6 +54,7 @@ struct Gallery {
     Handle red, green, blue, yellow, orange, white3, grey3, ground3, checker3, mask3, ramp[4][24];
     Array<Mesh3Delta> deltas3;
     Array<Handle>     live3;
+    Array<DebugLine3> debug3;            // the debug3 scene's lines, handed over every frame
     u64 next_entity = 1;
     u32 written = 0, failed = 0;
 };
@@ -294,15 +296,22 @@ RenderView view_of(f32 alpha) {
 }
 
 // A few frames so uploads land and nothing is half-made, then one kept as a screenshot.
+void render(Gallery& g, const RenderView& view) {
+#if KV_DEV
+    if (g.debug3.len) renderer3_debug_lines(g.r, g.debug3.span()); // a frame's lines last that frame
+#endif
+    renderer_render(g.r, view);
+}
+
 void shoot(Gallery& g, const char* scene, const RenderView& view) {
-    for (u32 i = 0; i < 4; ++i) { platform_pump(*g.e); renderer_render(g.r, view); }
+    for (u32 i = 0; i < 4; ++i) { platform_pump(*g.e); render(g, view); }
     char path[512];
     format(path, sizeof path, "%s/gallery_%s.ppm", g.out, scene);
     io_remove(path);
     renderer_screenshot(g.r, path);
     for (u32 i = 0; i < 8; ++i) {
         platform_pump(*g.e);
-        renderer_render(g.r, view);
+        render(g, view);
         IoBytes shot; // the frame that carries it writes it before render returns
         if (io_read_file(path, &shot)) {
             bool any = shot.size > 0;
@@ -744,6 +753,36 @@ View3 scene_ortho3(Gallery& g) {
     return v;
 }
 
+#if KV_DEV
+// Debug drawing (dev and debug builds): each shape in front of and through a wall, depth
+// tested on the left and on top on the right, over a few meshes for the depth to hide them.
+View3 scene_debug3(Gallery& g) {
+    put3(g, g.ground, g.ground3, placement3_at(point3{0, 0, 0}));
+    put3(g, g.box, g.grey3, placement3_at(point3{0, 1.0f, -1.0f}, quat{}, vec3{9, 2, 0.3f})); // a wall the shapes pass through
+    Array<DebugLine3> l;
+    l.alloc = mem_general();
+    for (u32 side = 0; side < 2; ++side) {
+        Depth3 d = side ? Depth3::OnTop : Depth3::Tested;
+        f32 x0 = side ? 0.5f : -4.5f;
+        Debug3Style s = debug3_style(color_rgba(1.0f, 0.85f, 0.1f), 2.0f, d);
+        debug3_line(l, point3{x0, 0.3f, 0.5f}, point3{x0 + 3.5f, 1.8f, -2.5f}, s);
+        debug3_box(l, aabb3{point3{x0 + 0.2f, 0.2f, -1.6f}, point3{x0 + 1.2f, 1.2f, -0.4f}}, debug3_style(color_rgba(1, 0.3f, 0.2f), 2.0f, d));
+        debug3_box(l, placement3_at(point3{x0 + 2.6f, 0.8f, -1.0f}, quat_axis_angle(vec3{1, 1, 0}, 0.7f)), vec3{0.4f, 0.4f, 0.4f}, debug3_style(color_rgba(0.3f, 1, 0.4f), 3.0f, d));
+        debug3_sphere(l, point3{x0 + 1.0f, 2.4f, -1.0f}, 0.5f, debug3_style(color_rgba(0.4f, 0.7f, 1), 1.5f, d));
+        debug3_capsule(l, point3{x0 + 2.6f, 1.9f, -1.0f}, point3{x0 + 3.6f, 2.9f, -1.0f}, 0.3f, debug3_style(color_rgba(1, 0.5f, 1), 1.5f, d));
+        debug3_axes(l, placement3_at(point3{x0 + 3.5f, 0.1f, 0.2f}, quat_axis_angle(vec3_y(), 0.5f)), 0.8f, 3.0f, d);
+        debug3_arrow(l, point3{x0, 3.3f, -1.0f}, point3{x0 + 2.0f, 3.3f, -1.0f}, debug3_style(color_white(), 2.0f, d));
+    }
+    debug3_grid(l, point3{0, 0.02f, 0}, 1.0f, 10, debug3_style(color_rgba(0.5f, 0.8f, 1.0f, 0.6f), 1.0f));
+    mat4 small = mat4_perspective(0.6f, 1.5f, 0.3f, 2.5f) * mat4_look_at(point3{3.5f, 1.2f, 2.5f}, point3{4.5f, 0.6f, 0.0f});
+    debug3_frustum(l, small, debug3_style(color_rgba(1, 1, 1, 0.8f), 1.0f, Depth3::OnTop));
+    g.debug3 = l; // handed again each frame the shot takes
+    View3 v = look(point3{0, 4.5f, 7.5f}, point3{0, 1.0f, -1});
+    v.fov_y = 0.9f;
+    return v;
+}
+#endif
+
 // Reverse-Z's precision: two boxes through each other near the camera, a box just past the
 // near plane, two faces a centimeter apart at 50 meters and at 2 kilometers, and spheres out
 // to 100 kilometers, under an infinite far plane.
@@ -891,6 +930,10 @@ int run(int argc, char** argv) {
             scene3("tonemap3_none", [](Gallery& gg) { return scene_tonemap3(gg, Tonemap3::None); });
             scene3("tonemap3_neutral", [](Gallery& gg) { return scene_tonemap3(gg, Tonemap3::Neutral); });
             scene3("tonemap3_filmic", [](Gallery& gg) { return scene_tonemap3(gg, Tonemap3::Filmic); });
+#if KV_DEV
+            scene3("debug3", scene_debug3);
+            g.debug3.free();
+#endif
             clear(g); clear3(g); flush(g);
         }
         KV_INFO("gallery", "%u pictures written to %s, %u failed", g.written, g.out, g.failed);

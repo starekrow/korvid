@@ -113,6 +113,15 @@ void renderer3_view(Renderer* r, const View3* view) {
     if (view) w->view = *view;
 }
 
+#if KV_DEV
+void renderer3_debug_lines(Renderer* r, Span<const DebugLine3> lines) {
+    RenderWorld3* w = world_of(r);
+    if (!w || !lines.len) return;
+    DebugLine3* dst = w->debug_lines.push_n((u32)lines.len);
+    for (usize i = 0; i < lines.len; ++i) dst[i] = lines[i];
+}
+#endif
+
 Render3Stats renderer3_stats(const Renderer* r) {
     Render3Stats s;
     RenderWorld3* w = world_of(r);

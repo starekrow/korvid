@@ -417,7 +417,7 @@ Choices the draft made that the slice can still turn:
 
 ## Status
 
-Milestones 1 and 2 done on Linux.
+Milestones 1, 2 and 3 done on Linux.
 
 Milestone 1: the 3D math (`korvid/math/math3.h`, tested, the chain hash the same in debug,
 dev and ship), `Placement2` moved to `korvid/math/placement2.h`, `scene3`, and the seam: the
@@ -438,3 +438,14 @@ synchronization checks. Not yet done from milestone 2: the profiler's GPU spans 
 `cull3`, `world3` and `composite3` (the passes have debug labels); a `--check-sort` for the
 groups; the composite inside the post pass's target, which is written but not drawn by any
 scene. Windows and macOS have not built any of it.
+
+Milestone 3: `camera3` (the `Camera3` resource, perspective and orthographic, follow with an
+offset in the world's axes or the entity's, `camera3_orbit`, resolved at the frame's alpha;
+the free camera on F8 in dev and debug builds), `debug3` (every shape, depth tested or on top,
+tick and frame lifetimes through an append resource, drawn after the composite; a ship build
+holds only its module record, so a game's `appends` still resolves), the gallery's `debug3`
+scene with its Vulkan reference, and `examples/orbit` with `--demo` and `--bench N`. Orbit's
+demo is in `tools/determinism-check.sh`: the same hashes on 1 and 16 threads, debug and ship,
+Vulkan and the CPU renderer, and its tick-600 hash pinned to Linux's for the other platforms.
+Clean under Vulkan's validation. The free camera was written and its keys read, not flown by
+hand in this session.

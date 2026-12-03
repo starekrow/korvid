@@ -42,4 +42,13 @@ void renderer3_view(Renderer* r, const View3* view);
 
 Render3Stats renderer3_stats(const Renderer* r);
 
+// ---- debug lines (dev and debug builds) -----------------------------------------------
+// Lines the next frame with a view draws after the composite, then forgets; debug3 hands its
+// shapes over through this. In a ship build it does nothing and draws nothing.
+#if KV_DEV
+void renderer3_debug_lines(Renderer* r, Span<const DebugLine3> lines);
+#else
+inline void renderer3_debug_lines(Renderer*, Span<const DebugLine3>) {}
+#endif
+
 } // namespace kv

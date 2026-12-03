@@ -66,6 +66,18 @@ struct R3 {
     VkPipeline            composite = VK_NULL_HANDLE;
     VkFormat              composite_format = VK_FORMAT_UNDEFINED;
 
+#if KV_DEV
+    // Debug lines: their own set (the lines, the view, the world's depth) and push block.
+    VkShaderModule        debug_shader = VK_NULL_HANDLE;
+    VkDescriptorSetLayout debug_set_layout = VK_NULL_HANDLE;
+    VkPipelineLayout      debug_layout = VK_NULL_HANDLE;
+    VkDescriptorPool      debug_pool = VK_NULL_HANDLE;
+    VkDescriptorSet       debug_sets[kFramesInFlight] = {};
+    VkPipeline            debug_pipe = VK_NULL_HANDLE;
+    VkFormat              debug_format = VK_FORMAT_UNDEFINED;
+    Buffer                debug_lines[kFramesInFlight];
+#endif
+
     Image3     target, depth;
     VkExtent2D extent{0, 0};
     bool       drawing = false; // this frame draws a view
@@ -432,6 +444,14 @@ void destroy_now(Renderer* r, R3& s) {
     if (s.comp_layout) vkDestroyPipelineLayout(r->device, s.comp_layout, nullptr);
     if (s.set_layout) vkDestroyDescriptorSetLayout(r->device, s.set_layout, nullptr);
     if (s.comp_set_layout) vkDestroyDescriptorSetLayout(r->device, s.comp_set_layout, nullptr);
+#if KV_DEV
+    for (Buffer& b : s.debug_lines) rb_destroy_buffer(r, b);
+    if (s.debug_pipe) vkDestroyPipeline(r->device, s.debug_pipe, nullptr);
+    if (s.debug_shader) vkDestroyShaderModule(r->device, s.debug_shader, nullptr);
+    if (s.debug_pool) vkDestroyDescriptorPool(r->device, s.debug_pool, nullptr);
+    if (s.debug_layout) vkDestroyPipelineLayout(r->device, s.debug_layout, nullptr);
+    if (s.debug_set_layout) vkDestroyDescriptorSetLayout(r->device, s.debug_set_layout, nullptr);
+#endif
 }
 
 // ---- the frame ------------------------------------------------------------------------------
@@ -689,8 +709,113 @@ void world_pass(Renderer* r, R3& s, FrameInFlight& f) {
     image_barrier(cmd, s.target.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
                   VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    // The depth, for debug3's lines to test against after the composite.
+    image_barrier(cmd, s.depth.image, VK_IMAGE_ASPECT_DEPTH_BIT, VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+                  VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                  VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL);
     rb_label_end(r, cmd);
 }
+
+#if KV_DEV
+// The debug lines' layout and pipeline, on first use and when the output's format moves.
+bool fit_debug(Renderer* r, R3& s) {
+    if (!s.debug_set_layout) {
+        if (!rb_load_shader(r, "debug3.spv", &s.debug_shader)) return false;
+        VkDescriptorSetLayoutBinding b[3]{};
+        for (u32 i = 0; i < 3; ++i) {
+            b[i].binding = i;
+            b[i].descriptorCount = 1;
+            b[i].descriptorType = i == 2 ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            b[i].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+        }
+        VkDescriptorSetLayoutCreateInfo lci{};
+        lci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+        lci.bindingCount = 3;
+        lci.pBindings = b;
+        VK_CHECK(vkCreateDescriptorSetLayout(r->device, &lci, nullptr, &s.debug_set_layout));
+        VkPushConstantRange range{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 16};
+        VkPipelineLayoutCreateInfo plci{};
+        plci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+        plci.setLayoutCount = 1;
+        plci.pSetLayouts = &s.debug_set_layout;
+        plci.pushConstantRangeCount = 1;
+        plci.pPushConstantRanges = &range;
+        VK_CHECK(vkCreatePipelineLayout(r->device, &plci, nullptr, &s.debug_layout));
+        VkDescriptorPoolSize sizes[2] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2 * kFramesInFlight}, {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, kFramesInFlight}};
+        VkDescriptorPoolCreateInfo pci{};
+        pci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+        pci.maxSets = kFramesInFlight;
+        pci.poolSizeCount = 2;
+        pci.pPoolSizes = sizes;
+        VK_CHECK(vkCreateDescriptorPool(r->device, &pci, nullptr, &s.debug_pool));
+        VkDescriptorSetLayout ls[kFramesInFlight];
+        for (u32 i = 0; i < kFramesInFlight; ++i) ls[i] = s.debug_set_layout;
+        VkDescriptorSetAllocateInfo ai{};
+        ai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+        ai.descriptorPool = s.debug_pool;
+        ai.descriptorSetCount = kFramesInFlight;
+        ai.pSetLayouts = ls;
+        VK_CHECK(vkAllocateDescriptorSets(r->device, &ai, s.debug_sets));
+    }
+    if (s.debug_pipe && s.debug_format == r->swapchain.format) return true;
+    if (s.debug_pipe) rb_defer_destroy(r, Garbage::PipelineKind, (u64)s.debug_pipe);
+    VkPipelineColorBlendAttachmentState alpha{};
+    alpha.colorWriteMask      = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+    alpha.blendEnable         = VK_TRUE;
+    alpha.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+    alpha.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    alpha.colorBlendOp        = VK_BLEND_OP_ADD;
+    alpha.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+    alpha.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    alpha.alphaBlendOp        = VK_BLEND_OP_ADD;
+    s.debug_pipe = make_graphics(r, s.debug_layout, s.debug_shader, "vs_debug", s.debug_shader, "fs_debug", false, false, r->swapchain.format, alpha, "debug3");
+    s.debug_format = r->swapchain.format;
+    return s.debug_pipe != VK_NULL_HANDLE;
+}
+
+// The lines debug3 handed over, after the composite, in the same pass. Then forgotten.
+void debug_lines(Renderer* r, R3& s, FrameInFlight& f) {
+    Array<DebugLine3>& lines = s.world.debug_lines;
+    if (!lines.len) return;
+    u32 fi = (u32)(&f - r->frames);
+    u64 bytes = (u64)lines.len * sizeof(DebugLine3);
+    if (!fit_debug(r, s)) { lines.clear(); return; }
+    Buffer& lb = s.debug_lines[fi];
+    if (lb.size < bytes) {
+        if (lb.buffer) rb_defer_destroy_buffer(r, lb);
+        u64 want = bytes < 64 * 1024 ? 64 * 1024 : bytes * 2;
+        if (!rb_create_host_buffer(r, want, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, lb)) { lines.clear(); return; }
+        rb_name(r, VK_OBJECT_TYPE_BUFFER, (u64)lb.buffer, "debug3 lines");
+    }
+    memcpy(lb.mapped, lines.data, bytes);
+    VkDescriptorBufferInfo li{lb.buffer, 0, VK_WHOLE_SIZE}, vi{s.views[fi].buffer, 0, VK_WHOLE_SIZE};
+    VkDescriptorImageInfo di{};
+    di.imageView = s.depth.view;
+    di.imageLayout = VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL;
+    VkWriteDescriptorSet w[3]{};
+    for (u32 i = 0; i < 3; ++i) {
+        w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        w[i].dstSet = s.debug_sets[fi];
+        w[i].dstBinding = i;
+        w[i].descriptorCount = 1;
+        w[i].descriptorType = i == 2 ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    }
+    w[0].pBufferInfo = &li;
+    w[1].pBufferInfo = &vi;
+    w[2].pImageInfo = &di;
+    vkUpdateDescriptorSets(r->device, 3, w, 0, nullptr);
+    struct { f32 w, h, scale, pad; } push{(f32)r->swapchain.extent.width, (f32)r->swapchain.extent.height,
+                                         (f32)s.extent.width / (f32)(r->swapchain.extent.width ? r->swapchain.extent.width : 1), 0.0f};
+    VkCommandBuffer cmd = f.cmd;
+    rb_label_begin(r, cmd, "debug3");
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.debug_pipe);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.debug_layout, 0, 1, &s.debug_sets[fi], 0, nullptr);
+    vkCmdPushConstants(cmd, s.debug_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push, &push);
+    vkCmdDraw(cmd, 6, lines.len, 0, 0);
+    rb_label_end(r, cmd);
+    lines.clear();
+}
+#endif
 
 void composite(Renderer* r, R3& s, FrameInFlight& f) {
     VkCommandBuffer cmd = f.cmd;
@@ -736,7 +861,12 @@ bool frame3(Renderer* r, FrameInFlight* f, const RenderView& view, Rc3Point at, 
         rw3_frame(s->world);
         s->drawing = false;
         if (!make_ready(r, *s) || !fit_tables(r, *s)) return false;
-        if (!s->world.has_view || !f->have_image) return false;
+        if (!s->world.has_view || !f->have_image) {
+#if KV_DEV
+            s->world.debug_lines.clear(); // no view to draw them in
+#endif
+            return false;
+        }
         if (!fit_targets(r, *s, f->width, f->height) || !fit_composite(r, *s)) return false;
         s->drawing = true;
         *layer = s->world.view.layer;
@@ -752,7 +882,12 @@ bool frame3(Renderer* r, FrameInFlight* f, const RenderView& view, Rc3Point at, 
         if (s->drawing) world_pass(r, *s, *f);
         return false;
     case Rc3Point::Composite:
-        if (s->drawing) composite(r, *s, *f);
+        if (s->drawing) {
+            composite(r, *s, *f);
+#if KV_DEV
+            debug_lines(r, *s, *f);
+#endif
+        }
         return false;
     }
     return false;
