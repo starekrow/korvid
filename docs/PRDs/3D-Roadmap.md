@@ -425,7 +425,7 @@ or as their own milestone, as Krome's slices did.
    *Done when* a scene of cubes and spheres made in C++ spins under a camera that orbits
    and flies, behind a HUD of sprites that looks exactly as it did, the same on Vulkan and
    CPU within tolerance, with a 2D example's render-gate images unchanged.
-2. **Models.** glTF through goldberg (Blender's converter first) into the model format;
+2. **Models** ([3D-Slice-2-PRD.md](3D-Slice-2-PRD.md), draft). glTF through goldberg (Blender's converter first) into the model format;
    textures with mipmaps; PBR and unlit; ambient, directional and point lights; fog; MSAA;
    a sky; the model viewer.
    *Done when* a model saved in Blender appears lit and fogged in the viewer and in a
