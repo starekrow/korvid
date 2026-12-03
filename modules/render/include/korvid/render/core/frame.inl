@@ -123,10 +123,10 @@ bool record_frame(Renderer* r, FrameInFlight& f, const RenderView& view, bool ui
     // With render3 linked, the 3D path says first whether a view draws this frame and at
     // which layer; its rows upload with the sprites' whether or not it does.
     i32  layer3 = 0;
-    bool w3     = rc_hook3 && rc_hook3(r, f, view, Rc3Point::Begin, &layer3) && f.have_image;
+    bool w3     = rc_hook3 && rc_hook3(r, &f, view, Rc3Point::Begin, &layer3) && f.have_image;
     rb_upload_begin(r, f);
     bool copied = record_table_copies(r, f);
-    if (rc_hook3) rc_hook3(r, f, view, Rc3Point::Uploads, &layer3);
+    if (rc_hook3) rc_hook3(r, &f, view, Rc3Point::Uploads, &layer3);
     rb_upload_end(r, f);
     if (!copied) return false;
 
@@ -138,8 +138,8 @@ bool record_frame(Renderer* r, FrameInFlight& f, const RenderView& view, bool ui
     }
     rb_sort_end(r, f, draw);
     if (w3) {
-        rc_hook3(r, f, view, Rc3Point::Compute, &layer3);
-        rc_hook3(r, f, view, Rc3Point::World, &layer3);
+        rc_hook3(r, &f, view, Rc3Point::Compute, &layer3);
+        rc_hook3(r, &f, view, Rc3Point::World, &layer3);
     }
 
     if (f.have_image) {
@@ -159,7 +159,7 @@ bool record_frame(Renderer* r, FrameInFlight& f, const RenderView& view, bool ui
         auto pass_runs = [&](u32 a, u32 b) {
             if (split3 >= a && split3 < b) {
                 if (bind) { rb_bind_sprites(r, f, push); draws += draw_with_ui(r, f, push, draw, ui, a, split3, &ui_at); }
-                rc_hook3(r, f, view, Rc3Point::Composite, &layer3);
+                rc_hook3(r, &f, view, Rc3Point::Composite, &layer3);
                 a = split3;
             }
             if (bind) { rb_bind_sprites(r, f, push); draws += draw_with_ui(r, f, push, draw, ui, a, b, &ui_at); }

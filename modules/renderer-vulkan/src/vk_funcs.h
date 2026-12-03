@@ -104,6 +104,10 @@
     X(vkCmdSetScissor)                             \
     X(vkCmdDraw)                                   \
     X(vkCmdDrawIndirect)                           \
+    X(vkCmdDrawIndexedIndirect)                    \
+    X(vkCmdBindVertexBuffers)                      \
+    X(vkCmdBindIndexBuffer)                        \
+    X(vkCmdFillBuffer)                             \
     X(vkCmdDispatch)                               \
     X(vkCmdCopyBuffer)                             \
     X(vkCmdCopyBufferToImage)                      \

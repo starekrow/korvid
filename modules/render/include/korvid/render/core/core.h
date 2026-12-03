@@ -487,8 +487,9 @@ enum class Rc3Point : u8 {
     World,     // before the sprite passes, likewise: the world target's own pass
     Composite, // inside the pass that draws the world layer, before its buckets: the world
                // composited over what is below it, then the debug lines
+    Destroy,   // the renderer is going (rc_free_pools; the device idle, if it has one): f is null
 };
-typedef bool (*Rc3Hook)(Renderer* r, FrameInFlight& f, const RenderView& view, Rc3Point at, i32* layer);
+typedef bool (*Rc3Hook)(Renderer* r, FrameInFlight* f, const RenderView& view, Rc3Point at, i32* layer);
 extern Rc3Hook rc_hook3;
 
 } } // namespace kv::KV_RB_NS

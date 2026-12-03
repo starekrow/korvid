@@ -417,11 +417,24 @@ Choices the draft made that the slice can still turn:
 
 ## Status
 
-Milestone 1 done on Linux: the 3D math (`korvid/math/math3.h`, tested, the chain hash the
-same in debug, dev and ship), `Placement2` moved to `korvid/math/placement2.h`, `scene3`,
-and the seam. The seam is the first candidate, one hook per backend set by `render3`, with
-the 3D halves and the 3D math compiled alone, out of their modules' unity files; the second
-needed kormake to write per-program code, since `dispatch.cc` is not built per program as
-this draft assumed. `docs/design/render3-seam.md` has the reasons and the measurements: a 2D
-program holds no 3D symbol and gains the hook's call sites, about 570 bytes of text per
-bound backend; its frame is unchanged within noise. Windows and macOS have not built it.
+Milestones 1 and 2 done on Linux.
+
+Milestone 1: the 3D math (`korvid/math/math3.h`, tested, the chain hash the same in debug,
+dev and ship), `Placement2` moved to `korvid/math/placement2.h`, `scene3`, and the seam: the
+first candidate, one hook per backend set by `render3`, with the 3D halves and the 3D math
+compiled alone, out of their modules' unity files. The second needed kormake to write
+per-program code, since `dispatch.cc` is not built per program as this draft assumed.
+`docs/design/render3-seam.md` has the reasons and the measurements.
+
+Milestone 2: `render3` (its types and GPU-free world are `render`'s, so the backends see them:
+the seam record says why), the instance path on Vulkan (cull, scan and scatter in compute,
+multi-draw-indirect per pipeline), the world target and its reverse-Z depth, the three
+tonemaps and the composite, `mesh3` with its extract and the shape builders, and the gallery's
+`cubes3`, `ortho3`, `depth3` and `tonemap3_none`, `_neutral`, `_filmic` with Vulkan
+references. The render gate passes on Linux for Vulkan (the 2D pictures byte for byte as
+before) and the CPU renderer, whose 3D half draws no view yet (the gallery skips the 3D
+scenes where `renderer3_supported` is false). Clean under Vulkan's validation and its
+synchronization checks. Not yet done from milestone 2: the profiler's GPU spans for
+`cull3`, `world3` and `composite3` (the passes have debug labels); a `--check-sort` for the
+groups; the composite inside the post pass's target, which is written but not drawn by any
+scene. Windows and macOS have not built any of it.

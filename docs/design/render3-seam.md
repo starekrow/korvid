@@ -90,6 +90,31 @@ The second and third options were not built. With the 3D halves empty, all three
 the same 2D program but for the call sites, so building them would have measured nothing;
 what decided it is that the first needs no change to kormake and no per-program code.
 
+## Milestone 2: where the 3D path's pieces live
+
+Filling the 3D halves in moved two things the first cut had not met:
+
+- **The backends cannot see `render3`.** A module sees the headers of what it links, and a
+  backend links `render3` only through the program, never as a dependency (`render3` depends
+  on `render`, which brings the backends: the other way round would be a cycle, and would put
+  `render3` in every program). So the types the 3D halves read (`korvid/render/types3.h`) and
+  the world they draw from (`korvid/render/world3.h`, `src/world3.cc`) are `render`'s, which
+  already holds what the backends share. `render` is not a unity build: `world3.o` is its own
+  object in `libkv_render.a`, and nothing in a 2D program calls it. `render3` keeps the
+  functions (`renderer3_*`), which find the backend's world through its `r3_world`.
+- **The hook is installed on first use too.** `r3_world` sets the hook when it makes the
+  world, so a program that calls `render3` without listing its module (a test's own module
+  list) still draws; the module's startup remains the usual way.
+- **The hook gained a point**, `Destroy`, called first thing in `rc_free_pools`, so the 3D
+  half lets go of what it made while the device is still there. `f` became a pointer for it.
+- **The Vulkan loader** gained four entry points the 3D half calls (`vkCmdDrawIndexedIndirect`,
+  `vkCmdBindVertexBuffers`, `vkCmdBindIndexBuffer`, `vkCmdFillBuffer`): the loader is in the
+  unity object, so every Vulkan program loads them.
+
+Measured again (ship, gcc): `rocks` 1,277,835 bytes of text and `stones` 1,160,523, 576 more
+than at milestone 1 each (the destroy call in each backend's core, the loader's entries),
+still with no `r3_`, `rw3_`, 3D math or `frame3` symbol in either.
+
 ## What the later milestones must keep
 
 - A backend's 3D half stays in sources named under `alone` (or in a module that is not a
@@ -97,4 +122,7 @@ what decided it is that the first needs no change to kormake and no per-program 
 - The 3D math that is not inline stays in `space3.cc` or another `alone` source of `math`;
   2D headers do not include the 3D ones (`math.h` against `math3.h`, `fields.h` against
   `fields3.h`).
-- `nm` on a 2D program finds no `r3_` symbol: the check to run when the seam is in doubt.
+- What the backends' 3D halves need to see goes in `render`, in sources that are objects of
+  their own; what only a game calls goes in `render3`.
+- `nm` on a 2D program finds no `r3_` or `rw3_` symbol: the check to run when the seam is in
+  doubt.

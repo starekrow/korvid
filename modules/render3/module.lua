@@ -6,4 +6,7 @@
 module "render3" {
   deps          = { "core", "math", "render" },
   engine_module = true,
+  -- The 3D path's shaders (cull3, mesh3, composite3), compiled by the bound shader compiler
+  -- into bin/shaders/ beside render's. The CPU renderer draws 3D in its own code.
+  tools         = { ["shader-compile"] = { install = "shaders", skip_rules = { "shader_cpu" } } },
 }

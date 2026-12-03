@@ -23,6 +23,9 @@
 #include "korvid/platform_hid/module.h"
 #include "korvid/render/renderer.h"
 #include "korvid/render/ui.h"
+#include "korvid/render3/render3.h"
+#include "korvid/mesh3/shapes.h"
+#include "korvid/math/math3.h"
 #include "korvid/patherizer/patherizer.h"
 #include "korvid/core/memory.h"
 #include <string.h>
@@ -45,6 +48,11 @@ struct Gallery {
     Handle opaque_checker, linear_checker, alpha_disc, add_disc, alpha_glyph, tinted_disc, rings; // materials
     Array<SpriteDelta> deltas;
     Array<Handle>      live;             // the entities in the render world now
+    // The 3D scenes' (3D slice 1): meshes, materials, the instances in the 3D world now.
+    Handle box, sphere, cylinder, cone, capsule, plane, ground, quad;
+    Handle red, green, blue, yellow, orange, white3, grey3, ground3, checker3, mask3, ramp[4][24];
+    Array<Mesh3Delta> deltas3;
+    Array<Handle>     live3;
     u64 next_entity = 1;
     u32 written = 0, failed = 0;
 };
@@ -600,6 +608,181 @@ void scene_ui(Gallery& g, UiList& l) {
     renderer_ui_set(g.r, 0, l);
 }
 
+
+// ---- the 3D scenes (3D slice 1) ------------------------------------------------------------
+
+Handle mesh_of(Gallery& g, MeshData& m) {
+    Handle h = renderer3_mesh_create(g.r, m.desc());
+    return h;
+}
+
+Handle material3(Gallery& g, const char* name, color c, Handle tex = Handle{}, Filter3 filter = Filter3::Linear,
+                 AlphaMode3 mode = AlphaMode3::Opaque, bool two_sided = false) {
+    Material3Desc d;
+    d.name = name;
+    d.base_color = c;
+    d.base_color_texture = tex;
+    d.filter = filter;
+    d.alpha_mode = mode;
+    d.double_sided = two_sided;
+    return renderer3_material_create(g.r, d);
+}
+
+void make_meshes3(Gallery& g) {
+    MeshData m;
+    g.box      = mesh_of(g, shape3_box(m, vec3{1, 1, 1}));
+    g.sphere   = mesh_of(g, shape3_sphere(m, 0.5f, 32, 16));
+    g.cylinder = mesh_of(g, shape3_cylinder(m, 0.5f, 1.0f, 32));
+    g.cone     = mesh_of(g, shape3_cone(m, 0.5f, 1.0f, 32));
+    g.capsule  = mesh_of(g, shape3_capsule(m, 0.35f, 1.2f, 32, 8));
+    g.plane    = mesh_of(g, shape3_plane(m, vec2{1, 1}));
+    g.ground   = mesh_of(g, shape3_plane(m, vec2{12, 12}, 6));
+    m.free();
+    g.red     = material3(g, "red", color_rgba(0.8f, 0.1f, 0.08f));
+    g.green   = material3(g, "green", color_rgba(0.1f, 0.6f, 0.15f));
+    g.blue    = material3(g, "blue", color_rgba(0.1f, 0.25f, 0.8f));
+    g.yellow  = material3(g, "yellow", color_rgba(0.85f, 0.7f, 0.1f));
+    g.orange  = material3(g, "orange", color_rgba(0.9f, 0.4f, 0.05f));
+    g.white3  = material3(g, "white", color_rgba(0.9f, 0.9f, 0.9f));
+    g.grey3   = material3(g, "grey", color_rgba(0.3f, 0.3f, 0.32f));
+    g.ground3 = material3(g, "ground", color_rgba(0.7f, 0.7f, 0.7f), g.checker, Filter3::Nearest);
+    g.checker3 = material3(g, "checker", color_white(), g.checker, Filter3::Linear);
+    g.mask3   = material3(g, "mask", color_rgba(1.0f, 0.9f, 0.6f), g.disc, Filter3::Linear, AlphaMode3::Mask, true);
+    const color hues[4] = {color_rgba(1, 1, 1), color_rgba(1, 0, 0), color_rgba(0, 1, 0), color_rgba(0, 0, 1)};
+    for (u32 r = 0; r < 4; ++r)
+        for (u32 i = 0; i < 24; ++i) {
+            f32 t = (f32)i / 23.0f, v = 16.0f * t * t; // 0 to 16, finer near the dark end
+            g.ramp[r][i] = material3(g, "ramp", color_rgba(hues[r].r * v, hues[r].g * v, hues[r].b * v));
+        }
+}
+
+void put3(Gallery& g, Handle mesh, Handle material, const Placement3& p) {
+    Mesh3Delta d{};
+    d.kind = Mesh3DeltaKind::Set;
+    d.entity = Handle::make(0, 1, (u32)g.next_entity++);
+    d.state.mesh = mesh;
+    d.state.material = material;
+    d.state.placement = p;
+    g.deltas3.push(d);
+    g.live3.push(d.entity);
+}
+
+void clear3(Gallery& g) {
+    for (Handle h : g.live3) g.deltas3.push(Mesh3Delta{Mesh3DeltaKind::Remove, h, RenderMesh3State{}});
+    g.live3.clear();
+    renderer3_apply(g.r, g.deltas3.span());
+    g.deltas3.clear();
+    renderer3_view(g.r, nullptr);
+}
+
+void flush3(Gallery& g) {
+    Mesh3Delta t{};
+    t.kind = Mesh3DeltaKind::Tick;
+    g.deltas3.push(t);
+    renderer3_apply(g.r, g.deltas3.span());
+    g.deltas3.clear();
+}
+
+View3 look(point3 eye, point3 target) {
+    View3 v;
+    v.position = eye;
+    v.rotation = quat_look_rotation(target - eye);
+    return v;
+}
+
+// Every shape builder, colored; a textured box at both filters; a mask material on a
+// two-sided quad; a parented chain composed as scene3 composes; a checkered ground; a sprite
+// layer under the world (its sky) and one over it.
+void scene_cubes3_objects(Gallery& g) {
+    put3(g, g.ground, g.ground3, placement3_at(point3{0, 0, 0}));
+    const Handle shapes[5] = {g.box, g.sphere, g.cylinder, g.cone, g.capsule};
+    const Handle mats[5] = {g.red, g.green, g.blue, g.yellow, g.orange};
+    for (u32 i = 0; i < 5; ++i) {
+        f32 y = shapes[i] == g.capsule ? 0.6f : 0.5f;
+        put3(g, shapes[i], mats[i], placement3_at(point3{-4.0f + 2.0f * (f32)i, y, 0}, quat_axis_angle(vec3_y(), 0.4f * (f32)i)));
+    }
+    put3(g, g.box, g.checker3, placement3_at(point3{-4, 0.75f, -3}, quat_axis_angle(vec3{1, 1, 0}, 0.6f), vec3{1.5f, 1.5f, 1.5f}));
+    put3(g, g.box, g.ground3, placement3_at(point3{-2, 0.75f, -3}, quat_axis_angle(vec3{0, 1, 1}, 0.5f), vec3{1.5f, 1.5f, 1.5f}));
+    put3(g, g.plane, g.mask3, placement3_at(point3{0.5f, 1.0f, -3}, quat_axis_angle(vec3_x(), KV_PI * 0.5f), vec3{1.8f, 1, 1.8f}));
+    Placement3 base = placement3_at(point3{3, 0.4f, -3}, quat_axis_angle(vec3_y(), 0.3f), vec3{0.8f, 0.8f, 0.8f});
+    Placement3 link = placement3_compose(base, placement3_at(point3{0, 1.0f, 0}, quat_axis_angle(vec3_z(), 0.5f), vec3{0.7f, 0.7f, 0.7f}));
+    Placement3 tip  = placement3_compose(link, placement3_at(point3{0, 1.2f, 0}, quat_axis_angle(vec3_x(), 0.7f), vec3{0.6f, 0.6f, 0.6f}));
+    put3(g, g.box, g.white3, base);
+    put3(g, g.box, g.blue, link);
+    put3(g, g.sphere, g.red, tip);
+}
+
+void scene_cubes3_sprites(Gallery& g) {
+    Sprite sky = at(0, 0, g.opaque_checker);
+    sky.size = vec2{960, 544}; sky.uv = rect2{0, 0, 15, 8.5f}; sky.layer = -1;
+    sky.tint = color_rgba(0.25f, 0.3f, 0.45f);
+    add(g, sky);
+    for (i32 i = 0; i < 3; ++i) {
+        Sprite hud = at(-400.0f + 60.0f * (f32)i, 220, g.alpha_disc, 48);
+        hud.layer = 1;
+        hud.tint = color_rgba(1.0f, 0.8f - 0.3f * (f32)i, 0.2f, 0.9f);
+        add(g, hud);
+    }
+}
+
+View3 scene_cubes3(Gallery& g) {
+    scene_cubes3_objects(g);
+    scene_cubes3_sprites(g);
+    View3 v = look(point3{0, 5, 9}, point3{0, 0.5f, -1});
+    v.fov_y = 0.9f;
+    return v;
+}
+
+View3 scene_ortho3(Gallery& g) {
+    scene_cubes3_objects(g);
+    scene_cubes3_sprites(g);
+    View3 v = look(point3{6, 7, 9}, point3{0, 0.5f, -1});
+    v.projection = Projection3::Orthographic;
+    v.height = 9.0f;
+    v.near_z = 0.1f;
+    v.far_z = 60.0f;
+    return v;
+}
+
+// Reverse-Z's precision: two boxes through each other near the camera, a box just past the
+// near plane, two faces a centimeter apart at 50 meters and at 2 kilometers, and spheres out
+// to 100 kilometers, under an infinite far plane.
+View3 scene_depth3(Gallery& g) {
+    put3(g, g.box, g.red, placement3_at(point3{-1.6f, 0, -6}, quat_axis_angle(vec3_y(), 0.5f), vec3{2, 2, 2}));
+    put3(g, g.box, g.green, placement3_at(point3{-1.6f, 0, -6}, quat_axis_angle(vec3{1, 1, 0}, 0.8f), vec3{1.8f, 1.8f, 1.8f}));
+    put3(g, g.box, g.yellow, placement3_at(point3{0.09f, -0.05f, -0.12f}, quat_axis_angle(vec3_y(), 0.6f), vec3{0.05f, 0.05f, 0.05f})); // cut by the near plane
+    put3(g, g.box, g.white3, placement3_at(point3{1.2f, 0.2f, -50}, quat{}, vec3{6, 6, 0.1f}));
+    put3(g, g.box, g.blue, placement3_at(point3{2.2f, 1.2f, -49.94f}, quat{}, vec3{4, 4, 0.1f}));
+    put3(g, g.box, g.white3, placement3_at(point3{40, 30, -2000}, quat{}, vec3{240, 240, 2}));
+    put3(g, g.box, g.orange, placement3_at(point3{100, 90, -1999.5f}, quat{}, vec3{160, 160, 2}));
+    const f32 far[4] = {100.0f, 1000.0f, 10000.0f, 100000.0f};
+    for (u32 i = 0; i < 4; ++i)
+        put3(g, g.sphere, i & 1 ? g.blue : g.green, placement3_at(point3{(-0.18f + 0.12f * (f32)i) * far[i], -0.18f * far[i], -far[i]}, quat{},
+                                                                  vec3{0.1f * far[i], 0.1f * far[i], 0.1f * far[i]}));
+    View3 v = look(point3{0, 0, 0}, point3{0, 0, -1});
+    v.near_z = 0.1f;
+    v.clear = true;
+    v.clear_color = color_rgba(0.02f, 0.03f, 0.06f);
+    return v;
+}
+
+// The tonemaps: four ramps, grey, red, green and blue, of linear values 0 to 16 through the
+// view's curve.
+View3 scene_tonemap3(Gallery& g, Tonemap3 curve) {
+    for (u32 r = 0; r < 4; ++r)
+        for (u32 i = 0; i < 24; ++i)
+            put3(g, g.plane, g.ramp[r][i],
+                 placement3_at(point3{-11.5f + (f32)i, 3.0f - 2.0f * (f32)r, 0}, quat_axis_angle(vec3_x(), KV_PI * 0.5f), vec3{0.95f, 1, 1.8f}));
+    View3 v = look(point3{0, 0, 10}, point3{0, 0, 0});
+    v.projection = Projection3::Orthographic;
+    v.height = 13.5f;
+    v.far_z = 20.0f;
+    v.clear = true;
+    v.clear_color = color_rgba(0, 0, 0);
+    v.tonemap = curve;
+    return v;
+}
+
 // ---- the run ---------------------------------------------------------------------------------
 
 // A window whose framebuffer is kWidth x kHeight pixels on this display.
@@ -639,6 +822,7 @@ int run(int argc, char** argv) {
     renderer_choose(backend); // after the backends' modules start (their probes read them), before the window
     g.e = &e;
     g.deltas.alloc = g.live.alloc = mem_general();
+    g.deltas3.alloc = g.live3.alloc = mem_general();
     int rc = 0;
     // Headless: the CPU renderer draws the frame's kWidth x kHeight pixels with no window.
     g.window = headless ? nullptr : open_window(e);
@@ -690,11 +874,32 @@ int run(int argc, char** argv) {
             renderer_ui_clear(g.r, 0);
             l.free();
         }
+        // The 3D scenes, where the backend draws 3D (3D slice 1).
+        if (renderer3_supported(g.r)) {
+            make_meshes3(g);
+            auto scene3 = [&](const char* name, View3 (*build)(Gallery&)) {
+                if (!want(name)) return;
+                clear(g); clear3(g); tick(g);
+                View3 v = build(g);
+                flush(g); flush3(g);
+                renderer3_view(g.r, &v);
+                shoot(g, name, view_of(0.0f));
+            };
+            scene3("cubes3", scene_cubes3);
+            scene3("ortho3", scene_ortho3);
+            scene3("depth3", scene_depth3);
+            scene3("tonemap3_none", [](Gallery& gg) { return scene_tonemap3(gg, Tonemap3::None); });
+            scene3("tonemap3_neutral", [](Gallery& gg) { return scene_tonemap3(gg, Tonemap3::Neutral); });
+            scene3("tonemap3_filmic", [](Gallery& gg) { return scene_tonemap3(gg, Tonemap3::Filmic); });
+            clear(g); clear3(g); flush(g);
+        }
         KV_INFO("gallery", "%u pictures written to %s, %u failed", g.written, g.out, g.failed);
         if (g.failed) rc = 1;
     }
     g.deltas.free();
     g.live.free();
+    g.deltas3.free();
+    g.live3.free();
     engine_shutdown(e);
     names_shutdown();
     mem_shutdown();

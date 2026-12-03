@@ -1,0 +1,45 @@
+// Korvid render3: the 3D render interface as the game sees it (docs/PRDs/3D-Slice-1-PRD.md).
+// Meshes made from plain data, unlit materials, instances written by delta as sprites are,
+// and one view a frame. Like render, it knows nothing of ktables: mesh3 turns components into
+// Mesh3Deltas and camera3 makes the View3. Every call takes the process's renderer
+// (renderer_get) and works on whichever backend draws. The types are render's
+// (korvid/render/types3.h), so the backends' 3D halves see them.
+#pragma once
+#include "korvid/render/types3.h"
+
+namespace kv {
+
+struct Renderer;
+
+// Whether the backend drawing now has its 3D half: false, and every view is skipped (the
+// meshes, materials and instances are still kept).
+bool renderer3_supported(const Renderer* r);
+
+// ---- meshes ---------------------------------------------------------------------------
+// Null when the description is empty or malformed (an index past the vertices), logged.
+// Its bounds are computed now; the GPU has it before the next frame that draws it.
+Handle renderer3_mesh_create(Renderer* r, const MeshDesc& desc);
+// Deferred past the frames in flight; instances that use it draw nothing.
+void   renderer3_mesh_destroy(Renderer* r, Handle mesh);
+// The mesh's box and sphere in its own space. False for a stale handle.
+bool   renderer3_mesh_bounds(const Renderer* r, Handle mesh, aabb3* box, sphere3* sphere);
+
+// ---- materials ------------------------------------------------------------------------
+// A texture in the base color slot is decoded as sRGB; one that is RGBA8_UNORM is logged once
+// by name and read as it is.
+Handle renderer3_material_create(Renderer* r, const Material3Desc& desc);
+bool   renderer3_material_set(Renderer* r, Handle material, const Material3Desc& desc);
+void   renderer3_material_destroy(Renderer* r, Handle material); // its instances fall back to the default
+Handle renderer3_default_material(const Renderer* r);           // row 0: white, opaque
+
+// ---- instances ------------------------------------------------------------------------
+void renderer3_apply(Renderer* r, Span<const Mesh3Delta> deltas);
+u32  renderer3_instance_count(const Renderer* r);
+
+// ---- the view -------------------------------------------------------------------------
+// The view the next frames draw (copied); null: no 3D view, and the frame is the 2D one.
+void renderer3_view(Renderer* r, const View3* view);
+
+Render3Stats renderer3_stats(const Renderer* r);
+
+} // namespace kv

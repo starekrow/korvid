@@ -1,0 +1,163 @@
+// The Mesh3 component and its extract (korvid/mesh3/module.h). The extract mirrors the sprite
+// extract's (sprite/src/extract.cc): side tables per ktable of what the renderer was last told,
+// compared row by row against the columns, so a frame where nothing moved sends nothing.
+#include "korvid/mesh3/module.h"
+#include "korvid/core/engine.h"
+#include "korvid/core/profile.h"
+#include "korvid/math/fields3.h"
+#include "korvid/render/renderer.h"
+#include "korvid/render3/render3.h"
+#include "korvid/scene3/module.h"
+
+namespace kv {
+
+namespace {
+
+struct SentKTable {
+    Array<Handle>     sent;        // by row: the handle the renderer knows there, or null
+    Array<Mesh3>      sent_meshes; // by row: what it was last told
+    Array<Transform3> sent_placements;
+};
+
+struct Mesh3State {
+    Array<SentKTable> ktables; // by engine ktable index
+    Array<Mesh3Delta> deltas;
+    u64               seen_ticks = 0;
+    Allocator*        alloc = nullptr;
+};
+
+constinit const FieldDesc     k_mesh3_fields[] = {KV_FIELDS(Mesh3, mesh, material, view_mask)};
+constinit const ComponentDesc k_components[]   = {KV_COMPONENT(Mesh3, k_mesh3_fields)};
+
+bool is_mesh_ktable(const KTable& t) { return t.has(ComponentType<Transform3>::id) && t.has(ComponentType<Mesh3>::id); }
+
+Mesh3Delta set_delta(Handle h, const Mesh3& m, const Transform3& t, bool snap) {
+    Mesh3Delta d{};
+    d.kind = Mesh3DeltaKind::Set;
+    d.entity = h;
+    d.state.mesh = m.mesh;
+    d.state.material = m.material;
+    d.state.placement = t;
+    d.state.view_mask = m.view_mask;
+    d.state.snap = snap;
+    return d;
+}
+
+void extract(Engine& e, Mesh3State& st, u32 ticks) {
+    Array<Mesh3Delta>& out = st.deltas;
+    const ComponentDesc& tschema = transform3_schema();
+    const ComponentDesc& mschema = k_components[0];
+    while (st.ktables.len < e.ktables.len) {
+        SentKTable t;
+        t.sent.alloc = t.sent_meshes.alloc = t.sent_placements.alloc = st.alloc;
+        st.ktables.push(t);
+    }
+    // More than one tick since the last frame: where each row was as the last tick began goes
+    // first, at once, so only the last tick's motion is interpolated.
+    if (ticks >= 2) {
+        for (KTable& table : e.ktables) {
+            if (!is_mesh_ktable(table)) continue;
+            SentKTable& et = st.ktables[table.index];
+            Span<const Transform3> prev = table.prev_rows_of<Transform3>();
+            u32 n = et.sent.len < table.rows() ? et.sent.len : table.rows();
+            for (u32 i = 0; i < n; ++i) {
+                if (et.sent[i].is_null() || !table.is_alive(i) || table.handle_at(i) != et.sent[i]) continue;
+                if (component_equal(tschema, &prev[i], &et.sent_placements[i])) continue;
+                out.push(set_delta(et.sent[i], et.sent_meshes[i], prev[i], true));
+                et.sent_placements[i] = prev[i];
+            }
+        }
+    }
+    if (ticks >= 1) {
+        Mesh3Delta tick{};
+        tick.kind = Mesh3DeltaKind::Tick;
+        out.push(tick);
+    }
+    for (KTable& table : e.ktables) {
+        if (!is_mesh_ktable(table)) continue;
+        SentKTable& et = st.ktables[table.index];
+        u32 n = table.rows();
+        if (n > et.sent.len) {
+            et.sent.resize_fill(n, Handle{});
+            et.sent_meshes.resize_fill(n, Mesh3{});
+            et.sent_placements.resize_fill(n, Transform3{});
+        }
+        Span<const Transform3> cur  = table.rows_of<Transform3>();
+        Span<const Transform3> prev = table.prev_rows_of<Transform3>();
+        Span<const Mesh3>      mesh = table.rows_of<Mesh3>();
+        for (u32 i = 0; i < et.sent.len; ++i) { // removes first, past the ktable's rows too
+            Handle sent = et.sent[i];
+            if (sent.is_null() || (table.is_alive(i) && table.handle_at(i) == sent)) continue;
+            Mesh3Delta d{};
+            d.kind = Mesh3DeltaKind::Remove;
+            d.entity = sent;
+            out.push(d);
+            et.sent[i] = Handle{};
+        }
+        for (u32 i = 0; i < n; ++i) {
+            if (!table.is_alive(i)) continue;
+            bool is_new  = et.sent[i].is_null();
+            bool moved   = !component_equal(tschema, &cur[i], &et.sent_placements[i]);
+            bool changed = is_new || !component_equal(mschema, &mesh[i], &et.sent_meshes[i]);
+            if (!is_new && !moved && !changed) continue;
+            // A move whose previous copy already equals the new placement is a teleport.
+            bool snap = moved && !is_new && component_equal(tschema, &cur[i], &prev[i]);
+            out.push(set_delta(table.handle_at(i), mesh[i], cur[i], snap));
+            et.sent[i] = table.handle_at(i);
+            et.sent_meshes[i] = mesh[i];
+            et.sent_placements[i] = cur[i];
+        }
+    }
+}
+
+// Phase Frame: what the ticks since the last frame changed, handed to the renderer.
+void mesh3_extract(TickContext& ctx) {
+    KV_ZONE("mesh3.extract");
+    Mesh3State& s = ctx.state_as<Mesh3State>();
+    s.deltas.clear();
+    u64 total = ctx.engine->clock.tick_total;
+    u32 ticks = (u32)(total - s.seen_ticks);
+    s.seen_ticks = total;
+    extract(*ctx.engine, s, ticks);
+    KV_MARK_V("mesh3 deltas", s.deltas.len);
+    if (Renderer* r = renderer_get(*ctx.engine)) renderer3_apply(r, s.deltas.span());
+}
+
+bool mesh3_startup(Engine&, ModuleInstance& self) {
+    Mesh3State* s = arena_push<Mesh3State>(self.arena);
+    if (!s) return false;
+    s->alloc = &self.general;
+    s->ktables.alloc = s->deltas.alloc = &self.general;
+    self.set_state(s);
+    return true;
+}
+
+void mesh3_shutdown(Engine&, ModuleInstance& self) {
+    Mesh3State* s = self.state_as<Mesh3State>();
+    if (!s) return;
+    for (SentKTable& t : s->ktables) { t.sent.free(); t.sent_meshes.free(); t.sent_placements.free(); }
+    s->ktables.free();
+    s->deltas.free();
+}
+
+constinit const SystemDesc k_systems[] = {
+    {.name = ".extract", .phase = Phase::Frame, .fn = mesh3_extract, .reads = "*[Mesh3].Transform3, *[Mesh3].Mesh3", .main_thread = true},
+};
+
+} // namespace
+
+KV_MODULE_DEFINE(mesh3_module) = {
+    .name       = "mesh3",
+    .components = k_components,
+    .systems    = k_systems,
+    .startup    = mesh3_startup,
+    .shutdown   = mesh3_shutdown,
+    .memory     = {.reserve = 16 * 1024},
+};
+
+const Array<Mesh3Delta>* mesh3_deltas(Engine& e) {
+    Mesh3State* s = engine_module_state_as<Mesh3State>(e, "mesh3");
+    return s ? &s->deltas : nullptr;
+}
+
+} // namespace kv

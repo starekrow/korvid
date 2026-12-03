@@ -1,0 +1,402 @@
+// The 3D render world (korvid/render/world3.h): the 3D path's linked half.
+#include "korvid/render/world3.h"
+#include "korvid/core/log.h"
+#include "korvid/core/memory.h"
+#include <string.h>
+
+namespace kv {
+
+namespace {
+
+constexpr u32 kNone = 0xFFFFFFFFu;
+
+void mark(Array<u64>& bits, u32 i) {
+    u32 word = i / 64;
+    if (word >= bits.len) bits.resize_fill(word + 1, 0);
+    bits[word] |= 1ull << (i % 64);
+}
+
+// A run of n from the free runs (first fit), or past the end of an array of `len`.
+u32 take_range(Array<Range3>& free, u32 n, u32* len) {
+    for (u32 i = 0; i < free.len; ++i) {
+        Range3& r = free[i];
+        if (r.count < n) continue;
+        u32 at = r.first;
+        r.first += n;
+        r.count -= n;
+        if (r.count == 0) { free[i] = free[free.len - 1]; free.pop(); }
+        return at;
+    }
+    u32 at = *len;
+    *len += n;
+    return at;
+}
+
+void dirty_range(u32* a, u32* b, u32 first, u32 count) {
+    if (*a == *b) { *a = first; *b = first + count; return; }
+    if (first < *a) *a = first;
+    if (first + count > *b) *b = first + count;
+}
+
+void write_placement(f32 pos[4], f32 rot[4], f32 scale[4], const Placement3& p) {
+    pos[0] = p.position.x; pos[1] = p.position.y; pos[2] = p.position.z; pos[3] = 0.0f;
+    rot[0] = p.rotation.x; rot[1] = p.rotation.y; rot[2] = p.rotation.z; rot[3] = p.rotation.w;
+    scale[0] = p.scale.x; scale[1] = p.scale.y; scale[2] = p.scale.z; scale[3] = 0.0f;
+}
+
+void count_out(RenderWorld3& w, u32 group) {
+    Group3& g = w.groups[group];
+    if (g.live && --g.live == 0) w.draws_dirty = true;
+}
+
+void count_in(RenderWorld3& w, u32 group) {
+    Group3& g = w.groups[group];
+    if (g.live++ == 0) w.draws_dirty = true;
+}
+
+// The group of a mesh slot and a material row: found, or made. A mesh that is gone (kNone)
+// still has a group, which draws nothing.
+u32 group_for(RenderWorld3& w, u32 mesh, u32 material) {
+    u64 key = ((u64)mesh << 32) | material;
+    if (u32* g = w.group_of.find(key)) return *g;
+    Group3 g;
+    g.mesh = mesh;
+    g.material = material;
+    g.pipeline = rw3_pipeline_of(w.materials.items[material].desc);
+    u32 id = w.groups.len;
+    w.groups.push(g);
+    w.group_of.set(key, id);
+    w.groups_dirty = true;
+    return id;
+}
+
+// An instance moved to another group (its material or mesh changed, or went away).
+void regroup(RenderWorld3& w, u32 slot, u32 group) {
+    RenderInstance3& in = w.instances.items[slot];
+    if (in.group == group) return;
+    count_out(w, in.group);
+    count_in(w, group);
+    in.group = group;
+    in.gpu.group = group;
+    mark(w.instance_dirty, slot);
+}
+
+Material3Record record_of(const Material3Desc& d) {
+    Material3Record m;
+    m.desc = d;
+    m.desc.name = "";
+    m.name = name_intern(d.name && *d.name ? d.name : "material3");
+    return m;
+}
+
+} // namespace
+
+u32 rw3_pipeline_of(const Material3Desc& m) {
+    return (m.alpha_mode == AlphaMode3::Mask ? 2u : 0u) + (m.double_sided ? 1u : 0u);
+}
+
+bool rw3_init(RenderWorld3& w, Allocator* general) {
+    w.instance_of_entity.init(general);
+    w.group_of.init(general);
+    w.vertices.alloc = w.indices.alloc = general;
+    w.free_vertices.alloc = w.free_indices.alloc = w.retiring_vertices.alloc = w.retiring_indices.alloc = general;
+    w.groups.alloc = w.draw_order.alloc = general;
+    w.instance_dirty.alloc = w.material_dirty.alloc = w.mesh_dirty.alloc = general;
+    if (!w.meshes.init(kR3MaxMeshes, general->tag) || !w.materials.init(kR3MaxMaterials, general->tag) ||
+        !w.instances.init(kR3MaxInstances, general->tag))
+        return false;
+    Material3Desc d;
+    d.name = "default3";
+    rw3_material_create(w, d); // row 0
+    return true;
+}
+
+void rw3_free(RenderWorld3& w) {
+    w.meshes.free();
+    w.materials.free();
+    w.instances.free();
+    w.instance_of_entity.free();
+    w.group_of.free();
+    w.vertices.free(); w.indices.free();
+    w.free_vertices.free(); w.free_indices.free(); w.retiring_vertices.free(); w.retiring_indices.free();
+    w.groups.free(); w.draw_order.free();
+    w.instance_dirty.free(); w.material_dirty.free(); w.mesh_dirty.free();
+}
+
+// ---- meshes -------------------------------------------------------------------------------
+
+Handle rw3_mesh_create(RenderWorld3& w, const MeshDesc& desc) {
+    const char* name = desc.name && *desc.name ? desc.name : "mesh3";
+    u32 nv = (u32)desc.vertices.len;
+    u32 ni = desc.indices16.len ? (u32)desc.indices16.len : desc.indices32.len ? (u32)desc.indices32.len : nv;
+    if (nv == 0 || ni == 0 || ni % 3 != 0 || (desc.indices16.len && desc.indices32.len)) {
+        KV_ERROR("render3", "mesh '%s': %u vertices and %u indices make no triangles", name, nv, ni);
+        return Handle{};
+    }
+    for (u32 i = 0; i < ni; ++i) {
+        u32 v = desc.indices16.len ? desc.indices16[i] : desc.indices32.len ? desc.indices32[i] : i;
+        if (v >= nv) { KV_ERROR("render3", "mesh '%s': index %u is %u, past its %u vertices", name, i, v, nv); return Handle{}; }
+    }
+    Mesh3Record m;
+    m.name = name_intern(name);
+    m.vertex_count = nv;
+    m.index_count = ni;
+    u32 vlen = w.vertices.len, ilen = w.indices.len;
+    m.first_vertex = take_range(w.free_vertices, nv, &vlen);
+    m.first_index  = take_range(w.free_indices, ni, &ilen);
+    if (vlen > w.vertices.len) w.vertices.resize_fill(vlen, Vertex3{});
+    if (ilen > w.indices.len) w.indices.resize_fill(ilen, 0u);
+    memcpy(&w.vertices[m.first_vertex], desc.vertices.data, sizeof(Vertex3) * nv);
+    for (u32 i = 0; i < ni; ++i)
+        w.indices[m.first_index + i] = desc.indices16.len ? desc.indices16[i] : desc.indices32.len ? desc.indices32[i] : i;
+    dirty_range(&w.vertices_dirty_a, &w.vertices_dirty_b, m.first_vertex, nv);
+    dirty_range(&w.indices_dirty_a, &w.indices_dirty_b, m.first_index, ni);
+
+    aabb3 box = aabb3_empty();
+    for (const Vertex3& v : desc.vertices) box = aabb3_grow(box, point3{v.position[0], v.position[1], v.position[2]});
+    m.box = box;
+    m.sphere = sphere3_of(box);
+
+    Handle h = w.meshes.create(m);
+    if (h.is_null()) { KV_ERROR("render3", "mesh '%s': the mesh table is full (%u)", name, kR3MaxMeshes); return h; }
+    mark(w.mesh_dirty, h.index());
+    return h;
+}
+
+void rw3_mesh_destroy(RenderWorld3& w, Handle mesh) {
+    Mesh3Record* m = w.meshes.get(mesh);
+    if (!m) return;
+    w.retiring_vertices.push(Range3{m->first_vertex, m->vertex_count, w.frame});
+    w.retiring_indices.push(Range3{m->first_index, m->index_count, w.frame});
+    u32 slot = mesh.index();
+    // Its groups stop drawing, and a mesh made later in the slot gets groups of its own.
+    for (u32 g = 0; g < w.groups.len; ++g) {
+        if (w.groups[g].mesh != slot) continue;
+        w.group_of.remove(((u64)slot << 32) | w.groups[g].material);
+        w.groups[g].mesh = kNone;
+        w.groups_dirty = w.draws_dirty = true;
+    }
+    w.meshes.destroy(mesh);
+    mark(w.mesh_dirty, slot);
+}
+
+// ---- materials ----------------------------------------------------------------------------
+
+Handle rw3_material_create(RenderWorld3& w, const Material3Desc& desc) {
+    Handle h = w.materials.create(record_of(desc));
+    if (h.is_null()) { KV_ERROR("render3", "material '%s': the material table is full (%u)", desc.name ? desc.name : "", kR3MaxMaterials); return h; }
+    mark(w.material_dirty, h.index());
+    return h;
+}
+
+bool rw3_material_set(RenderWorld3& w, Handle material, const Material3Desc& desc) {
+    Material3Record* m = w.materials.get(material);
+    if (!m) return false;
+    u32 before = rw3_pipeline_of(m->desc);
+    *m = record_of(desc);
+    u32 row = material.index();
+    mark(w.material_dirty, row);
+    u32 after = rw3_pipeline_of(m->desc);
+    if (after != before) {
+        for (Group3& g : w.groups) if (g.material == row) g.pipeline = after;
+        w.groups_dirty = w.draws_dirty = true;
+    }
+    return true;
+}
+
+void rw3_material_destroy(RenderWorld3& w, Handle material) {
+    if (!w.materials.valid(material) || material.index() == 0) return;
+    u32 row = material.index();
+    // Its instances fall back to the default: a rare path, which visits them.
+    for (u32 i = 0; i < w.instances.len; ++i) {
+        if (!w.instances.is_alive(i)) continue;
+        RenderInstance3& in = w.instances.items[i];
+        if (in.gpu.material != row) continue;
+        in.gpu.material = 0;
+        regroup(w, i, group_for(w, w.groups[in.group].mesh, 0));
+    }
+    w.materials.destroy(material);
+    mark(w.material_dirty, row);
+}
+
+u32 rw3_material_row_of(const RenderWorld3& w, Handle material) {
+    return !material.is_null() && w.materials.valid(material) ? material.index() : 0;
+}
+
+u32 rw3_mesh_slot_of(const RenderWorld3& w, Handle mesh) {
+    return !mesh.is_null() && w.meshes.valid(mesh) ? mesh.index() : kNone;
+}
+
+// ---- instances ----------------------------------------------------------------------------
+
+void rw3_apply(RenderWorld3& w, Span<const Mesh3Delta> deltas) {
+    for (const Mesh3Delta& d : deltas) {
+        ++w.deltas_applied;
+        switch (d.kind) {
+        case Mesh3DeltaKind::Tick:
+            // Rows keep their stamps: a row's current placement becomes its previous the
+            // first time it is set in a later tick. Nothing is visited.
+            ++w.tick;
+            break;
+        case Mesh3DeltaKind::Set: {
+            const RenderMesh3State& st = d.state;
+            u32 material = rw3_material_row_of(w, st.material);
+            u32 group = group_for(w, rw3_mesh_slot_of(w, st.mesh), material);
+            u32 slot;
+            RenderInstance3* in;
+            if (u32* found = w.instance_of_entity.find(d.entity)) {
+                slot = *found;
+                in = &w.instances.items[slot];
+                if (in->gpu.stamp != w.tick) { // the first Set this tick: where it is now is where it was
+                    memcpy(in->gpu.prev_pos, in->gpu.cur_pos, sizeof(f32) * 12);
+                    in->gpu.stamp = w.tick;
+                }
+                if (st.snap) write_placement(in->gpu.prev_pos, in->gpu.prev_rot, in->gpu.prev_scale, st.placement);
+                regroup(w, slot, group);
+            } else {
+                RenderInstance3 fresh;
+                fresh.entity = d.entity;
+                fresh.group = group;
+                Handle h = w.instances.create(fresh);
+                if (h.is_null()) { KV_ERROR("render3", "the 3D world is full (%u instances)", kR3MaxInstances); break; }
+                slot = h.index();
+                in = &w.instances.items[slot];
+                w.instance_of_entity.set(d.entity, slot);
+                count_in(w, group);
+                write_placement(in->gpu.prev_pos, in->gpu.prev_rot, in->gpu.prev_scale, st.placement); // born here
+                in->gpu.stamp = w.tick;
+            }
+            write_placement(in->gpu.cur_pos, in->gpu.cur_rot, in->gpu.cur_scale, st.placement);
+            in->gpu.material  = material;
+            in->gpu.group     = group;
+            in->gpu.flags     = kR3Alive;
+            in->gpu.view_mask = st.view_mask;
+            mark(w.instance_dirty, slot);
+            break;
+        }
+        case Mesh3DeltaKind::Remove: {
+            u32* found = w.instance_of_entity.find(d.entity);
+            if (!found) break;
+            u32 slot = *found;
+            count_out(w, w.instances.items[slot].group);
+            w.instances.destroy(w.instances.handle_at(slot));
+            w.instance_of_entity.remove(d.entity);
+            mark(w.instance_dirty, slot);
+            break;
+        }
+        }
+    }
+}
+
+// ---- the frame ----------------------------------------------------------------------------
+
+namespace {
+
+void retire(Array<Range3>& retiring, Array<Range3>& free, u64 frame, u32 in_flight) {
+    for (u32 i = 0; i < retiring.len;) {
+        if (frame > retiring[i].freed_at + in_flight) {
+            free.push(retiring[i]);
+            retiring[i] = retiring[retiring.len - 1];
+            retiring.pop();
+        } else {
+            ++i;
+        }
+    }
+}
+
+bool draw_before(const RenderWorld3& w, u32 a, u32 b) {
+    const Group3& x = w.groups[a];
+    const Group3& y = w.groups[b];
+    if (x.pipeline != y.pipeline) return x.pipeline < y.pipeline;
+    if (x.material != y.material) return x.material < y.material;
+    if (x.mesh != y.mesh) return x.mesh < y.mesh;
+    return a < b;
+}
+
+} // namespace
+
+void rw3_build_draws(RenderWorld3& w) {
+    w.draw_order.clear();
+    for (u32 g = 0; g < w.groups.len; ++g)
+        if (w.groups[g].live && w.groups[g].mesh != kNone) w.draw_order.push(g);
+    // Insertion sort: the list is short, and made again only when a group empties or fills.
+    for (u32 i = 1; i < w.draw_order.len; ++i)
+        for (u32 j = i; j > 0 && draw_before(w, w.draw_order[j], w.draw_order[j - 1]); --j) {
+            u32 t = w.draw_order[j]; w.draw_order[j] = w.draw_order[j - 1]; w.draw_order[j - 1] = t;
+        }
+    for (u32 p = 0; p < kR3Pipelines; ++p) w.pipeline_first[p] = w.pipeline_count[p] = 0;
+    for (u32 i = 0; i < w.draw_order.len; ++i) {
+        u32 p = w.groups[w.draw_order[i]].pipeline;
+        if (!w.pipeline_count[p]) w.pipeline_first[p] = i;
+        ++w.pipeline_count[p];
+    }
+    w.draws_dirty = false;
+}
+
+void rw3_frame(RenderWorld3& w) {
+    ++w.frame;
+    retire(w.retiring_vertices, w.free_vertices, w.frame, w.frames_in_flight);
+    retire(w.retiring_indices, w.free_indices, w.frame, w.frames_in_flight);
+    if (w.draws_dirty) rw3_build_draws(w);
+}
+
+void rw3_material_row(const RenderWorld3& w, u32 row, u32 texture_slot, GpuMaterial3& out) {
+    out = GpuMaterial3{};
+    const Material3Desc& m = w.materials.is_alive(row) ? w.materials.items[row].desc : w.materials.items[0].desc;
+    out.base_color[0] = m.base_color.r; out.base_color[1] = m.base_color.g;
+    out.base_color[2] = m.base_color.b; out.base_color[3] = m.base_color.a;
+    out.texture = texture_slot;
+    out.filter = m.filter == Filter3::Linear ? 1u : 0u;
+    out.alpha_mode = m.alpha_mode == AlphaMode3::Mask ? 1u : 0u;
+    out.flags = (m.double_sided ? 1u : 0u) | (m.unlit ? 2u : 0u) | (texture_slot ? 4u : 0u);
+    out.alpha_cutoff = m.alpha_cutoff;
+}
+
+void rw3_mesh_row(const RenderWorld3& w, u32 slot, GpuMesh3& out) {
+    out = GpuMesh3{};
+    if (!w.meshes.is_alive(slot)) return; // gone: no indices, nothing drawn
+    const Mesh3Record& m = w.meshes.items[slot];
+    out.sphere[0] = m.sphere.center.x; out.sphere[1] = m.sphere.center.y;
+    out.sphere[2] = m.sphere.center.z; out.sphere[3] = m.sphere.radius;
+    out.first_index = m.first_index;
+    out.index_count = m.index_count;
+    out.vertex_offset = (i32)m.first_vertex;
+}
+
+void rw3_group_row(const RenderWorld3& w, u32 group, GpuGroup3& out) {
+    const Group3& g = w.groups[group];
+    out = GpuGroup3{g.mesh, g.material, g.pipeline, 0};
+}
+
+void rw3_stage_instances(const RenderWorld3& w, u32 a, u32 b, GpuInstance3* dst) {
+    for (u32 i = a; i < b; ++i) dst[i - a] = w.instances.is_alive(i) ? w.instances.items[i].gpu : GpuInstance3{};
+}
+
+mat4 view3_view(const View3& v) {
+    mat3 r = transpose(quat_to_mat3(v.rotation));
+    return mat4_from_mat3(r, -(r * as_vec(v.position)));
+}
+
+mat4 view3_projection(const View3& v, f32 aspect) {
+    if (v.projection == Projection3::Orthographic) return mat4_ortho(v.height, aspect, v.near_z, v.far_z > v.near_z ? v.far_z : v.near_z + 1000.0f);
+    return mat4_perspective(v.fov_y, aspect, v.near_z, v.far_z);
+}
+
+void rw3_view_block(const RenderWorld3& w, f32 aspect, f32 alpha, GpuView3& out) {
+    out = GpuView3{};
+    mat4 vp = view3_projection(w.view, aspect) * view3_view(w.view);
+    memcpy(out.view_proj, &vp, sizeof out.view_proj);
+    frustum3 f = frustum3_of(vp);
+    for (u32 i = 0; i < 6; ++i) {
+        out.planes[i][0] = f.planes[i].n.x; out.planes[i][1] = f.planes[i].n.y;
+        out.planes[i][2] = f.planes[i].n.z; out.planes[i][3] = f.planes[i].d;
+    }
+    out.alpha = alpha;
+    out.tick = w.tick;
+    out.rows = w.instances.len;
+    out.draws = w.draw_order.len;
+    out.view_mask = w.view.view_mask;
+    out.groups = w.groups.len;
+}
+
+} // namespace kv

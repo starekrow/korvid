@@ -121,7 +121,7 @@ constinit const ComponentDesc k_components[] = {
 
 constinit const SystemDesc k_systems[] = {
     {.name = ".compose", .phase = Phase::PostSim, .fn = scene3_compose, .reads = "*[Local3].Local3",
-     .writes = "*.Transform3, *[Parent].Parent", .after = "scene.compose", .runs = RunWhen::Always},
+     .writes = "*[Transform3].Transform3, *[Parent].Parent", .after = "scene.compose", .runs = RunWhen::Always},
 };
 
 } // namespace

@@ -68,7 +68,7 @@ Header `korvid/scene3/module.h`:
 
 What the module registers with the engine: components `Transform3` (with `prev`) and
 `Local3`; system `scene3.compose` (PostSim, `Always`, after `scene.compose`; reads
-`*[Local3].Local3`, writes `*.Transform3`, `*[Parent].Parent`).
+`*[Local3].Local3`, writes `*[Transform3].Transform3`, `*[Parent].Parent`).
 
 ## Behaviour worth knowing
 

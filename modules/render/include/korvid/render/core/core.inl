@@ -132,6 +132,10 @@ bool rc_create_pools(Renderer* r) {
 }
 
 void rc_free_pools(Renderer* r) {
+    if (rc_hook3) { // the 3D half lets go of what it made first
+        i32 layer = 0;
+        rc_hook3(r, nullptr, RenderView{}, Rc3Point::Destroy, &layer);
+    }
     if (r->texture_kind)  kv_handle_kind_unregister(r->texture_kind);
     if (r->material_kind) kv_handle_kind_unregister(r->material_kind);
     r->texture_kind = r->material_kind = 0;

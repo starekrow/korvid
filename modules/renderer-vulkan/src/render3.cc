@@ -1,19 +1,778 @@
-// The Vulkan backend's 3D half (render3; docs/design/render3-seam.md). Compiled alone, out
-// of the backend's unity file: nothing in the backend refers to it, so a program that does
-// not link render3, which calls r3_install, links none of it. 3D slice 1 fills it in
-// milestone by milestone; for now it draws no 3D view.
+// The Vulkan backend's 3D half (render3; docs/design/render3-seam.md). Compiled alone, out of
+// the backend's unity file: nothing in the backend refers to it, so a program that does not
+// link render3, which calls r3_world, links none of it.
+//
+// What it keeps: the 3D world (korvid/render/world3.h) and the GPU's copy of it, grown by
+// doubling as the sprite tables are; the world target (RGBA16F) and its depth (D32F,
+// reverse-Z), made at the window's size on the first frame with a view; the compute
+// pipelines of the cull (cull3.spv), four mesh pipelines (opaque and mask, one- and
+// two-sided: mesh3.spv) and the composite (composite3.spv). The core's frame calls frame3 at
+// its points (korvid/render/core/core.h, "the 3D pass"):
+//
+//   Begin      a frame of the world begins: the draw order made again if it must be; whether
+//              a view draws, and its layer
+//   Uploads    the rows that changed (instances, materials, meshes, groups, the draw order,
+//              geometry), copied out of the frame ring
+//   Compute    the view block written; the counts cleared; cull, scan, scatter
+//   World      the world target's pass: the groups drawn, multi-draw-indirect per pipeline
+//   Composite  one triangle into the pass that draws the world layer
+//   Destroy    everything above, the device idle
 #include "renderer_internal.h"
+#include "korvid/render/world3.h"
+#include "korvid/core/memory.h"
+#include <new>
+#include <string.h>
 
-namespace kv { namespace rb_vk {
+namespace kv { namespace KV_RB_NS {
 
 namespace {
 
-bool frame3(Renderer*, FrameInFlight&, const RenderView&, Rc3Point, i32*) {
-    return false; // no 3D view yet
+constexpr VkFormat kWorldFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
+constexpr VkFormat kDepthFormat = VK_FORMAT_D32_SFLOAT;
+constexpr u32      kBindings    = 12;
+constexpr u32      kDrawStride  = 5 * sizeof(u32); // VkDrawIndexedIndirectCommand
+
+struct Image3 {
+    VkImage        image  = VK_NULL_HANDLE;
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    VkImageView    view   = VK_NULL_HANDLE;
+};
+
+struct R3 {
+    RenderWorld3 world;
+    bool ready = false, failed = false;
+
+    // The tables, device-local; capacities in rows.
+    Buffer instances, materials, meshes, groups, draw_order, counts, starts, ranks, order, matrices, indirect, vertices, indices;
+    u32    cap_instances = 0, cap_groups = 0, cap_draws = 0, cap_vertices = 0, cap_indices = 0;
+    Buffer views[kFramesInFlight]; // host-visible GpuView3
+    u32    generation = 1;          // moves when a table is replaced: each frame's set is written again
+    u32    set_generation[kFramesInFlight] = {};
+    bool   upload_groups = true, upload_draws = true, upload_all_materials = true;
+
+    VkDescriptorSetLayout set_layout = VK_NULL_HANDLE;
+    VkPipelineLayout      layout = VK_NULL_HANDLE;   // set 0 ours, set 1 the sprites' textures
+    VkDescriptorPool      pool = VK_NULL_HANDLE;
+    VkDescriptorSet       sets[kFramesInFlight] = {};
+    VkShaderModule        cull_shader = VK_NULL_HANDLE, mesh_shader = VK_NULL_HANDLE, composite_shader = VK_NULL_HANDLE;
+    VkPipeline            cs_cull = VK_NULL_HANDLE, cs_scan = VK_NULL_HANDLE, cs_scatter = VK_NULL_HANDLE;
+    VkPipeline            pipes[kR3Pipelines] = {};
+
+    // The composite: its own set (the world target) and push block.
+    VkDescriptorSetLayout comp_set_layout = VK_NULL_HANDLE;
+    VkPipelineLayout      comp_layout = VK_NULL_HANDLE;
+    VkDescriptorPool      comp_pool = VK_NULL_HANDLE;
+    VkDescriptorSet       comp_sets[kFramesInFlight] = {};
+    VkPipeline            composite = VK_NULL_HANDLE;
+    VkFormat              composite_format = VK_FORMAT_UNDEFINED;
+
+    Image3     target, depth;
+    VkExtent2D extent{0, 0};
+    bool       drawing = false; // this frame draws a view
+    u32        warned_unorm = 0; // texture slots whose UNORM format was logged (a few)
+};
+
+R3* g_r3 = nullptr; // one renderer a process
+
+// ---- resources ------------------------------------------------------------------------------
+
+const VkBufferUsageFlags kTable = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+
+bool make_table(Renderer* r, Buffer& b, u64 bytes, VkBufferUsageFlags usage, const char* name) {
+    if (b.buffer) rb_defer_destroy_buffer(r, b);
+    if (!rb_create_device_buffer(r, bytes < 16 ? 16 : bytes, usage, b)) return false;
+    rb_name(r, VK_OBJECT_TYPE_BUFFER, (u64)b.buffer, name);
+    return true;
+}
+
+u32 grown(u32 cap, u32 need, u32 least) {
+    u32 c = cap ? cap : least;
+    while (c < need) c *= 2;
+    return c;
+}
+
+// The tables for what the world holds now: grown by doubling, and a grown table uploaded
+// whole (its rows are marked dirty again). False on failure: the 3D path is off.
+bool fit_tables(Renderer* r, R3& s) {
+    RenderWorld3& w = s.world;
+    if (w.instances.len > s.cap_instances || !s.instances.buffer) {
+        s.cap_instances = grown(s.cap_instances, w.instances.len, 1024);
+        u64 n = s.cap_instances;
+        if (!make_table(r, s.instances, n * sizeof(GpuInstance3), kTable, "3d instances") ||
+            !make_table(r, s.ranks, n * 4, kTable, "3d ranks") || !make_table(r, s.order, n * 4, kTable, "3d order") ||
+            !make_table(r, s.matrices, n * 48, kTable, "3d matrices"))
+            return false;
+        w.instance_dirty.resize_fill((s.cap_instances + 63) / 64, 0);
+        for (u32 i = 0; i < (w.instances.len + 63) / 64; ++i) w.instance_dirty[i] = ~0ull;
+        ++s.generation;
+    }
+    if (w.groups.len > s.cap_groups || !s.groups.buffer) {
+        s.cap_groups = grown(s.cap_groups, w.groups.len, 256);
+        u64 n = s.cap_groups;
+        if (!make_table(r, s.groups, n * sizeof(GpuGroup3), kTable, "3d groups") ||
+            !make_table(r, s.counts, n * 4, kTable, "3d counts") || !make_table(r, s.starts, n * 4, kTable, "3d starts"))
+            return false;
+        s.upload_groups = true;
+        ++s.generation;
+    }
+    if (w.draw_order.len > s.cap_draws || !s.draw_order.buffer) {
+        s.cap_draws = grown(s.cap_draws, w.draw_order.len, 256);
+        u64 n = s.cap_draws;
+        if (!make_table(r, s.draw_order, n * 4, kTable, "3d draw order") ||
+            !make_table(r, s.indirect, n * kDrawStride, kTable | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, "3d draws"))
+            return false;
+        s.upload_draws = true;
+        ++s.generation;
+    }
+    if (!s.materials.buffer) {
+        if (!make_table(r, s.materials, (u64)kR3MaxMaterials * sizeof(GpuMaterial3), kTable, "3d materials") ||
+            !make_table(r, s.meshes, (u64)kR3MaxMeshes * sizeof(GpuMesh3), kTable, "3d meshes"))
+            return false;
+        ++s.generation;
+    }
+    if (w.vertices.len > s.cap_vertices || !s.vertices.buffer) {
+        s.cap_vertices = grown(s.cap_vertices, w.vertices.len, 4096);
+        if (!make_table(r, s.vertices, (u64)s.cap_vertices * sizeof(Vertex3), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, "3d vertices"))
+            return false;
+        w.vertices_dirty_a = 0;
+        w.vertices_dirty_b = w.vertices.len;
+    }
+    if (w.indices.len > s.cap_indices || !s.indices.buffer) {
+        s.cap_indices = grown(s.cap_indices, w.indices.len, 8192);
+        if (!make_table(r, s.indices, (u64)s.cap_indices * 4, VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, "3d indices"))
+            return false;
+        w.indices_dirty_a = 0;
+        w.indices_dirty_b = w.indices.len;
+    }
+    return true;
+}
+
+bool make_image(Renderer* r, Image3& img, VkFormat format, VkImageUsageFlags usage, VkImageAspectFlags aspect, VkExtent2D e, const char* name) {
+    VkImageCreateInfo ici{};
+    ici.sType         = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    ici.imageType     = VK_IMAGE_TYPE_2D;
+    ici.format        = format;
+    ici.extent        = {e.width, e.height, 1};
+    ici.mipLevels     = 1;
+    ici.arrayLayers   = 1;
+    ici.samples       = VK_SAMPLE_COUNT_1_BIT;
+    ici.tiling        = VK_IMAGE_TILING_OPTIMAL;
+    ici.usage         = usage;
+    ici.sharingMode   = VK_SHARING_MODE_EXCLUSIVE;
+    ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    VK_CHECK(vkCreateImage(r->device, &ici, nullptr, &img.image));
+    rb_name(r, VK_OBJECT_TYPE_IMAGE, (u64)img.image, name);
+    VkMemoryRequirements req;
+    vkGetImageMemoryRequirements(r->device, img.image, &req);
+    VkMemoryAllocateInfo mai{};
+    mai.sType           = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    mai.allocationSize  = req.size;
+    mai.memoryTypeIndex = rb_find_memory_type(r, req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (mai.memoryTypeIndex == UINT32_MAX) { KV_ERROR("vulkan", "no device-local memory type"); return false; }
+    VK_CHECK(vkAllocateMemory(r->device, &mai, nullptr, &img.memory));
+    VK_CHECK(vkBindImageMemory(r->device, img.image, img.memory, 0));
+    VkImageViewCreateInfo vci{};
+    vci.sType            = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    vci.image            = img.image;
+    vci.viewType         = VK_IMAGE_VIEW_TYPE_2D;
+    vci.format           = format;
+    vci.subresourceRange = {aspect, 0, 1, 0, 1};
+    VK_CHECK(vkCreateImageView(r->device, &vci, nullptr, &img.view));
+    return true;
+}
+
+void retire_image(Renderer* r, Image3& img) {
+    rb_defer_destroy(r, Garbage::ImageViewKind, (u64)img.view);
+    rb_defer_destroy(r, Garbage::ImageKind, (u64)img.image);
+    rb_defer_destroy(r, Garbage::MemoryKind, (u64)img.memory);
+    img = Image3{};
+}
+
+void destroy_image_now(Renderer* r, Image3& img) {
+    if (img.view) vkDestroyImageView(r->device, img.view, nullptr);
+    if (img.image) vkDestroyImage(r->device, img.image, nullptr);
+    if (img.memory) vkFreeMemory(r->device, img.memory, nullptr);
+    img = Image3{};
+}
+
+// The targets for an output of this size: made again when it moved.
+bool fit_targets(Renderer* r, R3& s, u32 width, u32 height) {
+    if (s.target.image && s.extent.width == width && s.extent.height == height) return true;
+    if (s.target.image) { retire_image(r, s.target); retire_image(r, s.depth); }
+    VkExtent2D e{width, height};
+    if (!make_image(r, s.target, kWorldFormat, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT, e, "world3 target") ||
+        !make_image(r, s.depth, kDepthFormat, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, e, "world3 depth"))
+        return false;
+    s.extent = e;
+    KV_INFO("vulkan", "world3 target %ux%u", width, height);
+    return true;
+}
+
+// ---- pipelines ------------------------------------------------------------------------------
+
+bool make_layouts(Renderer* r, R3& s) {
+    VkDescriptorSetLayoutBinding b[kBindings]{};
+    for (u32 i = 0; i < kBindings; ++i) {
+        b[i].binding = i;
+        b[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        b[i].descriptorCount = 1;
+        b[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+    }
+    VkDescriptorSetLayoutCreateInfo lci{};
+    lci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+    lci.bindingCount = kBindings;
+    lci.pBindings = b;
+    VK_CHECK(vkCreateDescriptorSetLayout(r->device, &lci, nullptr, &s.set_layout));
+    VkDescriptorSetLayout sets[2] = {s.set_layout, r->textures_layout};
+    VkPipelineLayoutCreateInfo plci{};
+    plci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    plci.setLayoutCount = 2;
+    plci.pSetLayouts = sets;
+    VK_CHECK(vkCreatePipelineLayout(r->device, &plci, nullptr, &s.layout));
+    VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kBindings * kFramesInFlight};
+    VkDescriptorPoolCreateInfo pci{};
+    pci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+    pci.maxSets = kFramesInFlight;
+    pci.poolSizeCount = 1;
+    pci.pPoolSizes = &size;
+    VK_CHECK(vkCreateDescriptorPool(r->device, &pci, nullptr, &s.pool));
+    VkDescriptorSetLayout ls[kFramesInFlight];
+    for (u32 i = 0; i < kFramesInFlight; ++i) ls[i] = s.set_layout;
+    VkDescriptorSetAllocateInfo ai{};
+    ai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+    ai.descriptorPool = s.pool;
+    ai.descriptorSetCount = kFramesInFlight;
+    ai.pSetLayouts = ls;
+    VK_CHECK(vkAllocateDescriptorSets(r->device, &ai, s.sets));
+
+    // The composite's: the world target, read by Load (no sampler), and a push block.
+    VkDescriptorSetLayoutBinding cb{};
+    cb.binding = 0;
+    cb.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+    cb.descriptorCount = 1;
+    cb.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    lci.bindingCount = 1;
+    lci.pBindings = &cb;
+    VK_CHECK(vkCreateDescriptorSetLayout(r->device, &lci, nullptr, &s.comp_set_layout));
+    VkPushConstantRange range{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 16};
+    plci.setLayoutCount = 1;
+    plci.pSetLayouts = &s.comp_set_layout;
+    plci.pushConstantRangeCount = 1;
+    plci.pPushConstantRanges = &range;
+    VK_CHECK(vkCreatePipelineLayout(r->device, &plci, nullptr, &s.comp_layout));
+    VkDescriptorPoolSize csize{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, kFramesInFlight};
+    pci.pPoolSizes = &csize;
+    VK_CHECK(vkCreateDescriptorPool(r->device, &pci, nullptr, &s.comp_pool));
+    for (u32 i = 0; i < kFramesInFlight; ++i) ls[i] = s.comp_set_layout;
+    ai.descriptorPool = s.comp_pool;
+    VK_CHECK(vkAllocateDescriptorSets(r->device, &ai, s.comp_sets));
+    return true;
+}
+
+bool make_compute(Renderer* r, R3& s, const char* entry, VkPipeline* out) {
+    VkComputePipelineCreateInfo ci{};
+    ci.sType        = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+    ci.stage.sType  = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    ci.stage.stage  = VK_SHADER_STAGE_COMPUTE_BIT;
+    ci.stage.module = s.cull_shader;
+    ci.stage.pName  = entry;
+    ci.layout       = s.layout;
+    VK_CHECK(vkCreateComputePipelines(r->device, VK_NULL_HANDLE, 1, &ci, nullptr, out));
+    rb_name(r, VK_OBJECT_TYPE_PIPELINE, (u64)*out, entry);
+    return true;
+}
+
+// A graphics pipeline: two stages, a vertex layout or none, a depth attachment or none.
+VkPipeline make_graphics(Renderer* r, VkPipelineLayout layout, VkShaderModule vm, const char* vs, VkShaderModule fm, const char* fs,
+                         bool mesh, bool cull, VkFormat color_format, const VkPipelineColorBlendAttachmentState& attachment, const char* label) {
+    VkPipelineShaderStageCreateInfo stages[2]{};
+    stages[0].sType  = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    stages[0].stage  = VK_SHADER_STAGE_VERTEX_BIT;
+    stages[0].module = vm;
+    stages[0].pName  = vs;
+    stages[1].sType  = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    stages[1].stage  = VK_SHADER_STAGE_FRAGMENT_BIT;
+    stages[1].module = fm;
+    stages[1].pName  = fs;
+    VkVertexInputBindingDescription vb{0, sizeof(Vertex3), VK_VERTEX_INPUT_RATE_VERTEX};
+    VkVertexInputAttributeDescription va[4] = {
+        {0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0},
+        {1, 0, VK_FORMAT_R32G32B32_SFLOAT, 12},
+        {2, 0, VK_FORMAT_R32G32_SFLOAT, 24},
+        {3, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 32},
+    };
+    VkPipelineVertexInputStateCreateInfo vertex_input{};
+    vertex_input.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+    if (mesh) {
+        vertex_input.vertexBindingDescriptionCount = 1;
+        vertex_input.pVertexBindingDescriptions = &vb;
+        vertex_input.vertexAttributeDescriptionCount = 4;
+        vertex_input.pVertexAttributeDescriptions = va;
+    }
+    VkPipelineInputAssemblyStateCreateInfo assembly{};
+    assembly.sType    = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
+    assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    VkPipelineViewportStateCreateInfo viewport{};
+    viewport.sType         = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
+    viewport.viewportCount = 1;
+    viewport.scissorCount  = 1;
+    VkPipelineRasterizationStateCreateInfo raster{};
+    raster.sType       = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+    raster.polygonMode = VK_POLYGON_MODE_FILL;
+    raster.cullMode    = cull ? VK_CULL_MODE_BACK_BIT : VK_CULL_MODE_NONE;
+    raster.frontFace   = VK_FRONT_FACE_COUNTER_CLOCKWISE; // the projection's y flip keeps a front face counter-clockwise in Vulkan's framebuffer
+    raster.lineWidth   = 1.0f;
+    VkPipelineMultisampleStateCreateInfo multisample{};
+    multisample.sType                = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
+    multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    VkPipelineDepthStencilStateCreateInfo depth{};
+    depth.sType            = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
+    depth.depthTestEnable  = mesh ? VK_TRUE : VK_FALSE;
+    depth.depthWriteEnable = mesh ? VK_TRUE : VK_FALSE;
+    depth.depthCompareOp   = VK_COMPARE_OP_GREATER; // reverse-Z: nearer is greater
+    VkDynamicState dynamic[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    VkPipelineDynamicStateCreateInfo dynamic_state{};
+    dynamic_state.sType             = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
+    dynamic_state.dynamicStateCount = KV_COUNTOF(dynamic);
+    dynamic_state.pDynamicStates    = dynamic;
+    VkPipelineRenderingCreateInfo rendering{};
+    rendering.sType                   = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
+    rendering.colorAttachmentCount    = 1;
+    rendering.pColorAttachmentFormats = &color_format;
+    rendering.depthAttachmentFormat   = mesh ? kDepthFormat : VK_FORMAT_UNDEFINED;
+    VkPipelineColorBlendStateCreateInfo blend{};
+    blend.sType           = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+    blend.attachmentCount = 1;
+    blend.pAttachments    = &attachment;
+    VkGraphicsPipelineCreateInfo ci{};
+    ci.sType               = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+    ci.pNext               = &rendering;
+    ci.stageCount          = 2;
+    ci.pStages             = stages;
+    ci.pVertexInputState   = &vertex_input;
+    ci.pInputAssemblyState = &assembly;
+    ci.pViewportState      = &viewport;
+    ci.pRasterizationState = &raster;
+    ci.pMultisampleState   = &multisample;
+    ci.pDepthStencilState  = &depth;
+    ci.pColorBlendState    = &blend;
+    ci.pDynamicState       = &dynamic_state;
+    ci.layout              = layout;
+    VkPipeline out = VK_NULL_HANDLE;
+    VkResult res = vkCreateGraphicsPipelines(r->device, VK_NULL_HANDLE, 1, &ci, nullptr, &out);
+    if (res != VK_SUCCESS) { KV_ERROR("vulkan", "pipeline %s: %s", label, vk_result_name(res)); return VK_NULL_HANDLE; }
+    rb_name(r, VK_OBJECT_TYPE_PIPELINE, (u64)out, label);
+    return out;
+}
+
+bool make_pipelines(Renderer* r, R3& s) {
+    if (!rb_load_shader(r, "cull3.spv", &s.cull_shader) || !rb_load_shader(r, "mesh3.spv", &s.mesh_shader) ||
+        !rb_load_shader(r, "composite3.spv", &s.composite_shader))
+        return false;
+    if (!make_compute(r, s, "cs_cull", &s.cs_cull) || !make_compute(r, s, "cs_scan", &s.cs_scan) || !make_compute(r, s, "cs_scatter", &s.cs_scatter))
+        return false;
+    VkPipelineColorBlendAttachmentState none{};
+    none.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+    static const char* const names[kR3Pipelines] = {"mesh3 opaque", "mesh3 opaque two-sided", "mesh3 mask", "mesh3 mask two-sided"};
+    for (u32 p = 0; p < kR3Pipelines; ++p) {
+        s.pipes[p] = make_graphics(r, s.layout, s.mesh_shader, "vs_mesh", s.mesh_shader, p >= 2 ? "fs_mask" : "fs_opaque", true, (p & 1) == 0,
+                                   kWorldFormat, none, names[p]);
+        if (!s.pipes[p]) return false;
+    }
+    return true;
+}
+
+// The composite draws into the swapchain's format (the post target has the same).
+bool fit_composite(Renderer* r, R3& s) {
+    if (s.composite && s.composite_format == r->swapchain.format) return true;
+    if (s.composite) rb_defer_destroy(r, Garbage::PipelineKind, (u64)s.composite);
+    VkPipelineColorBlendAttachmentState pre{};
+    pre.colorWriteMask      = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+    pre.blendEnable         = VK_TRUE;
+    pre.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+    pre.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    pre.colorBlendOp        = VK_BLEND_OP_ADD;
+    pre.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+    pre.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    pre.alphaBlendOp        = VK_BLEND_OP_ADD;
+    s.composite = make_graphics(r, s.comp_layout, s.composite_shader, "vs_composite", s.composite_shader, "fs_composite", false, false,
+                                r->swapchain.format, pre, "composite3");
+    s.composite_format = r->swapchain.format;
+    return s.composite != VK_NULL_HANDLE;
+}
+
+bool make_ready(Renderer* r, R3& s) {
+    if (s.ready || s.failed) return s.ready;
+    s.failed = true;
+    if (!make_layouts(r, s) || !make_pipelines(r, s)) { KV_ERROR("vulkan", "the 3D path could not be made: no 3D view is drawn"); return false; }
+    for (u32 i = 0; i < kFramesInFlight; ++i) {
+        if (!rb_create_host_buffer(r, sizeof(GpuView3), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, s.views[i])) return false;
+        rb_name(r, VK_OBJECT_TYPE_BUFFER, (u64)s.views[i].buffer, "3d view");
+    }
+    s.failed = false;
+    s.ready = true;
+    return true;
+}
+
+void destroy_now(Renderer* r, R3& s) {
+    if (!r->device) return;
+    Buffer* bufs[] = {&s.instances, &s.materials, &s.meshes, &s.groups, &s.draw_order, &s.counts, &s.starts, &s.ranks, &s.order,
+                      &s.matrices, &s.indirect, &s.vertices, &s.indices};
+    for (Buffer* b : bufs) rb_destroy_buffer(r, *b);
+    for (Buffer& b : s.views) rb_destroy_buffer(r, b);
+    destroy_image_now(r, s.target);
+    destroy_image_now(r, s.depth);
+    VkPipeline pipes[] = {s.cs_cull, s.cs_scan, s.cs_scatter, s.composite, s.pipes[0], s.pipes[1], s.pipes[2], s.pipes[3]};
+    for (VkPipeline p : pipes) if (p) vkDestroyPipeline(r->device, p, nullptr);
+    VkShaderModule mods[] = {s.cull_shader, s.mesh_shader, s.composite_shader};
+    for (VkShaderModule m : mods) if (m) vkDestroyShaderModule(r->device, m, nullptr);
+    if (s.pool) vkDestroyDescriptorPool(r->device, s.pool, nullptr);
+    if (s.comp_pool) vkDestroyDescriptorPool(r->device, s.comp_pool, nullptr);
+    if (s.layout) vkDestroyPipelineLayout(r->device, s.layout, nullptr);
+    if (s.comp_layout) vkDestroyPipelineLayout(r->device, s.comp_layout, nullptr);
+    if (s.set_layout) vkDestroyDescriptorSetLayout(r->device, s.set_layout, nullptr);
+    if (s.comp_set_layout) vkDestroyDescriptorSetLayout(r->device, s.comp_set_layout, nullptr);
+}
+
+// ---- the frame ------------------------------------------------------------------------------
+
+void barrier(VkCommandBuffer cmd, VkPipelineStageFlags2 src_stage, VkAccessFlags2 src_access, VkPipelineStageFlags2 dst_stage, VkAccessFlags2 dst_access) {
+    VkMemoryBarrier2 mb{};
+    mb.sType         = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
+    mb.srcStageMask  = src_stage;
+    mb.srcAccessMask = src_access;
+    mb.dstStageMask  = dst_stage;
+    mb.dstAccessMask = dst_access;
+    VkDependencyInfo dep{};
+    dep.sType              = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+    dep.memoryBarrierCount = 1;
+    dep.pMemoryBarriers    = &mb;
+    vkCmdPipelineBarrier2(cmd, &dep);
+}
+
+void image_barrier(VkCommandBuffer cmd, VkImage image, VkImageAspectFlags aspect, VkPipelineStageFlags2 src_stage, VkAccessFlags2 src_access,
+                   VkImageLayout from, VkPipelineStageFlags2 dst_stage, VkAccessFlags2 dst_access, VkImageLayout to) {
+    VkImageMemoryBarrier2 b{};
+    b.sType               = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+    b.srcStageMask        = src_stage;
+    b.srcAccessMask       = src_access;
+    b.dstStageMask        = dst_stage;
+    b.dstAccessMask       = dst_access;
+    b.oldLayout           = from;
+    b.newLayout           = to;
+    b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    b.image               = image;
+    b.subresourceRange    = {aspect, 0, 1, 0, 1};
+    VkDependencyInfo dep{};
+    dep.sType                   = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+    dep.imageMemoryBarrierCount = 1;
+    dep.pImageMemoryBarriers    = &b;
+    vkCmdPipelineBarrier2(cmd, &dep);
+}
+
+// The frame's set, written again when a table was replaced since it last was (its fence has
+// passed: the core records after the wait).
+void write_sets(Renderer* r, R3& s, u32 fi) {
+    if (s.set_generation[fi] == s.generation) return;
+    const Buffer* tables[kBindings] = {&s.instances, &s.materials, &s.meshes, &s.groups, &s.draw_order, &s.counts,
+                                      &s.starts, &s.ranks, &s.order, &s.matrices, &s.indirect, &s.views[fi]};
+    VkDescriptorBufferInfo info[kBindings];
+    VkWriteDescriptorSet w[kBindings]{};
+    for (u32 i = 0; i < kBindings; ++i) {
+        info[i] = VkDescriptorBufferInfo{tables[i]->buffer, 0, VK_WHOLE_SIZE};
+        w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        w[i].dstSet = s.sets[fi];
+        w[i].dstBinding = i;
+        w[i].descriptorCount = 1;
+        w[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        w[i].pBufferInfo = &info[i];
+    }
+    vkUpdateDescriptorSets(r->device, kBindings, w, 0, nullptr);
+    s.set_generation[fi] = s.generation;
+}
+
+// Stages `bytes` from `src` into `dst` at `offset` through the frame ring. False when the
+// ring could not hold it.
+bool copy_in(Renderer* r, FrameInFlight& f, Buffer& dst, u64 offset, const void* src, u64 bytes) {
+    if (!bytes) return true;
+    RingSpan span = rc_ring_alloc(r, bytes, 16);
+    if (!span.ptr) return false;
+    memcpy(span.ptr, src, bytes);
+    VkBufferCopy region{span.offset, offset, bytes};
+    vkCmdCopyBuffer(f.cmd, span.buffer.buffer, dst.buffer, 1, &region);
+    return true;
+}
+
+u32 material_slot(Renderer* r, R3& s, const Material3Desc& m) {
+    if (m.base_color_texture.is_null()) return 0;
+    u32 slot = renderer_texture_slot(r, m.base_color_texture);
+    if (slot && r->textures.is_alive(slot) && r->textures.items[slot].format == TextureFormat::RGBA8_UNORM && s.warned_unorm < 8) {
+        ++s.warned_unorm;
+        KV_WARN("vulkan", "texture '%s' is in a color slot but RGBA8_UNORM: read as it is, not decoded from sRGB", name_str(r->textures.items[slot].name));
+    }
+    return slot;
+}
+
+void uploads(Renderer* r, R3& s, FrameInFlight& f) {
+    RenderWorld3& w = s.world;
+    VkCommandBuffer cmd = f.cmd;
+    // Whatever the last frame read these with is done before they are written.
+    barrier(cmd, VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT | VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT |
+                     VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT,
+            0, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    bool ok = true;
+    u32 rows = rw_dirty_runs(w.instance_dirty, w.instances.len, 32, [&](u32 a, u32 b) {
+        u64 bytes = (u64)(b - a) * sizeof(GpuInstance3);
+        RingSpan span = rc_ring_alloc(r, bytes, 16);
+        if (!span.ptr) { ok = false; return; }
+        rw3_stage_instances(w, a, b, (GpuInstance3*)span.ptr);
+        VkBufferCopy region{span.offset, (u64)a * sizeof(GpuInstance3), bytes};
+        vkCmdCopyBuffer(cmd, span.buffer.buffer, s.instances.buffer, 1, &region);
+    });
+    w.rows_uploaded += rows;
+    KV_COUNTER("3d rows uploaded", rows);
+    if (s.upload_all_materials) {
+        for (u32 i = 0; i < w.materials.len; ++i) { u32 word = i / 64; if (word >= w.material_dirty.len) w.material_dirty.resize_fill(word + 1, 0); w.material_dirty[word] |= 1ull << (i % 64); }
+        s.upload_all_materials = false;
+    }
+    rw_dirty_runs(w.material_dirty, w.materials.len, 8, [&](u32 a, u32 b) {
+        u64 bytes = (u64)(b - a) * sizeof(GpuMaterial3);
+        RingSpan span = rc_ring_alloc(r, bytes, 16);
+        if (!span.ptr) { ok = false; return; }
+        GpuMaterial3* dst = (GpuMaterial3*)span.ptr;
+        for (u32 i = a; i < b; ++i) {
+            u32 slot = w.materials.is_alive(i) ? material_slot(r, s, w.materials.items[i].desc) : 0;
+            rw3_material_row(w, i, slot, dst[i - a]);
+        }
+        VkBufferCopy region{span.offset, (u64)a * sizeof(GpuMaterial3), bytes};
+        vkCmdCopyBuffer(cmd, span.buffer.buffer, s.materials.buffer, 1, &region);
+    });
+    rw_dirty_runs(w.mesh_dirty, w.meshes.len, 8, [&](u32 a, u32 b) {
+        u64 bytes = (u64)(b - a) * sizeof(GpuMesh3);
+        RingSpan span = rc_ring_alloc(r, bytes, 16);
+        if (!span.ptr) { ok = false; return; }
+        for (u32 i = a; i < b; ++i) rw3_mesh_row(w, i, ((GpuMesh3*)span.ptr)[i - a]);
+        VkBufferCopy region{span.offset, (u64)a * sizeof(GpuMesh3), bytes};
+        vkCmdCopyBuffer(cmd, span.buffer.buffer, s.meshes.buffer, 1, &region);
+    });
+    if (w.groups_dirty || s.upload_groups) {
+        u64 bytes = (u64)w.groups.len * sizeof(GpuGroup3);
+        RingSpan span = bytes ? rc_ring_alloc(r, bytes, 16) : RingSpan{};
+        if (bytes && !span.ptr) ok = false;
+        else if (bytes) {
+            for (u32 g = 0; g < w.groups.len; ++g) rw3_group_row(w, g, ((GpuGroup3*)span.ptr)[g]);
+            VkBufferCopy region{span.offset, 0, bytes};
+            vkCmdCopyBuffer(cmd, span.buffer.buffer, s.groups.buffer, 1, &region);
+        }
+        w.groups_dirty = s.upload_groups = false;
+    }
+    if (s.upload_draws) {
+        ok &= copy_in(r, f, s.draw_order, 0, w.draw_order.data, (u64)w.draw_order.len * 4);
+        s.upload_draws = false;
+    }
+    if (w.vertices_dirty_a != w.vertices_dirty_b) {
+        ok &= copy_in(r, f, s.vertices, (u64)w.vertices_dirty_a * sizeof(Vertex3), &w.vertices[w.vertices_dirty_a],
+                      (u64)(w.vertices_dirty_b - w.vertices_dirty_a) * sizeof(Vertex3));
+        w.vertices_dirty_a = w.vertices_dirty_b = 0;
+    }
+    if (w.indices_dirty_a != w.indices_dirty_b) {
+        ok &= copy_in(r, f, s.indices, (u64)w.indices_dirty_a * 4, &w.indices[w.indices_dirty_a], (u64)(w.indices_dirty_b - w.indices_dirty_a) * 4);
+        w.indices_dirty_a = w.indices_dirty_b = 0;
+    }
+    if (!ok) KV_ERROR("vulkan", "the frame ring could not hold the 3D uploads: some rows are a frame late");
+    barrier(cmd, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
+                VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT | VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT,
+            VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_2_INDEX_READ_BIT);
+}
+
+void compute(Renderer* r, R3& s, FrameInFlight& f, const RenderView& view) {
+    RenderWorld3& w = s.world;
+    VkCommandBuffer cmd = f.cmd;
+    u32 fi = (u32)(&f - r->frames);
+    GpuView3 block;
+    rw3_view_block(w, (f32)f.width / (f32)(f.height ? f.height : 1), view.alpha, block);
+    memcpy(s.views[fi].mapped, &block, sizeof block);
+    write_sets(r, s, fi);
+
+    rb_label_begin(r, cmd, "cull3");
+    // The last frame's passes read and wrote these: done before this frame's clear and cull.
+    barrier(cmd, VK_PIPELINE_STAGE_2_CLEAR_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT,
+            VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+            VK_PIPELINE_STAGE_2_CLEAR_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+    vkCmdFillBuffer(cmd, s.counts.buffer, 0, (u64)s.cap_groups * 4, 0);
+    barrier(cmd, VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+            VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s.layout, 0, 1, &s.sets[fi], 0, nullptr);
+    const VkPipelineStageFlags2 cs = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+    const VkAccessFlags2 rw = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+    u32 blocks = (w.instances.len + kR3Group - 1) / kR3Group;
+    if (blocks) {
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s.cs_cull);
+        vkCmdDispatch(cmd, blocks, 1, 1);
+    }
+    barrier(cmd, cs, rw, cs, rw);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s.cs_scan);
+    vkCmdDispatch(cmd, 1, 1, 1);
+    barrier(cmd, cs, rw, cs, rw);
+    if (blocks) {
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s.cs_scatter);
+        vkCmdDispatch(cmd, blocks, 1, 1);
+    }
+    barrier(cmd, cs, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT,
+            VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
+    rb_label_end(r, cmd);
+}
+
+void world_pass(Renderer* r, R3& s, FrameInFlight& f) {
+    RenderWorld3& w = s.world;
+    VkCommandBuffer cmd = f.cmd;
+    u32 fi = (u32)(&f - r->frames);
+    rb_label_begin(r, cmd, "world3");
+    // The last frame's composite read the target; what it held is not wanted.
+    image_barrier(cmd, s.target.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, 0, VK_IMAGE_LAYOUT_UNDEFINED,
+                  VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    image_barrier(cmd, s.depth.image, VK_IMAGE_ASPECT_DEPTH_BIT, VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                  VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                  VK_IMAGE_LAYOUT_UNDEFINED, VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+                  VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL);
+    const View3& v = w.view;
+    VkRenderingAttachmentInfo color{};
+    color.sType       = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+    color.imageView   = s.target.view;
+    color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    color.loadOp      = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    color.storeOp     = VK_ATTACHMENT_STORE_OP_STORE;
+    color.clearValue.color = v.clear ? VkClearColorValue{{v.clear_color.r, v.clear_color.g, v.clear_color.b, v.clear_color.a}} : VkClearColorValue{{0, 0, 0, 0}};
+    VkRenderingAttachmentInfo depth{};
+    depth.sType       = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+    depth.imageView   = s.depth.view;
+    depth.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+    depth.loadOp      = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    depth.storeOp     = VK_ATTACHMENT_STORE_OP_STORE; // debug3 tests against it after the composite
+    depth.clearValue.depthStencil = {0.0f, 0};          // reverse-Z: far
+    VkRenderingInfo ri{};
+    ri.sType                = VK_STRUCTURE_TYPE_RENDERING_INFO;
+    ri.renderArea           = {{0, 0}, s.extent};
+    ri.layerCount           = 1;
+    ri.colorAttachmentCount = 1;
+    ri.pColorAttachments    = &color;
+    ri.pDepthAttachment     = &depth;
+    vkCmdBeginRendering(cmd, &ri);
+    VkViewport vp{0.0f, 0.0f, (f32)s.extent.width, (f32)s.extent.height, 0.0f, 1.0f};
+    VkRect2D scissor{{0, 0}, s.extent};
+    vkCmdSetViewport(cmd, 0, 1, &vp);
+    vkCmdSetScissor(cmd, 0, 1, &scissor);
+    u32 draws = 0;
+    if (w.draw_order.len) {
+        VkDescriptorSet sets[2] = {s.sets[fi], f.textures};
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.layout, 0, 2, sets, 0, nullptr);
+        VkDeviceSize zero = 0;
+        vkCmdBindVertexBuffers(cmd, 0, 1, &s.vertices.buffer, &zero);
+        vkCmdBindIndexBuffer(cmd, s.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
+        for (u32 p = 0; p < kR3Pipelines; ++p) {
+            if (!w.pipeline_count[p]) continue;
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.pipes[p]);
+            u32 first = w.pipeline_first[p], n = w.pipeline_count[p];
+            if (r->multi_draw_indirect) {
+                vkCmdDrawIndexedIndirect(cmd, s.indirect.buffer, (u64)first * kDrawStride, n, kDrawStride);
+                ++draws;
+            } else {
+                for (u32 k = first; k < first + n; ++k, ++draws)
+                    vkCmdDrawIndexedIndirect(cmd, s.indirect.buffer, (u64)k * kDrawStride, 1, kDrawStride);
+            }
+        }
+    }
+    KV_COUNTER("3d indirect draws", draws);
+    vkCmdEndRendering(cmd);
+    image_barrier(cmd, s.target.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                  VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    rb_label_end(r, cmd);
+}
+
+void composite(Renderer* r, R3& s, FrameInFlight& f) {
+    VkCommandBuffer cmd = f.cmd;
+    u32 fi = (u32)(&f - r->frames);
+    VkDescriptorImageInfo image{};
+    image.imageView   = s.target.view;
+    image.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    VkWriteDescriptorSet wd{};
+    wd.sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    wd.dstSet          = s.comp_sets[fi];
+    wd.dstBinding      = 0;
+    wd.descriptorCount = 1;
+    wd.descriptorType  = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+    wd.pImageInfo      = &image;
+    vkUpdateDescriptorSets(r->device, 1, &wd, 0, nullptr);
+    struct { f32 exposure; u32 tonemap; f32 scale; u32 pad; } push{s.world.view.exposure, (u32)s.world.view.tonemap, 1.0f, 0};
+    rb_label_begin(r, cmd, "composite3");
+    VkViewport vp{0.0f, 0.0f, (f32)r->swapchain.extent.width, (f32)r->swapchain.extent.height, 0.0f, 1.0f};
+    VkRect2D scissor{{0, 0}, r->swapchain.extent};
+    vkCmdSetViewport(cmd, 0, 1, &vp);
+    vkCmdSetScissor(cmd, 0, 1, &scissor);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.composite);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.comp_layout, 0, 1, &s.comp_sets[fi], 0, nullptr);
+    vkCmdPushConstants(cmd, s.comp_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push, &push);
+    vkCmdDraw(cmd, 3, 1, 0, 0);
+    rb_label_end(r, cmd);
+    f.push_stale = true; // another layout's push block: the sprites push theirs again
+}
+
+bool frame3(Renderer* r, FrameInFlight* f, const RenderView& view, Rc3Point at, i32* layer) {
+    R3* s = g_r3;
+    if (!s) return false;
+    switch (at) {
+    case Rc3Point::Destroy:
+        destroy_now(r, *s);
+        rw3_free(s->world);
+        s->~R3();
+        free_in(r->general, s, sizeof(R3));
+        g_r3 = nullptr;
+        return false;
+    case Rc3Point::Begin: {
+        if (s->world.draws_dirty) s->upload_draws = true; // made again below: uploaded with the rows
+        rw3_frame(s->world);
+        s->drawing = false;
+        if (!make_ready(r, *s) || !fit_tables(r, *s)) return false;
+        if (!s->world.has_view || !f->have_image) return false;
+        if (!fit_targets(r, *s, f->width, f->height) || !fit_composite(r, *s)) return false;
+        s->drawing = true;
+        *layer = s->world.view.layer;
+        return true;
+    }
+    case Rc3Point::Uploads:
+        if (s->ready) uploads(r, *s, *f);
+        return false;
+    case Rc3Point::Compute:
+        if (s->drawing) compute(r, *s, *f, view);
+        return false;
+    case Rc3Point::World:
+        if (s->drawing) world_pass(r, *s, *f);
+        return false;
+    case Rc3Point::Composite:
+        if (s->drawing) composite(r, *s, *f);
+        return false;
+    }
+    return false;
 }
 
 } // namespace
 
 void r3_install() { rc_hook3 = &frame3; }
 
-} } // namespace kv::rb_vk
+bool r3_supported() { return true; }
+
+RenderWorld3* r3_world(Renderer* r) {
+    if (g_r3) return &g_r3->world;
+    r3_install();
+    void* p = alloc_in(r->general, sizeof(R3), alignof(R3));
+    if (!p) return nullptr;
+    g_r3 = new (p) R3();
+    if (!rw3_init(g_r3->world, r->general)) { KV_ERROR("vulkan", "the 3D world could not be made"); return nullptr; }
+    g_r3->world.frames_in_flight = kFramesInFlight;
+    return &g_r3->world;
+}
+
+} } // namespace kv::KV_RB_NS
