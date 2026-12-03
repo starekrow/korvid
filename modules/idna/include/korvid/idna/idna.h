@@ -39,8 +39,10 @@ namespace kv {
 // os_error_text's is. A name past kIdnaMaxName bytes is refused before any work.
 bool idna_to_ascii(const char* name, PathBuf& out, const char** why = nullptr, i32* err = nullptr);
 // The other way, for showing a person: each `xn--` label that decodes and passes the checks
-// becomes what it stands for, and every other label stays as it is. Never fails: a name it
-// can do nothing with comes back unchanged (lower-cased, where it is ASCII).
+// becomes what it stands for, and every other label stays as it is (lower-cased, where the
+// label is ASCII; a label beyond ASCII is not mapped). The bidi rule is the whole name's:
+// beside a right-to-left label, one that breaks it stays `xn--`. Never fails: a name it can
+// do nothing with comes back as it came.
 void idna_to_unicode(const char* name, PathBuf& out);
 
 // The longest name, in bytes of UTF-8, idna_to_ascii will look at.
@@ -63,10 +65,17 @@ bool punycode_decode(const char* text, u32 len, u32* out, u32 cap, u32* count);
 // A program with an engine names the module in its deps and does nothing more (each is an
 // engine module whose startup installs its record). A tool with no engine installs one at
 // its start: idna_use(&k_idna_full).
+struct IdnaFull; // korvid/idna/tables.h: the table modules' business
 struct IdnaTables {
     const char* name    = "none"; // "small", "full"
     const char* version = "";     // the Unicode version the tables were made from: "16.0.0"
     u8          rank    = 0;      // the larger wins when two are installed: small 1, full 2
+    // idna_small's: the code points from U+0080 up that a label can hold with nothing more
+    // than core's case folding, as sorted ranges (first | ((how many - 1) << 21)).
+    const u32*  simple       = nullptr;
+    u32         simple_count = 0;
+    // idna_full's: the mapping, NFC and the classes the bidi and joiner rules read.
+    const IdnaFull* full = nullptr;
 };
 // Installs `tables`, unless tables of a higher rank are in use already: with both linked,
 // the full ones win whatever the order. Null: none again (a test's). Not for a thread

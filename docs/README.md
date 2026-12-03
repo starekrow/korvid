@@ -101,6 +101,8 @@ most.
 | [asset_live](../modules/asset_live/README.md) | A dev build's link to a running `goldberg watch`: save a file and the running program reloads it. |
 | [pack](../modules/pack/README.md) | The zip format as Korvid's `.kpak` packs use it. |
 | [idna](../modules/idna/README.md) | A host name as people write it, as the name DNS has, and back. |
+| [idna_small](../modules/idna_small/README.md) | The small table for idna: names in Latin, Greek, Cyrillic, Chinese, Japanese and Korean, for 3.5 KB. |
+| [idna_full](../modules/idna_full/README.md) | The full tables for idna: names in every script, for 66 KB. |
 | [inflate](../modules/inflate/README.md) | Deflate both ways, and CRC-32. |
 | [xml](../modules/xml/README.md) | XML reading, as a tree in the JSON reader's shape. |
 

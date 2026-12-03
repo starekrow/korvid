@@ -3,6 +3,7 @@
 #include "korvid/idna/idna.h"
 #include "korvid/core/test.h"
 #include "korvid/core/utf8.h"
+#include "../../idna_full/tests/idna_test_file.h" // Unicode's IdnaTestV2.txt, a line at a time
 #include <string.h>
 
 namespace {
@@ -110,4 +111,27 @@ void test_punycode(kv::TestCtx& c) {
         }
     }
     KV_CHECK(c, changed > 0 && bad_cp == 0);
+
+    // There and back over every label beyond ASCII in Unicode's test file (its toUnicode
+    // column, whether or not the label would pass as a name: Punycode is only an encoding).
+    u32 labels = 0, lost = 0, skipped = 0;
+    char version[32];
+    u32 lines = idna_each_line([&](const IdnaLine& l) {
+        static u32 cps[1024], back[1024];
+        static char text[8192];
+        const char* p = l.unicode;
+        while (*p) {
+            u32 count = 0;
+            bool past = false;
+            while (*p && *p != '.') { u32 cp = utf8_next(p); cps[count++] = cp; past |= cp >= 0x80; }
+            if (*p == '.') ++p;
+            if (!past) continue;
+            ++labels;
+            u32 made = 0, got = 0;
+            bool ok = punycode_encode(cps, count, text, sizeof text, &made) && punycode_decode(text, made, back, 1024, &got)
+                   && got == count && memcmp(cps, back, count * sizeof(u32)) == 0;
+            if (!ok && lost++ < 5) KV_ERROR("test", "IdnaTestV2.txt:%u: a label of \"%s\" does not come back from Punycode", l.number, l.unicode);
+        }
+    }, &skipped, version);
+    KV_CHECK(c, lines > 6000 && labels > 5000 && lost == 0);
 }

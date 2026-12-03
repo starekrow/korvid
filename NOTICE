@@ -12,3 +12,10 @@ Korvid includes third-party software, each under its own license, kept with it:
                                table made from it (modules/core/src/casefold.inl), under the
                                Unicode License v3 (https://www.unicode.org/license.txt);
                                Copyright (c) 1991-2024 Unicode, Inc.
+  modules/idna_full/data       IdnaMappingTable.txt and IdnaTestV2.txt of Unicode IDNA Compatibility
+                               Processing 16.0.0; UnicodeData.txt, DerivedNormalizationProps.txt,
+                               DerivedJoiningType.txt and NormalizationTest.txt of the Unicode
+                               Character Database 16.0.0; and the tables made from them
+                               (modules/idna_full/src/*.inl, modules/idna_small/src/idna_small.inl),
+                               under the Unicode License v3 (https://www.unicode.org/license.txt);
+                               Copyright (c) 1991-2024 Unicode, Inc.

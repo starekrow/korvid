@@ -17,15 +17,19 @@ links the data it wants beside this module, or none
 | the program links | a name that is not ASCII |
 |---|---|
 | `idna` | refused: `Err::NotSupported`, and one log line naming the modules to add |
-| `idna`, `idna_small` | Latin, Greek, Cyrillic, Chinese, Japanese and Korean converted; the rest refused |
-| `idna`, `idna_full` | every name, as UTS 46 has it |
+| `idna`, [`idna_small`](../idna_small/README.md) | Latin, Greek, Cyrillic, Chinese, Japanese and Korean converted, exactly as the full tables would; the rest refused by name |
+| `idna`, [`idna_full`](../idna_full/README.md) | every name, as UTS 46 has it |
+
+In a ship build on Linux this module is 13.8 KB of code, `idna_small` adds 3.5 KB and
+`idna_full` 66.5 KB.
 
 An ASCII name with no `xn--` label never touches a table: it is lower-cased and held to
 the STD3 rules (letters, digits, hyphens), the hyphen rules and DNS's lengths.
 
-**Built so far:** Punycode, the ASCII path, and the refusal of everything else. The two
-table modules, and with them the rules for names beyond ASCII, are not built yet
-(net slice 1, milestone 5).
+With tables, a name goes through UTS 46's steps as written (Unicode 16.0.0's revision):
+every code point mapped, the whole name put in NFC, each label checked (an `xn--` label
+decoded first), the bidi rule applied if any label runs right to left, and each label that
+is not ASCII written as `xn--` and its Punycode.
 
 ## Using it
 
@@ -57,7 +61,10 @@ Header `korvid/idna/idna.h`:
 | `idna_to_unicode(name, out)` | function | the other way, for showing; never fails |
 | `kIdnaMaxName` | constant | 1,024: bytes of a name `idna_to_ascii` will look at |
 | `punycode_encode(cps, count, out, cap, &len)`, `punycode_decode(text, len, out, cap, &count)` | functions | RFC 3492 on one label, code points in and out, without `xn--` |
-| `IdnaTables`, `idna_use(tables)`, `idna_tables()` | record, functions | a table module's record (`name`, `version`, `rank`), installing it, and which is in use: `"none"`, `"small"`, `"full"` |
+| `IdnaTables`, `idna_use(tables)`, `idna_tables()` | record, functions | a table module's record (`name`, `version`, `rank`, and its data), installing it, and which is in use: `"none"`, `"small"`, `"full"` |
+
+Header `korvid/idna/tables.h` is what a table module fills in (`IdnaFull`, the `kIdna...`
+constants, `IdnaBidi`, `IdnaJoin`). A program reads none of it.
 
 The module registers nothing with the engine.
 
@@ -68,8 +75,18 @@ The module registers nothing with the engine.
 - **`why` is the calling thread's.** It is static text or a buffer that lasts until the
   thread's next conversion, as `os_error_text`'s is. Copy it to keep it.
 - **`xn--a` is Punycode.** It stands for U+0080, which no name may hold: refusing it is
-  the tables' job. With no tables an `xn--` label that decodes is `Err::NotSupported`, and
-  one that does not decode is `Err::Invalid`.
+  the tables' job. With tables it is `Err::Invalid`. With none, an `xn--` label that
+  decodes is `Err::NotSupported`, and one that does not decode is `Err::Invalid`.
+- **An `xn--` label is checked, not passed through.** It is decoded, held to every rule,
+  and written again, so a bad one is refused here and not by a server.
+- **The name is mapped before its Punycode is read.** `XN--BCHER-KVA` is `xn--bcher-kva`.
+- **Not UTS 46 in one place: the root's dot.** UTS 46 with DNS's lengths checked refuses
+  `example.com.` for its empty last label. Here one dot at the end is kept.
+- **`idna_to_unicode` works a label at a time.** An `xn--` label that passes becomes what
+  it stands for; one that fails stays `xn--`. Other labels are not mapped: `BÜcher` stays
+  `BÜcher`.
+- **`Err::NotSupported` is not `Err::Invalid`.** The first says this build's tables cannot
+  answer; the name may be a good one.
 - **Punycode keeps the case of ASCII letters.** `punycode_encode` writes them as given;
   lower-casing is `idna_to_ascii`'s.
 - **A label that starts with a hyphen and has no other is not Punycode here** (`-abc`):
@@ -77,7 +94,8 @@ The module registers nothing with the engine.
 
 ## Not in this module
 
-- **The Unicode tables**: `idna_small` and `idna_full`, not built yet.
+- **The Unicode tables**: [idna_small](../idna_small/README.md) and
+  [idna_full](../idna_full/README.md).
 - **The lookup**: [platform](../platform/README.md)'s `net_lookup_now`, which takes the
   ASCII name this module makes and refuses any other.
 - **Look-alike names** (a Cyrillic `а` in a Latin word). Not refused: that is a policy for
@@ -93,5 +111,6 @@ Nothing in the engine calls it yet. The `net` module will, for every name it is 
 
 - [docs/design/net.md](../../docs/design/net.md#international-names-idna): why the rules
   are the engine's own, and where the ASCII form is used.
+- [idna_small](../idna_small/README.md), [idna_full](../idna_full/README.md): the tables.
 - [platform](../platform/README.md): addresses, sockets and the lookup.
 - [core](../core/README.md): `utf8.h`, the engine's one text encoding and its case folding.

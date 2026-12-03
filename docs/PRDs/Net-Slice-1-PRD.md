@@ -1,6 +1,6 @@
 # Net Slice 1 — Addresses and names
 
-Dec 2, 2026 · reviewed Dec 2 (see Decided)
+Dec 2, 2026 · reviewed Dec 2 (see Decided) · built on Linux Dec 2 and 3 (see Status)
 
 ## Goal and exit criteria
 
@@ -430,3 +430,106 @@ Dec 2, 2026, at review.
    that is not ASCII is refused, and the log says which module to add. Not `idna_small`
    by default: a program links what it names. Looked at again if the small list's
    measured size makes the default cheap enough to be worth an exception.
+
+## Status
+
+Built Dec 2 and 3, 2026, on Linux (x86-64, GCC, kernel 7.0), one commit a milestone and two
+for the fifth. The Win32 halves are written and have never been compiled. macOS and Android
+are not started.
+
+**What was checked.**
+
+- `kormake test` on linux-debug, linux-dev and linux-ship after each milestone, every suite
+  run (`ninja -k 0`, since `kormake test` stops at the first failure). All pass but two
+  `fs_watch shares` checks in `platform_tests`, which fail on `main` too on this machine: its
+  document portal directory has nothing mounted on it.
+- platform, cli and the three idna modules under `--sanitize address,undefined`; platform
+  under `--sanitize thread` after milestone 3.
+- The fuzz loops, a minute each under address,undefined: addresses, 51.6 million rounds;
+  names with the full tables, 5.2 million; names with the small table against the full,
+  39 million in four minutes, after the two finds below were fixed.
+- `tools/determinism-check.sh` passes. `tools/render-gate.sh linux`: the gallery's ten
+  pictures match; it reports two failures that are not this slice's (the `fs_watch` checks
+  again, and no shader baseline taken at `main`).
+
+**By hand, as Verification asks.**
+
+- `net_lookup_now("example.com")` gave two IPv6 and two IPv4 addresses in 43 ms, and
+  `net_connect_now` reached all four on port 80, the IPv6 ones from the machine's global
+  address.
+- Against a UDP resolver of the test's own in a network namespace: NXDOMAIN gave
+  `Err::NoName`, SERVFAIL `Err::Again`, and no answer `Err::TimedOut` at 1.500 s of 1.5.
+- In a namespace with IPv6 off, `platform_tests` and `cli_tests` pass on IPv4 alone.
+- hello's CLI answered `nc` over `::1` and over `127.0.0.1`.
+- Multicast on the wired interface, both families: a joined socket heard the group, one
+  that had left did not, and with loop-back off the sender did not hear itself. IPv6
+  multicast is not in `platform_tests` on Linux: `lo` is not a multicast interface.
+
+**sockit2m** (dev build, the development laptop): its README has the table. Datagram echo
+3,840 a second in engine mode at 60 Hz and 133,000 direct over IPv4, 122,000 over `::1`,
+none lost or wrong; TCP over `::1` equal to `127.0.0.1` in engine mode.
+
+**idna, measured** (N10, N11; linux-ship, `size`):
+
+| what | bytes |
+|---|---|
+| `idna`: the rules and Punycode, code only | 13,820 |
+| `idna_small` | 3,447, of which the list is 3,136 |
+| `idna_full` | 66,257, of which the tables are 63,306 |
+| one small program linked with none, the small, the full | 315,111; 318,639; 381,575 |
+
+- **The full tables are 63 KB, just past the design's guess of 40 to 60**, as ranges with a
+  binary search: the mapping 28,214 bytes, NFC 28,876, the bidi and joining classes 6,216.
+  No two-stage table. Two shapes got the mapping there from 47 KB: a run that is "as core's
+  case folding has it", and one that is "its canonical decomposition", which the NFC table
+  holds already.
+- **The small list is 784 entries for 145,005 code points**, inside the guess of 2 to 4 KB
+  and a twentieth of the full tables, so the choice is worth having.
+- **`IdnaTestV2.txt`**: 6,387 lines read and 2 left out (half a surrogate pair, which
+  UTF-8 cannot carry). With the full tables every line agrees, 612 names taken. With the
+  small table, of the 598 names beyond ASCII that the file takes, 141 are converted and
+  the rest refused as beyond it; none differently from the full tables. The file is made
+  of hard cases, so that is a measure of exactness and not of coverage.
+- **`NormalizationTest.txt`**: every line, and every code point its first part does not
+  list.
+- **Every code point alone as a label** gets the same answer from the small table as from
+  the full, or a refusal as beyond it.
+
+**What the slice found, and where it left the PRD.**
+
+1. **The small table must look at every code point of a label before calling anything
+   wrong.** The fuzz loop found `xn--bⓄch-kva`: the small rules said "xn-- and a character
+   that is not ASCII", but UTS 46 maps the circled O to `o` first and takes the name. The
+   same goes for a label too long until its soft hyphens are dropped. So `Err::Invalid`
+   from the small table is only given for a label made wholly of the list's code points.
+   Its second find was the same mistake from inside the list: a long s (`ſ`) folds to `s`,
+   so a label is folded before its `xn--` is read, as UTS 46 maps before it decodes.
+2. **One dot at the end is kept**, where UTS 46 with VerifyDnsLength refuses it. The test
+   takes the file's answer for those 66 lines when it is within DNS's lengths without the
+   dot.
+3. **Thai is not refused whole.** A Thai word of plain letters converts with the small
+   table; one with a vowel sign or tone mark does not. N11's list said Thai is refused.
+4. **Final sigma is refused by the small table.** Folding makes it `σ` and UTS 46 keeps it.
+5. **The table record carries functions for the full tables** (`IdnaFull`: map, NFC,
+   classes), not only pointers and counts: their shape stays `idna_full`'s to change.
+6. **`idna_use(nullptr)` does not rearm the log line.** It is said once a process.
+7. **A port taken in one family fails the open.** Only a family the machine does not have
+   is "missing".
+8. **`net_lookup_now` refuses a name whose last label is a number** (`1.2.3`), which glibc
+   would read as `1.2.0.3`, and a literal with a port.
+9. **`set_multicast` takes the interface its sends leave by.** Without it a group joined on
+   loopback never hears its sender.
+10. **Scopes print as an index** (`fe80::1%3`), and a port with a leading zero is refused.
+
+**Left open.**
+
+- **Half-close is one-sided.** A `NetSocket` that reads the peer's end is closed and takes
+  no more writes, so it cannot answer a peer's half-close. `net.h` says so. Changing it
+  changes what `closed` means; the queue's connections (slice 2) are where it matters.
+- **Two programs cannot share a UDP port** (no `SO_REUSEADDR` on a datagram socket), which
+  limits discovery between two copies on one machine.
+- **The Win32 halves**: `net_win32.cc`, `net_lookup_win32.cc`, the `iphlpapi` delay load.
+  Not built.
+- **`getifaddrs` on Android** against the toolchain's API level: with the Android catch-up.
+- **sockit2m's leak check fails**, as it does on `main`: five allocations live at the end
+  of every engine scenario.

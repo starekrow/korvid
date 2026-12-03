@@ -18,7 +18,9 @@ the [module catalog](README.md#modules) has everything.
 - **Connect to another machine, over IPv4 or IPv6, with a timeout:** [platform](../modules/platform/README.md), `net_addr_parse`, `net_connect_now`
 - **Send and receive UDP datagrams, for my own netcode:** [platform](../modules/platform/README.md), `NetDatagram`, `kNetDatagramSafe`
 - **Find other copies of my game on the local network:** [platform](../modules/platform/README.md), `NetDatagram::join`, `NetDatagram::set_multicast`, `NetDatagram::set_broadcast`, `net_interfaces`
-- **Take a host name a player typed, in any script:** [idna](../modules/idna/README.md), `idna_to_ascii`, then `net_lookup_now`
+- **Take a host name a player typed, in any script:** [idna](../modules/idna/README.md) with [idna_full](../modules/idna_full/README.md) in the deps, `idna_to_ascii`, then `net_lookup_now`
+- **Take host names with accents or in Chinese, Japanese or Korean, without the full Unicode tables:** [idna_small](../modules/idna_small/README.md) in the deps
+- **Show a player the name behind an `xn--` host:** [idna](../modules/idna/README.md), `idna_to_unicode`
 - **Find a host's addresses by name, with a timeout:** [platform](../modules/platform/README.md), `net_lookup_now`, `NetAddrs`
 - **List this machine's network addresses:** [platform](../modules/platform/README.md), `net_interfaces`, `NetInterface`
 - **Listen on IPv4 and IPv6 at once:** [platform](../modules/platform/README.md), `NetListener::open`, `NetScope::Any`, `NetListener::families`
