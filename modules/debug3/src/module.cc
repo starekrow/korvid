@@ -348,6 +348,21 @@ template <class T> void debug3_frustum_t(T& ctx, const mat4& view_proj, const De
 
 } // namespace
 
+template <class T> void debug3_convex_t(T& ctx, const convex3& c, const Debug3Style& s) {
+    switch (c.kind) {
+    case Convex3Kind::Point: debug3_sphere_t(ctx, c.p[0], c.radius, s); break;
+    case Convex3Kind::Segment: debug3_capsule_t(ctx, c.p[0], c.p[1], c.radius, s); break;
+    case Convex3Kind::Triangle:
+        for (u32 i = 0; i < 3; ++i) debug3_line_t(ctx, c.p[i], c.p[(i + 1) % 3], s);
+        break;
+    case Convex3Kind::Box: debug3_box_t(ctx, placement3_at(c.p[0], quat_from_mat3(c.rot)), c.half, s); break;
+    case Convex3Kind::Hull:
+        for (u32 i = 0; c.hull && i < c.hull->edge_count; ++i)
+            debug3_line_t(ctx, c.p[0] + c.rot * as_vec(c.hull->points[c.hull->edges[i * 2]]), c.p[0] + c.rot * as_vec(c.hull->points[c.hull->edges[i * 2 + 1]]), s);
+        break;
+    }
+}
+
 void debug3_line(TickContext& ctx, point3 a, point3 b, const Debug3Style& s) { debug3_line_t(ctx, a, b, s); }
 void debug3_line(Array<DebugLine3>& ctx, point3 a, point3 b, const Debug3Style& s) { debug3_line_t(ctx, a, b, s); }
 void debug3_box(TickContext& ctx, const aabb3& box, const Debug3Style& s) { debug3_box_t(ctx, box, s); }
@@ -366,6 +381,8 @@ void debug3_grid(TickContext& ctx, point3 center, f32 cell, u32 cells, const Deb
 void debug3_grid(Array<DebugLine3>& ctx, point3 center, f32 cell, u32 cells, const Debug3Style& s) { debug3_grid_t(ctx, center, cell, cells, s); }
 void debug3_frustum(TickContext& ctx, const mat4& view_proj, const Debug3Style& s, f32 far_depth) { debug3_frustum_t(ctx, view_proj, s, far_depth); }
 void debug3_frustum(Array<DebugLine3>& ctx, const mat4& view_proj, const Debug3Style& s, f32 far_depth) { debug3_frustum_t(ctx, view_proj, s, far_depth); }
+void debug3_convex(TickContext& ctx, const convex3& shape, const Debug3Style& s) { debug3_convex_t(ctx, shape, s); }
+void debug3_convex(Array<DebugLine3>& ctx, const convex3& shape, const Debug3Style& s) { debug3_convex_t(ctx, shape, s); }
 #else
 KV_MODULE_DEFINE(debug3_module) = {
     .name      = "debug3",

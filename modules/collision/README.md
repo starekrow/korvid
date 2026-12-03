@@ -226,7 +226,7 @@ doing so and the broadphase reports them after its movers.
 
 ## Not in this module
 
-Physics (velocities, mass, restitution), chains of pushes, rotated boxes, polygons, round
+Colliders in 3D: [collision3](../collision3/README.md). Physics (velocities, mass, restitution), chains of pushes, rotated boxes, polygons, round
 blocking, contact points and depths, continuous rotation, and a grid kept across ticks
 (the resolve builds its own each tick, which is cheap for the hundreds of bodies a game
 like arcanum has).

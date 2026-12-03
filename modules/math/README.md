@@ -3,7 +3,8 @@
 2D and 3D math as plain structs and free functions: vectors and points that are different
 types, rectangles, linear RGBA colors, 2x3 and 3x4 affine transforms, 3x3 and 4x4
 matrices, quaternions, the placements the sim stores (`Placement2`, `Placement3`), the
-shapes a 3D cull and a pick need, the field traits that let all of them appear in
+shapes a 3D cull and a pick need, the collision shapes and the tests between them, the
+field traits that let all of them appear in
 component schemas, and the scalar functions (`sin`, `atan2`,
 `pow`, `floor`, ...) that the whole engine calls instead of the platform's libm. No SIMD,
 no templates.
@@ -198,6 +199,23 @@ Header `korvid/math/shapes3.h`: `plane3{n, d}`, `ray3{origin, dir}`, `aabb3{min,
 `sphere3_of`, `sphere3_transform`, `frustum3_of(view_proj)`, `frustum3_sphere`,
 `frustum3_aabb` (both conservative).
 
+Header `korvid/math/collide3.h` (the collision shapes; `collision3` builds on them):
+
+| name | kind | what |
+|---|---|---|
+| `segment3{a, b}`, `triangle3{a, b, c}`, `capsule3{a, b, radius}`, `obb3{center, rotation, half}` | records | the shapes beside `sphere3` and `aabb3` |
+| `hull3`, `Hull3Storage`, `hull3_of(storage)`, `hull3_build(points, count, out)` | records, functions | a convex hull (corners, planes, edges) and the builder from points; at most `k_hull3_max_points` (64) corners |
+| `k_hull3_max_points`, `k_hull3_max_planes`, `k_hull3_max_edges` | constants | a hull's limits |
+| `convex3`, `Convex3Kind`, `convex3_of(shape)` | record, enum, functions | any of the shapes as a core (`Point`, `Segment`, `Triangle`, `Box`, `Hull`) and a `radius` around it |
+| `convex3_moved(s, v)`, `convex3_bounds(s)`, `convex3_support(s, dir)` | functions | the shape moved; its box; its core's farthest point along a direction |
+| `closest_on_segment(s, p, t)`, `closest_on_triangle(t, p)`, `closest_on_obb(b, p)` | functions | the nearest point of a shape to a point |
+| `closest_segments(a, b, on_a, on_b)`, `closest_segment_triangle(s, t, on_s, on_t)` | functions | the nearest points of two shapes; return the distance squared |
+| `convex3_distance(a, b, on_a, on_b)` | function | the distance between two cores (radii not counted), and the points; 0 when they touch or cross |
+| `convex3_overlaps(a, b)` | function | whether two shapes share a point |
+| `ray3_sphere`, `ray3_capsule`, `ray3_obb`, `ray3_triangle`, `ray3_hull`, `ray3_convex(r, max_t, s, t, normal)` | functions | where a ray enters, with the normal there |
+| `Cast3{t, point, normal, hit}`, `convex3_cast(mover, delta, target, out)` | record, function | a shape moved along a delta against another: how far before they meet |
+| `k_cast3_tolerance`, `k_cast3_max_steps` | constants | how far short of the surface a cast stops (0.1 mm); the cap on its steps |
+
 Header `korvid/math/fields3.h`: `KV_FIELD_TRAITS` for `vec3`, `point3` (`F32` x 3), `vec4`
 and `quat` (x 4).
 
@@ -219,6 +237,17 @@ The module registers nothing with the engine; it has no `ModuleDesc`.
   above and are compiled as the rest of the module is; the tests hash a long chain of
   compositions, projections and inverses against a constant that every platform must
   match.
+- **The collision tests take one path everywhere.** `convex3_distance` is a closed form
+  where a core is a point or a segment against a point, a segment or a triangle, and a
+  point against a box; every other pair is GJK with a cap of 32 iterations and a fixed
+  order over the simplex. A cast is conservative advancement over that distance: it stops
+  `k_cast3_tolerance` short of the surface (or up to half of that nearer), never past it,
+  and one that runs out of its 32 steps reports a hit where it got to. The tests hold
+  each against a brute-force answer, and hash a few thousand answers against a constant
+  every platform must match.
+- **Two polytopes that touch overlap.** `convex3_overlaps` wants the cores nearer than
+  the radii's sum, or at distance 0: two boxes sharing a face are at 0, as two boxes
+  through each other are.
 - **Doubles only in the scalar functions.** `f64` appears in the engine for
   time, and in `scalar.h` for the vendored decoders (stb_vorbis, stb_truetype), whose
   math is routed here too.
@@ -230,5 +259,6 @@ The module registers nothing with the engine; it has no `ModuleDesc`.
 ## Not in this module
 
 SIMD, integer vectors, random numbers (`core/random.h`), noise, splines, easing. The
-collision module owns its circle and box tests, and will own the 3D tests beyond the cull's
-and the pick's (3D slice 3).
+collision module owns its 2D circle and box tests. Colliders, overlaps as events and
+queries over them in 3D are [collision3](../collision3/README.md)'s; the shapes' tests it
+uses are here (`collide3.h`).

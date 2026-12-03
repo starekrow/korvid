@@ -49,6 +49,10 @@ void debug3_grid(TickContext& ctx, point3 center, f32 cell, u32 cells, const Deb
 // The frustum of a view-projection matrix, near (clip depth 1) to `far_depth` (clip depth:
 // a little above 0 for an infinite far plane).
 void debug3_frustum(TickContext& ctx, const mat4& view_proj, const Debug3Style& s = Debug3Style{}, f32 far_depth = 0.0f);
+// A collision shape (korvid/math/collide3.h) by its core: a point's sphere, a segment's
+// capsule, a triangle's or a hull's edges, a box. A box, a triangle or a hull with a
+// radius is drawn without it.
+void debug3_convex(TickContext& ctx, const convex3& shape, const Debug3Style& s = Debug3Style{});
 // The same, into an array.
 void debug3_line(Array<DebugLine3>& out, point3 a, point3 b, const Debug3Style& s = Debug3Style{});
 void debug3_box(Array<DebugLine3>& out, const aabb3& box, const Debug3Style& s = Debug3Style{});
@@ -59,6 +63,7 @@ void debug3_axes(Array<DebugLine3>& out, const Placement3& p, f32 length = 1.0f,
 void debug3_arrow(Array<DebugLine3>& out, point3 from, point3 to, const Debug3Style& s = Debug3Style{});
 void debug3_grid(Array<DebugLine3>& out, point3 center, f32 cell, u32 cells, const Debug3Style& s = Debug3Style{});
 void debug3_frustum(Array<DebugLine3>& out, const mat4& view_proj, const Debug3Style& s = Debug3Style{}, f32 far_depth = 0.0f);
+void debug3_convex(Array<DebugLine3>& out, const convex3& shape, const Debug3Style& s = Debug3Style{});
 #else
 inline void debug3_line(TickContext&, point3, point3, const Debug3Style& = Debug3Style{}) {}
 inline void debug3_box(TickContext&, const aabb3&, const Debug3Style& = Debug3Style{}) {}
@@ -69,6 +74,7 @@ inline void debug3_axes(TickContext&, const Placement3&, f32 = 1.0f, f32 = 2.0f,
 inline void debug3_arrow(TickContext&, point3, point3, const Debug3Style& = Debug3Style{}) {}
 inline void debug3_grid(TickContext&, point3, f32, u32, const Debug3Style& = Debug3Style{}) {}
 inline void debug3_frustum(TickContext&, const mat4&, const Debug3Style& = Debug3Style{}, f32 = 0.0f) {}
+inline void debug3_convex(TickContext&, const convex3&, const Debug3Style& = Debug3Style{}) {}
 inline void debug3_line(Array<DebugLine3>&, point3, point3, const Debug3Style& = Debug3Style{}) {}
 inline void debug3_box(Array<DebugLine3>&, const aabb3&, const Debug3Style& = Debug3Style{}) {}
 inline void debug3_box(Array<DebugLine3>&, const Placement3&, vec3, const Debug3Style& = Debug3Style{}) {}
@@ -78,6 +84,7 @@ inline void debug3_axes(Array<DebugLine3>&, const Placement3&, f32 = 1.0f, f32 =
 inline void debug3_arrow(Array<DebugLine3>&, point3, point3, const Debug3Style& = Debug3Style{}) {}
 inline void debug3_grid(Array<DebugLine3>&, point3, f32, u32, const Debug3Style& = Debug3Style{}) {}
 inline void debug3_frustum(Array<DebugLine3>&, const mat4&, const Debug3Style& = Debug3Style{}, f32 = 0.0f) {}
+inline void debug3_convex(Array<DebugLine3>&, const convex3&, const Debug3Style& = Debug3Style{}) {}
 #endif
 
 } // namespace kv

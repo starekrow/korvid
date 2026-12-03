@@ -43,7 +43,7 @@ Header `korvid/debug3/debug3.h`:
 | name | kind | what |
 |---|---|---|
 | `Depth3`, `Debug3Style`, `debug3_style(c, width, depth)` | enum, record, function | the color, the width in pixels, tested or on top |
-| `debug3_line`, `debug3_box`, `debug3_sphere`, `debug3_capsule`, `debug3_axes`, `debug3_arrow`, `debug3_grid`, `debug3_frustum` | functions | the shapes; each takes a `TickContext&` or an `Array<DebugLine3>&` first |
+| `debug3_line`, `debug3_box`, `debug3_sphere`, `debug3_capsule`, `debug3_axes`, `debug3_arrow`, `debug3_grid`, `debug3_frustum`, `debug3_convex` | functions | the shapes (`debug3_convex`: a collision shape of `korvid/math/collide3.h`); each takes a `TickContext&` or an `Array<DebugLine3>&` first |
 
 Header `korvid/debug3/module.h`: `debug3_module`; `debug3_lines(engine)` (dev and debug
 builds), the lines the last frame handed over.

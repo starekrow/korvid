@@ -59,6 +59,19 @@ void test_debug3(kv::TestCtx& c) {
     g_frame = false;
     engine_frame_cycle(e, e.clock.tick_dt);
     KV_CHECK(c, l->len == 0);
+    // A collision shape by its core: a cube's hull is its twelve edges, a triangle its three.
+    Array<DebugLine3> out;
+    out.alloc = mem_general();
+    point3 corners[8];
+    for (u32 i = 0; i < 8; ++i) corners[i] = point3{i & 1 ? 1.0f : -1.0f, i & 2 ? 1.0f : -1.0f, i & 4 ? 1.0f : -1.0f};
+    Hull3Storage cube;
+    KV_CHECK(c, hull3_build(corners, 8, &cube));
+    hull3 view = hull3_of(cube);
+    debug3_convex(out, convex3_of(&view, point3{0, 2, 0}));
+    KV_CHECK(c, out.len == 12 && out[0].a[1] >= 1.0f);
+    debug3_convex(out, convex3_of(triangle3{point3{0, 0, 0}, point3{1, 0, 0}, point3{0, 1, 0}}));
+    KV_CHECK(c, out.len == 15);
+    out.free();
     engine_shutdown(e);
 #endif
 }

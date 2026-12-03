@@ -809,6 +809,68 @@ View3 scene_debug3(Gallery& g) {
 }
 #endif
 
+#if KV_DEV
+// Collision shapes (3D slice 3, korvid/math/collide3.h): four meshes with the collider each
+// would have drawn over it (a turned box, a sphere, a capsule, and a hull that has no mesh),
+// a capsule cast at each from the left (where it starts, dim; where it stops, bright; the
+// point it met and the normal there), and a ray down onto each with its hit and normal.
+View3 scene_collide3(Gallery& g) {
+    put3(g, g.ground, g.grey3, placement3_at(point3{0, 0, 0}));
+    Array<DebugLine3> l;
+    l.alloc = mem_general();
+    const f32 x = 2.0f, z0 = -3.6f, dz = 2.4f; // the targets in a row along z
+    Placement3 box_at = placement3_at(point3{x, 0.75f, z0}, quat_axis_angle(vec3{0, 1, 0.3f}, 0.6f), vec3{1.5f, 1.5f, 1.5f});
+    put3(g, g.box, g.blue, box_at);
+    put3(g, g.sphere, g.red, placement3_at(point3{x, 0.75f, z0 + dz}, quat{}, vec3{1.5f, 1.5f, 1.5f}));
+    put3(g, g.capsule, g.green, placement3_at(point3{x, 0.6f, z0 + 2.0f * dz}));
+    // The hull of a few points.
+    Hull3Storage rock;
+    const point3 pts[] = {point3{-0.6f, 0, -0.5f}, point3{0.6f, 0, -0.6f}, point3{0.7f, 0, 0.5f}, point3{-0.5f, 0, 0.6f}, point3{-0.3f, 0.9f, -0.2f},
+                          point3{0.4f, 1.1f, 0.0f}, point3{0.1f, 0.8f, 0.5f}, point3{0.0f, 0.4f, 0.0f}, point3{-0.7f, 0.5f, 0.2f}};
+    hull3_build(pts, KV_COUNTOF(pts), &rock);
+    hull3 rock_view = hull3_of(rock);
+    const convex3 targets[4] = {
+        convex3_of(obb3{box_at.position, box_at.rotation, vec3{0.75f, 0.75f, 0.75f}}),
+        convex3_of(sphere3{point3{x, 0.75f, z0 + dz}, 0.75f}),
+        convex3_of(capsule3{point3{x, 0.35f, z0 + 2.0f * dz}, point3{x, 0.85f, z0 + 2.0f * dz}, 0.35f}),
+        convex3_of(&rock_view, point3{x, 0.0f, z0 + 3.0f * dz}, quat_axis_angle(vec3_y(), 0.5f)),
+    };
+    Debug3Style outline = debug3_style(color_rgba(1.0f, 0.9f, 0.2f), 2.0f, Depth3::OnTop);
+    Debug3Style dim = debug3_style(color_rgba(0.75f, 0.8f, 0.9f), 1.0f);
+    Debug3Style bright = debug3_style(color_rgba(0.3f, 1.0f, 0.5f), 2.0f);
+    Debug3Style mark = debug3_style(color_rgba(1.0f, 0.3f, 0.9f), 3.0f, Depth3::OnTop);
+    for (u32 i = 0; i < 4; ++i) {
+        const convex3& t = targets[i];
+        debug3_convex(l, t, outline);
+        f32 z = z0 + dz * (f32)i + 0.35f; // a little off the target's middle, so the normal is not the cast's own line
+        // The cast: a capsule from the left.
+        convex3 mover = convex3_of(capsule3{point3{-2.5f, 0.4f, z}, point3{-2.5f, 1.0f, z}, 0.3f});
+        vec3 delta{6.0f, 0.0f, 0.0f};
+        Cast3 hit;
+        debug3_convex(l, mover, dim);
+        if (convex3_cast(mover, delta, t, &hit)) {
+            debug3_line(l, point3{-2.5f, 0.7f, z}, point3{-2.5f, 0.7f, z} + delta * hit.t, dim);
+            debug3_convex(l, convex3_moved(mover, delta * hit.t), bright);
+            debug3_sphere(l, hit.point, 0.05f, mark);
+            debug3_arrow(l, hit.point, hit.point + hit.normal * 0.7f, mark);
+        }
+        // The ray: down onto the target from behind it.
+        ray3 ray{point3{x + 0.9f, 3.0f, z - 1.2f}, vec3{-0.6f, -2.4f, 0.7f}};
+        f32 rt = 0.0f;
+        vec3 rn;
+        if (ray3_convex(ray, 2.0f, t, &rt, &rn)) {
+            debug3_line(l, ray.origin, ray3_at(ray, rt), debug3_style(color_white(), 1.5f));
+            debug3_sphere(l, ray3_at(ray, rt), 0.05f, mark);
+            debug3_arrow(l, ray3_at(ray, rt), ray3_at(ray, rt) + rn * 0.7f, mark);
+        }
+    }
+    g.debug3 = l; // handed again each frame the shot takes
+    View3 v = look(point3{-2.2f, 6.5f, 8.6f}, point3{0.5f, 0.3f, 0.5f});
+    v.fov_y = 0.9f;
+    return v;
+}
+#endif
+
 // Reverse-Z's precision: two boxes through each other near the camera, a box just past the
 // near plane, two faces a centimeter apart at 50 meters and at 2 kilometers, and spheres out
 // to 100 kilometers, under an infinite far plane.
@@ -1356,6 +1418,11 @@ int run(int argc, char** argv) {
             debug_of("debug3_emissive", Debug3View::Emissive, [](Gallery& gg) { return scene_model3(gg, "EmissiveStrengthTest", 0.0f, 0.0f); });
             debug_of("debug3_lights", Debug3View::Lights, scene_lights3);
             debug_of("debug3_mips", Debug3View::MipLevel, scene_mips3);
+#if KV_DEV
+            // 3D slice 3: collision shapes, a cast and a ray at each, drawn by debug3.
+            scene3("collide3", scene_collide3);
+            g.debug3.free();
+#endif
             clear(g); clear3(g); flush(g);
             for (Model3& m : g.models) model3_free(g.r, m);
         }

@@ -68,6 +68,9 @@ the [module catalog](README.md#modules) has everything.
 - **Place things in 3D and parent them:** [scene3](../modules/scene3/README.md), `Transform3`, `Local3`, `Parent`; [math](../modules/math/README.md#3d), `Placement3`, `quat`
 - **Follow the player with a 3D camera, or fly one:** [camera3](../modules/camera3/README.md), `Camera3`, `camera3_orbit`, F8
 - **Draw debug shapes in 3D:** [debug3](../modules/debug3/README.md), `debug3_box`, `debug3_axes`
+- **Detect when two things touch in 3D:** [collision3](../modules/collision3/README.md), `Collider3`, `Overlap3Begin`, `Overlap3End`
+- **Find what a ray or a moving shape would hit in 3D:** [collision3](../modules/collision3/README.md#quick-reference), `collision3_ray`, `collision3_cast`, `collision3_overlap`
+- **Test two shapes against each other without the engine:** [math](../modules/math/README.md#quick-reference), `convex3`, `convex3_distance`, `convex3_cast`, `ray3_convex`
 - **Put sprites under or over the 3D world:** [render3](../modules/render3/README.md), `View3::layer`
 - **Load a model made in Blender or saved as glTF:** [model3](../modules/model3/README.md), `model3_load`, `model3_spawn`; [goldberg](../tools/goldberg/README.md), `.blend`, `.gltf`, `.glb` cooked to `.mok`
 - **Light a scene: ambient, sun, point lights, fog, a sky:** [render3](../modules/render3/README.md#using-it), `View3::env`, `Environment3`; [light3](../modules/light3/README.md), `Light3`, `light3_of`
@@ -116,4 +119,5 @@ the [module catalog](README.md#modules) has everything.
 
 ## Not built yet
 
-- **3D collision, skins, particles, shadows:** planned in [the 3D roadmap](PRDs/3D-Roadmap.md); physics and more animation types are on the roadmap in [the project README](../README.md)
+- **Bodies that move and stop in 3D, a character controller, levels, navigation:** not built; planned in [3D slice 3](PRDs/3D-Slice-3-PRD.md)
+- **Skins, particles, shadows:** planned in [the 3D roadmap](PRDs/3D-Roadmap.md); physics and more animation types are on the roadmap in [the project README](../README.md)
