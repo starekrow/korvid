@@ -19,7 +19,7 @@ struct CookOut {
 bool cook_decode_jpeg(const u8* data, usize size, u8** rgba, u32* width, u32* height);
 
 // The versions in every step's key: bump one when what it writes changes.
-constexpr u32 KV_GLTF_COOK_VERSION = 1;
+constexpr u32 KV_GLTF_COOK_VERSION = 2; // 2: generated tangents' handedness as glTF has it
 constexpr u32 KV_KTEX_COOK_VERSION = 1;
 constexpr u32 KV_BLEND_COOK_VERSION = 1;
 

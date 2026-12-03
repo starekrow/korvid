@@ -47,7 +47,7 @@ Header `korvid/camera3/camera3.h`:
 
 | name | kind | what |
 |---|---|---|
-| `Camera3` | record | `placement`, `projection`, `fov_y`, `height`, `near_z`, `far_z`, `follow`, `offset`, `offset_in_world`, `enabled`, `layer`, `clear`, `clear_color`, `exposure`, `tonemap`, `view_mask` |
+| `Camera3` | record | `placement`, `projection`, `fov_y`, `height`, `near_z`, `far_z`, `follow`, `offset`, `offset_in_world`, `enabled`, `layer`, `clear`, `clear_color`, `exposure`, `tonemap`, `view_mask`, `env` (the view's light, fog and sky: render's `Environment3`, 3D slice 2) |
 | `camera3_orbit(target, yaw, pitch, distance)` | function | a placement looking at `target`, turned and raised |
 | `camera3_resolve(engine, cam, alpha)` | function | the `View3` a frame draws |
 | `camera3_camera(engine)`, `camera3_free(engine)` | functions | the resource outside the schedule; whether the free camera has the view |

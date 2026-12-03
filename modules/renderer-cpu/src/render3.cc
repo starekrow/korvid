@@ -430,7 +430,7 @@ bool world(Renderer* r, Cpu3& s, const RenderView& view) {
     s.scale = (f32)ww / (f32)r->target_width;
     RenderWorld3& w = s.world;
     GpuView3 block;
-    rw3_view_block(w, (f32)r->target_width / (f32)r->target_height, view.alpha, block);
+    rw3_view_block(w, (f32)r->target_width / (f32)r->target_height, view.alpha, 0, block); // lit at milestone 5
     s.view_proj = mat4{vec4{block.view_proj[0], block.view_proj[1], block.view_proj[2], block.view_proj[3]},
                        vec4{block.view_proj[4], block.view_proj[5], block.view_proj[6], block.view_proj[7]},
                        vec4{block.view_proj[8], block.view_proj[9], block.view_proj[10], block.view_proj[11]},

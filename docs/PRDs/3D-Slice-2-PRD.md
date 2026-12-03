@@ -391,3 +391,29 @@ Found on the way:
 - **Mip selection on the CPU waits for milestone 5**: until then the CPU's `mips3` and
   `models3_alpha` are exact against its own references and held out of the comparison with
   Vulkan's in the render gate, which says so.
+
+Milestone 3 done on Linux (Vulkan; the CPU draws every material unlit, with no sky, until
+milestone 5):
+
+- glTF's metal/roughness in `mesh3.slang`, every map; the ambient (a color or a hemisphere, its
+  specular by Karis's fit of the split sum), four directional lights a view in lux, and point
+  lights in candela by `Light3Delta`, interpolated into a table each frame, four an instance
+  chosen in the cull; fog in three modes; the sky (a gradient, or a cubemap as six textures, in
+  a pass of its own where the depth is still clear). The view's light, fog and sky are one
+  record, `Environment3`, which camera3 carries.
+- `light3`: the `Light3` component and its extract, mesh3's rules.
+- The gallery's `pbr3`, `lights3`, `normal3`, `fog3_*`, `sky3_*`, and the sample models lit
+  (`models3_*`, with NormalTangentTest, NormalTangentMirrorTest and EmissiveStrengthTest
+  added); slice 1's pictures, `mips3` and the unlit model byte-identical.
+
+Found on the way:
+
+- **The cook's generated tangents had the wrong handedness**: MikkTSpace's bitangent follows
+  +v and glTF's v runs down the image. NormalTangentTest (tangents made by the cook) showed it
+  where NormalTangentMirrorTest (tangents in the file) did not; the `gltf` cook is version 2.
+- **A cubemap needs no new texture kind**: six 2D textures and the face chosen in the shader,
+  clamped, look the same at these sizes, and every backend already has the bindless array.
+- **Fog is one mode a view**, so `fog3` is three pictures, not one.
+- **Four lights an instance shows its seams** on anything large: the floor in `lights3` is
+  tiles, and still shows where neighbouring tiles chose differently. The clustered list the
+  PRD leaves for later is what removes it.

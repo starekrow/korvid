@@ -1,6 +1,6 @@
 // Korvid render3: the 3D render interface as the game sees it (docs/PRDs/3D-Slice-1-PRD.md).
-// Meshes made from plain data, unlit materials, instances written by delta as sprites are,
-// and one view a frame. Like render, it knows nothing of ktables: mesh3 turns components into
+// Meshes made from plain data, glTF's materials, instances and point lights written by delta as
+// sprites are, and one view a frame with its ambient, directional lights, fog and sky. Like render, it knows nothing of ktables: mesh3 turns components into
 // Mesh3Deltas and camera3 makes the View3. Every call takes the process's renderer
 // (renderer_get) and works on whichever backend draws. The types are render's
 // (korvid/render/types3.h), so the backends' 3D halves see them.
@@ -35,6 +35,12 @@ Handle renderer3_default_material(const Renderer* r);           // row 0: white,
 // ---- instances ------------------------------------------------------------------------
 void renderer3_apply(Renderer* r, Span<const Mesh3Delta> deltas);
 u32  renderer3_instance_count(const Renderer* r);
+
+// ---- point lights (3D slice 2) --------------------------------------------------------
+// Written by deltas as instances are (types3.h, Light3Delta); light3 turns components into
+// them. The view's own light (the ambient, the directional lights), fog and sky are View3's.
+void renderer3_lights(Renderer* r, Span<const Light3Delta> deltas);
+u32  renderer3_light_count(const Renderer* r);
 
 // ---- the view -------------------------------------------------------------------------
 // The view the next frames draw (copied); null: no 3D view, and the frame is the 2D one.

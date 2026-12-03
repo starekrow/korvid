@@ -20,6 +20,8 @@ namespace kv {
 constexpr u32 kR3MaxMeshes    = 16384;
 constexpr u32 kR3MaxMaterials = 4096;
 constexpr u32 kR3MaxInstances = 1u << 20;
+constexpr u32 kR3MaxLights    = 4096;  // point lights in the world; every one is a candidate for every instance
+constexpr u32 kR3LightsEach   = 4;     // point lights an instance is lit by, chosen in the cull
 constexpr u32 kR3Pipelines    = 8;     // opaque, opaque double-sided, mask, mask double-sided; then the same for quantized vertices
 constexpr u32 kR3Formats      = 2;     // Vertex3, Vertex3Q
 constexpr u32 kR3Maps         = 5;     // base color, metal/rough, normal, occlusion, emissive
@@ -75,8 +77,15 @@ struct GpuGroup3 {
     u32 mesh, material, pipeline, pad;
 };
 
-// What the compute passes and the vertex shader read of the frame's view: one per frame in
-// flight, host-visible.
+// A point light as the frame sees it: interpolated, in the view's mask, packed.
+struct GpuLight3 {
+    f32 position[4]; // xyz, range (0: none)
+    f32 color[4];    // linear, times its candela
+};
+static_assert(sizeof(GpuLight3) == 32, "std430 light");
+
+// What the compute passes and the shaders read of the frame's view: one per frame in flight,
+// host-visible.
 struct GpuView3 {
     f32 view_proj[16]; // world to clip, column-major
     f32 planes[6][4];  // the frustum, world space, facing in
@@ -86,9 +95,23 @@ struct GpuView3 {
     u32 draws;         // entries of the draw order the scan writes commands for
     u32 view_mask;
     u32 groups;        // the group table's length: the scan clears every group's start
-    u32 pad[2];
+    u32 lights;        // the frame's light table's length
+    u32 suns;          // directional lights, up to 4
+    f32 camera[4];     // xyz; w 1 for orthographic (the view's direction is then `forward`)
+    f32 forward[4];    // the camera's -z in the world
+    f32 inv_view_proj[16]; // clip to world, column-major: the sky's directions
+    f32 ambient[4];        // linear
+    f32 ambient_ground[4];
+    f32 ambient_up[4];     // xyz; w 1 for a hemisphere
+    f32 sun_dir[4][4];     // toward the light, normalized
+    f32 sun_color[4][4];   // linear, times its lux
+    f32 fog_color[4];
+    f32 fog[4];            // start, end, density, mode (Fog3)
+    f32 sky_zenith[4], sky_horizon[4], sky_ground[4];
+    f32 sky[4];            // sharpness, mode (Sky3), fogged (1), _
+    u32 sky_slots[8];      // the cubemap's faces' texture slots (the backend's), +x -x +y -y +z -z
 };
-static_assert(sizeof(GpuView3) == 192, "std430 view");
+static_assert(sizeof(GpuView3) == 592, "std430 view");
 
 struct Mesh3Record {
     u32     format = 0;     // 0 Vertex3, 1 Vertex3Q
@@ -103,6 +126,13 @@ struct Mesh3Record {
 struct Material3Record {
     Material3Desc desc;   // name pointer cleared; the name is below
     Name          name;
+};
+
+struct RenderLight3 {
+    Handle            entity;
+    RenderLight3State state;
+    point3            prev;       // where it was as the stamped tick began
+    u32               stamp = 0;  // the light tick it was last set in
 };
 
 struct RenderInstance3 {
@@ -126,6 +156,9 @@ struct RenderWorld3 {
     Pool<Material3Record> materials;   // row = index; 0 the default
     Pool<RenderInstance3> instances;   // slot = GPU row
     Map<Handle, u32>      instance_of_entity;
+    Pool<RenderLight3>    lights;
+    Map<Handle, u32>      light_of_entity;
+    u32                   light_tick = 0; // Tick light deltas seen
 
     // Every mesh's geometry, packed: what the GPU's vertex and index buffers hold. Indices are
     // relative to their mesh's first vertex (the draw's vertex offset adds it).
@@ -178,6 +211,7 @@ Handle rw3_material_create(RenderWorld3& w, const Material3Desc& desc);
 bool   rw3_material_set(RenderWorld3& w, Handle material, const Material3Desc& desc);
 void   rw3_material_destroy(RenderWorld3& w, Handle material);
 void   rw3_apply(RenderWorld3& w, Span<const Mesh3Delta> deltas);
+void   rw3_apply_lights(RenderWorld3& w, Span<const Light3Delta> deltas);
 
 // A frame begins: geometry let go of long enough ago becomes reusable; the draw order is
 // made again if it must be.
@@ -198,7 +232,12 @@ void rw3_group_row(const RenderWorld3& w, u32 group, GpuGroup3& out);
 void rw3_stage_instances(const RenderWorld3& w, u32 a, u32 b, GpuInstance3* dst);
 u32  rw3_pipeline_of(const Material3Desc& m, u32 format = 0);
 
-// The frame's view constants for an output of `aspect`: the matrix, the frustum, the alpha.
-void rw3_view_block(const RenderWorld3& w, f32 aspect, f32 alpha, GpuView3& out);
+// The frame's view constants for an output of `aspect`: the matrix, the frustum, the alpha,
+// the light, fog and sky; `lights` the frame's light table's length. The sky's slots are the
+// backend's to fill.
+void rw3_view_block(const RenderWorld3& w, f32 aspect, f32 alpha, u32 lights, GpuView3& out);
+// The point lights in the view's mask, interpolated by `alpha` (rows set in the newest light
+// tick), packed into `out` (up to `cap`): how many.
+u32  rw3_light_table(const RenderWorld3& w, f32 alpha, GpuLight3* out, u32 cap);
 
 } // namespace kv

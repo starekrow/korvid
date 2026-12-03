@@ -286,7 +286,9 @@ void mikk_uv(const SMikkTSpaceContext* ctx, float out[], const int f, const int 
 }
 void mikk_set(const SMikkTSpaceContext* ctx, const float t[], const float sign, const int f, const int v) {
     Corner& k = (*((MikkUser*)ctx->m_pUserData)->corners)[(u32)(f * 3 + v)];
-    k.tan[0] = t[0]; k.tan[1] = t[1]; k.tan[2] = t[2]; k.tan[3] = sign;
+    // MikkTSpace's bitangent follows +v; glTF's uvs run down the image and its normal maps'
+    // green runs up it, so glTF's bitangent (cross(normal, tangent) * w) is the other way.
+    k.tan[0] = t[0]; k.tan[1] = t[1]; k.tan[2] = t[2]; k.tan[3] = -sign;
 }
 
 const cgltf_accessor* attr(const cgltf_primitive& p, cgltf_attribute_type type, int index) {

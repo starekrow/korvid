@@ -60,6 +60,8 @@ struct Gallery {
     Array<Handle>     live3;
     Array<DebugLine3> debug3;            // the debug3 scene's lines, handed over every frame
     Array<Model3>     models;            // the model scenes' (3D slice 2), freed at the end
+    Array<Light3Delta> lights3;          // the point lights' deltas, and the lights in the world now
+    Array<Handle>      live_lights;
     u64 next_entity = 1;
     u32 written = 0, failed = 0;
 };
@@ -680,11 +682,28 @@ void put3(Gallery& g, Handle mesh, Handle material, const Placement3& p) {
     g.live3.push(d.entity);
 }
 
+// A point light (3D slice 2): its color, its intensity in candela, its range (0: none).
+void light3(Gallery& g, point3 at, color c, f32 candela, f32 range = 0.0f) {
+    Light3Delta d{};
+    d.kind = Light3DeltaKind::Set;
+    d.entity = Handle::make(0, 1, (u32)g.next_entity++);
+    d.state.position = at;
+    d.state.color = c;
+    d.state.candela = candela;
+    d.state.range = range;
+    g.lights3.push(d);
+    g.live_lights.push(d.entity);
+}
+
 void clear3(Gallery& g) {
     for (Handle h : g.live3) g.deltas3.push(Mesh3Delta{Mesh3DeltaKind::Remove, h, RenderMesh3State{}});
     g.live3.clear();
     renderer3_apply(g.r, g.deltas3.span());
     g.deltas3.clear();
+    for (Handle h : g.live_lights) g.lights3.push(Light3Delta{Light3DeltaKind::Remove, h, RenderLight3State{}});
+    g.live_lights.clear();
+    renderer3_lights(g.r, g.lights3.span());
+    g.lights3.clear();
     renderer3_view(g.r, nullptr);
 }
 
@@ -694,6 +713,9 @@ void flush3(Gallery& g) {
     g.deltas3.push(t);
     renderer3_apply(g.r, g.deltas3.span());
     g.deltas3.clear();
+    g.lights3.push(Light3Delta{Light3DeltaKind::Tick, Handle{}, RenderLight3State{}});
+    renderer3_lights(g.r, g.lights3.span());
+    g.lights3.clear();
 }
 
 View3 look(point3 eye, point3 target) {
@@ -909,8 +931,20 @@ bool read_cooked(void* user, const char* asset_path, const u8** data, usize* siz
     return true;
 }
 
-// A sample model (examples/samples3) drawn unlit as 3D slice 2's second milestone draws it,
-// framed by its box: from the front (glTF's +Z), or from `yaw` around and `pitch` above.
+// A neutral light for the sample models and the material scenes: a hemisphere (a pale sky over
+// a darker ground) and a sun from above, behind the right shoulder.
+void studio(View3& v, f32 lux = 2.5f) {
+    v.env.hemisphere = true;
+    v.env.ambient = color_rgba(0.42f, 0.45f, 0.5f);
+    v.env.ambient_ground = color_rgba(0.16f, 0.15f, 0.14f);
+    v.env.sun_count = 1;
+    v.env.suns[0].direction = vec3{-0.4f, -0.8f, -0.45f};
+    v.env.suns[0].color = color_rgba(1.0f, 0.97f, 0.92f);
+    v.env.suns[0].lux = lux;
+}
+
+// A sample model (examples/samples3), lit by the studio (3D slice 2), framed by its box: from
+// the front (glTF's +Z), or from `yaw` around and `pitch` above.
 View3 scene_model3(Gallery& g, const char* name, f32 yaw = 0.0f, f32 pitch = 0.0f) {
     View3 v = look(point3{0, 0, 5}, point3{0, 0, 0});
     v.clear = true;
@@ -948,6 +982,175 @@ View3 scene_model3(Gallery& g, const char* name, f32 yaw = 0.0f, f32 pitch = 0.0
     v.clear = true;
     v.clear_color = color_rgba(0.18f, 0.19f, 0.21f);
     v.near_z = dist * 0.01f;
+    studio(v);
+    return v;
+}
+
+
+// ---- light, fog and sky (3D slice 2) ---------------------------------------------------------
+
+Handle lit3(Gallery& g, const char* name, color c, f32 metallic, f32 roughness) {
+    Material3Desc d;
+    d.name = name;
+    d.base_color = c;
+    d.unlit = false;
+    d.metallic = metallic;
+    d.roughness = roughness;
+    return renderer3_material_create(g.r, d);
+}
+
+// glTF's metal/roughness: spheres of one color over metallic (rows, plastic at the bottom) by
+// roughness (columns, smooth at the left), under the studio's light and a gradient sky.
+View3 scene_pbr3(Gallery& g) {
+    for (u32 row = 0; row < 5; ++row)
+        for (u32 col = 0; col < 7; ++col) {
+            f32 metallic = (f32)row / 4.0f, roughness = (f32)col / 6.0f;
+            Handle m = lit3(g, "pbr", color_rgba(0.9f, 0.55f, 0.25f), metallic, roughness);
+            put3(g, g.sphere, m, placement3_at(point3{-3.3f + 1.1f * (f32)col, -2.2f + 1.1f * (f32)row, 0}));
+        }
+    View3 v = look(point3{0, 0, 9}, point3{0, 0, 0});
+    v.fov_y = 0.75f;
+    studio(v, 3.0f);
+    v.env.sky = Sky3::Gradient;
+    return v;
+}
+
+// Point lights of each color and range over a tiled floor and boxes. The middle box is reached
+// by five: the four brightest light it, and the dim orange one beside it loses (it still lights
+// the floor tiles near it, which it is among the four of).
+View3 scene_lights3(Gallery& g) {
+    Handle floor = lit3(g, "floor", color_rgba(0.6f, 0.6f, 0.6f), 0.0f, 0.7f);
+    Handle box = lit3(g, "box", color_rgba(0.8f, 0.8f, 0.8f), 0.0f, 0.45f);
+    for (i32 z = 0; z < 6; ++z)
+        for (i32 x = 0; x < 8; ++x) put3(g, g.plane, floor, placement3_at(point3{-7.0f + 2.0f * (f32)x, 0, -6.0f + 2.0f * (f32)z}, quat{}, vec3{2, 1, 2}));
+    put3(g, g.box, box, placement3_at(point3{0, 0.5f, -1}, quat_axis_angle(vec3_y(), 0.5f)));
+    put3(g, g.box, box, placement3_at(point3{-3.5f, 0.75f, -2.5f}, quat_axis_angle(vec3_y(), 0.2f), vec3{1.5f, 1.5f, 1.5f}));
+    put3(g, g.box, box, placement3_at(point3{3.5f, 0.4f, -2}, quat{}, vec3{0.8f, 0.8f, 0.8f}));
+    struct L { point3 at; color c; f32 cd, range; } lights[] = {
+        {point3{-2.0f, 1.2f, -0.5f}, color_rgba(1.0f, 0.2f, 0.15f), 6.0f, 6.0f},
+        {point3{1.8f, 1.0f, -0.2f}, color_rgba(0.2f, 1.0f, 0.3f), 5.0f, 5.0f},
+        {point3{0.2f, 1.6f, -3.2f}, color_rgba(0.25f, 0.4f, 1.0f), 8.0f, 7.0f},
+        {point3{0.5f, 2.2f, 1.0f}, color_rgba(1.0f, 1.0f, 0.95f), 4.0f, 4.0f},
+        {point3{-1.6f, 0.3f, 0.4f}, color_rgba(1.0f, 0.55f, 0.1f), 1.0f, 2.5f}, // the fifth: reaches the middle box, and loses
+        {point3{-5.0f, 0.8f, -4.5f}, color_rgba(1.0f, 0.3f, 1.0f), 3.0f, 3.0f},
+        {point3{5.0f, 0.6f, -4.0f}, color_rgba(0.3f, 1.0f, 1.0f), 3.0f, 2.0f},
+    };
+    Handle bulb = material3(g, "bulb", color_white());
+    for (const L& l : lights) {
+        light3(g, l.at, l.c, l.cd, l.range);
+        put3(g, g.sphere, bulb, placement3_at(l.at, quat{}, vec3{0.08f, 0.08f, 0.08f}));
+    }
+    View3 v = look(point3{0, 4.2f, 5.5f}, point3{0, 0.3f, -1.5f});
+    v.env.ambient = color_rgba(0.03f, 0.03f, 0.04f);
+    v.clear = true;
+    v.clear_color = color_rgba(0.01f, 0.01f, 0.015f);
+    return v;
+}
+
+// A normal map made here: a 4 x 4 grid of domes, tangent space, glTF's convention (green up).
+Handle dome_normals(Gallery& g) {
+    const u32 n = 128, cell = 32;
+    Array<u8> px;
+    px.alloc = mem_general();
+    u8* p = px.push_n(n * n * 4);
+    for (u32 y = 0; y < n; ++y)
+        for (u32 x = 0; x < n; ++x) {
+            f32 dx = ((f32)(x % cell) + 0.5f) / (f32)cell * 2.0f - 1.0f, dy = ((f32)(y % cell) + 0.5f) / (f32)cell * 2.0f - 1.0f;
+            f32 r2 = dx * dx + dy * dy;
+            vec3 nn = r2 < 0.64f ? normalize(vec3{dx, -dy, sqrt(0.64f - r2)}) : vec3{0, 0, 1}; // rows run down; green is up
+            u8* q = p + (y * n + x) * 4;
+            q[0] = (u8)((nn.x * 0.5f + 0.5f) * 255.0f + 0.5f);
+            q[1] = (u8)((nn.y * 0.5f + 0.5f) * 255.0f + 0.5f);
+            q[2] = (u8)((nn.z * 0.5f + 0.5f) * 255.0f + 0.5f);
+            q[3] = 255;
+        }
+    Handle t = make_texture(g, "gallery.domes", n, n, p, TextureFormat::RGBA8_UNORM);
+    px.free();
+    return t;
+}
+
+// Normal maps at grazing light: the domes on a floor and a box (made in code: no tangents, so
+// the frame is the screen derivatives'), and the sample that tests cooked tangents beside them.
+View3 scene_normal3(Gallery& g) {
+    Handle domes = dome_normals(g);
+    Material3Desc d;
+    d.name = "domes";
+    d.base_color = color_rgba(0.75f, 0.72f, 0.68f);
+    d.unlit = false;
+    d.metallic = 0.0f;
+    d.roughness = 0.5f;
+    d.normal_map = texture_map3(domes, Filter3::Linear);
+    d.normal_map.min = Filter3::Trilinear;
+    d.normal_map.scale[0] = d.normal_map.scale[1] = 2.0f;
+    Handle m = renderer3_material_create(g.r, d);
+    put3(g, g.plane, m, placement3_at(point3{0, 0, -1}, quat{}, vec3{8, 1, 6}));
+    put3(g, g.box, m, placement3_at(point3{-1.6f, 0.75f, -1}, quat_axis_angle(vec3_y(), 0.6f), vec3{1.5f, 1.5f, 1.5f}));
+    put3(g, g.sphere, m, placement3_at(point3{1.6f, 0.8f, -1}, quat{}, vec3{1.6f, 1.6f, 1.6f}));
+    View3 v = look(point3{0, 3.2f, 4.5f}, point3{0, 0.4f, -1});
+    v.env.ambient = color_rgba(0.04f, 0.04f, 0.05f);
+    v.env.sun_count = 1;
+    v.env.suns[0].direction = vec3{1.0f, -0.18f, -0.25f}; // low, from the left
+    v.env.suns[0].lux = 4.0f;
+    v.clear = true;
+    v.clear_color = color_rgba(0.02f, 0.02f, 0.03f);
+    return v;
+}
+
+// Fog: a row of pillars to the horizon either side of a road, in one mode, under a gradient sky
+// fogged at the horizon.
+View3 scene_fog3(Gallery& g, Fog3 mode) {
+    Handle stone = lit3(g, "stone", color_rgba(0.6f, 0.58f, 0.55f), 0.0f, 0.8f);
+    Handle ground = lit3(g, "ground", color_rgba(0.3f, 0.32f, 0.28f), 0.0f, 0.9f);
+    put3(g, g.plane, ground, placement3_at(point3{0, 0, -100}, quat{}, vec3{60, 1, 220}));
+    for (u32 i = 0; i < 24; ++i)
+        for (i32 side = -1; side <= 1; side += 2)
+            put3(g, g.box, stone, placement3_at(point3{3.0f * (f32)side, 1.5f, -4.0f * (f32)i}, quat{}, vec3{0.6f, 3.0f, 0.6f}));
+    View3 v = look(point3{0, 1.7f, 4}, point3{0, 1.2f, -20});
+    studio(v, 2.5f);
+    v.env.fog = mode;
+    v.env.fog_color = color_rgba(0.62f, 0.66f, 0.72f);
+    v.env.fog_start = 4.0f;
+    v.env.fog_end = 70.0f;
+    v.env.fog_density = mode == Fog3::Exp ? 0.04f : 0.025f;
+    v.env.sky = Sky3::Gradient;
+    v.env.sky_fog = true;
+    return v;
+}
+
+// The sky: the gradient with a sharpened horizon, and a cubemap made here (each face its own
+// hue, a grid, a white border) seen across its edges, over a lit floor.
+Handle cube_face(Gallery& g, u32 face) {
+    const u32 n = 64;
+    const color hues[6] = {color_rgba(0.85f, 0.25f, 0.2f), color_rgba(0.2f, 0.7f, 0.7f), color_rgba(0.3f, 0.45f, 0.95f),
+                           color_rgba(0.45f, 0.35f, 0.2f), color_rgba(0.3f, 0.8f, 0.3f), color_rgba(0.8f, 0.3f, 0.8f)};
+    u8 px[n * n * 4];
+    for (u32 y = 0; y < n; ++y)
+        for (u32 x = 0; x < n; ++x) {
+            bool edge = x == 0 || y == 0 || x == n - 1 || y == n - 1, line = x % 16 == 0 || y % 16 == 0;
+            bool mark = x > 24 && x < 40 && y > 4 && y < 12; // the face's top
+            f32 k = edge || mark ? 1.0f : line ? 0.6f : 0.35f;
+            color c = edge || mark ? color_rgba(1, 1, 1) : hues[face];
+            u8* q = px + (y * n + x) * 4;
+            q[0] = (u8)(c.r * k * 255.0f); q[1] = (u8)(c.g * k * 255.0f); q[2] = (u8)(c.b * k * 255.0f); q[3] = 255;
+        }
+    return make_texture(g, "gallery.sky", n, n, px);
+}
+
+View3 scene_sky3(Gallery& g, Sky3 kind) {
+    Handle floor = lit3(g, "floor", color_rgba(0.5f, 0.5f, 0.5f), 0.0f, 0.6f);
+    Handle ball = lit3(g, "ball", color_rgba(0.9f, 0.9f, 0.9f), 1.0f, 0.15f);
+    put3(g, g.plane, floor, placement3_at(point3{0, 0, -4}, quat{}, vec3{10, 1, 10}));
+    put3(g, g.sphere, ball, placement3_at(point3{0, 0.8f, -3}, quat{}, vec3{1.6f, 1.6f, 1.6f}));
+    View3 v = look(point3{0, 1.5f, 3}, point3{0, 1.6f, -3});
+    studio(v, 2.0f);
+    v.fov_y = 1.3f;
+    v.env.sky = kind;
+    if (kind == Sky3::Gradient) {
+        v.env.sky_sharpness = 0.6f;
+        return v;
+    }
+    for (u32 f = 0; f < 6; ++f) v.env.sky_faces[f] = cube_face(g, f);
+    v.rotation = quat_axis_angle(vec3_y(), 0.785f) * quat_axis_angle(vec3_x(), 0.35f); // across the +z, -x edge, looking up
     return v;
 }
 
@@ -993,7 +1196,7 @@ int run(int argc, char** argv) {
     g.e = &e;
     g.deltas.alloc = g.live.alloc = mem_general();
     g.deltas3.alloc = g.live3.alloc = mem_general();
-    g.models.alloc = mem_general();
+    g.models.alloc = g.lights3.alloc = g.live_lights.alloc = mem_general();
     int rc = 0;
     // Headless: the CPU renderer draws the frame's kWidth x kHeight pixels with no window.
     g.window = headless ? nullptr : open_window(e);
@@ -1067,12 +1270,21 @@ int run(int argc, char** argv) {
             scene3("debug3", scene_debug3);
             g.debug3.free();
 #endif
-            // 3D slice 2: mip levels and samplers; the sample models, unlit.
+            // 3D slice 2: mip levels and samplers; light, fog and sky; the sample models.
             scene3("mips3", scene_mips3);
+            scene3("pbr3", scene_pbr3);
+            scene3("lights3", scene_lights3);
+            scene3("normal3", scene_normal3);
+            scene3("fog3_linear", [](Gallery& gg) { return scene_fog3(gg, Fog3::Linear); });
+            scene3("fog3_exp", [](Gallery& gg) { return scene_fog3(gg, Fog3::Exp); });
+            scene3("fog3_exp2", [](Gallery& gg) { return scene_fog3(gg, Fog3::Exp2); });
+            scene3("sky3_gradient", [](Gallery& gg) { return scene_sky3(gg, Sky3::Gradient); });
+            scene3("sky3_cube", [](Gallery& gg) { return scene_sky3(gg, Sky3::Cubemap); });
             const char* const models[][2] = {{"models3_transform", "TextureTransformTest"}, {"models3_settings", "TextureSettingsTest"},
                                              {"models3_coords", "TextureCoordinateTest"}, {"models3_orientation", "OrientationTest"},
                                              {"models3_alpha", "AlphaBlendModeTest"}, {"models3_spheres", "MetalRoughSpheres"},
-                                             {"models3_unlit", "UnlitTest"}};
+                                             {"models3_unlit", "UnlitTest"}, {"models3_normals", "NormalTangentTest"},
+                                             {"models3_mirror", "NormalTangentMirrorTest"}, {"models3_emissive", "EmissiveStrengthTest"}};
             for (const auto& m : models) {
                 bool turned = !strcmp(m[1], "OrientationTest"); // its arrows point along the axes: seen from one, they are edges
                 scene3(m[0], [&](Gallery& gg) { return scene_model3(gg, m[1], turned ? 0.6f : 0.0f, turned ? 0.45f : 0.0f); });
@@ -1088,6 +1300,8 @@ int run(int argc, char** argv) {
     g.deltas3.free();
     g.live3.free();
     g.models.free();
+    g.lights3.free();
+    g.live_lights.free();
     engine_shutdown(e);
     names_shutdown();
     mem_shutdown();

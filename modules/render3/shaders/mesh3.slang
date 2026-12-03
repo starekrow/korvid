@@ -1,12 +1,18 @@
-// Korvid render3: an unlit mesh instance. The draw is indexed and indirect, one per group;
-// the instance index (base included: Slang's SV_InstanceID excludes it) selects a row through
-// the order cs_scatter wrote, and its world matrix is the one cs_cull wrote. The color is the
-// vertex's times the material's base color times its texture's texel, all linear; the world
-// target holds it in RGBA16F until the composite tonemaps it.
+// Korvid render3: a mesh instance. The draw is indexed and indirect, one per group; the
+// instance index (base included: Slang's SV_InstanceID excludes it) selects a row through the
+// order cs_scatter wrote, and its world matrix and its four point lights are the ones cs_cull
+// chose. An unlit material is the vertex's color times the material's base color times its
+// texture's texel, all linear (3D slice 1). A lit one is glTF's metal/roughness (3D slice 2):
+// Lambert diffuse, GGX specular with the height-correlated Smith visibility and Schlick's
+// Fresnel, under the view's ambient (its specular by an analytic fit of the split sum), its
+// directional lights and the instance's point lights; then its emission; then the view's fog.
+// The world target holds it in RGBA16F until the composite tonemaps it.
 #include "render3_common.slangh"
 
 [[vk::binding(0, 1)]] SamplerState gSamplers[2]  KV_REG(s0);             // nearest, linear
 [[vk::binding(1, 1)]] Texture2D    gTextures[]   KV_REG_SPACE(t0, space1);
+
+static const float kPi = 3.14159265358979;
 
 struct MeshIn {
     [[vk::location(0)]] float3 position : POSITION;
@@ -18,40 +24,61 @@ struct MeshIn {
 // A cooked model's vertex (Vertex3Q): the position as fractions of its mesh's box, the normal
 // and tangent octahedral, two uv sets as halves, a linear color.
 struct MeshInQ {
-    [[vk::location(0)]] float4 position : POSITION; // xyz unorm16 fractions; w the handedness (snorm16, read as unorm: unused here)
+    [[vk::location(0)]] float4 position : POSITION; // xyz unorm16 fractions; w the handedness, an snorm16 read as unorm
     [[vk::location(1)]] float2 normal   : NORMAL;   // octahedral
-    [[vk::location(2)]] float2 tangent  : TANGENT;
+    [[vk::location(2)]] float2 tangent  : TANGENT;  // octahedral; zero with none
     [[vk::location(3)]] float2 uv0      : TEXCOORD0;
     [[vk::location(4)]] float2 uv1      : TEXCOORD1;
     [[vk::location(5)]] float4 color    : COLOR;
 };
 
 struct MeshVaryings {
-    float4 pos   : SV_Position;
-    float2 uv0   : UV0;
-    float2 uv1   : UV1;
-    float4 color : COLOR;
+    float4 pos     : SV_Position;
+    float3 world   : WORLD;
+    float3 normal  : NORMAL;
+    float4 tangent : TANGENT; // xyz; w the bitangent's sign, 0 with no tangent
+    float2 uv0     : UV0;
+    float2 uv1     : UV1;
+    float4 color   : COLOR;
     nointerpolation uint material : MATERIAL;
+    nointerpolation uint row      : ROW;
 };
 
-MeshVaryings place(float3 local, float2 uv0, float2 uv1, float4 color, uint row) {
+float3 oct_decode(float2 e) {
+    float3 n = float3(e.x, e.y, 1.0 - abs(e.x) - abs(e.y));
+    if (n.z < 0.0) n.xy = (1.0 - abs(n.yx)) * float2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
+    return normalize(n);
+}
+
+MeshVaryings place(float3 local, float3 normal, float4 tangent, float2 uv0, float2 uv1, float4 color, uint row) {
     InstanceMatrix m = gMatrices[row];
     float4 p = float4(local, 1.0);
     float3 world = float3(dot(m.r0, p), dot(m.r1, p), dot(m.r2, p));
+    // The matrix's columns: rotation times scale. A normal goes by its inverse transpose
+    // (each column over its length squared); a tangent by the matrix; a mirror flips the
+    // bitangent.
+    float3 c0 = float3(m.r0.x, m.r1.x, m.r2.x), c1 = float3(m.r0.y, m.r1.y, m.r2.y), c2 = float3(m.r0.z, m.r1.z, m.r2.z);
+    float3 n = c0 * (normal.x / max(dot(c0, c0), 1e-20)) + c1 * (normal.y / max(dot(c1, c1), 1e-20)) + c2 * (normal.z / max(dot(c2, c2), 1e-20));
+    float3 t = c0 * tangent.x + c1 * tangent.y + c2 * tangent.z;
+    float mirror = dot(c0, cross(c1, c2)) < 0.0 ? -1.0 : 1.0;
     uint material = gInstances[row].material;
     MeshVaryings o;
     o.pos = clip_of(world);
+    o.world = world;
+    o.normal = n;
+    o.tangent = float4(t, tangent.w * mirror);
     o.uv0 = uv0;
     o.uv1 = uv1;
     o.color = color * gMaterials3[material].base_color;
     o.material = material;
+    o.row = row;
     return o;
 }
 
 [shader("vertex")]
 MeshVaryings vs_mesh(MeshIn i, uint iid : SV_InstanceID, uint base : SV_StartInstanceLocation) {
     uint row = gOrder[base + iid];
-    return place(i.position, i.uv, i.uv, i.color, row);
+    return place(i.position, i.normal, float4(0.0, 0.0, 0.0, 0.0), i.uv, i.uv, i.color, row);
 }
 
 [shader("vertex")]
@@ -59,30 +86,135 @@ MeshVaryings vs_mesh_q(MeshInQ i, uint iid : SV_InstanceID, uint base : SV_Start
     uint row = gOrder[base + iid];
     GpuMesh3 mesh = gMeshes[gGroups[gInstances[row].group].mesh];
     float3 local = mesh.qmin.xyz + i.position.xyz * 65535.0 * mesh.qscale.xyz;
-    return place(local, i.uv0, i.uv1, i.color, row);
+    bool has_tangent = any(i.tangent != float2(0.0, 0.0));
+    float sign = i.position.w * 65535.0 >= 32768.0 ? -1.0 : 1.0; // the i16's sign bit
+    float4 tangent = has_tangent ? float4(oct_decode(i.tangent), sign) : float4(0.0, 0.0, 0.0, 0.0);
+    return place(local, oct_decode(i.normal), tangent, i.uv0, i.uv1, i.color, row);
 }
 
-// A map's texel at the varyings' uv: its uv set, its transform, its sampler. White without a texture.
+// A map's uv: its set, its transform.
+float2 map_uv(GpuMap3 map, MeshVaryings i) {
+    float3 uv = float3(map.uv_set == 1u ? i.uv1 : i.uv0, 1.0);
+    return float2(dot(map.row0.xyz, uv), dot(map.row1.xyz, uv));
+}
+
+// A map's texel. White without a texture.
 float4 map_texel(GpuMap3 map, MeshVaryings i) {
     if (map.slot == 0u) return float4(1.0, 1.0, 1.0, 1.0);
-    float3 uv = float3(map.uv_set == 1u ? i.uv1 : i.uv0, 1.0);
-    float2 t = float2(dot(map.row0.xyz, uv), dot(map.row1.xyz, uv));
-    return gTextures[NonUniformResourceIndex(map.slot)].Sample(gSamplers3[NonUniformResourceIndex(map.sampler)], t);
+    return gTextures[NonUniformResourceIndex(map.slot)].Sample(gSamplers3[NonUniformResourceIndex(map.sampler)], map_uv(map, i));
 }
 
-float4 shade(MeshVaryings i) {
+// The shading normal: the vertex's (turned to the viewer on a two-sided back face), bent by the
+// normal map through the vertex's tangent, or through a frame from the screen derivatives of
+// the position and the map's uv where the mesh has none.
+float3 surface_normal(GpuMaterial3 m, MeshVaryings i, bool front) {
+    float3 n = normalize(i.normal);
+    float side = front ? 1.0 : -1.0;
+    if (m.maps[2].slot == 0u) return n * side;
+    float3 tn = map_texel(m.maps[2], i).xyz * 2.0 - 1.0;
+    tn.xy *= m.normal_scale;
+    float3 t, b;
+    if (i.tangent.w != 0.0) {
+        t = normalize(i.tangent.xyz - n * dot(n, i.tangent.xyz));
+        b = cross(n, t) * i.tangent.w;
+    } else {
+        float2 uv = map_uv(m.maps[2], i);
+        float2 dx = ddx(uv), dy = ddy(uv);
+        float det = dx.x * dy.y - dy.x * dx.y;
+        float3 tt = (dy.y * ddx(i.world) - dx.y * ddy(i.world)) / (abs(det) > 1e-12 ? det : 1e-12);
+        t = normalize(tt - n * dot(n, tt));
+        b = cross(n, t);
+    }
+    return normalize(t * tn.x + b * tn.y + n * tn.z) * side;
+}
+
+float3 fresnel(float3 f0, float vh) {
+    float k = 1.0 - vh, k2 = k * k;
+    return f0 + (1.0 - f0) * (k2 * k2 * k);
+}
+
+// glTF's BRDF for one light from `l`, times the cosine.
+float3 brdf(float3 n, float3 v, float3 l, float3 c_diff, float3 f0, float a) {
+    float nl = saturate(dot(n, l));
+    if (nl <= 0.0) return float3(0.0, 0.0, 0.0);
+    float3 h = normalize(v + l);
+    float nv = max(dot(n, v), 1e-4), nh = saturate(dot(n, h)), vh = saturate(dot(v, h));
+    float a2 = a * a;
+    float dd = nh * nh * (a2 - 1.0) + 1.0;
+    float d = a2 / (kPi * dd * dd);
+    float vis = 0.5 / max(nl * sqrt(nv * nv * (1.0 - a2) + a2) + nv * sqrt(nl * nl * (1.0 - a2) + a2), 1e-6);
+    float3 f = fresnel(f0, vh);
+    return ((1.0 - f) * c_diff / kPi + f * d * vis) * nl;
+}
+
+// The ambient's specular: Karis's analytic fit of the split sum's scale and bias.
+float3 env_specular(float3 f0, float roughness, float nv) {
+    float4 c0 = float4(-1.0, -0.0275, -0.572, 0.022), c1 = float4(1.0, 0.0425, 1.04, -0.04);
+    float4 r = roughness * c0 + c1;
+    float a004 = min(r.x * r.x, exp2(-9.28 * nv)) * r.x + r.y;
+    float2 ab = float2(-1.04, 1.04) * a004 + r.zw;
+    return f0 * ab.x + ab.y;
+}
+
+float3 fogged(float3 c, float3 world) {
+    GpuView3 v = gView[0];
+    uint mode = (uint)v.fog.w;
+    if (mode == 0u) return c;
+    float3 to = world - v.camera.xyz;
+    float d = v.camera.w > 0.5 ? abs(dot(to, v.forward.xyz)) : length(to);
+    float f = mode == 1u ? saturate((d - v.fog.x) / (v.fog.y - v.fog.x))
+            : mode == 2u ? 1.0 - exp(-d * v.fog.z)
+                         : 1.0 - exp(-(d * v.fog.z) * (d * v.fog.z));
+    return lerp(c, v.fog_color.rgb, f);
+}
+
+float4 shade(MeshVaryings i, bool front) {
     GpuMaterial3 m = gMaterials3[i.material];
-    return i.color * map_texel(m.maps[0], i);
+    float4 base = i.color * map_texel(m.maps[0], i);
+    if ((m.flags & 2u) != 0u) return float4(fogged(base.rgb, i.world), base.a);
+    GpuView3 v = gView[0];
+    float3 n = surface_normal(m, i, front);
+    float3 view_dir = v.camera.w > 0.5 ? -v.forward.xyz : normalize(v.camera.xyz - i.world);
+    float4 mr = map_texel(m.maps[1], i);
+    float roughness = clamp(m.roughness * mr.g, 0.03, 1.0);
+    float metallic = saturate(m.metallic * mr.b);
+    float a = roughness * roughness;
+    float3 c_diff = lerp(base.rgb, float3(0.0, 0.0, 0.0), metallic);
+    float3 f0 = lerp(float3(0.04, 0.04, 0.04), base.rgb, metallic);
+
+    float3 light = float3(0.0, 0.0, 0.0);
+    for (uint k = 0; k < v.suns; ++k) light += brdf(n, view_dir, v.sun_dir[k].xyz, c_diff, f0, a) * v.sun_color[k].rgb;
+    uint4 chosen = gInstanceLights[i.row];
+    for (uint k = 0; k < kR3LightsEach; ++k) {
+        uint idx = chosen[k];
+        if (idx == kR3Culled) break;
+        GpuLight3 l = gLights[idx];
+        float3 to = l.position.xyz - i.world;
+        float d2 = max(dot(to, to), 1e-8);
+        float fall = 1.0 / max(d2, 1e-4);
+        if (l.position.w > 0.0) {
+            float q = d2 / (l.position.w * l.position.w);
+            float win = saturate(1.0 - q * q);
+            fall *= win * win;
+        }
+        light += brdf(n, view_dir, to * rsqrt(d2), c_diff, f0, a) * l.color.rgb * fall;
+    }
+    float3 ambient = v.ambient_up.w > 0.5 ? lerp(v.ambient_ground.rgb, v.ambient.rgb, dot(n, v.ambient_up.xyz) * 0.5 + 0.5) : v.ambient.rgb;
+    float occlusion = 1.0 + m.occlusion_strength * (map_texel(m.maps[3], i).r - 1.0);
+    light += ambient * (c_diff + env_specular(f0, roughness, max(dot(n, view_dir), 1e-4))) * occlusion;
+    light += m.emissive.rgb * map_texel(m.maps[4], i).rgb;
+    return float4(fogged(light, i.world), base.a);
 }
 
 [shader("fragment")]
-float4 fs_opaque(MeshVaryings i) : SV_Target {
-    return float4(shade(i).rgb, 1.0);
+float4 fs_opaque(MeshVaryings i, bool front : SV_IsFrontFace) : SV_Target {
+    return float4(shade(i, front).rgb, 1.0);
 }
 
 [shader("fragment")]
-float4 fs_mask(MeshVaryings i) : SV_Target {
-    float4 c = shade(i);
-    if (c.a < gMaterials3[i.material].alpha_cutoff) discard;
-    return float4(c.rgb, 1.0);
+float4 fs_mask(MeshVaryings i, bool front : SV_IsFrontFace) : SV_Target {
+    GpuMaterial3 m = gMaterials3[i.material];
+    float alpha = (i.color * map_texel(m.maps[0], i)).a;
+    if (alpha < m.alpha_cutoff) discard;
+    return float4(shade(i, front).rgb, 1.0);
 }

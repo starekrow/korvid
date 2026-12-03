@@ -3,7 +3,8 @@
 // indirect draw per group in the draw order, with the visible rows' indices packed by group.
 //
 //   cs_cull     per row: interpolate its placement by the view's alpha, test its mesh's
-//               sphere against the frustum, write its world matrix, take a rank in its group
+//               sphere against the frustum, write its world matrix, choose the four point
+//               lights that light it most (3D slice 2), take a rank in its group
 //   cs_scan     one thread: the groups' visible counts into starts, and the draw commands
 //   cs_scatter  per row: its index at its group's start plus its rank
 #define R3_WRITES 1
@@ -22,6 +23,27 @@ float3x3 rotation_of(float4 q) {
     return float3x3(1.0 - 2.0 * (yy + zz), 2.0 * (xy - wz),       2.0 * (xz + wy),
                     2.0 * (xy + wz),       1.0 - 2.0 * (xx + zz), 2.0 * (yz - wx),
                     2.0 * (xz - wy),       2.0 * (yz + wx),       1.0 - 2.0 * (xx + yy));
+}
+
+// The four point lights that light a sphere most: each whose range reaches it, scored by its
+// brightness over the square of its distance to the sphere's surface (at least 10 cm), best
+// first. kR3Culled where there are fewer.
+uint4 choose_lights(GpuView3 v, float3 center, float radius) {
+    uint4  best  = uint4(kR3Culled, kR3Culled, kR3Culled, kR3Culled);
+    float4 score = float4(0.0, 0.0, 0.0, 0.0);
+    for (uint i = 0; i < v.lights; ++i) {
+        GpuLight3 l = gLights[i];
+        float d = max(length(l.position.xyz - center) - radius, 0.0);
+        if (l.position.w > 0.0 && d >= l.position.w) continue;
+        float sc = dot(l.color.rgb, float3(0.2126, 0.7152, 0.0722)) / max(d * d, 0.01);
+        if (sc <= score.w) continue;
+        // Into its place, the rest down one.
+        if (sc > score.x)      { best = uint4(i, best.xyz); score = float4(sc, score.xyz); }
+        else if (sc > score.y) { best = uint4(best.x, i, best.yz); score = float4(score.x, sc, score.yz); }
+        else if (sc > score.z) { best = uint4(best.xy, i, best.z); score = float4(score.xy, sc, score.z); }
+        else                   { best.w = i; score.w = sc; }
+    }
+    return best;
 }
 
 [shader("compute")]
@@ -58,6 +80,7 @@ void cs_cull(uint3 id : SV_DispatchThreadID) {
         if (dot(v.planes[i].xyz, center) + v.planes[i].w < -radius) return;
 
     gMatrices[row] = m;
+    gInstanceLights[row] = choose_lights(v, center, radius);
     uint rank;
     InterlockedAdd(gCounts[s.group], 1u, rank);
     gRanks[row] = rank;

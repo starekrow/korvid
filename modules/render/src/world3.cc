@@ -112,6 +112,7 @@ void rw3_material_maps(const Material3Desc& m, Handle out[kR3Maps]) {
 
 bool rw3_init(RenderWorld3& w, Allocator* general) {
     w.instance_of_entity.init(general);
+    w.light_of_entity.init(general);
     w.group_of.init(general);
     w.vertices.alloc = w.indices.alloc = w.qvertices.alloc = general;
     w.free_vertices.alloc = w.free_indices.alloc = w.retiring_vertices.alloc = w.retiring_indices.alloc = general;
@@ -120,7 +121,7 @@ bool rw3_init(RenderWorld3& w, Allocator* general) {
     w.debug_lines.alloc = general;
     w.instance_dirty.alloc = w.material_dirty.alloc = w.mesh_dirty.alloc = general;
     if (!w.meshes.init(kR3MaxMeshes, general->tag) || !w.materials.init(kR3MaxMaterials, general->tag) ||
-        !w.instances.init(kR3MaxInstances, general->tag))
+        !w.instances.init(kR3MaxInstances, general->tag) || !w.lights.init(kR3MaxLights, general->tag))
         return false;
     Material3Desc d;
     d.name = "default3";
@@ -133,6 +134,8 @@ void rw3_free(RenderWorld3& w) {
     w.materials.free();
     w.instances.free();
     w.instance_of_entity.free();
+    w.lights.free();
+    w.light_of_entity.free();
     w.group_of.free();
     w.vertices.free(); w.indices.free(); w.qvertices.free();
     w.free_vertices.free(); w.free_indices.free(); w.retiring_vertices.free(); w.retiring_indices.free();
@@ -383,6 +386,66 @@ void rw3_build_draws(RenderWorld3& w) {
     w.draws_dirty = false;
 }
 
+// ---- lights -------------------------------------------------------------------------------
+void rw3_apply_lights(RenderWorld3& w, Span<const Light3Delta> deltas) {
+    for (const Light3Delta& d : deltas) {
+        ++w.deltas_applied;
+        switch (d.kind) {
+        case Light3DeltaKind::Tick:
+            ++w.light_tick;
+            ++w.version; // last tick's lights stop interpolating
+            break;
+        case Light3DeltaKind::Set: {
+            RenderLight3* l;
+            if (u32* found = w.light_of_entity.find(d.entity)) {
+                l = &w.lights.items[*found];
+                if (l->stamp != w.light_tick) { l->prev = l->state.position; l->stamp = w.light_tick; }
+            } else {
+                RenderLight3 fresh;
+                fresh.entity = d.entity;
+                Handle h = w.lights.create(fresh);
+                if (h.is_null()) { KV_ERROR("render3", "the 3D world is full of lights (%u)", kR3MaxLights); break; }
+                l = &w.lights.items[h.index()];
+                w.light_of_entity.set(d.entity, h.index());
+                l->prev = d.state.position; // born here
+                l->stamp = w.light_tick;
+            }
+            l->state = d.state;
+            if (d.state.snap) l->prev = d.state.position;
+            ++w.version;
+            break;
+        }
+        case Light3DeltaKind::Remove: {
+            u32* found = w.light_of_entity.find(d.entity);
+            if (!found) break;
+            w.lights.destroy(w.lights.handle_at(*found));
+            w.light_of_entity.remove(d.entity);
+            ++w.version;
+            break;
+        }
+        }
+    }
+}
+
+u32 rw3_light_table(const RenderWorld3& w, f32 alpha, GpuLight3* out, u32 cap) {
+    u32 n = 0;
+    for (u32 i = 0; i < w.lights.len && n < cap; ++i) {
+        if (!w.lights.is_alive(i)) continue;
+        const RenderLight3& l = w.lights.items[i];
+        if (!(l.state.view_mask & w.view.view_mask) || !(l.state.candela > 0.0f)) continue;
+        f32 t = l.stamp == w.light_tick ? alpha : 1.0f;
+        point3 p = lerp(l.prev, l.state.position, t);
+        GpuLight3& g = out[n++];
+        g.position[0] = p.x; g.position[1] = p.y; g.position[2] = p.z;
+        g.position[3] = l.state.range > 0.0f ? l.state.range : 0.0f;
+        g.color[0] = l.state.color.r * l.state.candela;
+        g.color[1] = l.state.color.g * l.state.candela;
+        g.color[2] = l.state.color.b * l.state.candela;
+        g.color[3] = 0.0f;
+    }
+    return n;
+}
+
 void rw3_frame(RenderWorld3& w) {
     ++w.frame;
     retire(w.retiring_vertices, w.free_vertices, w.frame, w.frames_in_flight);
@@ -459,10 +522,44 @@ mat4 view3_projection(const View3& v, f32 aspect) {
     return mat4_perspective(v.fov_y, aspect, v.near_z, v.far_z);
 }
 
-void rw3_view_block(const RenderWorld3& w, f32 aspect, f32 alpha, GpuView3& out) {
+void rw3_view_block(const RenderWorld3& w, f32 aspect, f32 alpha, u32 lights, GpuView3& out) {
     out = GpuView3{};
-    mat4 vp = view3_projection(w.view, aspect) * view3_view(w.view);
+    const View3& v = w.view;
+    mat4 vp = view3_projection(v, aspect) * view3_view(v);
     memcpy(out.view_proj, &vp, sizeof out.view_proj);
+    mat4 inv = inverse(vp);
+    memcpy(out.inv_view_proj, &inv, sizeof out.inv_view_proj);
+    vec3 fwd = rotate(v.rotation, vec3{0, 0, -1});
+    out.camera[0] = v.position.x; out.camera[1] = v.position.y; out.camera[2] = v.position.z;
+    out.camera[3] = v.projection == Projection3::Orthographic ? 1.0f : 0.0f;
+    out.forward[0] = fwd.x; out.forward[1] = fwd.y; out.forward[2] = fwd.z;
+    auto put = [](f32 dst[4], const color& c) { dst[0] = c.r; dst[1] = c.g; dst[2] = c.b; dst[3] = c.a; };
+    put(out.ambient, v.env.ambient);
+    put(out.ambient_ground, v.env.hemisphere ? v.env.ambient_ground : v.env.ambient);
+    vec3 up = length_sq(v.env.ambient_up) > 0.0f ? normalize(v.env.ambient_up) : vec3{0, 1, 0};
+    out.ambient_up[0] = up.x; out.ambient_up[1] = up.y; out.ambient_up[2] = up.z; out.ambient_up[3] = v.env.hemisphere ? 1.0f : 0.0f;
+    u32 suns = 0;
+    for (u32 i = 0; i < v.env.sun_count && i < 4; ++i) {
+        const DirLight3& d = v.env.suns[i];
+        if (!(d.lux > 0.0f) || !(length_sq(d.direction) > 0.0f)) continue;
+        vec3 to = -normalize(d.direction);
+        out.sun_dir[suns][0] = to.x; out.sun_dir[suns][1] = to.y; out.sun_dir[suns][2] = to.z;
+        out.sun_color[suns][0] = d.color.r * d.lux; out.sun_color[suns][1] = d.color.g * d.lux; out.sun_color[suns][2] = d.color.b * d.lux;
+        ++suns;
+    }
+    out.suns = suns;
+    out.lights = lights;
+    put(out.fog_color, v.env.fog_color);
+    out.fog[0] = v.env.fog_start;
+    out.fog[1] = v.env.fog_end > v.env.fog_start ? v.env.fog_end : v.env.fog_start + 1e-3f;
+    out.fog[2] = v.env.fog_density;
+    out.fog[3] = (f32)(u32)v.env.fog;
+    put(out.sky_zenith, v.env.sky_zenith);
+    put(out.sky_horizon, v.env.sky_horizon);
+    put(out.sky_ground, v.env.sky_ground);
+    out.sky[0] = v.env.sky_sharpness > 0.0f ? v.env.sky_sharpness : 1.0f;
+    out.sky[1] = (f32)(u32)v.env.sky;
+    out.sky[2] = v.env.sky_fog ? 1.0f : 0.0f;
     frustum3 f = frustum3_of(vp);
     for (u32 i = 0; i < 6; ++i) {
         out.planes[i][0] = f.planes[i].n.x; out.planes[i][1] = f.planes[i].n.y;

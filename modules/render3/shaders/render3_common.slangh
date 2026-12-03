@@ -49,8 +49,27 @@ struct GpuView3 {
     float4 view_proj[4]; // columns
     float4 planes[6];
     float  alpha;
-    uint   tick, rows, draws, view_mask, groups, pad0, pad1;
+    uint   tick, rows, draws, view_mask, groups, lights, suns;
+    float4 camera;       // xyz; w 1 orthographic
+    float4 forward;      // the camera's -z
+    float4 inv_view_proj[4];
+    float4 ambient, ambient_ground, ambient_up; // ambient_up.w 1: a hemisphere
+    float4 sun_dir[4];   // toward the light
+    float4 sun_color[4]; // times its lux
+    float4 fog_color;
+    float4 fog;          // start, end, density, mode: 0 none, 1 linear, 2 exp, 3 exp2
+    float4 sky_zenith, sky_horizon, sky_ground;
+    float4 sky;          // sharpness, mode (0 none, 1 gradient, 2 cubemap), fogged, _
+    uint4  sky_slots[2]; // +x -x +y -y | +z -z _ _
 };
+
+// A point light as the frame has it (interpolated, packed).
+struct GpuLight3 {
+    float4 position; // xyz, range (0: none)
+    float4 color;    // rgb times its candela
+};
+
+static const uint kR3LightsEach = 4;
 
 // The world transform of an instance, as three rows of a 3x4 matrix.
 struct InstanceMatrix {
@@ -80,6 +99,9 @@ struct InstanceMatrix {
 [[vk::binding(11, 0)]] StructuredBuffer<GpuView3>         gView KV_REG(t11);
 // The materials' samplers: ((mag * 3 + min) * 3 + wrap_s) * 3 + wrap_t (world3.h's rw3_sampler_of).
 [[vk::binding(12, 0)]] SamplerState                       gSamplers3[54] KV_REG(s1);
+// The frame's point lights, and the four the cull chose for each visible row (kR3Culled: none).
+[[vk::binding(13, 0)]] StructuredBuffer<GpuLight3>        gLights KV_REG(t13);
+[[vk::binding(14, 0)]] R3_RW(uint4)          gInstanceLights KV_REG(u14);
 
 float4 clip_of(float3 world) {
     GpuView3 v = gView[0];

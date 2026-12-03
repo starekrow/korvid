@@ -101,6 +101,15 @@ void renderer3_apply(Renderer* r, Span<const Mesh3Delta> deltas) {
     if (RenderWorld3* w = world_of(r)) rw3_apply(*w, deltas);
 }
 
+void renderer3_lights(Renderer* r, Span<const Light3Delta> deltas) {
+    if (RenderWorld3* w = world_of(r)) rw3_apply_lights(*w, deltas);
+}
+
+u32 renderer3_light_count(const Renderer* r) {
+    RenderWorld3* w = world_of(r);
+    return w ? w->lights.live : 0;
+}
+
 u32 renderer3_instance_count(const Renderer* r) {
     RenderWorld3* w = world_of(r);
     return w ? w->instances.live : 0;
@@ -131,6 +140,7 @@ Render3Stats renderer3_stats(const Renderer* r) {
     s.draws = w->draw_order.len;
     s.meshes = w->meshes.live;
     s.materials = w->materials.live;
+    s.lights = w->lights.live;
     s.rows_uploaded = w->rows_uploaded;
     return s;
 }

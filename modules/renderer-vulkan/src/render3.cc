@@ -5,16 +5,19 @@
 // What it keeps: the 3D world (korvid/render/world3.h) and the GPU's copy of it, grown by
 // doubling as the sprite tables are; the world target (RGBA16F) and its depth (D32F,
 // reverse-Z), made at the window's size on the first frame with a view; the compute
-// pipelines of the cull (cull3.spv), four mesh pipelines (opaque and mask, one- and
-// two-sided: mesh3.spv) and the composite (composite3.spv). The core's frame calls frame3 at
+// pipelines of the cull (cull3.spv), eight mesh pipelines (opaque and mask, one- and
+// two-sided, for each vertex format: mesh3.spv), the sky (sky3.spv) and the composite
+// (composite3.spv). The core's frame calls frame3 at
 // its points (korvid/render/core/core.h, "the 3D pass"):
 //
 //   Begin      a frame of the world begins: the draw order made again if it must be; whether
 //              a view draws, and its layer
 //   Uploads    the rows that changed (instances, materials, meshes, groups, the draw order,
 //              geometry), copied out of the frame ring
-//   Compute    the view block written; the counts cleared; cull, scan, scatter
-//   World      the world target's pass: the groups drawn, multi-draw-indirect per pipeline
+//   Compute    the view block and the frame's light table written; the counts cleared; cull
+//              (which chooses each row's point lights), scan, scatter
+//   World      the world target's pass: the groups drawn, multi-draw-indirect per pipeline;
+//              then the sky where nothing was
 //   Composite  one triangle into the pass that draws the world layer
 //   Destroy    everything above, the device idle
 #include "renderer_internal.h"
@@ -29,7 +32,10 @@ namespace {
 
 constexpr VkFormat kWorldFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
 constexpr VkFormat kDepthFormat = VK_FORMAT_D32_SFLOAT;
-constexpr u32      kBindings    = 12; // storage buffers; binding 12 is the samplers' array
+constexpr u32      kBindings    = 14; // storage buffers: 0 to 11, then 13 and 14; binding 12 is the samplers' array
+constexpr u32      kSamplerBinding = 12;
+// A storage buffer's binding by its place among them.
+constexpr u32 binding_of(u32 i) { return i < kSamplerBinding ? i : i + 1; }
 constexpr u32      kDrawStride  = 5 * sizeof(u32); // VkDrawIndexedIndirectCommand
 
 struct Image3 {
@@ -44,9 +50,11 @@ struct R3 {
 
     // The tables, device-local; capacities in rows.
     Buffer instances, materials, meshes, groups, draw_order, counts, starts, ranks, order, matrices, indirect, vertices, indices, qvertices;
+    Buffer instance_lights;        // uint4 a row: the cull's four point lights
     u32    cap_instances = 0, cap_groups = 0, cap_draws = 0, cap_vertices = 0, cap_indices = 0, cap_qvertices = 0;
     VkSampler samplers[kR3Samplers] = {}; // the materials' (rw3_sampler_of), immutable in the set
     Buffer views[kFramesInFlight]; // host-visible GpuView3
+    Buffer lights[kFramesInFlight]; // host-visible GpuLight3 table, kR3MaxLights rows
     u32    generation = 1;          // moves when a table is replaced: each frame's set is written again
     u32    set_generation[kFramesInFlight] = {};
     bool   upload_groups = true, upload_draws = true, upload_all_materials = true;
@@ -55,7 +63,8 @@ struct R3 {
     VkPipelineLayout      layout = VK_NULL_HANDLE;   // set 0 ours, set 1 the sprites' textures
     VkDescriptorPool      pool = VK_NULL_HANDLE;
     VkDescriptorSet       sets[kFramesInFlight] = {};
-    VkShaderModule        cull_shader = VK_NULL_HANDLE, mesh_shader = VK_NULL_HANDLE, composite_shader = VK_NULL_HANDLE;
+    VkShaderModule        cull_shader = VK_NULL_HANDLE, mesh_shader = VK_NULL_HANDLE, composite_shader = VK_NULL_HANDLE, sky_shader = VK_NULL_HANDLE;
+    VkPipeline            sky = VK_NULL_HANDLE;
     VkPipeline            cs_cull = VK_NULL_HANDLE, cs_scan = VK_NULL_HANDLE, cs_scatter = VK_NULL_HANDLE;
     VkPipeline            pipes[kR3Pipelines] = {};
 
@@ -113,7 +122,7 @@ bool fit_tables(Renderer* r, R3& s) {
         u64 n = s.cap_instances;
         if (!make_table(r, s.instances, n * sizeof(GpuInstance3), kTable, "3d instances") ||
             !make_table(r, s.ranks, n * 4, kTable, "3d ranks") || !make_table(r, s.order, n * 4, kTable, "3d order") ||
-            !make_table(r, s.matrices, n * 48, kTable, "3d matrices"))
+            !make_table(r, s.matrices, n * 48, kTable, "3d matrices") || !make_table(r, s.instance_lights, n * 16, kTable, "3d instance lights"))
             return false;
         w.instance_dirty.resize_fill((s.cap_instances + 63) / 64, 0);
         for (u32 i = 0; i < (w.instances.len + 63) / 64; ++i) w.instance_dirty[i] = ~0ull;
@@ -259,12 +268,12 @@ bool make_layouts(Renderer* r, R3& s) {
     if (!make_samplers(r, s)) return false;
     VkDescriptorSetLayoutBinding b[kBindings + 1]{};
     for (u32 i = 0; i < kBindings; ++i) {
-        b[i].binding = i;
+        b[i].binding = binding_of(i);
         b[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         b[i].descriptorCount = 1;
         b[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
     }
-    b[kBindings].binding = kBindings;
+    b[kBindings].binding = kSamplerBinding;
     b[kBindings].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
     b[kBindings].descriptorCount = kR3Samplers;
     b[kBindings].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
@@ -336,8 +345,10 @@ bool make_compute(Renderer* r, R3& s, const char* entry, VkPipeline* out) {
 
 // A graphics pipeline: two stages, a vertex layout or none, a depth attachment or none.
 // mesh: 0 none (a full-screen triangle, the lines), 1 Vertex3, 2 Vertex3Q.
+// sky: no vertex layout, tested for equality with the cleared depth and not written.
 VkPipeline make_graphics(Renderer* r, VkPipelineLayout layout, VkShaderModule vm, const char* vs, VkShaderModule fm, const char* fs,
-                         u32 mesh, bool cull, VkFormat color_format, const VkPipelineColorBlendAttachmentState& attachment, const char* label) {
+                         u32 mesh, bool cull, VkFormat color_format, const VkPipelineColorBlendAttachmentState& attachment, const char* label,
+                         bool sky = false) {
     VkPipelineShaderStageCreateInfo stages[2]{};
     stages[0].sType  = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     stages[0].stage  = VK_SHADER_STAGE_VERTEX_BIT;
@@ -388,9 +399,9 @@ VkPipeline make_graphics(Renderer* r, VkPipelineLayout layout, VkShaderModule vm
     multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
     VkPipelineDepthStencilStateCreateInfo depth{};
     depth.sType            = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
-    depth.depthTestEnable  = mesh ? VK_TRUE : VK_FALSE;
+    depth.depthTestEnable  = mesh || sky ? VK_TRUE : VK_FALSE;
     depth.depthWriteEnable = mesh ? VK_TRUE : VK_FALSE;
-    depth.depthCompareOp   = VK_COMPARE_OP_GREATER; // reverse-Z: nearer is greater
+    depth.depthCompareOp   = sky ? VK_COMPARE_OP_EQUAL : VK_COMPARE_OP_GREATER; // reverse-Z: nearer is greater
     VkDynamicState dynamic[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
     VkPipelineDynamicStateCreateInfo dynamic_state{};
     dynamic_state.sType             = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
@@ -400,7 +411,7 @@ VkPipeline make_graphics(Renderer* r, VkPipelineLayout layout, VkShaderModule vm
     rendering.sType                   = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
     rendering.colorAttachmentCount    = 1;
     rendering.pColorAttachmentFormats = &color_format;
-    rendering.depthAttachmentFormat   = mesh ? kDepthFormat : VK_FORMAT_UNDEFINED;
+    rendering.depthAttachmentFormat   = mesh || sky ? kDepthFormat : VK_FORMAT_UNDEFINED;
     VkPipelineColorBlendStateCreateInfo blend{};
     blend.sType           = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
     blend.attachmentCount = 1;
@@ -428,7 +439,7 @@ VkPipeline make_graphics(Renderer* r, VkPipelineLayout layout, VkShaderModule vm
 
 bool make_pipelines(Renderer* r, R3& s) {
     if (!rb_load_shader(r, "cull3.spv", &s.cull_shader) || !rb_load_shader(r, "mesh3.spv", &s.mesh_shader) ||
-        !rb_load_shader(r, "composite3.spv", &s.composite_shader))
+        !rb_load_shader(r, "composite3.spv", &s.composite_shader) || !rb_load_shader(r, "sky3.spv", &s.sky_shader))
         return false;
     if (!make_compute(r, s, "cs_cull", &s.cs_cull) || !make_compute(r, s, "cs_scan", &s.cs_scan) || !make_compute(r, s, "cs_scatter", &s.cs_scatter))
         return false;
@@ -442,7 +453,8 @@ bool make_pipelines(Renderer* r, R3& s) {
                                    (p & 1) == 0, kWorldFormat, none, names[p]);
         if (!s.pipes[p]) return false;
     }
-    return true;
+    s.sky = make_graphics(r, s.layout, s.sky_shader, "vs_sky", s.sky_shader, "fs_sky", 0, false, kWorldFormat, none, "sky3", true);
+    return s.sky != VK_NULL_HANDLE;
 }
 
 // The composite draws into the swapchain's format (the post target has the same).
@@ -469,8 +481,11 @@ bool make_ready(Renderer* r, R3& s) {
     s.failed = true;
     if (!make_layouts(r, s) || !make_pipelines(r, s)) { KV_ERROR("vulkan", "the 3D path could not be made: no 3D view is drawn"); return false; }
     for (u32 i = 0; i < kFramesInFlight; ++i) {
-        if (!rb_create_host_buffer(r, sizeof(GpuView3), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, s.views[i])) return false;
+        if (!rb_create_host_buffer(r, sizeof(GpuView3), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, s.views[i]) ||
+            !rb_create_host_buffer(r, (u64)kR3MaxLights * sizeof(GpuLight3), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, s.lights[i]))
+            return false;
         rb_name(r, VK_OBJECT_TYPE_BUFFER, (u64)s.views[i].buffer, "3d view");
+        rb_name(r, VK_OBJECT_TYPE_BUFFER, (u64)s.lights[i].buffer, "3d lights");
     }
     s.failed = false;
     s.ready = true;
@@ -480,16 +495,17 @@ bool make_ready(Renderer* r, R3& s) {
 void destroy_now(Renderer* r, R3& s) {
     if (!r->device) return;
     Buffer* bufs[] = {&s.instances, &s.materials, &s.meshes, &s.groups, &s.draw_order, &s.counts, &s.starts, &s.ranks, &s.order,
-                      &s.matrices, &s.indirect, &s.vertices, &s.indices, &s.qvertices};
+                      &s.matrices, &s.indirect, &s.vertices, &s.indices, &s.qvertices, &s.instance_lights};
     for (Buffer* b : bufs) rb_destroy_buffer(r, *b);
     for (Buffer& b : s.views) rb_destroy_buffer(r, b);
+    for (Buffer& b : s.lights) rb_destroy_buffer(r, b);
     destroy_image_now(r, s.target);
     destroy_image_now(r, s.depth);
-    VkPipeline pipes[] = {s.cs_cull, s.cs_scan, s.cs_scatter, s.composite};
+    VkPipeline pipes[] = {s.cs_cull, s.cs_scan, s.cs_scatter, s.composite, s.sky};
     for (VkPipeline p : pipes) if (p) vkDestroyPipeline(r->device, p, nullptr);
     for (VkPipeline p : s.pipes) if (p) vkDestroyPipeline(r->device, p, nullptr);
     for (VkSampler& sm : s.samplers) if (sm) vkDestroySampler(r->device, sm, nullptr);
-    VkShaderModule mods[] = {s.cull_shader, s.mesh_shader, s.composite_shader};
+    VkShaderModule mods[] = {s.cull_shader, s.mesh_shader, s.composite_shader, s.sky_shader};
     for (VkShaderModule m : mods) if (m) vkDestroyShaderModule(r->device, m, nullptr);
     if (s.pool) vkDestroyDescriptorPool(r->device, s.pool, nullptr);
     if (s.comp_pool) vkDestroyDescriptorPool(r->device, s.comp_pool, nullptr);
@@ -548,15 +564,15 @@ void image_barrier(VkCommandBuffer cmd, VkImage image, VkImageAspectFlags aspect
 // passed: the core records after the wait).
 void write_sets(Renderer* r, R3& s, u32 fi) {
     if (s.set_generation[fi] == s.generation) return;
-    const Buffer* tables[kBindings] = {&s.instances, &s.materials, &s.meshes, &s.groups, &s.draw_order, &s.counts,
-                                      &s.starts, &s.ranks, &s.order, &s.matrices, &s.indirect, &s.views[fi]};
+    const Buffer* tables[kBindings] = {&s.instances, &s.materials, &s.meshes, &s.groups, &s.draw_order, &s.counts, &s.starts,
+                                      &s.ranks, &s.order, &s.matrices, &s.indirect, &s.views[fi], &s.lights[fi], &s.instance_lights};
     VkDescriptorBufferInfo info[kBindings];
     VkWriteDescriptorSet w[kBindings]{};
     for (u32 i = 0; i < kBindings; ++i) {
         info[i] = VkDescriptorBufferInfo{tables[i]->buffer, 0, VK_WHOLE_SIZE};
         w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         w[i].dstSet = s.sets[fi];
-        w[i].dstBinding = i;
+        w[i].dstBinding = binding_of(i);
         w[i].descriptorCount = 1;
         w[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         w[i].pBufferInfo = &info[i];
@@ -676,14 +692,18 @@ void compute(Renderer* r, R3& s, FrameInFlight& f, const RenderView& view) {
     RenderWorld3& w = s.world;
     VkCommandBuffer cmd = f.cmd;
     u32 fi = (u32)(&f - r->frames);
+    u32 lights = rw3_light_table(w, view.alpha, (GpuLight3*)s.lights[fi].mapped, kR3MaxLights);
     GpuView3 block;
-    rw3_view_block(w, (f32)f.width / (f32)(f.height ? f.height : 1), view.alpha, block);
+    rw3_view_block(w, (f32)f.width / (f32)(f.height ? f.height : 1), view.alpha, lights, block);
+    if (w.view.env.sky == Sky3::Cubemap)
+        for (u32 k = 0; k < 6; ++k) block.sky_slots[k] = w.view.env.sky_faces[k].is_null() ? 0 : renderer_texture_slot(r, w.view.env.sky_faces[k]);
     memcpy(s.views[fi].mapped, &block, sizeof block);
     write_sets(r, s, fi);
 
     rb_label_begin(r, cmd, "cull3");
     // The last frame's passes read and wrote these: done before this frame's clear and cull.
-    barrier(cmd, VK_PIPELINE_STAGE_2_CLEAR_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT,
+    barrier(cmd, VK_PIPELINE_STAGE_2_CLEAR_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT |
+                     VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
             VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
             VK_PIPELINE_STAGE_2_CLEAR_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
     vkCmdFillBuffer(cmd, s.counts.buffer, 0, (u64)s.cap_groups * 4, 0);
@@ -705,7 +725,8 @@ void compute(Renderer* r, R3& s, FrameInFlight& f, const RenderView& view) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s.cs_scatter);
         vkCmdDispatch(cmd, blocks, 1, 1);
     }
-    barrier(cmd, cs, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT,
+    barrier(cmd, cs, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+            VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
             VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
     rb_label_end(r, cmd);
 }
@@ -772,6 +793,12 @@ void world_pass(Renderer* r, R3& s, FrameInFlight& f) {
         }
     }
     KV_COUNTER("3d indirect draws", draws);
+    if (v.env.sky != Sky3::None) {
+        VkDescriptorSet sets[2] = {s.sets[fi], f.textures};
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.layout, 0, 2, sets, 0, nullptr);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.sky);
+        vkCmdDraw(cmd, 3, 1, 0, 0);
+    }
     vkCmdEndRendering(cmd);
     image_barrier(cmd, s.target.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
                   VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,

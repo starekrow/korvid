@@ -115,12 +115,60 @@ void test_world3(kv::TestCtx& c) {
     w.view = View3{};
     w.view.position = point3{0, 0, 10};
     GpuView3 vb;
-    rw3_view_block(w, 16.0f / 9.0f, 0.25f, vb);
+    rw3_view_block(w, 16.0f / 9.0f, 0.25f, 0, vb);
     mat4 vp;
     __builtin_memcpy(&vp, vb.view_proj, sizeof vp);
     vec4 clip = vp * vec4{0, 0, 0, 1};
     KV_CHECK(c, nearly(clip.x, 0.0f) && clip.w > 0.0f && clip.z / clip.w > 0.0f && clip.z / clip.w < 1.0f);
     KV_CHECK(c, vb.alpha == 0.25f && vb.tick == w.tick && vb.rows == w.instances.len);
+    // Its inverse takes the clip point back; no light by default.
+    mat4 inv;
+    __builtin_memcpy(&inv, vb.inv_view_proj, sizeof inv);
+    vec4 home = inv * clip;
+    KV_CHECK(c, nearly(home.x / home.w, 0.0f, 1e-4f) && nearly(home.z / home.w, 0.0f, 1e-3f));
+    KV_CHECK(c, vb.suns == 0 && vb.lights == 0 && vb.ambient[0] == 0.0f && vb.fog[3] == 0.0f && vb.sky[1] == 0.0f);
+    // A sun: toward the light, times its lux; one with no lux is left out.
+    w.view.env.sun_count = 2;
+    w.view.env.suns[0].direction = vec3{0, -2, 0};
+    w.view.env.suns[0].lux = 3.0f;
+    w.view.env.suns[1].lux = 0.0f;
+    w.view.env.fog = Fog3::Exp2;
+    rw3_view_block(w, 1.0f, 0.0f, 0, vb);
+    KV_CHECK(c, vb.suns == 1 && vb.sun_dir[0][1] == 1.0f && vb.sun_color[0][0] == 3.0f && vb.fog[3] == 3.0f);
+
+    // Point lights: a row by entity, interpolated in the light tick it was set, packed in the
+    // view's mask; a tick ends the interpolation; a remove takes it out.
+    Light3Delta ld[3]{};
+    ld[0].kind = Light3DeltaKind::Set;
+    ld[0].entity = Handle{0x0000000100000010ull};
+    ld[0].state.position = point3{0, 1, 0};
+    ld[0].state.candela = 2.0f;
+    ld[0].state.range = 4.0f;
+    ld[1] = ld[0];
+    ld[1].entity = Handle{0x0000000100000011ull};
+    ld[1].state.view_mask = 0;   // seen by no view
+    ld[2] = ld[0];
+    ld[2].entity = Handle{0x0000000100000012ull};
+    ld[2].state.candela = 0.0f;  // dark: left out
+    rw3_apply_lights(w, Span<const Light3Delta>(ld, 3));
+    GpuLight3 table[8];
+    KV_CHECK(c, w.lights.live == 3 && rw3_light_table(w, 0.5f, table, 8) == 1);
+    KV_CHECK(c, table[0].position[1] == 1.0f && table[0].position[3] == 4.0f && table[0].color[0] == 2.0f);
+    Light3Delta tick{};
+    tick.kind = Light3DeltaKind::Tick;
+    ld[0].state.position = point3{0, 3, 0};
+    rw3_apply_lights(w, Span<const Light3Delta>(&tick, 1));
+    rw3_apply_lights(w, Span<const Light3Delta>(ld, 1));
+    rw3_light_table(w, 0.5f, table, 8);
+    KV_CHECK(c, nearly(table[0].position[1], 2.0f));
+    rw3_apply_lights(w, Span<const Light3Delta>(&tick, 1));
+    rw3_light_table(w, 0.5f, table, 8);
+    KV_CHECK(c, nearly(table[0].position[1], 3.0f));
+    Light3Delta gone{};
+    gone.kind = Light3DeltaKind::Remove;
+    gone.entity = ld[0].entity;
+    rw3_apply_lights(w, Span<const Light3Delta>(&gone, 1));
+    KV_CHECK(c, w.lights.live == 2 && rw3_light_table(w, 0.5f, table, 8) == 0);
 
     rw3_free(w);
 }

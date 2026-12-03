@@ -1,9 +1,11 @@
 # render3
 
-The 3D render interface: meshes made from plain data, unlit materials, instances written by
-delta as sprites are, and one view a frame, drawn between the sprite layers
-(`docs/PRDs/3D-Slice-1-PRD.md`). Like `render` it knows nothing of ktables: `mesh3` turns
-components into deltas, and a game (or `camera3`) makes the view.
+The 3D render interface: meshes made from plain data or cooked (quantized), glTF's
+metal/roughness materials, instances and point lights written by delta as sprites are, and one
+view a frame with its light, fog and sky, drawn between the sprite layers
+(`docs/PRDs/3D-Slice-1-PRD.md`, `docs/PRDs/3D-Slice-2-PRD.md`). Like `render` it knows nothing
+of ktables: `mesh3` and `light3` turn components into deltas, and a game (or `camera3`) makes
+the view.
 
 ## How it works
 
@@ -33,6 +35,22 @@ triangle composites it over what the layers below drew: exposure, the tonemap, p
 The output's encode is the one every pixel gets. A frame with no view makes no target and
 records none of it.
 
+**Light** (3D slice 2). A material is unlit (the default: its base color is the light, as
+slice 1 drew) or lit: glTF's BRDF, Lambert diffuse and GGX specular with the height-correlated
+Smith visibility and Schlick's Fresnel, with its metal/rough, normal, occlusion and emissive
+maps. The light is the view's `Environment3` (`View3::env`): an ambient color or hemisphere
+(its specular by Karis's analytic fit of the split sum, the occlusion map darkening it), up to
+four directional lights in lux; and point lights in candela, rows by `Light3Delta` like
+instances, windowed to zero at their range. Each frame the CPU interpolates the lights into a
+table; the cull, for each visible instance, scores every light that reaches its sphere
+(brightness over distance squared) and keeps the best four for the fragment shader, so no
+instance is visited on the CPU for its lights. A normal map bends the normal through the
+vertex's tangent, or, for a mesh with none (the shapes), through a frame from the screen
+derivatives. Then the view's fog (linear, exponential, exponential squared, by distance from
+the camera) in linear light; then the sky where nothing was drawn (a gradient, or six textures
+as a cubemap), fogged toward the horizon if the view asks. Under no light a lit material is
+its emission alone, and slice 1's views (no light, unlit materials) draw as they did.
+
 **The color pipeline.** Factors and vertex colors are linear; the base color texture is
 sampled as sRGB (one made `RGBA8_UNORM` is logged by name and read as it is); the world stays
 linear until the tonemap: `None` clamps, `Neutral` (Khronos PBR Neutral, the default) leaves
@@ -54,7 +72,18 @@ renderer3_view(r, &v);
 ```
 
 Instances come from `mesh3`, or from `renderer3_apply` with deltas made by hand (the gallery
-does). Add `"render3"` to the module's `deps`.
+does); point lights from `light3`, or `renderer3_lights`. Light the view through its `env`:
+
+```cpp
+v.env.hemisphere = true;
+v.env.ambient = color_rgba(0.4f, 0.45f, 0.5f);         // the sky's half
+v.env.ambient_ground = color_rgba(0.15f, 0.14f, 0.13f);
+v.env.sun_count = 1;
+v.env.suns[0] = DirLight3{vec3{-0.4f, -0.8f, -0.45f}, color_white(), 3.0f}; // lux
+v.env.fog = Fog3::Exp2;
+v.env.sky = Sky3::Gradient;
+```
+ Add `"render3"` to the module's `deps`.
 
 ## Quick reference
 
@@ -64,17 +93,19 @@ Header `korvid/render3/render3.h`:
 |---|---|---|
 | `renderer3_supported` | function | whether the drawing backend has its 3D half (Vulkan and the CPU renderer; D3D12 and Metal from 3D slice 1's milestone 5) |
 | `renderer3_mesh_create`, `renderer3_mesh_destroy`, `renderer3_mesh_bounds` | functions | meshes; destruction deferred past the frames in flight |
-| `renderer3_material_create`, `renderer3_material_set`, `renderer3_material_destroy`, `renderer3_default_material` | functions | unlit materials; row 0 the default |
+| `renderer3_material_create`, `renderer3_material_set`, `renderer3_material_destroy`, `renderer3_default_material` | functions | materials, unlit or lit; row 0 the default |
 | `renderer3_apply`, `renderer3_instance_count` | functions | instances by `Mesh3Delta` |
+| `renderer3_lights`, `renderer3_light_count` | functions | point lights by `Light3Delta` |
 | `renderer3_view` | function | the view the next frames draw; null for none |
-| `renderer3_stats`, `Render3Stats` | function, record | instances, groups, draws, meshes, materials, rows uploaded |
+| `renderer3_stats`, `Render3Stats` | function, record | instances, groups, draws, meshes, materials, lights, rows uploaded |
 
 Header `korvid/render/types3.h` (render's): `Vertex3`, `Vertex3Q` (3D slice 2's quantized vertex,
 a `.mok`'s own, decoded by the mesh's `qmin` and `qmax`), `MeshDesc`, `AlphaMode3`, `Filter3`
 (nearest, linear, trilinear), `Wrap3` (repeat, clamp, mirror), `TextureMap3` (a texture, its
 filters and wraps, its uv set and KHR_texture_transform), `texture_map3`, `Material3Desc`,
-`RenderMesh3State`, `Mesh3DeltaKind`, `Mesh3Delta`, `Projection3`, `Tonemap3`,
-`View3`, `view3_view`, `view3_projection`.
+`RenderMesh3State`, `Mesh3DeltaKind`, `Mesh3Delta`, `DirLight3`, `RenderLight3State`,
+`Light3DeltaKind`, `Light3Delta`, `Fog3`, `Sky3`, `Environment3` (a view's light, fog and sky),
+`Projection3`, `Tonemap3`, `View3`, `view3_view`, `view3_projection`.
 
 Header `korvid/render3/module.h`:
 
@@ -84,7 +115,7 @@ Header `korvid/render3/module.h`:
 | `render3_backends()` | function | how many backends have theirs installed |
 
 What the module registers with the engine: nothing but its startup. Its shaders (`cull3`,
-`mesh3`, `composite3`) are compiled into `bin/shaders/`.
+`mesh3`, `sky3`, `composite3`) are compiled into `bin/shaders/`.
 
 ## Behaviour worth knowing
 
@@ -92,14 +123,20 @@ What the module registers with the engine: nothing but its startup. Its shaders 
   exactly what it did, and no 3D object is linked; `nm` on a 2D program finds no `r3_` symbol.
 - **A still frame uploads nothing and visits no instance on the CPU**: the dirty bitmaps are
   empty and the draw order is not made again.
-- **No game shaders for 3D** in this slice, and no lighting: the normal is carried for
-  slice 2.
+- **No game shaders for 3D** yet (3D slice 2's TM22, P1).
+- **Four point lights an instance**, chosen in the cull: a large instance under many lights
+  is lit by the four that score best at its sphere, so split a floor into tiles where lights
+  should pool on it (the gallery's `lights3` shows the seam a cap makes).
+- **No shadows**: slice 5 brings blob shadows.
+- **The CPU renderer draws light, fog and sky from 3D slice 2's milestone 5**: until then it
+  draws every material unlit, with no sky.
 - **One view a frame.** `View3` is a record so slice 5 can draw several.
 
 ## Not in this module
 
 The `Mesh3` component and its extract (`mesh3`), cameras (`camera3`), debug drawing
-(`debug3`), models from files, lights, MSAA (3D slice 2).
+(`debug3`), models from files (`model3`), point lights as components (`light3`), MSAA (3D
+slice 2's milestone 4).
 
 ## Seen in
 

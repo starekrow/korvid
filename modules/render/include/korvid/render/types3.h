@@ -124,6 +124,73 @@ struct Mesh3Delta {
     RenderMesh3State state; // for Set
 };
 
+// ---- lights (3D slice 2) ---------------------------------------------------------------
+// Light in physical units, as glTF's KHR_lights_punctual has it: a directional light's
+// illuminance in lux, a point light's intensity in candela; colors linear. With exposure 1, a
+// white Lambert surface facing a directional light of pi lux is white.
+
+// A directional light, the view's: the way its light travels (normalized when used).
+struct DirLight3 {
+    vec3      direction{0.0f, -1.0f, 0.0f};
+    kv::color color{1.0f, 1.0f, 1.0f, 1.0f};
+    f32       lux = 0.0f;
+};
+
+// A point light as a row, written by deltas as instances are: a Tick begins a tick, a Set
+// makes or changes a row (its previous and current position, interpolated by the view's
+// alpha), a Remove ends one. Its light falls off by the inverse square, windowed to zero at its
+// range (glTF's falloff); range 0 is the inverse square alone, reaching everything. Each
+// instance is lit by the four that light it most (chosen in the cull).
+struct RenderLight3State {
+    point3    position;
+    kv::color color{1.0f, 1.0f, 1.0f, 1.0f};
+    f32       candela = 0.0f;
+    f32       range = 0.0f;
+    u32       view_mask = 0xFFFFFFFFu;
+    bool      snap = false; // a teleport: not interpolated from where it was
+};
+
+enum class Light3DeltaKind : u8 { Tick, Set, Remove };
+
+struct Light3Delta {
+    Light3DeltaKind   kind;
+    Handle            entity;
+    RenderLight3State state; // for Set
+};
+
+// Distance fog, in linear light, by distance from the camera: linear from `fog_start` to
+// `fog_end`, or 1 - exp(-d * density), or 1 - exp(-(d * density)^2).
+enum class Fog3 : u8 { None, Linear, Exp, Exp2 };
+// What the world shows where nothing was drawn: the clear (or nothing), a gradient from the
+// ground through the horizon to the zenith, or six images (+x, -x, +y, -y, +z, -z: a cubemap's
+// faces, each looked at from the inside with +y up, the y faces with -z and +z up).
+enum class Sky3 : u8 { None, Gradient, Cubemap };
+
+// A view's light, fog and sky (3D slice 2); camera3 carries one for its view.
+struct Environment3 {
+    // The ambient, linear: a color, or a hemisphere (`ambient` above, `ambient_ground` below,
+    // blended by the normal along `ambient_up`). Black, and no directional light, by default:
+    // a lit material in such a view is its emission alone.
+    kv::color   ambient{0.0f, 0.0f, 0.0f, 1.0f};
+    kv::color   ambient_ground{0.0f, 0.0f, 0.0f, 1.0f};
+    vec3        ambient_up{0.0f, 1.0f, 0.0f};
+    bool        hemisphere = false;
+    DirLight3   suns[4];
+    u32         sun_count = 0;
+    // Fog.
+    Fog3        fog = Fog3::None;
+    kv::color   fog_color{0.5f, 0.5f, 0.5f, 1.0f};
+    f32         fog_start = 0.0f, fog_end = 100.0f; // Linear, meters
+    f32         fog_density = 0.02f;                 // Exp and Exp2, per meter
+    // The sky, drawn where nothing else was; unlit. With `sky_fog`, fogged toward the horizon
+    // in the fog's color (the fog itself need not be on).
+    Sky3        sky = Sky3::None;
+    kv::color   sky_zenith{0.2f, 0.35f, 0.7f, 1.0f}, sky_horizon{0.7f, 0.75f, 0.8f, 1.0f}, sky_ground{0.25f, 0.23f, 0.2f, 1.0f};
+    f32         sky_sharpness = 1.0f; // > 1 holds the horizon's color higher
+    Handle      sky_faces[6];         // Cubemap: the renderer's textures, sRGB
+    bool        sky_fog = false;
+};
+
 // ---- the view -------------------------------------------------------------------------
 enum class Projection3 : u8 { Perspective, Orthographic };
 // What takes the world's linear light to the output's [0, 1]. Neutral (Khronos PBR Neutral)
@@ -146,6 +213,8 @@ struct View3 {
     f32         exposure = 1.0f;       // multiplies the world's light before the tonemap
     Tonemap3    tonemap  = Tonemap3::Neutral;
     u32         view_mask = 0xFFFFFFFFu;
+
+    Environment3 env;                 // its light, fog and sky (3D slice 2)
 };
 
 // The view's matrices for a window of `aspect` (width / height): world to view, view to
@@ -169,7 +238,7 @@ static_assert(sizeof(DebugLine3) == 48, "the GPU's row");
 
 // ---- counters -------------------------------------------------------------------------
 struct Render3Stats {
-    u32 instances = 0, groups = 0, draws = 0, meshes = 0, materials = 0;
+    u32 instances = 0, groups = 0, draws = 0, meshes = 0, materials = 0, lights = 0;
     u64 rows_uploaded = 0;    // instance rows copied to the GPU since the renderer was made
 };
 
