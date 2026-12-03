@@ -418,7 +418,8 @@ Each tool makes something; goldberg runs the converters and, later, talks to the
 ## Slices
 
 Each slice is done on Vulkan and the CPU renderer; D3D12 and Metal follow inside the slice
-or as their own milestone, as Krome's slices did.
+or as their own milestone, as Krome's slices did. Since Metal took slice 1 with few
+surprises, the next slice starts on Linux when one closes there, and the ports catch up.
 
 1. **Space** ([3D-Slice-1-PRD.md](3D-Slice-1-PRD.md)). The math; `Transform3` and
    parenting; cameras and one view; depth; the world target, the world layer, tonemap and
@@ -434,7 +435,9 @@ or as their own milestone, as Krome's slices did.
    *Done when* a model saved in Blender appears lit and fogged in the viewer and in a
    game, the glTF sample models (the ones about materials) look right against the Khronos
    viewer, and a second cook with nothing changed does nothing.
-3. **World.** 3D collision, queries and the character controller; levels from Tiled and
+3. **World** ([3D-Slice-3-PRD.md](3D-Slice-3-PRD.md); a draft, developed on Linux ahead of
+   slice 2's D3D12 and Metal, and adding nothing to a backend). 3D collision, queries and
+   the character controller; levels from Tiled and
    glTF scenes; navmeshes and click to move; positional audio. TrenchBroom's maps and
    relative mouse mode wait for the shooter.
    *Done when* a capsule walks, climbs stairs and slides along walls in a level laid out
