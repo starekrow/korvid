@@ -82,6 +82,7 @@ most.
 | [camera3](../modules/camera3/README.md) | The 3D camera: following, orbiting, resolved at the frame's alpha; a free camera in dev builds. |
 | [debug3](../modules/debug3/README.md) | Lines, boxes, spheres and the rest in 3D, in dev and debug builds only. |
 | [collision3](../modules/collision3/README.md) | Colliders in 3D: overlaps delivered as events, and rays, casts and overlap queries against them. |
+| [lok](../modules/lok/README.md) | The engine's cooked level formats, as plain functions over bytes. |
 
 **Words, UI and pictures**
 

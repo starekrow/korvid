@@ -52,6 +52,7 @@ screen viewer {
                 text "{exposure}" w=36
             }
             prop "MSAA" { checkbox "4x" id=msaa @msaa }
+            prop "Colliders" { checkbox "drawn" id=colliders @colliders }
 
             text "Light" [section]
             prop "Ambient" { slider id=ambient @ambient 0..2 step=0.05 w=fill }

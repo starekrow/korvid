@@ -277,6 +277,19 @@ hashes Linux made).
   a `.gltf` names are edges: one saved cooks the model again. What it does not keep (morph
   targets, skins until slice 4, an extension it does not read) it says, and cooks the rest.
   Each model cooks its own textures: two models naming one image each have a copy.
+  **Colliders** are read by convention (3D slice 3) into the `.mok`'s collider records: a
+  mesh node named `*_col` (Blender's `.001` after it allowed), or with the custom property
+  `collider`, is a collider of its parent node and is not drawn. The property says the
+  shape: `"hull"` (the default: the convex hull of its vertices, at most 64 corners from at
+  most 1,024 points), `"mesh"` (its triangles, for static collision), `"box"`, `"sphere"` or
+  `"capsule"` (fitted to its bounds, the capsule along its longest side), or `"visual"` on
+  a drawn node, which stays drawn and gives its own triangles as a mesh collider;
+  `collider = false` makes a node named like one ordinary again. `layer` and `surface` are
+  a number, or names the asset's metadata maps: `"layers": "ground=1, wall=2, prop=4"` and
+  `"surfaces": "stone=10, wood=11"` in a `.berg` rule (a layer may be several names joined
+  by spaces, commas, `+` or `|`). A model with no collider nodes has none: nothing is
+  guessed from the drawn mesh. A name the rules do not give, a shape that is not one, and
+  points that make no hull each fail the step, naming the node.
 - **`blend`**: a `*.blend` (type `blend`) through Blender's glTF exporter
   (`converters/blend_export.py`, fixed settings, custom properties as extras), then as `gltf`.
   Blender is `BLENDER`, else `blender` on `PATH`; it is run, never linked. Its backups

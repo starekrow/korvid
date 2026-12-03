@@ -931,7 +931,8 @@ i32 run_model_cook(Proc& pr, const Array<const char*>& argv, const Array<const c
     };
     const char* in = argv[1];
     const char* asset = argv[2];
-    if (!strcmp(pr.builtin, "gltf")) return cook_gltf(in, asset, pr.run_dir.c_str(), o);
+    CookNames names{meta("GOLDBERG_META_LAYERS"), meta("GOLDBERG_META_SURFACES")};
+    if (!strcmp(pr.builtin, "gltf")) return cook_gltf(in, asset, pr.run_dir.c_str(), names, o);
     if (!strcmp(pr.builtin, "ktex")) {
         const char* mips = meta("GOLDBERG_META_MIPS");
         return cook_ktex(in, pr.run_dir.c_str(), meta("GOLDBERG_META_SLOT"), !(mips && !strcmp(mips, "false")), o);
@@ -940,7 +941,7 @@ i32 run_model_cook(Proc& pr, const Array<const char*>& argv, const Array<const c
     const char* blender = getenv("BLENDER");
     LocalPath script;
     script.setf("%s/../converters/blend_export.py", g_lua_dir.c_str());
-    return cook_blend(in, asset, pr.run_dir.c_str(), blender && *blender ? blender : "blender", script.c_str(), o);
+    return cook_blend(in, asset, pr.run_dir.c_str(), blender && *blender ? blender : "blender", script.c_str(), names, o);
 }
 
 i32 run_builtin(Proc& pr, const Array<const char*>& argv, const Array<const char*>& env) {

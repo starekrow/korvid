@@ -2,6 +2,7 @@
 #include "model_cook.h"
 #include "korvid/cgltf/cgltf.h"
 #include "korvid/core/format.h"
+#include "korvid/core/json.h"
 #include "korvid/core/memory.h"
 #include "korvid/core/path.h"
 #include "korvid/image/png.h"
@@ -13,6 +14,7 @@
 #include "korvid/platform/io.h"
 #include "korvid/platform/process.h"
 #include <stdarg.h>
+#include <stdlib.h>
 #include <string.h>
 
 namespace kv {
@@ -100,6 +102,13 @@ enum class Slot : u8 { Color, Data };
 
 struct TexKey { const cgltf_image* image; Slot slot; };
 
+// What a node's name and custom properties say of it as a collider.
+enum class ColShape : u8 { None, Hull, Mesh, Box, Sphere, Capsule, Visual };
+struct ColNode {
+    ColShape shape = ColShape::None;
+    u32      layer = 1, surface = 0;
+};
+
 struct GltfCook {
     const CookOut& o;
     const char*    in;
@@ -111,9 +120,12 @@ struct GltfCook {
     Array<TexKey>  textures;  // cooked, by image and slot
     Array<u32>     texture_path; // its asset path's string offset
     bool           failed = false;
+    CookNames      names;
+    Array<ColNode> col;      // a node each: whether it is a collider, and of what
 
     explicit GltfCook(const CookOut& out) : o(out) {}
 };
+
 
 // The asset path of a file beside the source, from a glTF uri (percent-decoded).
 void use_uri(GltfCook& c, const char* uri) {
@@ -446,13 +458,231 @@ bool cook_primitive(GltfCook& c, const cgltf_primitive& p, u32 mesh_index, u32 p
     return true;
 }
 
+// ---- colliders (3D slice 3) -------------------------------------------------------------------
+
+const char* node_name(const cgltf_node& nd) { return nd.name ? nd.name : "(unnamed)"; }
+
+// Whether a node's name says it is a collider: "_col" at its end, or before the ".001"
+// Blender puts on a copy.
+bool col_name(const char* name) {
+    if (!name) return false;
+    usize n = strlen(name);
+    if (n > 4 && name[n - 4] == '.' && name[n - 3] >= '0' && name[n - 3] <= '9' && name[n - 2] >= '0' && name[n - 2] <= '9' && name[n - 1] >= '0' && name[n - 1] <= '9') n -= 4;
+    return n >= 4 && !memcmp(name + n - 4, "_col", 4);
+}
+
+// The value of `name` in "ground=1, wall=2". False when it is not there.
+bool names_find(const char* map, const char* name, usize len, u32* out) {
+    for (const char* p = map ? map : ""; *p;) {
+        while (*p == ' ' || *p == ',') ++p;
+        const char* key = p;
+        while (*p && *p != '=' && *p != ',') ++p;
+        const char* key_end = p;
+        while (key_end > key && key_end[-1] == ' ') --key_end;
+        if (*p != '=') continue;
+        ++p;
+        u32 value = (u32)strtoul(p, nullptr, 0);
+        while (*p && *p != ',') ++p;
+        if ((usize)(key_end - key) == len && !memcmp(key, name, len)) { *out = value; return true; }
+    }
+    return false;
+}
+
+// A `layer` or `surface` property: a number as it is, or names from the map, ORed.
+bool names_value(GltfCook& c, const cgltf_node& nd, const char* what, const char* map, const JsonValue* v, u32* out) {
+    if (!v) return true;
+    if (v->type == JsonType::Number) { *out = (u32)json_u64(v, 0); return true; }
+    const char* text = json_string(v, nullptr);
+    if (!text) { sayf(c.o, "node '%s': its %s is neither a number nor a name", node_name(nd), what); return false; }
+    u32 bits = 0;
+    bool any = false;
+    for (const char* p = text; *p;) {
+        while (*p == ' ' || *p == ',' || *p == '+' || *p == '|') ++p;
+        const char* word = p;
+        while (*p && *p != ' ' && *p != ',' && *p != '+' && *p != '|') ++p;
+        if (p == word) continue;
+        u32 one = 0;
+        if (*word >= '0' && *word <= '9') one = (u32)strtoul(word, nullptr, 0);
+        else if (!names_find(map, word, (usize)(p - word), &one)) {
+            sayf(c.o, "node '%s': its %s '%.*s' is not a name the rules give (\"%ss\": \"%s\")", node_name(nd), what, (int)(p - word), word, what, map ? map : "");
+            return false;
+        }
+        bits |= one;
+        any = true;
+    }
+    if (any) *out = bits;
+    return true;
+}
+
+// Which nodes are colliders, before the meshes cook: a mesh only colliders use is not drawn.
+void find_colliders(GltfCook& c) {
+    c.col.alloc = mem_general();
+    c.col.resize_fill((u32)c.data->nodes_count, ColNode{});
+    for (cgltf_size i = 0; i < c.data->nodes_count && !c.failed; ++i) {
+        const cgltf_node& nd = c.data->nodes[i];
+        ColNode& cn = c.col[(u32)i];
+        MemScope scope; // the extras' tree, for this node
+        JsonDoc doc;
+        bool parsed = nd.extras.data && json_parse(nd.extras.data, strlen(nd.extras.data), mem_scratch(), doc);
+        auto get = [&](const char* key) -> const JsonValue* { return parsed ? json_get(doc, doc.root(), key) : nullptr; };
+        const JsonValue* prop = get("collider");
+        if (prop || col_name(nd.name)) {
+            const char* shape = prop ? json_string(prop, prop->type == JsonType::Bool && json_bool(prop, false) ? "hull" : "") : "hull";
+            static const struct { const char* name; ColShape shape; } kinds[] = {
+                {"hull", ColShape::Hull}, {"mesh", ColShape::Mesh}, {"box", ColShape::Box}, {"sphere", ColShape::Sphere}, {"capsule", ColShape::Capsule}, {"visual", ColShape::Visual}};
+            for (const auto& k : kinds)
+                if (!strcmp(shape, k.name)) cn.shape = k.shape;
+            if (prop && prop->type == JsonType::Bool && !json_bool(prop, true)) {
+                cn.shape = ColShape::None; // collider = false: an ordinary node, whatever its name
+            } else if (cn.shape == ColShape::None) {
+                sayf(c.o, "node '%s': collider = '%s' is not hull, mesh, box, sphere, capsule or visual", node_name(nd), shape);
+                c.failed = true;
+            } else if (!nd.mesh) {
+                sayf(c.o, "node '%s': a collider with no mesh, left out", node_name(nd));
+                cn.shape = ColShape::None;
+            } else if (!names_value(c, nd, "layer", c.names.layers, get("layer"), &cn.layer) ||
+                       !names_value(c, nd, "surface", c.names.surfaces, get("surface"), &cn.surface)) {
+                c.failed = true;
+            }
+        }
+    }
+}
+
+bool node_drawn(const GltfCook& c, u32 node) { return c.col[node].shape == ColShape::None || c.col[node].shape == ColShape::Visual; }
+
+// The most points a hull is made from: the builder tries every three of them.
+constexpr u32 kHullSourcePoints = 1024;
+
+// The collider records, after the nodes: each node found above, its mesh's positions read
+// again, plain, into the space of the node it belongs to.
+void cook_colliders(GltfCook& c) {
+    Array<point3> pts = array_in<point3>(mem_general());
+    Array<u32> idx = array_in<u32>(mem_general());
+    for (u32 i = 0; i < c.col.len && !c.failed; ++i) {
+        const ColNode& cn = c.col[i];
+        if (cn.shape == ColShape::None) continue;
+        const cgltf_node& nd = c.data->nodes[i];
+        bool visual = cn.shape == ColShape::Visual;
+        // The mesh's triangles, in its own space.
+        pts.clear();
+        idx.clear();
+        for (cgltf_size p = 0; p < nd.mesh->primitives_count; ++p) {
+            const cgltf_primitive& pr = nd.mesh->primitives[p];
+            const cgltf_accessor* pos = attr(pr, cgltf_attribute_type_position, 0);
+            if (pr.type != cgltf_primitive_type_triangles || !pos || !pos->count) continue;
+            u32 base = pts.len;
+            for (cgltf_size v = 0; v < pos->count; ++v) {
+                f32 f[3] = {0, 0, 0};
+                cgltf_accessor_read_float(pos, v, f, 3);
+                pts.push(point3{f[0], f[1], f[2]});
+            }
+            usize n = pr.indices ? pr.indices->count : pos->count;
+            for (usize k = 0; k + 2 < n; k += 3)
+                for (usize j = 0; j < 3; ++j) {
+                    cgltf_size v = pr.indices ? cgltf_accessor_read_index(pr.indices, k + j) : k + j;
+                    if (v >= pos->count) { sayf(c.o, "node '%s': its collider mesh has an index past its vertices", node_name(nd)); c.failed = true; break; }
+                    idx.push(base + (u32)v);
+                }
+        }
+        if (c.failed) break;
+        if (pts.len < 3 || idx.len < 3) { sayf(c.o, "node '%s': a collider with no triangles, left out", node_name(nd)); continue; }
+
+        // Its own placement under the node it belongs to; a visual one is its node's own.
+        Placement3 at;
+        if (!visual) {
+            f32 m[16];
+            cgltf_node_transform_local(&nd, m);
+            at = placement3_decompose(mat4{vec4{m[0], m[1], m[2], m[3]}, vec4{m[4], m[5], m[6], m[7]}, vec4{m[8], m[9], m[10], m[11]}, vec4{m[12], m[13], m[14], m[15]}});
+        }
+        affine3 xf = affine3_trs(at);
+        MokCollider out{};
+        out.node = visual ? i : nd.parent ? (u32)(nd.parent - c.data->nodes) : kMokNone;
+        out.name = nd.name ? c.w.add_string(nd.name) : kMokNone;
+        out.layer = cn.layer;
+        out.surface = cn.surface;
+        out.rotation[3] = 1.0f;
+        aabb3 box = aabb3_empty();
+        for (const point3& p : pts) box = aabb3_grow(box, p);
+        vec3 scale = vabs(at.scale);
+        point3 mid = xf * aabb3_center(box);
+        vec3 half = aabb3_extents(box) * scale;
+        out.a[0] = out.b[0] = mid.x; out.a[1] = out.b[1] = mid.y; out.a[2] = out.b[2] = mid.z;
+        switch (cn.shape) {
+        case ColShape::Hull: {
+            // Each place once, in the order the mesh has them.
+            Array<point3> uniq = array_in<point3>(mem_general());
+            for (const point3& p : pts) {
+                point3 q = xf * p;
+                bool seen = false;
+                for (u32 k = 0; k < uniq.len && !seen; ++k) seen = uniq[k] == q;
+                if (!seen) uniq.push(q);
+                if (uniq.len > kHullSourcePoints) break;
+            }
+            Hull3Storage hs;
+            if (uniq.len > kHullSourcePoints) {
+                sayf(c.o, "node '%s': more than %u points to make a hull of: model the collider with fewer, or say collider = \"mesh\"", node_name(nd), kHullSourcePoints);
+                c.failed = true;
+            } else if (!hull3_build(uniq.data, uniq.len, &hs)) {
+                sayf(c.o, "node '%s': its points make no hull: flat, or more than %u corners (model it with fewer, split it, or say collider = \"mesh\")", node_name(nd), k_hull3_max_points);
+                c.failed = true;
+            } else {
+                out.shape = (u32)MokColliderShape::Hull;
+                out.first_point = c.w.collider_points.len; out.point_count = hs.point_count;
+                for (u32 k = 0; k < hs.point_count; ++k) c.w.collider_points.push(hs.points[k]);
+                out.first_plane = c.w.collider_planes.len; out.plane_count = hs.plane_count;
+                for (u32 k = 0; k < hs.plane_count; ++k) c.w.collider_planes.push(hs.planes[k]);
+                out.first_edge = c.w.collider_edges.len / 2; out.edge_count = hs.edge_count;
+                for (u32 k = 0; k < hs.edge_count * 2; ++k) c.w.collider_edges.push(hs.edges[k]);
+            }
+            uniq.free();
+            break;
+        }
+        case ColShape::Mesh:
+        case ColShape::Visual:
+            out.shape = (u32)MokColliderShape::Mesh;
+            out.first_point = c.w.collider_points.len; out.point_count = pts.len;
+            for (const point3& p : pts) c.w.collider_points.push(xf * p);
+            out.first_index = c.w.collider_indices.len; out.index_count = idx.len;
+            for (u32 v : idx) c.w.collider_indices.push(v);
+            break;
+        case ColShape::Box:
+            out.shape = (u32)MokColliderShape::Box;
+            out.rotation[0] = at.rotation.x; out.rotation[1] = at.rotation.y; out.rotation[2] = at.rotation.z; out.rotation[3] = at.rotation.w;
+            out.half[0] = half.x; out.half[1] = half.y; out.half[2] = half.z;
+            break;
+        case ColShape::Sphere:
+            out.shape = (u32)MokColliderShape::Sphere;
+            out.radius = half.x > half.y ? (half.x > half.z ? half.x : half.z) : (half.y > half.z ? half.y : half.z);
+            break;
+        case ColShape::Capsule: {
+            // Along its longest side; as thick as the wider of the other two.
+            const f32 h[3] = {half.x, half.y, half.z};
+            u32 axis = h[0] >= h[1] ? (h[0] >= h[2] ? 0 : 2) : (h[1] >= h[2] ? 1 : 2);
+            f32 r = 0.0f;
+            for (u32 k = 0; k < 3; ++k) if (k != axis && h[k] > r) r = h[k];
+            f32 reach = h[axis] > r ? h[axis] - r : 0.0f;
+            vec3 dir = rotate(at.rotation, axis == 0 ? vec3_x() : axis == 1 ? vec3_y() : vec3_z()) * reach;
+            out.shape = (u32)MokColliderShape::Capsule;
+            out.radius = r;
+            out.a[0] = mid.x - dir.x; out.a[1] = mid.y - dir.y; out.a[2] = mid.z - dir.z;
+            out.b[0] = mid.x + dir.x; out.b[1] = mid.y + dir.y; out.b[2] = mid.z + dir.z;
+            break;
+        }
+        case ColShape::None: break;
+        }
+        if (!c.failed) c.w.colliders.push(out);
+    }
+    pts.free();
+    idx.free();
+}
+
 void cook_nodes(GltfCook& c) {
     for (cgltf_size i = 0; i < c.data->nodes_count; ++i) {
         const cgltf_node& nd = c.data->nodes[i];
         MokNode r{};
         r.name = nd.name ? c.w.add_string(nd.name) : kMokNone;
         r.parent = nd.parent ? (u32)(nd.parent - c.data->nodes) : kMokNone;
-        r.mesh = nd.mesh ? (u32)(nd.mesh - c.data->meshes) : kMokNone;
+        r.mesh = nd.mesh && node_drawn(c, (u32)i) ? (u32)(nd.mesh - c.data->meshes) : kMokNone; // a collider is not drawn
         r.extras = nd.extras.data ? c.w.add_string(nd.extras.data) : kMokNone;
         Placement3 p;
         if (nd.has_matrix) {
@@ -480,8 +710,9 @@ void cook_nodes(GltfCook& c) {
 
 } // namespace
 
-i32 cook_gltf(const char* in, const char* asset, const char* out_dir, const CookOut& o) {
+i32 cook_gltf(const char* in, const char* asset, const char* out_dir, const CookNames& names, const CookOut& o) {
     GltfCook c(o);
+    c.names = names;
     c.in = in;
     c.asset = asset;
     c.out_dir = out_dir;
@@ -506,17 +737,25 @@ i32 cook_gltf(const char* in, const char* asset, const char* out_dir, const Cook
         if (!ok) sayf(o, "extension %s is not read: drawn without it", c.data->extensions_used[i]);
     }
     cook_materials(c);
+    find_colliders(c);
     for (cgltf_size m = 0; m < c.data->meshes_count && !c.failed; ++m) {
         const cgltf_mesh& mesh = c.data->meshes[m];
         MokMesh mm{};
         mm.name = mesh.name ? c.w.add_string(mesh.name) : kMokNone;
         mm.first_primitive = c.w.primitives.len;
-        for (cgltf_size p = 0; p < mesh.primitives_count && !c.failed; ++p) cook_primitive(c, mesh.primitives[p], (u32)m, (u32)p);
+        // A mesh no drawn node uses (a collider's alone, or nobody's) keeps its place and has
+        // no primitives. One that no node names at all is drawn as before: a tool may ask for it.
+        bool used = false, drawn = false;
+        for (cgltf_size n = 0; n < c.data->nodes_count; ++n)
+            if (c.data->nodes[n].mesh == &mesh) { used = true; drawn = drawn || node_drawn(c, (u32)n); }
+        for (cgltf_size p = 0; p < mesh.primitives_count && !c.failed && (drawn || !used); ++p) cook_primitive(c, mesh.primitives[p], (u32)m, (u32)p);
         mm.primitive_count = c.w.primitives.len - mm.first_primitive;
         c.w.meshes.push(mm);
     }
     cook_nodes(c);
+    if (!c.failed) cook_colliders(c);
     cgltf_free(c.data);
+    c.col.free();
     if (c.failed) { c.w.free(); c.textures.free(); c.texture_path.free(); return 1; }
     Array<u8> out;
     out.alloc = mem_general();
@@ -557,7 +796,7 @@ i32 cook_ktex(const char* in, const char* out_dir, const char* slot, bool mips, 
     return 0;
 }
 
-i32 cook_blend(const char* in, const char* asset, const char* out_dir, const char* blender, const char* script, const CookOut& o) {
+i32 cook_blend(const char* in, const char* asset, const char* out_dir, const char* blender, const char* script, const CookNames& names, const CookOut& o) {
     LocalPath stem;
     stem_of(in, stem);
     char tmp_dir[800], glb[900];
@@ -591,7 +830,7 @@ i32 cook_blend(const char* in, const char* asset, const char* out_dir, const cha
     }
     err.free();
     // The .glb as if it were the source: its textures land beside the .mok, named by the .blend.
-    i32 r = cook_gltf(glb, asset, out_dir, o);
+    i32 r = cook_gltf(glb, asset, out_dir, names, o);
     io_remove_tree(tmp_dir);
     return r;
 }

@@ -28,6 +28,32 @@ void test_camera3(kv::TestCtx& c) {
     Placement3 side = camera3_orbit(point3{}, KV_PI * 0.5f, 0.0f, 5.0f); // a quarter turn: from +x
     KV_CHECK(c, nearly(side.position, point3{5, 0, 0}, 1e-4f));
 
+    // The ray under a pixel: the middle is the way the camera looks; a corner of a 90 degree
+    // view is 45 degrees up and aspect times that across; a point of the world comes back
+    // under the pixel it was drawn at; an orthographic view's rays are parallel, from the
+    // near plane.
+    View3 view;
+    view.position = point3{3, 2, 5};
+    view.rotation = quat_look_rotation(vec3{-1, -0.5f, -2});
+    view.fov_y = KV_PI * 0.5f;
+    vec3 ahead = rotate(view.rotation, vec3{0, 0, -1}), up = rotate(view.rotation, vec3{0, 1, 0}), right = rotate(view.rotation, vec3{1, 0, 0});
+    ray3 mid = camera3_ray(view, 640, 360, 1280, 720);
+    KV_CHECK(c, mid.origin == view.position && nearly(mid.dir, ahead, 1e-4f));
+    ray3 corner = camera3_ray(view, 0, 0, 1280, 720); // the top left
+    KV_CHECK(c, nearly(corner.dir, normalize(ahead + up - right * (1280.0f / 720.0f)), 1e-4f));
+    point3 thing = view.position + ahead * 12.0f + up * 3.0f + right * 5.0f;
+    vec4 clip = view3_projection(view, 1280.0f / 720.0f) * view3_view(view) * vec4_of(thing);
+    f32 px = (clip.x / clip.w * 0.5f + 0.5f) * 1280.0f, py = (clip.y / clip.w * 0.5f + 0.5f) * 720.0f;
+    ray3 at = camera3_ray(view, px, py, 1280, 720);
+    KV_CHECK(c, nearly(at.dir, normalize(thing - view.position), 1e-4f) && nearly(length(at.dir), 1.0f, 1e-5f));
+    view.projection = Projection3::Orthographic;
+    view.height = 10.0f;
+    view.near_z = 0.5f;
+    view.far_z = 100.0f;
+    ray3 o1 = camera3_ray(view, 640, 360, 1280, 720), o2 = camera3_ray(view, 640, 0, 1280, 720);
+    KV_CHECK(c, nearly(o1.dir, ahead, 1e-4f) && nearly(o2.dir, ahead, 1e-4f));
+    KV_CHECK(c, nearly(o1.origin, view.position + ahead * 0.5f, 1e-3f) && nearly(o2.origin, view.position + ahead * 0.5f + up * 5.0f, 1e-3f));
+
     const ModuleDesc* const list[] = {&platform_module, &platform_hid_module, &sprite_module, &scene_module, &scene3_module, &camera3_module, &k_t};
     Engine e;
     KV_CHECK(c, engine_init(e, list));
@@ -47,5 +73,7 @@ void test_camera3(kv::TestCtx& c) {
     cam.placement = placement3_at(point3{7, 7, 7});
     KV_CHECK(c, camera3_resolve(e, cam, 0.5f).position == (point3{7, 7, 7}));
     KV_CHECK(c, camera3_camera(e) && !camera3_free(e));
+    // With no window the pointer is over nothing.
+    KV_CHECK(c, engine_resource_id(e, "camera3.pointer") != 0);
     engine_shutdown(e);
 }

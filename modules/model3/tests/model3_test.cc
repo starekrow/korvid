@@ -61,6 +61,29 @@ void two_nodes(Array<u8>& out) {
     w.nodes.push(arm);
     w.nodes.push(body);
     w.roots.push(1);
+    // Colliders: a cube's hull on the arm, a capsule on the body, a triangle of no node.
+    point3 corners[8];
+    for (u32 i = 0; i < 8; ++i) corners[i] = point3{i & 1 ? 0.5f : -0.5f, i & 2 ? 0.5f : -0.5f, i & 4 ? 0.5f : -0.5f};
+    Hull3Storage cube;
+    hull3_build(corners, 8, &cube);
+    MokCollider hull{};
+    hull.node = 0; hull.name = w.add_string("arm_col"); hull.shape = (u32)MokColliderShape::Hull; hull.layer = 4; hull.surface = 9; hull.rotation[3] = 1;
+    hull.point_count = cube.point_count; hull.plane_count = cube.plane_count; hull.edge_count = cube.edge_count;
+    for (u32 i = 0; i < cube.point_count; ++i) w.collider_points.push(cube.points[i]);
+    for (u32 i = 0; i < cube.plane_count; ++i) w.collider_planes.push(cube.planes[i]);
+    for (u32 i = 0; i < cube.edge_count * 2; ++i) w.collider_edges.push(cube.edges[i]);
+    w.colliders.push(hull);
+    MokCollider cap{};
+    cap.node = 1; cap.name = kMokNone; cap.shape = (u32)MokColliderShape::Capsule; cap.layer = 1; cap.rotation[3] = 1;
+    cap.a[1] = -1.0f; cap.b[1] = 1.0f; cap.radius = 0.25f;
+    w.colliders.push(cap);
+    MokCollider tri{};
+    tri.node = kMokNone; tri.name = kMokNone; tri.shape = (u32)MokColliderShape::Mesh; tri.layer = 1; tri.rotation[3] = 1;
+    tri.first_point = w.collider_points.len; tri.point_count = 3;
+    w.collider_points.push(point3{0, 0, 0}); w.collider_points.push(point3{1, 0, 0}); w.collider_points.push(point3{0, 0, 1});
+    tri.index_count = 3;
+    w.collider_indices.push(0); w.collider_indices.push(2); w.collider_indices.push(1);
+    w.colliders.push(tri);
     w.write(out);
     w.free();
 }
@@ -92,6 +115,22 @@ void test_model3(kv::TestCtx& c) {
     parts.alloc = mem_general();
     model3_instances(m, placement3_at(point3{10, 0, 0}), parts);
     KV_CHECK(c, parts.len == 1 && near(parts[0].placement.position, point3{11, 2, 0}) && parts[0].placement.scale.x == 2.0f);
+
+    // Its colliders, as records: nothing made of them. Placed with the model at (10, 0, 0),
+    // the arm's hull is around the arm (11, 2, 0), unscaled, and the body's capsule at the body.
+    KV_CHECK(c, m.colliders.len == 3 && m.colliders[0].name == name_intern("arm_col") && m.colliders[0].node == 0 && m.colliders[0].layer == 4 && m.colliders[0].surface == 9);
+    KV_CHECK(c, m.colliders[0].shape == Model3ColliderShape::Hull && m.colliders[0].hull.point_count == 8 && m.colliders[0].hull.plane_count == 6);
+    KV_CHECK(c, m.colliders[2].shape == Model3ColliderShape::Mesh && m.colliders[2].points.len == 3 && m.colliders[2].indices.len == 3 && m.colliders[2].indices[1] == 2);
+    Array<Placement3> world;
+    world.alloc = mem_general();
+    model3_node_placements(m, placement3_at(point3{10, 0, 0}), world);
+    convex3 shape;
+    KV_CHECK(c, world.len == 2 && model3_collider_convex(m.colliders[0], world[0], &shape) && shape.kind == Convex3Kind::Hull);
+    aabb3 around = convex3_bounds(shape);
+    KV_CHECK(c, near(around.min, point3{10.5f, 1.5f, -0.5f}) && near(around.max, point3{11.5f, 2.5f, 0.5f}));
+    KV_CHECK(c, model3_collider_convex(m.colliders[1], world[1], &shape) && shape.kind == Convex3Kind::Segment && shape.radius == 0.25f);
+    KV_CHECK(c, !model3_collider_convex(m.colliders[2], Placement3{}, &shape)); // triangles are no one convex shape
+    world.free();
 
     // A .mok cut short is refused, and says why.
     Model3 bad;

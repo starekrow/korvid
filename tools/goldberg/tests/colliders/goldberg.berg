@@ -1,0 +1,8 @@
+{
+  "//": "The names colliders.gltf's colliders use for their layers and surfaces (the gltf converter reads them from the asset's metadata), so the model cooks where it is: viewer3 colliders.gltf. The script and its C++ copy are not assets.",
+  "rules": [
+    { "match": "*.gltf", "meta": { "layers": "ground=1, wall=2, prop=4", "surfaces": "stone=10, wood=11" } },
+    { "match": "*.py",   "meta": { "cook": false } },
+    { "match": "*.inc",  "meta": { "cook": false } }
+  ]
+}

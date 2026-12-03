@@ -6,6 +6,7 @@
 #include "korvid/core/name.h"
 #include "korvid/core/test.h"
 #include "korvid/kim/kim.h"
+#include "korvid/mok/mok.h"
 #include "korvid/platform/io.h"
 #include "korvid/core/time.h"
 #include "korvid/platform/module.h"
@@ -739,6 +740,104 @@ void test_kim(TestCtx& c) {
     t.free();
 }
 
+// The model the collider cook is tested on, as tests/colliders/make_colliders.py made it.
+const char k_colliders_gltf[] =
+#include "colliders/colliders_gltf.inc"
+    ;
+
+// Colliders by convention (3D slice 3): each way a node can say it is one, into the .mok's
+// collider records, in the space of the node each belongs to; the nodes that are colliders
+// not drawn, and a mesh only they use not cooked to draw; names from the rule's metadata;
+// and the mistakes, each named by its node.
+void test_colliders(TestCtx& c) {
+    c.begin("goldberg colliders");
+    Tree t;
+    KV_CHECK(c, t.make("kv-goldberg-colliders"));
+    char root[600], out[600];
+    snprintf(root, sizeof root, "g=%s/assets", t.dir.c_str());
+    snprintf(out, sizeof out, "%s/out", t.dir.c_str());
+#define COOK() gb("cook", "game", "--root", root, "--project", t.dir.c_str(), "--out", out, "--watch", "none")
+    const char* rules = R"({ "rules": [ { "match": "*.gltf", "meta": { "layers": "ground=1, wall=2, prop=4", "surfaces": "stone=10, wood=11" } } ] })";
+    t.put("assets/goldberg.berg", rules);
+    t.put("assets/level/colliders.gltf", k_colliders_gltf);
+    KV_CHECK(c, COOK() == 0);
+    IoBytes file;
+    KV_CHECK(c, io_read_file(t.path("out/g/level/colliders.mok"), &file));
+    u8* bytes = (u8*)alloc_in(mem_general(), file.size + 16, 16);
+    memcpy(bytes, file.data, file.size);
+    MokView v;
+    const char* why = "";
+    KV_CHECK(c, mok_read(bytes, file.size, &v, &why));
+    auto p3 = [](const f32* f) { return point3{f[0], f[1], f[2]}; };
+    KV_CHECK(c, v.nodes.len == 12 && v.colliders.len == 7);
+    if (v.colliders.len == 7 && v.nodes.len == 12) {
+        // Drawn: the floor (it is "visual"), the crate, the pillar, the ball, the wall, the ramp.
+        // Not: every collider node. The meshes only colliders use have nothing to draw.
+        const bool drawn[12] = {true, true, false, true, false, true, false, true, false, true, false, false};
+        bool as_said = true;
+        for (u32 i = 0; i < 12; ++i) as_said = as_said && (v.nodes[i].mesh != kMokNone) == drawn[i];
+        KV_CHECK(c, as_said);
+        KV_CHECK(c, v.meshes.len == 8 && v.meshes[1].primitive_count == 1 && v.meshes[6].primitive_count == 0 && v.meshes[7].primitive_count == 0);
+        // The floor: its own triangles, in its own space, by the names the rule gives.
+        const MokCollider& floor = v.colliders[0];
+        KV_CHECK(c, floor.node == 0 && floor.shape == (u32)MokColliderShape::Mesh && floor.point_count == 4 && floor.index_count == 6 && floor.layer == 1 && floor.surface == 10);
+        KV_CHECK(c, !strcmp(v.str(floor.name), "floor"));
+        // The crate: `crate_col` with nothing said is the hull of its vertices, the crate's.
+        const MokCollider& crate = v.colliders[1];
+        KV_CHECK(c, crate.node == 1 && crate.shape == (u32)MokColliderShape::Hull && crate.point_count == 8 && crate.plane_count == 6 && crate.edge_count == 12 && crate.layer == 1 && crate.surface == 0);
+        hull3 h = v.hull(crate);
+        f32 at = 0.0f;
+        KV_CHECK(c, ray3_hull(ray3{point3{0, 3, 0}, vec3{0, -1, 0}}, h, &at) && nearly(at, 2.5f)); // in the crate's space: its top at 0.5
+        // The pillar: a capsule along its longest side, as thick as the wider of the others.
+        const MokCollider& pillar = v.colliders[2];
+        KV_CHECK(c, pillar.node == 3 && pillar.shape == (u32)MokColliderShape::Capsule && pillar.layer == 2 && nearly(pillar.radius, 0.3f));
+        KV_CHECK(c, nearly(p3(pillar.a), point3{0, -1.2f, 0}) && nearly(p3(pillar.b), point3{0, 1.2f, 0}));
+        // The ball: `ball_col.001`, a sphere fitted to its bounds, its node's scale in it.
+        const MokCollider& ball = v.colliders[3];
+        KV_CHECK(c, ball.node == 5 && ball.shape == (u32)MokColliderShape::Sphere && ball.layer == 4 && ball.surface == 11 && nearly(ball.radius, 1.0f) && nearly(p3(ball.a), point3{0, 0, 0}));
+        // The wall: a box where its collider node is under it, two layers by name, a surface by number.
+        const MokCollider& wall = v.colliders[4];
+        KV_CHECK(c, wall.node == 7 && wall.shape == (u32)MokColliderShape::Box && wall.layer == 3 && wall.surface == 3);
+        KV_CHECK(c, nearly(p3(wall.a), point3{0, 0, 0.5f}) && nearly(vec3{wall.half[0], wall.half[1], wall.half[2]}, vec3{2, 1, 0.1f}) && nearly(wall.rotation[3], 1.0f));
+        // The ramp: its triangles, a layer by number.
+        const MokCollider& ramp = v.colliders[5];
+        KV_CHECK(c, ramp.node == 9 && ramp.shape == (u32)MokColliderShape::Mesh && ramp.point_count == 6 && ramp.index_count == 24 && ramp.layer == 2);
+        // The hull around it all: no node's, its own scale in its points.
+        const MokCollider& bounds = v.colliders[6];
+        KV_CHECK(c, bounds.node == kMokNone && bounds.shape == (u32)MokColliderShape::Hull && bounds.point_count == 8);
+        aabb3 box = aabb3_empty();
+        for (u32 i = 0; i < bounds.point_count; ++i) box = aabb3_grow(box, v.collider_points[bounds.first_point + i]);
+        KV_CHECK(c, nearly(box.min, point3{-2.5f, -1.5f, -2.5f}) && nearly(box.max, point3{2.5f, 1.5f, 2.5f}));
+    }
+    free_in(mem_general(), bytes, file.size + 16);
+    file.free();
+
+    // The mistakes: a layer the rules do not name; a shape that is not one; a hull of a flat mesh.
+    auto with = [&](const char* from, const char* to) {
+        static Array<char> text;
+        text.len = 0;
+        const char* at = strstr(k_colliders_gltf, from);
+        if (!at) return "";
+        usize head = (usize)(at - k_colliders_gltf);
+        memcpy(text.push_n((u32)head), k_colliders_gltf, head);
+        memcpy(text.push_n((u32)strlen(to)), to, strlen(to));
+        const char* rest = at + strlen(from);
+        memcpy(text.push_n((u32)strlen(rest) + 1), rest, strlen(rest) + 1);
+        return (const char*)text.data;
+    };
+    t.put("assets/level/colliders.gltf", with("\"layer\":\"prop\"", "\"layer\":\"porp\""));
+    KV_CHECK(c, COOK() == 1 && has(g_err.data, "node 'ball_col.001': its layer 'porp' is not a name the rules give"));
+    t.put("assets/level/colliders.gltf", with("\"collider\":\"capsule\"", "\"collider\":\"blob\""));
+    KV_CHECK(c, COOK() == 1 && has(g_err.data, "node 'pillar_shape': collider = 'blob' is not hull, mesh, box, sphere, capsule or visual"));
+    t.put("assets/level/colliders.gltf", with("{\"name\":\"crate_col\",\"mesh\":1}", "{\"name\":\"crate_col\",\"mesh\":0}"));
+    KV_CHECK(c, COOK() == 1 && has(g_err.data, "node 'crate_col': its points make no hull"));
+    // collider = false: a node named like one is an ordinary node again.
+    t.put("assets/level/colliders.gltf", with("{\"name\":\"crate_col\",\"mesh\":1}", "{\"name\":\"crate_col\",\"mesh\":1,\"extras\":{\"collider\":false}}"));
+    KV_CHECK(c, COOK() == 0);
+#undef COOK
+    t.free();
+}
+
 void test_learn(TestCtx& c) {
     c.begin("goldberg learn");
     if (!process_supported()) return;
@@ -1237,6 +1336,7 @@ int main(int argc, char** argv) {
     test_scripts(c);
     test_exec(c);
     test_kim(c);
+    test_colliders(c);
     test_learn(c);
     test_watch(c);
     test_programs(c);

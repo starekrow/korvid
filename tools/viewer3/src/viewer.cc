@@ -24,6 +24,7 @@
 #include "korvid/core/log.h"
 #include "korvid/core/path.h"
 #include "korvid/core/time.h"
+#include "korvid/debug3/debug3.h"
 #include "korvid/frameloop/frameloop.h"
 #include "korvid/krome/krome.h"
 #include "korvid/light3/light3.h"
@@ -224,7 +225,7 @@ void read_mok(Engine& e, Viewer& v, IoBytes& b) {
         }
     }
     char line[160];
-    format(line, sizeof line, "%u nodes, %u meshes, %u primitives", m.nodes.len, m.meshes.len, m.primitives.len);
+    format(line, sizeof line, "%u nodes, %u meshes, %u primitives, %u colliders", m.nodes.len, m.meshes.len, m.primitives.len, m.colliders.len);
     krome_set(e, v.screen, "stats1", line);
     format(line, sizeof line, "%llu vertices, %llu triangles, %u materials", (unsigned long long)verts, (unsigned long long)tris, m.materials.len);
     krome_set(e, v.screen, "stats2", line);
@@ -399,6 +400,35 @@ void frame_model(Viewer& v, const Model3& m) {
     v.distance = v.radius / sin(0.5f * 0.7f) * 1.15f;
 }
 
+// The model's colliders over it (3D slice 3): each by its shape under its node, a mesh
+// collider by its triangles' edges. Hulls yellow, boxes orange, spheres and capsules green,
+// meshes blue; over the model, since a collider that follows a surface would fight it for
+// the depth.
+void draw_colliders(TickContext& ctx, const Model3& m) {
+    if (!m.colliders.len) return;
+    MemScope scope;
+    Array<Placement3> world = array_in<Placement3>(mem_scratch());
+    model3_node_placements(m, Placement3{}, world);
+    const u32 kMeshLines = 30000; // a level's worth of triangles would be nothing but lines
+    u32 lines = 0;
+    for (const Model3Collider& c : m.colliders) {
+        Placement3 at = c.node < world.len ? world[c.node] : Placement3{};
+        convex3 shape;
+        if (model3_collider_convex(c, at, &shape)) {
+            color tint = c.shape == Model3ColliderShape::Hull ? color_rgba(1.0f, 0.9f, 0.2f) : c.shape == Model3ColliderShape::Box ? color_rgba(1.0f, 0.55f, 0.15f) : color_rgba(0.3f, 1.0f, 0.5f);
+            debug3_convex(ctx, shape, debug3_style(tint, 1.5f, Depth3::OnTop));
+            continue;
+        }
+        Debug3Style st = debug3_style(color_rgba(0.35f, 0.7f, 1.0f, 0.9f), 1.0f, Depth3::OnTop);
+        for (u32 i = 0; i + 2 < c.indices.len && lines < kMeshLines; i += 3) {
+            point3 p[3];
+            for (u32 k = 0; k < 3; ++k) p[k] = at.position + rotate(at.rotation, as_vec(c.points[c.indices[i + k]]));
+            for (u32 k = 0; k < 3; ++k) debug3_line(ctx, p[k], p[(k + 1) % 3], st);
+            lines += 3;
+        }
+    }
+}
+
 void viewer_tick(TickContext& ctx) {
     Viewer& v = ctx.state_as<Viewer>();
     Engine& e = *ctx.engine;
@@ -427,6 +457,8 @@ void viewer_tick(TickContext& ctx) {
         KV_INFO("viewer3", "%s %s (%u nodes, %u primitives)", a->generation ? "built again:" : "shown:", v.asset.c_str(), a->model.nodes.len, a->model.primitives.len);
         if (!v.framed) { frame_model(v, a->model); v.framed = true; }
     }
+
+    if (a && a->state == Model3State::Ready && flag(e, v.screen, "colliders")) draw_colliders(ctx, a->model);
 
     // The camera: drag to turn, the wheel to come nearer, F to frame again; not over the panel.
     const Input* in = ctx.resource<const Input>("input.state");
@@ -579,6 +611,7 @@ constinit const SystemDesc k_systems[] = {
     {.name = ".tick", .phase = Phase::Sim, .fn = viewer_tick,
      .reads = "input.state, ExitRequested",
      .writes = ".model, .lights, camera3.camera",
+     .appends = "debug3.shapes",
      .main_thread = true},
 };
 

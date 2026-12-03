@@ -1,4 +1,4 @@
-// Korvid collision3: the module record and the queries.
+// Korvid collision3: the module record, the static world and the queries.
 //
 // What the module declares, in the engine's terms:
 //
@@ -40,34 +40,55 @@ struct Collision3Stats {
 };
 const Collision3Stats* collision3_stats(Engine& e);
 
+// The static world: what never moves, baked by the cook into blocks (korvid/lok/static3.h:
+// triangles and convex hulls, each with a layer and a surface word, under a BVH) and
+// installed here. Several may be live: a level, and a thing dropped into it. The queries
+// below ask them with the colliders. Content, not state: nothing of it is hashed or saved.
+//
+// collision3_static_add installs the block in `bytes` (16-aligned, checked by static3_read;
+// they are read in place and must outlive the installation) placed by `at`: its rotation
+// and position; its scale is not applied. With an `owner`, the block stops answering when
+// that entity dies, and its slot is reclaimed at the next add or remove. Main thread,
+// outside the tick.
+// Returns: the installation's id, or 0 with a logged reason when the block is refused.
+u32  collision3_static_add(Engine& e, const u8* bytes, usize size, const Placement3& at = Placement3{}, Handle owner = Handle{});
+// Removes an installation; an id that is not one is ignored. Main thread, outside the tick.
+void collision3_static_remove(Engine& e, u32 id);
+// How many blocks are installed and answering.
+u32  collision3_static_count(Engine& e);
+
 // What a ray or a cast met.
 struct Hit3 {
-    Handle entity;       // null on a miss
+    Handle entity;       // the collider's entity; null on a miss, and for the static world
     f32    t = 0.0f;     // a ray: in multiples of its dir; a cast: the fraction of the delta
-    point3 point;        // on the collider's surface
+    point3 point;        // on the surface it met
     vec3   normal;       // unit, facing the ray or the mover; zero for a cast that started
-                         // with its core inside the collider's (convex3_cast)
+                         // with its core inside what it met (convex3_cast)
+    u32    surface = 0;  // the static world's surface word there; 0 for a collider
     bool   hit = false;
+    bool   world = false; // it met the static world
 };
 
-// Queries over every collider as it stands when called: sensors and solids alike, picked
-// by `layers` (a collider is asked when it is on any of them; its mask is not consulted).
-// Read the columns through the context: a system that calls them declares
-// "*[Collider3].Transform3, *[Collider3].Collider3" in its reads.
-//   collision3_ray      the nearest collider the ray enters within `max_t` (not `ignore`);
-//                       ties go to the first in ktable and slot order. One the ray starts
-//                       inside is hit at t = 0
-//   collision3_ray_all  every collider it enters, appended to `out` nearest first, ties in
-//                       ktable and slot order; returns how many
-//   collision3_cast     the first collider `shape` meets when moved along `delta` without
+// Queries over the static world and every collider as it stands when called: sensors and
+// solids alike, picked by `layers` (a collider or a static shape is asked when it is on any
+// of them; no mask is consulted). Read the columns through the context: a system that
+// calls them declares "*[Collider3].Transform3, *[Collider3].Collider3" in its reads.
+//   collision3_ray      the nearest thing the ray enters within `max_t` (not `ignore`); of
+//                       two at one t, the static world before a collider, then ktable and
+//                       slot order. Something the ray starts inside is hit at t = 0
+//   collision3_ray_all  every collider it enters and the nearest hit of each static block,
+//                       appended to `out` nearest first, ties as above; returns how many
+//   collision3_cast     the first thing `shape` meets when moved along `delta` without
 //                       turning (not `ignore`), with convex3_cast's rules: the mover stops
-//                       k_cast3_tolerance short, and one it starts inside is a hit only if
-//                       the move goes deeper. On a miss t is 1
+//                       k_cast3_tolerance short, and something it starts inside is a hit
+//                       only if the move goes deeper. On a miss t is 1
 //   collision3_overlap  the colliders `shape` overlaps, appended to `out` in ktable and
-//                       slot order; returns how many
+//                       slot order; returns how many. The static world has no handles:
+//   collision3_static_overlaps  whether `shape` overlaps the static world
 Hit3 collision3_ray(TickContext& ctx, const ray3& ray, f32 max_t, u32 layers, Handle ignore = Handle{});
 u32  collision3_ray_all(TickContext& ctx, const ray3& ray, f32 max_t, u32 layers, Array<Hit3>& out);
 Hit3 collision3_cast(TickContext& ctx, const convex3& shape, vec3 delta, u32 layers, Handle ignore = Handle{});
 u32  collision3_overlap(TickContext& ctx, const convex3& shape, u32 layers, Array<Handle>& out);
+bool collision3_static_overlaps(TickContext& ctx, const convex3& shape, u32 layers);
 
 } // namespace kv

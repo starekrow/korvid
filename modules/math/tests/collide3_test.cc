@@ -219,6 +219,10 @@ void test_distance(TestCtx& c) {
     KV_CHECK(c, !convex3_overlaps(crate, convex3_of(obb3{point3{2.5f, 2.5f, 0}, quat_axis_angle(vec3_z(), KV_PI * 0.25f), vec3{1, 1, 1}})));
     KV_CHECK(c, convex3_overlaps(convex3_of(capsule3{point3{0, 3, 0}, point3{0, 1.2f, 0}, 0.3f}), crate));
     KV_CHECK(c, !convex3_overlaps(convex3_of(capsule3{point3{0, 3, 0}, point3{0, 1.4f, 0}, 0.3f}), crate));
+    // Placed: a box turned and moved is where its corners went, and so is what it meets.
+    convex3 placed = convex3_placed(crate, point3{10, 0, 0}, quat_axis_angle(vec3_y(), KV_PI * 0.25f));
+    KV_CHECK(c, nearly(convex3_support(placed, vec3{1, 0, 0}).x, 10.0f + sqrt(2.0f), 1e-4f));
+    KV_CHECK(c, convex3_overlaps(placed, convex3_of(sphere3{point3{11.3f, 0, 0}, 0.05f})) && !convex3_overlaps(placed, convex3_of(sphere3{point3{11.3f, 0, 1.0f}, 0.05f})));
     aabb3 bounds = convex3_bounds(convex3_of(capsule3{point3{0, 0, 0}, point3{1, 2, 0}, 0.5f}));
     KV_CHECK(c, nearly(bounds.min, point3{-0.5f, -0.5f, -0.5f}) && nearly(bounds.max, point3{1.5f, 2.5f, 0.5f}));
 }

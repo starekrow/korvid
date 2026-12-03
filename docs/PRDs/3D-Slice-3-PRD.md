@@ -455,6 +455,16 @@ Choices the draft made that the slice can still turn:
 
 - [x] What the sim casts a pick from: a ray in world space, made at the frame and recorded
       as input (Dec 3; "Queries", above).
+- [ ] How a recording carries `camera3.pointer` (TW7a's second half; milestone 2 built the
+      ray and the resource, not this). `frameloop` cannot do it as drafted without core
+      changing: a system's reads and writes are declared at compile time and it reaches a
+      resource by its type, and `frameloop` knows neither the name (it is the game's
+      config) nor the type (it is `camera3`'s). Three ways, none taken: `frameloop` adds a
+      module record it builds at start from `recorded_values`, with a PreSim system that
+      core lets reach a resource as bytes; a resource declares itself recorded input
+      (`ResourceDesc`) and core hands `frameloop` the list between Input and PreSim; or
+      values go beside the actions in `platform_hid`, overridden on a replay as actions
+      are. Until then a replay of a game that casts the pointer casts the live mouse's ray.
 - [ ] Recast's bake on three platforms: assumed to give the same bytes once its math is the
       engine's (Dec 3), and not looked into until milestone 8 compares the hashes. If it
       does not, that milestone finds it.

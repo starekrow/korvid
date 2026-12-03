@@ -1,0 +1,117 @@
+# lok
+
+The engine's cooked level formats, as plain functions over bytes. For now it holds one: the
+baked static collision (`static3`), triangles and convex hulls under a BVH, written by the
+cook and read in place by [collision3](../collision3/README.md). The level file (`.lok`) and
+the navmesh file (`.nok`) join it in [3D slice 3](../../docs/PRDs/3D-Slice-3-PRD.md). Games
+do not call it: they hand a block's bytes to `collision3_static_add`. Depends on `core` and
+`math` only; no engine state, no I/O.
+
+## How it works
+
+**A block** is a header (`Static3Header`: magic, version, counts, the box around everything,
+the size) and then its arrays in a fixed order, each 16-aligned, little-endian, no pointers:
+vertices, triangles (three vertex indices, a layer, a surface word), hulls (ranges into the
+hulls' points, planes and edges, a layer, a surface word, a box), the BVH's nodes, and the
+items its leaves list. A layer is bits, as a `Collider3`'s; a surface word is the game's (a
+material to step on, "no walk").
+
+**The BVH** has four children a node, each a box and either a later node or a leaf of up to
+four items. `Static3Writer::write` builds it: a binary tree over the items, cut where the
+surface area of the two sides times their counts is least among fifteen cuts an axis (the
+first of equals), by a stable partition; past twenty levels, in halves; then each node's
+larger children opened until it has four. Nothing in it depends on the platform or on a
+thread, so the same shapes added in the same order are the same bytes.
+
+**`static3_read`** checks the header, the version, the size against the counts, every
+triangle's vertices, every hull's ranges and its edges' corners, every item, every leaf's
+range, and that a node's child node comes later in the array than it does, which is what
+makes a walk end. Floats must be finite. `Static3View` then points into the bytes.
+
+**The walks** are in the block's own space and allocate nothing: `static3_ray` (the nearest
+shape a ray enters), `static3_cast` (the first a moving shape meets, with `convex3_cast`'s
+rules), `static3_each` (every shape whose box touches a box, in the walk's order) and
+`static3_overlaps`. Each shape is tested by `math`'s `convex3` functions
+(`korvid/math/collide3.h`): a triangle is a `convex3`, hit from either side.
+
+## Using it
+
+**Write a block** (a cook, a test). From `collision3`'s tests, a floor and a wall:
+
+```cpp
+Static3Writer w;
+w.init(mem_general());
+u32 a = w.add_vertex(point3{-5, 0, -5}), b = w.add_vertex(point3{5, 0, -5}),
+    c = w.add_vertex(point3{5, 0, 5}),   d = w.add_vertex(point3{-5, 0, 5});
+w.add_triangle(a, c, b, L_GROUND, 7); // counter-clockwise from above; surface word 7
+w.add_triangle(a, d, c, L_GROUND, 7);
+w.add_hull(hull, placement3_at(point3{2, 0.5f, 0}), L_PROP, 22); // a hull3, placed
+w.write(bytes); // the BVH is built here
+w.free();
+```
+
+**Read and ask it** without an engine:
+
+```cpp
+Static3View v;
+const char* why = "";
+if (!static3_read(bytes.data, bytes.len, &v, &why)) { /* why says what was wrong */ }
+Static3Hit hit;
+if (static3_ray(v, ray3{point3{0, 3, 0}, vec3{0, -1, 0}}, 10.0f, 0xFFFFFFFFu, &hit)) { /* hit.t, .point, .normal, .surface */ }
+```
+
+In a game the block is installed instead: `collision3_static_add(e, bytes, size, placement, owner)`.
+
+## Quick reference
+
+Header `korvid/lok/static3.h`:
+
+| name | kind | what |
+|---|---|---|
+| `Static3Header`, `Static3Triangle`, `Static3Hull`, `Static3Node` | records | the block's header and its arrays' items |
+| `kStatic3Magic`, `kStatic3Version`, `kStatic3Empty`, `kStatic3Leaf`, `kStatic3Hull`, `kStatic3LeafItems`, `kStatic3MaxItems` | constants | the format's numbers: a child that is not there, a leaf, a hull item, the limits |
+| `Static3View` | record | a checked block's arrays in place; `triangle(i)`, `hull(i)`, `item_count()` |
+| `static3_read(data, size, out, why)` | function | checks a block; false with why |
+| `Static3Writer` | record | `init`, `free`, `add_vertex`, `add_triangle`, `add_hull`, `write` |
+| `Static3Hit` | record | `t`, `point`, `normal`, `item`, `layer`, `surface`, `hit` |
+| `static3_ray(v, ray, max_t, layers, out)` | function | the nearest shape a ray enters |
+| `static3_cast(v, mover, delta, layers, out)` | function | the first shape a moving shape meets |
+| `Static3Item`, `Static3Visit`, `static3_each(v, box, layers, visit, user)` | record, function type, function | every shape whose box touches a box |
+| `static3_overlaps(v, shape, layers)` | function | whether a shape overlaps anything |
+
+The module registers nothing with the engine; it has no `ModuleDesc`.
+
+## Behaviour worth knowing
+
+- **A block is content, not state.** Nothing of it is hashed or saved.
+- **Triangles have two sides.** A ray or a mover meets a triangle from behind as from in
+  front; the normal faces whoever asked.
+- **A triangle with no area is refused** by `add_triangle`, and so is one that names a
+  vertex not added.
+- **A hull's placement has no scale.** `add_hull` turns and moves a hull; a scaled hull is
+  another hull.
+- **At most 16,777,216 items** (triangles and hulls together), four to a leaf.
+- **Ties go to the walk's order**, which the bytes fix: two shapes hit at the same `t` give
+  the one the walk meets first, the same on every platform.
+- **A block the writer did not make** may pass the reader and be deeper than the walk's
+  stack (160 entries; the writer's trees need at most 133). The walk then stops short:
+  shapes are missed, nothing is read out of bounds. The tests flip every byte of a block in
+  turn and walk whatever still reads, under the address sanitizer.
+
+## Not in this module
+
+Placing a block in the world, several at once, owners, the queries a game calls:
+[collision3](../collision3/README.md). The cook that fills a writer from a level's
+colliders, the `.lok` and the `.nok`: planned in
+[3D slice 3](../../docs/PRDs/3D-Slice-3-PRD.md), not built.
+
+## Seen in
+
+`collision3` (its static world and its tests); `lok`'s own tests (`tests/static3_test.cc`:
+random worlds against a pass over every shape).
+
+## See also
+
+- [collision3](../collision3/README.md): where a block is installed and asked.
+- [math](../math/README.md#quick-reference): `convex3` and the tests each shape is held to.
+- [mok](../mok/README.md): the model format, which carries a model's colliders to the cook.

@@ -84,6 +84,13 @@ convex3 convex3_moved(const convex3& s, vec3 v) {
     return m;
 }
 
+convex3 convex3_placed(const convex3& s, point3 position, quat rotation) {
+    convex3 m = s;
+    for (point3& p : m.p) p = position + rotate(rotation, as_vec(p));
+    m.rot = quat_to_mat3(rotation) * s.rot;
+    return m;
+}
+
 aabb3 convex3_bounds(const convex3& s) {
     aabb3 b = aabb3_empty();
     switch (s.kind) {

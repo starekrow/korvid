@@ -113,6 +113,9 @@ convex3 convex3_of(const hull3* hull, point3 position, quat rotation = quat{});
 
 // The shape moved by v.
 convex3 convex3_moved(const convex3& s, vec3 v);
+// The shape turned by `rotation` about the origin and then moved to `position`: from a
+// frame's own space into the space the frame is placed in.
+convex3 convex3_placed(const convex3& s, point3 position, quat rotation);
 // A box around the shape, radius included.
 aabb3 convex3_bounds(const convex3& s);
 // The core's point farthest along `dir` (the lowest corner index of a tie).

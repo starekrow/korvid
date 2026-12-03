@@ -2,6 +2,8 @@
 #include "collision3_internal.h"
 #include "korvid/core/arena.h"
 #include "korvid/core/engine.h"
+#include "korvid/core/log.h"
+#include "korvid/lok/static3.h"
 #include "korvid/core/profile.h"
 #include "korvid/math/fields3.h"
 #include "korvid/scene3/module.h"
@@ -22,10 +24,23 @@ constinit const EventTypeDesc k_events[] = {
 
 typedef Coll3Pair Pair;
 
+// An installed block: where it is, whose it is. Changed on the main thread outside the tick
+// only, so the queries read the list from any system without a declaration.
+struct StaticWorld {
+    u32         id = 0;
+    Static3View view;
+    point3      position;
+    quat        rotation;
+    bool        placed = false; // not at the origin unturned: asked in its own space
+    Handle      owner;
+};
+
 struct Collision3State {
-    Array<Pair>     prev; // sorted, from the last tick
-    Array<Pair>     now;
-    Collision3Stats stats;
+    Array<Pair>        prev; // sorted, from the last tick
+    Array<Pair>        now;
+    Array<StaticWorld> statics; // in the order added
+    u32                next_static = 1;
+    Collision3Stats    stats;
 };
 
 int compare_pairs(const Pair& a, const Pair& b) {
@@ -69,14 +84,14 @@ void broadphase(TickContext& ctx) {
 bool collision3_startup(Engine&, ModuleInstance& self) {
     Collision3State* s = arena_push<Collision3State>(self.arena);
     if (!s) return false;
-    s->prev.alloc = s->now.alloc = &self.general;
+    s->prev.alloc = s->now.alloc = s->statics.alloc = &self.general;
     self.set_state(s);
     return true;
 }
 
 void collision3_shutdown(Engine&, ModuleInstance& self) {
     Collision3State* s = self.state_as<Collision3State>();
-    if (s) { s->prev.free(); s->now.free(); }
+    if (s) { s->prev.free(); s->now.free(); s->statics.free(); }
 }
 
 constinit const SystemDesc k_systems[] = {
@@ -131,9 +146,100 @@ const Collision3Stats* collision3_stats(Engine& e) {
     return s ? &s->stats : nullptr;
 }
 
+// ---- the static world --------------------------------------------------------------------------
+
+namespace {
+
+bool owner_alive(Engine& e, Handle owner) {
+    if (owner.is_null()) return true;
+    KTable* t = engine_ktable_of(e, owner);
+    return t && t->valid(owner);
+}
+
+// Installations whose owner died: gone from the list. On the main thread, outside the tick.
+void drop_orphans(Engine& e, Collision3State& s) {
+    u32 kept = 0;
+    for (u32 i = 0; i < s.statics.len; ++i)
+        if (owner_alive(e, s.statics[i].owner)) s.statics[kept++] = s.statics[i];
+    s.statics.len = kept;
+}
+
+} // namespace
+
+u32 collision3_static_add(Engine& e, const u8* bytes, usize size, const Placement3& at, Handle owner) {
+    Collision3State* s = engine_module_state_as<Collision3State>(e, "collision3");
+    if (!s) return 0;
+    drop_orphans(e, *s);
+    StaticWorld w;
+    const char* why = "";
+    if (!static3_read(bytes, size, &w.view, &why)) {
+        KV_ERROR("collision3", "static world refused: %s", why);
+        return 0;
+    }
+    if (at.scale != vec3_one()) KV_WARN("collision3", "a static world's scale is not applied: (%g, %g, %g)", (f64)at.scale.x, (f64)at.scale.y, (f64)at.scale.z);
+    w.id = s->next_static++;
+    w.position = at.position;
+    w.rotation = at.rotation;
+    w.placed = at.position != point3{} || at.rotation != quat{};
+    w.owner = owner;
+    s->statics.push(w);
+    return w.id;
+}
+
+void collision3_static_remove(Engine& e, u32 id) {
+    Collision3State* s = engine_module_state_as<Collision3State>(e, "collision3");
+    if (!s) return;
+    drop_orphans(e, *s);
+    u32 kept = 0;
+    for (u32 i = 0; i < s->statics.len; ++i)
+        if (s->statics[i].id != id) s->statics[kept++] = s->statics[i];
+    s->statics.len = kept;
+}
+
+u32 collision3_static_count(Engine& e) {
+    Collision3State* s = engine_module_state_as<Collision3State>(e, "collision3");
+    u32 n = 0;
+    for (u32 i = 0; s && i < s->statics.len; ++i) n += owner_alive(e, s->statics[i].owner);
+    return n;
+}
+
 // ---- queries ----------------------------------------------------------------------------------
 
 namespace {
+
+// fn(world) for every installed block that is answering, in the order added.
+template <class F>
+void each_static(TickContext& ctx, F fn) {
+    Collision3State* s = engine_module_state_as<Collision3State>(*ctx.engine, "collision3");
+    for (u32 i = 0; s && i < s->statics.len; ++i)
+        if (owner_alive(*ctx.engine, s->statics[i].owner)) fn(s->statics[i]);
+}
+
+// A shape of the world in a block's own space, and a block's answer back in the world.
+convex3 into(const StaticWorld& w, const convex3& s) {
+    if (!w.placed) return s;
+    quat back = conjugate(w.rotation);
+    return convex3_placed(s, as_point(rotate(back, point3{} - w.position)), back);
+}
+vec3 into(const StaticWorld& w, vec3 v) { return w.placed ? rotate(conjugate(w.rotation), v) : v; }
+Hit3 out_of(const StaticWorld& w, const Static3Hit& h) {
+    Hit3 hit;
+    hit.t = h.t; hit.surface = h.surface; hit.hit = true; hit.world = true;
+    hit.point = w.placed ? w.position + rotate(w.rotation, as_vec(h.point)) : h.point;
+    hit.normal = w.placed ? rotate(w.rotation, h.normal) : h.normal;
+    return hit;
+}
+bool static_ray(const StaticWorld& w, const ray3& ray, f32 max_t, u32 layers, Hit3* out) {
+    ray3 local = ray;
+    if (w.placed) {
+        local.origin = as_point(rotate(conjugate(w.rotation), ray.origin - w.position));
+        local.dir = into(w, ray.dir);
+    }
+    Static3Hit h;
+    if (!static3_ray(w.view, local, max_t, layers, &h)) return false;
+    *out = out_of(w, h);
+    return true;
+}
 
 // fn(handle, shape) for every live collider on any of `layers`, in ktable and slot order.
 template <class F>
@@ -159,6 +265,10 @@ Hit3 ray_hit(Handle h, const ray3& ray, f32 t, vec3 normal) {
 Hit3 collision3_ray(TickContext& ctx, const ray3& ray, f32 max_t, u32 layers, Handle ignore) {
     Hit3 best;
     best.t = max_t;
+    each_static(ctx, [&](const StaticWorld& w) {
+        Hit3 hit;
+        if (static_ray(w, ray, best.t, layers, &hit) && !(best.hit && hit.t >= best.t)) best = hit;
+    });
     each_collider(ctx, layers, [&](Handle h, const convex3& s) {
         if (h == ignore) return;
         f32 t = 0.0f;
@@ -172,16 +282,21 @@ Hit3 collision3_ray(TickContext& ctx, const ray3& ray, f32 max_t, u32 layers, Ha
 
 u32 collision3_ray_all(TickContext& ctx, const ray3& ray, f32 max_t, u32 layers, Array<Hit3>& out) {
     u32 first = out.len;
+    // Nearest first, kept stable: an equal t goes after those already in.
+    auto add = [&](const Hit3& hit) {
+        out.push(hit);
+        u32 j = out.len - 1;
+        for (; j > first && out[j - 1].t > hit.t; --j) out[j] = out[j - 1];
+        out[j] = hit;
+    };
+    each_static(ctx, [&](const StaticWorld& w) {
+        Hit3 hit;
+        if (static_ray(w, ray, max_t, layers, &hit)) add(hit);
+    });
     each_collider(ctx, layers, [&](Handle h, const convex3& s) {
         f32 t = 0.0f;
         vec3 n;
-        if (!ray3_convex(ray, max_t, s, &t, &n)) return;
-        // Nearest first, kept stable: an equal t goes after those already in.
-        Hit3 hit = ray_hit(h, ray, t, n);
-        out.push(hit);
-        u32 j = out.len - 1;
-        for (; j > first && out[j - 1].t > t; --j) out[j] = out[j - 1];
-        out[j] = hit;
+        if (ray3_convex(ray, max_t, s, &t, &n)) add(ray_hit(h, ray, t, n));
     });
     return out.len - first;
 }
@@ -193,10 +308,15 @@ Hit3 collision3_cast(TickContext& ctx, const convex3& shape, vec3 delta, u32 lay
     // Everywhere the mover goes, and the tolerance a cast calls a hit beyond it.
     vec3 slack{k_cast3_tolerance, k_cast3_tolerance, k_cast3_tolerance};
     aabb3 swept{pmin(from.min, from.min + delta) - slack, pmax(from.max, from.max + delta) + slack};
+    each_static(ctx, [&](const StaticWorld& w) {
+        Static3Hit h;
+        if (static3_cast(w.view, into(w, shape), into(w, delta), layers, &h) && !(best.hit && h.t >= best.t)) best = out_of(w, h);
+    });
     each_collider(ctx, layers, [&](Handle h, const convex3& s) {
         if (h == ignore || !aabb3_overlaps(swept, convex3_bounds(s))) return;
         Cast3 c;
         if (!convex3_cast(shape, delta, s, &c) || (best.hit && c.t >= best.t)) return;
+        best = Hit3{};
         best.entity = h; best.t = c.t; best.point = c.point; best.normal = c.normal; best.hit = true;
     });
     return best;
@@ -211,6 +331,12 @@ u32 collision3_overlap(TickContext& ctx, const convex3& shape, u32 layers, Array
         ++n;
     });
     return n;
+}
+
+bool collision3_static_overlaps(TickContext& ctx, const convex3& shape, u32 layers) {
+    bool any = false;
+    each_static(ctx, [&](const StaticWorld& w) { any = any || static3_overlaps(w.view, into(w, shape), layers); });
+    return any;
 }
 
 } // namespace kv

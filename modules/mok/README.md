@@ -8,10 +8,12 @@ the texture format, `.ktex`. goldberg writes them (its `gltf`, `blend` and `ktex
 ## How it works
 
 **A `.mok`** is a header, a table of sections (strings, meshes, primitives, vertices, indices,
-materials, nodes, roots), each 16-aligned, little-endian, no pointers: a program reads it in
+materials, nodes, roots, and the colliders with their points, planes, edges and indices),
+each 16-aligned, little-endian, no pointers: a program reads it in
 place. `mok_read` checks the header, the version, every section's size and every reference
 (each index below its primitive's vertex count, each material, mesh, parent and string inside
-its table, the node tree acyclic) before anything trusts the file.
+its table, the node tree acyclic, each collider's node, shape and ranges) before anything
+trusts the file.
 
 **Vertices** are quantized, 28 bytes (`MokVertex`): position as three 16-bit fractions of the
 primitive's box; normal and tangent octahedral in two signed 16-bit numbers each, the tangent's
@@ -19,6 +21,12 @@ handedness beside the position; two uv sets as half floats; a linear color in fo
 Indices are 16-bit where a primitive's vertices allow. Materials are glTF's metal/roughness
 fields and their textures by asset path, each with its sampler, uv set and texture transform.
 Nodes keep their names, placements and glTF `extras` (JSON text).
+
+**Colliders** (version 2, 3D slice 3) are what the cook found by convention, a
+`MokCollider` each: the node it belongs to and whose space it is in, a layer and a surface
+word, and its shape: a hull with its planes and edges baked (`MokView::hull` gives the
+`hull3`), a triangle mesh, or a box, sphere or capsule. Plain floats, not quantized. A
+reader makes nothing of them; `model3` hands them on as records.
 
 **A `.ktex`** is RGBA8, sRGB or linear, with its mip levels largest first. `ktex_make` makes
 them by a 2 x 2 box, a color image in linear light (decoded and encoded with kv's math), a
@@ -44,6 +52,7 @@ Header `korvid/mok/mok.h`:
 |---|---|---|
 | `MokHeader`, `MokSectionEntry`, `MokSection` | records, enum | the file's frame |
 | `MokVertex`, `MokPrimitive`, `MokMesh`, `MokMaterial`, `MokTexture`, `MokNode`, `MokAlpha` | records, enum | the sections' items |
+| `MokCollider`, `MokColliderShape` | record, enum | a collider: `node`, `name`, `shape` (`Hull`, `Mesh`, `Box`, `Sphere`, `Capsule`), `layer`, `surface`, `a`, `b`, `rotation`, `half`, `radius`, its ranges |
 | `MokPrimitiveFlags`, `MokMaterialFlags`, `kMokMagic`, `kMokVersion`, `kMokNone` | constants | |
 | `MokView`, `mok_read(data, size, &view, &why)` | record, function | a checked file in place; `data` 16-aligned |
 | `MokWriter` | record | the sections built up, `write` appends the file |

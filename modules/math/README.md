@@ -207,7 +207,7 @@ Header `korvid/math/collide3.h` (the collision shapes; `collision3` builds on th
 | `hull3`, `Hull3Storage`, `hull3_of(storage)`, `hull3_build(points, count, out)` | records, functions | a convex hull (corners, planes, edges) and the builder from points; at most `k_hull3_max_points` (64) corners |
 | `k_hull3_max_points`, `k_hull3_max_planes`, `k_hull3_max_edges` | constants | a hull's limits |
 | `convex3`, `Convex3Kind`, `convex3_of(shape)` | record, enum, functions | any of the shapes as a core (`Point`, `Segment`, `Triangle`, `Box`, `Hull`) and a `radius` around it |
-| `convex3_moved(s, v)`, `convex3_bounds(s)`, `convex3_support(s, dir)` | functions | the shape moved; its box; its core's farthest point along a direction |
+| `convex3_moved(s, v)`, `convex3_placed(s, position, rotation)`, `convex3_bounds(s)`, `convex3_support(s, dir)` | functions | the shape moved; turned and moved; its box; its core's farthest point along a direction |
 | `closest_on_segment(s, p, t)`, `closest_on_triangle(t, p)`, `closest_on_obb(b, p)` | functions | the nearest point of a shape to a point |
 | `closest_segments(a, b, on_a, on_b)`, `closest_segment_triangle(s, t, on_s, on_t)` | functions | the nearest points of two shapes; return the distance squared |
 | `convex3_distance(a, b, on_a, on_b)` | function | the distance between two cores (radii not counted), and the points; 0 when they touch or cross |

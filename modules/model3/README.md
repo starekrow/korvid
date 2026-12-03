@@ -55,9 +55,12 @@ Header `korvid/model3/model3.h`:
 
 | name | kind | what |
 |---|---|---|
-| `Model3` | record | `nodes`, `primitives`, `roots`, what it made (`meshes`, `materials`, `textures`), `box`, `ok` |
+| `Model3` | record | `nodes`, `primitives`, `roots`, `colliders` (and the arrays they point into), what it made (`meshes`, `materials`, `textures`), `box`, `ok` |
 | `Model3Node` | record | `name`, `parent`, `first_primitive`, `primitive_count`, `local`, `extras` |
 | `Model3Primitive` | record | `mesh`, `material` (render3 handles), `box` in its node's space |
+| `Model3Collider`, `Model3ColliderShape` | record, enum | a collider the cook found: `name`, `node`, `shape`, `layer`, `surface`, `a`, `b`, `rotation`, `half`, `radius`, `hull`, `points`, `indices` |
+| `model3_node_placements(m, at, out)` | function | each node's world placement |
+| `model3_collider_convex(c, node, out)` | function | a hull, box, sphere or capsule collider as a `convex3` under its node; false for a mesh |
 | `model3_build(r, mok, size, read, user, out, why)` | function | the model from its bytes; false with `why` when the file is refused |
 | `model3_free(r, m)` | function | destroys what it made |
 | `model3_instances(m, at, out)` | function | each primitive's mesh, material and world placement |
@@ -72,12 +75,19 @@ Header `korvid/model3/module.h`: `model3_module`. What it registers: the asset k
 
 - **One texture per path per model**: two materials naming one `.ktex` share it; two models
   naming one each make their own (the cook writes a copy per model, too).
+- **Colliders are records, and nothing is made of them.** `Model3::colliders` is what the
+  cook found by convention (`*_col` nodes, `collider` properties;
+  [goldberg](../../tools/goldberg/README.md#converters)), each in its node's space. No row
+  gets a `Collider3` by spawning a model: a game turns the records into rows or static
+  collision. A node's scale is not applied to a collider (`model3_collider_convex`).
 - **The build runs on the main thread**, and makes every mesh and texture in one go: a large
   model costs that frame.
 
 ## Not in this module
 
-The cook (`tools/goldberg`, `modules/mok`), lights (`light3`), animation and skins (3D slice 3).
+The cook (`tools/goldberg`, `modules/mok`), lights (`light3`), animation and skins (3D slice 4),
+collision ([collision3](../collision3/README.md): a model's colliders are handed on, not
+installed).
 
 ## Seen in
 

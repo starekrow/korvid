@@ -136,6 +136,18 @@ bool mok_read(const u8* data, usize size, MokView* out, const char** why) {
     if (!items(MokSection::Roots, sizeof(u32), &p, &n)) return fail(why, "the roots' size"), false;
     v.roots = Span<const u32>((const u32*)p, n);
 
+    if (!items(MokSection::Colliders, sizeof(MokCollider), &p, &n)) return fail(why, "the colliders' size"), false;
+    v.colliders = Span<const MokCollider>((const MokCollider*)p, n);
+    if (!items(MokSection::ColliderPoints, sizeof(point3), &p, &n)) return fail(why, "the collider points' size"), false;
+    v.collider_points = Span<const point3>((const point3*)p, n);
+    if (!items(MokSection::ColliderPlanes, sizeof(plane3), &p, &n)) return fail(why, "the collider planes' size"), false;
+    v.collider_planes = Span<const plane3>((const plane3*)p, n);
+    v.collider_edges = (const u8*)base[(u32)MokSection::ColliderEdges];
+    u64 edge_bytes = bytes[(u32)MokSection::ColliderEdges];
+    v.collider_edges_size = edge_bytes;
+    if (!items(MokSection::ColliderIndices, sizeof(u32), &p, &n)) return fail(why, "the collider indices' size"), false;
+    v.collider_indices = Span<const u32>((const u32*)p, n);
+
     auto str_ok = [&](u32 at) { return at == kMokNone || at < v.strings_size; };
     auto tex_ok = [&](const MokTexture& t) { return str_ok(t.path) && t.uv_set < 2 && t.min_filter < 3 && t.wrap_s < 3 && t.wrap_t < 3; };
     for (const MokMaterial& m : v.materials) {
@@ -175,6 +187,24 @@ bool mok_read(const u8* data, usize size, MokView* out, const char** why) {
     }
     for (u32 r : v.roots)
         if (r >= v.nodes.len || v.nodes[r].parent != kMokNone) return fail(why, "a root that is not a root node"), false;
+    for (const MokCollider& cl : v.colliders) {
+        if (!str_ok(cl.name) || (cl.node != kMokNone && cl.node >= v.nodes.len) || cl.shape > (u32)MokColliderShape::Capsule) return fail(why, "a collider's fields"), false;
+        if (cl.first_point > v.collider_points.len || cl.point_count > v.collider_points.len - cl.first_point) return fail(why, "a collider's points"), false;
+        if (cl.first_plane > v.collider_planes.len || cl.plane_count > v.collider_planes.len - cl.first_plane) return fail(why, "a collider's planes"), false;
+        if ((u64)cl.first_edge * 2 > edge_bytes || (u64)cl.edge_count * 2 > edge_bytes - (u64)cl.first_edge * 2) return fail(why, "a collider's edges"), false;
+        if (cl.first_index > v.collider_indices.len || cl.index_count > v.collider_indices.len - cl.first_index) return fail(why, "a collider's indices"), false;
+        if (cl.shape == (u32)MokColliderShape::Hull) {
+            if (cl.point_count < 4 || cl.point_count > k_hull3_max_points || cl.plane_count < 4 || cl.plane_count > k_hull3_max_planes || cl.edge_count > k_hull3_max_edges)
+                return fail(why, "a hull collider's counts"), false;
+            for (u32 i = 0; i < cl.edge_count * 2; ++i)
+                if (v.collider_edges[(usize)cl.first_edge * 2 + i] >= cl.point_count) return fail(why, "a hull collider's edge names no corner of it"), false;
+        }
+        if (cl.shape == (u32)MokColliderShape::Mesh) {
+            if (cl.index_count % 3) return fail(why, "a mesh collider's indices are not triangles"), false;
+            for (u32 i = 0; i < cl.index_count; ++i)
+                if (v.collider_indices[cl.first_index + i] >= cl.point_count) return fail(why, "a mesh collider's index past its points"), false;
+        }
+    }
     *out = v;
     return true;
 }
@@ -184,11 +214,13 @@ bool mok_read(const u8* data, usize size, MokView* out, const char** why) {
 void MokWriter::init(Allocator* a) {
     strings.alloc = a; meshes.alloc = a; primitives.alloc = a; vertices.alloc = a;
     indices.alloc = a; materials.alloc = a; nodes.alloc = a; roots.alloc = a;
+    colliders.alloc = a; collider_points.alloc = a; collider_planes.alloc = a; collider_edges.alloc = a; collider_indices.alloc = a;
 }
 
 void MokWriter::free() {
     strings.free(); meshes.free(); primitives.free(); vertices.free();
     indices.free(); materials.free(); nodes.free(); roots.free();
+    colliders.free(); collider_points.free(); collider_planes.free(); collider_edges.free(); collider_indices.free();
 }
 
 u32 MokWriter::add_string(const char* s) {
@@ -210,6 +242,11 @@ void MokWriter::write(Array<u8>& out) const {
         {MokSection::Materials, materials.len, materials.data, (u64)materials.len * sizeof(MokMaterial)},
         {MokSection::Nodes, nodes.len, nodes.data, (u64)nodes.len * sizeof(MokNode)},
         {MokSection::Roots, roots.len, roots.data, (u64)roots.len * sizeof(u32)},
+        {MokSection::Colliders, colliders.len, colliders.data, (u64)colliders.len * sizeof(MokCollider)},
+        {MokSection::ColliderPoints, collider_points.len, collider_points.data, (u64)collider_points.len * sizeof(point3)},
+        {MokSection::ColliderPlanes, collider_planes.len, collider_planes.data, (u64)collider_planes.len * sizeof(plane3)},
+        {MokSection::ColliderEdges, collider_edges.len, collider_edges.data, collider_edges.len},
+        {MokSection::ColliderIndices, collider_indices.len, collider_indices.data, (u64)collider_indices.len * sizeof(u32)},
     };
     const u32 n = (u32)(sizeof parts / sizeof parts[0]);
     usize start = out.len;

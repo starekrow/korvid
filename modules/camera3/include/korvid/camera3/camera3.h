@@ -8,6 +8,13 @@
 // `offset`: in the world's axes (`offset_in_world`, the default: the Diablo-like camera, a
 // fixed angle and distance whatever way the entity faces) or in the entity's own frame (a
 // chase camera). A stale `follow` leaves the camera at `placement`.
+//
+// The pointer. A click is something the sim casts as a ray in the world, so it never sees a
+// pixel or a window: each tick, in the Input phase, the module writes the resource
+// "camera3.pointer" (Pointer3) from the mouse the sim sampled and the view the last frame
+// drew, so the ray goes through what the player saw under the pointer. A Sim system reads
+// it (`.reads = "camera3.pointer"`) and casts it when its action goes down
+// (collision3_ray). It is input, like the actions: not part of the state hash.
 #pragma once
 #include "korvid/core/handle.h"
 #include "korvid/render/types3.h"
@@ -47,6 +54,18 @@ Placement3 camera3_orbit(point3 target, f32 yaw, f32 pitch, f32 distance);
 
 // The view a frame draws: `cam` with its follow applied at `alpha`. Not written back.
 View3 camera3_resolve(Engine& e, const Camera3& cam, f32 alpha);
+
+// The ray through the pixel (x, y) of `view` drawn `width` by `height` pixels: the window's
+// pixels, origin at the top left, +y down, as the mouse has them. From the camera's position
+// for a perspective view, from the near plane under the pixel for an orthographic one; its
+// direction is unit length.
+ray3 camera3_ray(const View3& view, f32 x, f32 y, f32 width, f32 height);
+
+// The pointer for the sim: the resource "camera3.pointer". Plain floats.
+struct Pointer3 {
+    ray3 ray;         // in the world, through what is under the pointer; unit direction
+    f32  over = 0.0f; // 1 when the pointer is over the main window's view, else 0: the ray is then the last one that was
+};
 
 // The camera, or null if the module is not started. For code outside the schedule.
 Camera3* camera3_camera(Engine& e);

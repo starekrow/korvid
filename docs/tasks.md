@@ -70,6 +70,9 @@ the [module catalog](README.md#modules) has everything.
 - **Draw debug shapes in 3D:** [debug3](../modules/debug3/README.md), `debug3_box`, `debug3_axes`
 - **Detect when two things touch in 3D:** [collision3](../modules/collision3/README.md), `Collider3`, `Overlap3Begin`, `Overlap3End`
 - **Find what a ray or a moving shape would hit in 3D:** [collision3](../modules/collision3/README.md#quick-reference), `collision3_ray`, `collision3_cast`, `collision3_overlap`
+- **Give a model colliders in Blender:** [goldberg](../tools/goldberg/README.md#converters), a `*_col` node, the `collider`, `layer` and `surface` properties; [viewer3](../tools/viewer3/README.md) draws them
+- **Put walls and floors that never move in the way:** [collision3](../modules/collision3/README.md#using-it), `collision3_static_add`; [lok](../modules/lok/README.md), `Static3Writer`
+- **Find what is under the mouse in a 3D world:** [camera3](../modules/camera3/README.md), `camera3.pointer`, `camera3_ray`; [collision3](../modules/collision3/README.md#using-it), `collision3_ray`
 - **Test two shapes against each other without the engine:** [math](../modules/math/README.md#quick-reference), `convex3`, `convex3_distance`, `convex3_cast`, `ray3_convex`
 - **Put sprites under or over the 3D world:** [render3](../modules/render3/README.md), `View3::layer`
 - **Load a model made in Blender or saved as glTF:** [model3](../modules/model3/README.md), `model3_load`, `model3_spawn`; [goldberg](../tools/goldberg/README.md), `.blend`, `.gltf`, `.glb` cooked to `.mok`

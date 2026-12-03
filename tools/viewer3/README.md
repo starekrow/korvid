@@ -35,8 +35,10 @@ nearer, F to frame again, not over the panel), and camera3's free camera (F8) an
 (F7). F12 writes `viewer3-N.ppm` in the working folder.
 
 **The panel** (Krome, `assets/ui/viewer.kim`): the model's statistics (nodes, meshes,
-primitives, vertices, triangles, materials, textures and their memory, from the `.mok`), the
-debug view, the tonemap and exposure, MSAA, the light (a sky-and-ground ambient, a sun with
+primitives, colliders, vertices, triangles, materials, textures and their memory, from the `.mok`), the
+debug view, the tonemap and exposure, MSAA, the model's colliders drawn over it (what the
+cook found by convention, `*_col` nodes and `collider` properties: hulls yellow, boxes
+orange, spheres and capsules green, a mesh collider's triangles blue), the light (a sky-and-ground ambient, a sun with
 its strength and turn, up to four point lights on a ring about the model, turning if asked,
 their intensity scaled by the model's size), exponential fog scaled by its size, the gradient
 sky; the node tree; each material's mode, factors and maps.

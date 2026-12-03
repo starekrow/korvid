@@ -65,6 +65,7 @@ void model3_free(Renderer* r, Model3& m) {
     }
     m.nodes.free(); m.primitives.free(); m.roots.free();
     m.meshes.free(); m.materials.free(); m.textures.free(); m.strings.free();
+    m.colliders.free(); m.collider_points.free(); m.collider_planes.free(); m.collider_edges.free(); m.collider_indices.free();
     m.ok = false;
 }
 
@@ -73,6 +74,7 @@ bool model3_build(Renderer* r, const u8* bytes, usize size, Model3ReadFn read, v
     Allocator* a = mem_general();
     out.nodes.alloc = a; out.primitives.alloc = a; out.roots.alloc = a;
     out.meshes.alloc = a; out.materials.alloc = a; out.textures.alloc = a; out.strings.alloc = a;
+    out.colliders.alloc = a; out.collider_points.alloc = a; out.collider_planes.alloc = a; out.collider_edges.alloc = a; out.collider_indices.alloc = a;
     MokView v;
     if (!mok_read(bytes, size, &v, why)) return false;
 
@@ -182,6 +184,34 @@ bool model3_build(Renderer* r, const u8* bytes, usize size, Model3ReadFn read, v
     extras_at.free();
     for (u32 root : v.roots) out.roots.push(root);
 
+    // The colliders: their arrays copied whole (a collider's ranges are the file's), the
+    // pointers made once the arrays are in.
+    for (const point3& p : v.collider_points) out.collider_points.push(p);
+    for (const plane3& p : v.collider_planes) out.collider_planes.push(p);
+    for (u64 k = 0; k < v.collider_edges_size; ++k) out.collider_edges.push(v.collider_edges[k]);
+    for (u32 ix : v.collider_indices) out.collider_indices.push(ix);
+    for (const MokCollider& mc : v.colliders) {
+        Model3Collider c;
+        c.name = name_intern(v.str(mc.name));
+        c.node = mc.node;
+        c.shape = (Model3ColliderShape)mc.shape;
+        c.layer = mc.layer;
+        c.surface = mc.surface;
+        c.a = point3{mc.a[0], mc.a[1], mc.a[2]};
+        c.b = point3{mc.b[0], mc.b[1], mc.b[2]};
+        c.rotation = quat{mc.rotation[0], mc.rotation[1], mc.rotation[2], mc.rotation[3]};
+        c.half = vec3{mc.half[0], mc.half[1], mc.half[2]};
+        c.radius = mc.radius;
+        if (mc.shape == (u32)MokColliderShape::Hull)
+            c.hull = hull3{out.collider_points.data + mc.first_point, out.collider_planes.data + mc.first_plane, out.collider_edges.data + (usize)mc.first_edge * 2,
+                           mc.point_count, mc.plane_count, mc.edge_count};
+        if (mc.shape == (u32)MokColliderShape::Mesh) {
+            c.points = Span<const point3>(out.collider_points.data + mc.first_point, mc.point_count);
+            c.indices = Span<const u32>(out.collider_indices.data + mc.first_index, mc.index_count);
+        }
+        out.colliders.push(c);
+    }
+
     // Its box at the origin.
     Array<Placement3> world;
     world.alloc = a;
@@ -195,6 +225,20 @@ bool model3_build(Renderer* r, const u8* bytes, usize size, Model3ReadFn read, v
     world.free();
     if (!aabb3_valid(out.box)) out.box = aabb3{};
     out.ok = true;
+    return true;
+}
+
+void model3_node_placements(const Model3& m, const Placement3& at, Array<Placement3>& out) { world_of(m, at, out); }
+
+bool model3_collider_convex(const Model3Collider& c, const Placement3& node, convex3* out) {
+    switch (c.shape) {
+    case Model3ColliderShape::Hull: *out = convex3_of(&c.hull, point3{}); break;
+    case Model3ColliderShape::Box: *out = convex3_of(obb3{c.a, c.rotation, c.half}); break;
+    case Model3ColliderShape::Sphere: *out = convex3_of(sphere3{c.a, c.radius}); break;
+    case Model3ColliderShape::Capsule: *out = convex3_of(capsule3{c.a, c.b, c.radius}); break;
+    case Model3ColliderShape::Mesh: return false;
+    }
+    *out = convex3_placed(*out, node.position, node.rotation);
     return true;
 }
 

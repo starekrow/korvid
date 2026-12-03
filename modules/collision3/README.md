@@ -9,9 +9,10 @@ a capsule or a box, and as one of two bodies:
 - a **solid** is in the way: what a ray, a cast or a moving body stops at.
 
 It is `collision`'s model in 3D, a milestone at a time
-([3D slice 3](../../docs/PRDs/3D-Slice-3-PRD.md)): sensors, solids, overlaps and queries
-are here; bodies that move by intent, the character controller and the static world baked
-by the cook are not built yet. It knows nothing of levels, models or rendering.
+([3D slice 3](../../docs/PRDs/3D-Slice-3-PRD.md)): sensors, solids, overlaps, the static
+world and the queries are here; bodies that move by intent and the character controller
+are not built yet. It knows nothing of levels, models or rendering: the static world is
+handed to it as bytes.
 
 ## How it works
 
@@ -32,10 +33,19 @@ walked over the larger's grid. A pair that cannot meet is never looked at
 answers overlaps, and casts by stepping. The same inputs take the same path on every
 platform ([principle 1](../../docs/principles.md#1-deterministic-behavior)).
 
-**Queries** run over the colliders as they stand when called, sensors and solids alike,
-picked by layer: `collision3_ray` the nearest collider a ray enters, `collision3_ray_all`
-every one in order, `collision3_cast` the first a moving shape meets and how far it got,
-`collision3_overlap` what a shape touches.
+**The static world** is what never moves: triangle meshes and convex hulls baked by the
+cook into a block with a BVH ([lok](../lok/README.md)'s `static3`), each shape with a layer
+and a surface word of the game's. `collision3_static_add` installs a block's bytes, read in
+place, at a placement (a rotation and a position); several may be live, and one given an
+owner stops answering when that entity dies. It is content, not state: not hashed, not
+saved.
+
+**Queries** run over the static world and the colliders as they stand when called, sensors
+and solids alike, picked by layer: `collision3_ray` the nearest thing a ray enters,
+`collision3_ray_all` every one in order, `collision3_cast` the first a moving shape meets
+and how far it got, `collision3_overlap` the colliders a shape touches and
+`collision3_static_overlaps` whether it touches the static world. A hit says which it met
+(`Hit3::world`, `entity`) and, for the static world, the surface word there.
 
 ## Using it
 
@@ -88,6 +98,24 @@ Array<Handle> near = array_in<Handle>(mem_scratch());
 collision3_overlap(ctx, convex3_of(aabb3{lo, hi}), L_ACTOR, near);
 ```
 
+**Install static collision.** A baked block's bytes (a level's, once levels are built; a
+`Static3Writer`'s in a test), from the main thread outside the tick:
+
+```cpp
+u32 id = collision3_static_add(e, bytes, size, placement3_at(point3{100, 2, 0}), level_root);
+// ... it answers the queries until level_root dies, or:
+collision3_static_remove(e, id);
+```
+
+**Pick what is under the pointer.** `camera3` writes the pointer as a world ray each tick
+([camera3](../camera3/README.md)); a Sim system that reads it casts it:
+
+```cpp
+const Pointer3* p = ctx.resource<const Pointer3>("camera3.pointer");
+Hit3 hit = collision3_ray(ctx, p->ray, 200.0f, L_PROP | L_GROUND);
+if (hit.hit && hit.world) { /* the ground at hit.point, of surface hit.surface */ }
+```
+
 **Draw a collider** in a dev build: `debug3_convex(ctx, collider3_shape(collider, transform))`
 ([debug3](../debug3/README.md)).
 
@@ -112,10 +140,11 @@ Header `korvid/collision3/module.h`:
 | `collision3_module` | `ModuleDesc` | the module record; kormake puts it in the list for you |
 | `collision3_pair_count(Engine&)` | function | pairs overlapping after the last broadphase |
 | `Collision3Stats`, `collision3_stats(Engine&)` | record, function | the last broadphase: `colliders`, `tested` candidate pairs, (layer, mask) `groups` |
-| `Hit3` | record | `entity`, `t`, `point`, `normal`, `hit` |
-| `collision3_ray(ctx, ray, max_t, layers, ignore)`, `collision3_ray_all(ctx, ray, max_t, layers, out)` | functions | the nearest collider a ray enters; every one, nearest first |
-| `collision3_cast(ctx, shape, delta, layers, ignore)` | function | the first collider a moving shape meets, and the fraction of the move before it |
-| `collision3_overlap(ctx, shape, layers, out)` | function | the colliders a shape overlaps |
+| `collision3_static_add(e, bytes, size, at, owner)`, `collision3_static_remove(e, id)`, `collision3_static_count(e)` | functions | installs a baked block (its id; 0 when refused); removes one; how many answer |
+| `Hit3` | record | `entity`, `t`, `point`, `normal`, `surface`, `hit`, `world` |
+| `collision3_ray(ctx, ray, max_t, layers, ignore)`, `collision3_ray_all(ctx, ray, max_t, layers, out)` | functions | the nearest thing a ray enters; every collider and each block's nearest hit, nearest first |
+| `collision3_cast(ctx, shape, delta, layers, ignore)` | function | the first thing a moving shape meets, and the fraction of the move before it |
+| `collision3_overlap(ctx, shape, layers, out)`, `collision3_static_overlaps(ctx, shape, layers)` | functions | the colliders a shape overlaps; whether it overlaps the static world |
 
 What the module registers with the engine:
 
@@ -140,6 +169,16 @@ What the module registers with the engine:
   (`k_cast3_tolerance`), never past it. A mover that starts touching or inside something
   hits it at `t = 0` only if the move goes deeper; a move out, or along, is free.
 - **A ray that starts inside hits at 0**, with the normal against its direction.
+- **The static world comes first at a tie.** Of a block and a collider hit at the same
+  `t`, the block is the answer; of two blocks, the one added first.
+- **A block's bytes are read in place.** They must outlive the installation: a level's
+  asset holds them. A block the reader refuses is not installed, and the log says why.
+- **A block's placement has no scale**, and a placed block costs each query a turn into
+  its space; one at the origin, unturned, costs nothing.
+- **A dead owner's block stops answering at once**; its slot in the list is reclaimed at
+  the next add or remove.
+- **`collision3_ray_all` gives one hit a block**, its nearest: a ray through a mesh would
+  otherwise list every triangle behind the first.
 - **Queries ask by layer alone.** `layers` picks colliders by the layers they are on; no
   mask is consulted, since the caller is not a collider.
 - **Queries walk every collider.** Each is a box test and then the shape's; a few
@@ -159,9 +198,10 @@ What the module registers with the engine:
 
 ## Not in this module
 
-Bodies that move by intent (`Move3`), the character controller, carriers and pushes; the
-static world (triangle meshes and hulls baked by the cook); hull colliders; debug drawing
-by command: all planned in [3D slice 3](../../docs/PRDs/3D-Slice-3-PRD.md), not built.
+Bodies that move by intent (`Move3`), the character controller, carriers and pushes; hull
+colliders as rows; debug drawing by command; the level cook that bakes a level's colliders
+into a block: all planned in [3D slice 3](../../docs/PRDs/3D-Slice-3-PRD.md), not built.
+The block's format and its BVH are [lok](../lok/README.md)'s.
 Rigid bodies, anything with mass, picking by a model's drawn triangles: not planned. 2D
 colliders are [collision](../collision/README.md)'s. The shapes and the tests between them
 are [math](../math/README.md#quick-reference)'s (`korvid/math/collide3.h`).
@@ -174,6 +214,8 @@ are [math](../math/README.md#quick-reference)'s (`korvid/math/collide3.h`).
 ## See also
 
 - [collision](../collision/README.md): the 2D module this follows.
+- [lok](../lok/README.md): the baked static collision a block is.
+- [camera3](../camera3/README.md): the pointer as a world ray, for a pick.
 - [scene3](../scene3/README.md): `Transform3` and the hierarchy.
 - [debug3](../debug3/README.md): `debug3_convex` draws a collider's shape.
 - [math](../math/README.md): `convex3` and the tests in `korvid/math/collide3.h`.

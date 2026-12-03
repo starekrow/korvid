@@ -7,6 +7,12 @@
 // the primitive's box, the tangent's handedness in the fourth; normal and tangent octahedral,
 // two signed 16-bit each; two uv sets as half floats; a linear color in four bytes. Indices are
 // 16-bit where a primitive's vertices allow, else 32-bit.
+//
+// Colliders (3D slice 3, version 2) are what the cook found by convention (a `*_col` node,
+// a `collider` property): each belongs to a node and is in that node's space, a hull with
+// its planes and edges baked, a triangle mesh, or a box, sphere or capsule fitted to its
+// bounds, with a layer and a surface word. Plain floats, not quantized. A model's reader
+// makes nothing of them: a game or level3 turns them into rows or static collision.
 #pragma once
 #include "korvid/core/array.h"
 #include "korvid/math/math3.h"
@@ -14,10 +20,14 @@
 namespace kv {
 
 constexpr u32 kMokMagic   = 0x4B4F4D4Bu; // "KMOK"
-constexpr u32 kMokVersion = 1;
+constexpr u32 kMokVersion = 2; // 2: colliders
 constexpr u32 kMokNone    = 0xFFFFFFFFu;
 
-enum class MokSection : u32 { Strings = 1, Meshes, Primitives, Vertices, Indices, Materials, Nodes, Roots, Count };
+enum class MokSection : u32 {
+    Strings = 1, Meshes, Primitives, Vertices, Indices, Materials, Nodes, Roots,
+    Colliders, ColliderPoints, ColliderPlanes, ColliderEdges, ColliderIndices,
+    Count
+};
 
 struct MokHeader {
     u32 magic, version, sections, flags;
@@ -99,6 +109,32 @@ struct MokNode {
     f32 translation[3], rotation[4], scale[3];
 };
 
+enum class MokColliderShape : u32 {
+    Hull,    // its points, planes and edges: a hull3 (korvid/math/collide3.h)
+    Mesh,    // its points and indices: triangles, for the static world
+    Box,     // `half` sizes turned by `rotation` around `a`
+    Sphere,  // `radius` around `a`
+    Capsule, // `radius` around the segment from `a` to `b`
+};
+
+struct MokCollider {
+    u32 node;            // the node it belongs to and whose space it is in, or kMokNone: the model's
+    u32 name;            // string offset of the collider node's name, or kMokNone
+    u32 shape;           // MokColliderShape
+    u32 layer;           // bits, as a Collider3's
+    u32 surface;         // the game's word
+    f32 a[3], b[3];
+    f32 rotation[4];
+    f32 half[3];
+    f32 radius;
+    u32 first_point, point_count; // into the collider points (three floats a point)
+    u32 first_plane, plane_count; // into the collider planes (a normal and d): a hull's
+    u32 first_edge, edge_count;   // into the collider edges (two u8 an edge, indices of its own points): a hull's
+    u32 first_index, index_count; // into the collider indices (u32, of its own points): a mesh's
+    u32 pad;
+};
+static_assert(sizeof(MokCollider) == 112, "the collider record");
+
 // A checked file, its sections in place.
 struct MokView {
     const char*         strings = nullptr;
@@ -111,13 +147,24 @@ struct MokView {
     Span<const MokMaterial>  materials;
     Span<const MokNode>      nodes;
     Span<const u32>          roots;
+    Span<const MokCollider>  colliders;
+    Span<const point3>       collider_points;
+    Span<const plane3>       collider_planes;
+    const u8*                collider_edges = nullptr;
+    u64                      collider_edges_size = 0; // bytes: two an edge
+    Span<const u32>          collider_indices;
 
+    // A hull collider's hull, in place.
+    hull3 hull(const MokCollider& c) const {
+        return hull3{collider_points.data + c.first_point, collider_planes.data + c.first_plane, collider_edges + (usize)c.first_edge * 2, c.point_count, c.plane_count, c.edge_count};
+    }
     const char* str(u32 at) const { return at == kMokNone || at >= strings_size ? "" : strings + at; }
 };
 
 // False, with why, unless every bound holds: the header, the sections, every string, every
 // primitive's vertices and indices (and each index below its vertex count), every material,
-// mesh and parent reference, the tree acyclic. `data` must be 16-aligned.
+// mesh and parent reference, the tree acyclic, every collider's node, shape and ranges (a
+// hull's edges and a mesh's indices each below its point count). `data` must be 16-aligned.
 bool mok_read(const u8* data, usize size, MokView* out, const char** why);
 
 // ---- writing (the cook) ---------------------------------------------------------------------
@@ -131,6 +178,11 @@ struct MokWriter {
     Array<MokMaterial>  materials;
     Array<MokNode>      nodes;
     Array<u32>          roots;
+    Array<MokCollider>  colliders;
+    Array<point3>       collider_points;
+    Array<plane3>       collider_planes;
+    Array<u8>           collider_edges;
+    Array<u32>          collider_indices;
 
     void init(Allocator* a);
     void free();

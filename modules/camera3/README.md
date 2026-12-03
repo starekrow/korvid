@@ -23,6 +23,12 @@ and frames fall. A stale `follow` leaves the camera at `placement`.
 **The view.** `camera3.view` runs in the Frame cycle on the main thread: `camera3_resolve`,
 then the free camera, then `renderer3_view`.
 
+**The pointer.** `camera3.pointer` runs in the Input phase, after the input is sampled:
+it writes the resource `"camera3.pointer"` (`Pointer3`) as the world ray through the pixel
+under the mouse, by `camera3_ray` over the view the last frame drew and the main window's
+size, with `over` 1 while the pointer is in that window. The sim reads the ray and casts it
+when a click's action goes down (`collision3_ray`), and so sees no pixel and no window.
+
 **The free camera** (dev and debug builds). F8 detaches the view and flies it at render rate
 from the raw input, which the sim never samples: right-drag turns, W A S D move along the
 view, Q and E down and up, Shift is four times as fast, the wheel changes the speed by a fifth
@@ -55,23 +61,34 @@ Header `korvid/camera3/camera3.h`:
 | `Camera3` | record | `placement`, `projection`, `fov_y`, `height`, `near_z`, `far_z`, `follow`, `offset`, `offset_in_world`, `enabled`, `layer`, `clear`, `clear_color`, `exposure`, `tonemap`, `view_mask`, `samples` (MSAA), `env` (the view's light, fog and sky: render's `Environment3`, 3D slice 2), `debug` (a debug view: `Debug3View`) |
 | `camera3_orbit(target, yaw, pitch, distance)` | function | a placement looking at `target`, turned and raised |
 | `camera3_resolve(engine, cam, alpha)` | function | the `View3` a frame draws |
+| `camera3_ray(view, x, y, width, height)` | function | the world ray through a pixel of a view |
+| `Pointer3` | record | `ray`, `over`: the pointer for the sim, the resource `camera3.pointer` |
 | `camera3_camera(engine)`, `camera3_free(engine)` | functions | the resource outside the schedule; whether the free camera has the view |
 | `camera3_debug(engine)` | function | the debug view F7 chose (None: the camera's own) |
 
 Header `korvid/camera3/module.h`: `camera3_module`.
 
-What the module registers with the engine: resource `camera3.camera`; system `camera3.view`
-(Frame, main thread; reads `camera3.camera`, `*[Transform3].Transform3`, `input.state`).
+What the module registers with the engine: resources `camera3.camera` and `camera3.pointer`;
+systems `camera3.view` (Frame, main thread; reads `camera3.camera`,
+`*[Transform3].Transform3`, `input.state`) and `camera3.pointer` (Input, main thread, after
+`input.sample`; reads `input.state`, writes `camera3.pointer`).
 
 ## Behaviour worth knowing
 
 - **The camera is not hashed.** It is presentation; a game that steers the sim by it keeps
   what it needs in its own state.
+- **The pointer is input, and is not recorded yet.** It is not hashed, as the actions are
+  not. A recording (`--record`) does not carry it: a replay of a game that casts it would
+  cast the live mouse's ray. Recorded values are planned
+  ([3D slice 3](../../docs/PRDs/3D-Slice-3-PRD.md), TW7a) and not built.
+- **The ray is the last frame's view.** Under a free camera (F8) it is the free camera's:
+  what is under the pointer is what the ray goes through.
 - **One view a frame.** Slice 5 draws several.
 
 ## Not in this module
 
 Mouse look with the pointer captured (relative mouse mode), collision for the camera, shake.
+What a ray hits: [collision3](../collision3/README.md)'s `collision3_ray`.
 
 ## Seen in
 

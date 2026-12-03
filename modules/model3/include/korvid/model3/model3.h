@@ -7,9 +7,14 @@
 // Mesh3 with no mesh) and every primitive a row under its node (Local3 the identity, Mesh3 its
 // mesh and material), all under one root row placed where asked, so scene3 composes them and
 // mesh3 draws them.
+//
+// A model's colliders (what the cook found by convention: a `*_col` node, a `collider`
+// property) are read into Model3::colliders as plain records and nothing is made of them
+// here: a game or level3 turns them into rows or static collision, and viewer3 draws them.
 #pragma once
 #include "korvid/core/array.h"
 #include "korvid/core/name.h"
+#include "korvid/math/math3.h"
 #include "korvid/render/types3.h"
 
 namespace kv {
@@ -33,10 +38,33 @@ struct Model3Primitive {
     aabb3   box;       // in its node's space
 };
 
+enum class Model3ColliderShape : u8 { Hull, Mesh, Box, Sphere, Capsule };
+
+// A collider, in the space of the node it belongs to (the model's own for node none).
+struct Model3Collider {
+    Name                name;           // the collider node's
+    u32                 node = 0xFFFFFFFFu; // a node index, or none: the model's
+    Model3ColliderShape shape = Model3ColliderShape::Hull;
+    u32                 layer = 1;      // bits, as a Collider3's
+    u32                 surface = 0;    // the game's word
+    point3              a, b;           // Box, Sphere: the center in `a`; Capsule: the segment's ends
+    quat                rotation;       // Box
+    vec3                half;           // Box
+    f32                 radius = 0.0f;  // Sphere, Capsule
+    hull3               hull;           // Hull: its points, planes and edges, in the model's arrays
+    Span<const point3>  points;         // Mesh: its vertices,
+    Span<const u32>     indices;        // and three indices a triangle
+};
+
 struct Model3 {
     Array<Model3Node>      nodes;
     Array<Model3Primitive> primitives;
     Array<u32>             roots;
+    Array<Model3Collider>  colliders;
+    Array<point3>          collider_points;  // what the colliders point into
+    Array<plane3>          collider_planes;
+    Array<u8>              collider_edges;
+    Array<u32>             collider_indices;
     Array<Handle>          meshes, materials, textures; // what it made, to destroy
     Array<char>            strings; // the extras' text
     aabb3                  box;     // every primitive's box at its node's world placement, the model at the origin
@@ -57,6 +85,16 @@ void model3_free(Renderer* r, Model3& m);
 // hands render3 as Mesh3Deltas (the gallery). (mesh, material, placement) per primitive.
 struct Model3Instance { Handle mesh, material; Placement3 placement; };
 void model3_instances(const Model3& m, const Placement3& at, Array<Model3Instance>& out);
+
+// Each node's world placement, the model at `at`, into `out` (cleared first), by node index.
+void model3_node_placements(const Model3& m, const Placement3& at, Array<Placement3>& out);
+
+// A hull, box, sphere or capsule collider as a collision shape (korvid/math/collide3.h),
+// placed by `node`: its node's world placement (model3_node_placements), or the model's
+// for a collider of no node. The placement's scale is not applied: a collider's sizes are
+// meters as cooked, as a Collider3's are. A hull's shape points at the model's arrays.
+// Returns: false for a mesh collider, which is triangles and no one convex shape.
+bool model3_collider_convex(const Model3Collider& c, const Placement3& node, convex3* out);
 
 // Rows in `table` (Transform3, Local3, Parent, Mesh3): a root at `at`, the nodes under it, the
 // primitives under their nodes. The root's handle, null when the table is full or the model not

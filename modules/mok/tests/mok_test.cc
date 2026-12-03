@@ -47,6 +47,33 @@ void small_model(MokWriter& w) {
     child.name = w.add_string("child"); child.parent = 0; child.mesh = kMokNone; child.extras = kMokNone;
     w.nodes.push(child);
     w.roots.push(0);
+    // Colliders of the root: a cube as a hull, one triangle as a mesh, a box.
+    point3 corners[8];
+    for (u32 i = 0; i < 8; ++i) corners[i] = point3{i & 1 ? 1.0f : -1.0f, i & 2 ? 1.0f : -1.0f, i & 4 ? 1.0f : -1.0f};
+    Hull3Storage cube;
+    hull3_build(corners, 8, &cube);
+    MokCollider hull{};
+    hull.node = 0; hull.name = w.add_string("root_col"); hull.shape = (u32)MokColliderShape::Hull; hull.layer = 2; hull.surface = 5;
+    hull.rotation[3] = 1;
+    hull.first_point = w.collider_points.len; hull.point_count = cube.point_count;
+    for (u32 i = 0; i < cube.point_count; ++i) w.collider_points.push(cube.points[i]);
+    hull.first_plane = w.collider_planes.len; hull.plane_count = cube.plane_count;
+    for (u32 i = 0; i < cube.plane_count; ++i) w.collider_planes.push(cube.planes[i]);
+    hull.first_edge = w.collider_edges.len / 2; hull.edge_count = cube.edge_count;
+    for (u32 i = 0; i < cube.edge_count * 2; ++i) w.collider_edges.push(cube.edges[i]);
+    w.colliders.push(hull);
+    MokCollider mesh{};
+    mesh.node = kMokNone; mesh.name = kMokNone; mesh.shape = (u32)MokColliderShape::Mesh; mesh.layer = 1;
+    mesh.rotation[3] = 1;
+    mesh.first_point = w.collider_points.len; mesh.point_count = 3;
+    w.collider_points.push(point3{0, 0, 0}); w.collider_points.push(point3{1, 0, 0}); w.collider_points.push(point3{0, 0, 1});
+    mesh.first_index = w.collider_indices.len; mesh.index_count = 3;
+    w.collider_indices.push(0); w.collider_indices.push(2); w.collider_indices.push(1);
+    w.colliders.push(mesh);
+    MokCollider box{};
+    box.node = 1; box.name = kMokNone; box.shape = (u32)MokColliderShape::Box; box.layer = 1;
+    box.rotation[3] = 1; box.half[0] = box.half[1] = box.half[2] = 0.5f;
+    w.colliders.push(box);
 }
 
 } // namespace
@@ -95,6 +122,14 @@ void test_mok_file(kv::TestCtx& c) {
         KV_CHECK(c, v.meshes.len == 1 && v.primitives.len == 1 && v.vertices.len == 3 && v.materials.len == 1 && v.nodes.len == 2 && v.roots.len == 1);
         KV_CHECK(c, !strcmp(v.str(v.meshes[0].name), "tri") && !strcmp(v.str(v.materials[0].base_color_tex.path), "samples/red.ktex"));
         KV_CHECK(c, !strcmp(v.str(v.nodes[0].extras), "{\"spawn\":1}") && v.nodes[1].parent == 0 && v.vertices[1].pos[0] == 30000);
+        // The colliders: the hull in place with its planes and edges, the mesh, the box.
+        KV_CHECK(c, v.colliders.len == 3 && v.colliders[0].shape == (u32)MokColliderShape::Hull && v.colliders[0].node == 0 && v.colliders[0].surface == 5);
+        KV_CHECK(c, !strcmp(v.str(v.colliders[0].name), "root_col"));
+        hull3 h = v.hull(v.colliders[0]);
+        f32 t = 0.0f;
+        KV_CHECK(c, h.point_count == 8 && h.plane_count == 6 && h.edge_count == 12 && ray3_hull(ray3{point3{0, 5, 0}, vec3{0, -1, 0}}, h, &t) && nearly(t, 4.0f));
+        KV_CHECK(c, v.colliders[1].node == kMokNone && v.colliders[1].index_count == 3 && v.collider_indices[v.colliders[1].first_index + 1] == 2);
+        KV_CHECK(c, v.colliders[2].shape == (u32)MokColliderShape::Box && v.colliders[2].half[1] == 0.5f);
         // Wrong in each way the reader must catch.
         KV_CHECK(c, !mok_read(a.p, a.n - 16, &v, &why));        // its size
         a.p[0] ^= 1;
@@ -122,6 +157,13 @@ void test_mok_file(kv::TestCtx& c) {
     KV_CHECK(c, refused([](MokWriter& b) { b.primitives[0].material = 4; }));                             // a material past the end
     KV_CHECK(c, refused([](MokWriter& b) { b.materials[0].normal_tex.path = 100000; }));                  // a string past the end
     KV_CHECK(c, refused([](MokWriter& b) { b.primitives[0].vertex_count = 9; }));                         // vertices past the end
+    KV_CHECK(c, refused([](MokWriter& b) { b.colliders[0].node = 9; }));                                  // a collider of no node
+    KV_CHECK(c, refused([](MokWriter& b) { b.colliders[0].shape = 17; }));                                // of no shape
+    KV_CHECK(c, refused([](MokWriter& b) { b.collider_edges[3] = 8; }));                                  // an edge to no corner
+    KV_CHECK(c, refused([](MokWriter& b) { b.colliders[0].plane_count = 900; }));                         // planes past the end
+    KV_CHECK(c, refused([](MokWriter& b) { b.collider_indices[0] = 3; }));                                // a mesh index past its points
+    KV_CHECK(c, refused([](MokWriter& b) { b.colliders[1].index_count = 2; }));                           // not triangles
+    KV_CHECK(c, refused([](MokWriter& b) { b.colliders[1].point_count = 4000; }));                        // points past the end
     bytes.free();
 }
 
