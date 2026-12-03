@@ -119,8 +119,11 @@ void renderer_destroy(Renderer* r) {
         f.garbage.free();
         f.dirty_slots.free();
     }
-    for (u32 i = 0; i < r->textures.len; ++i)
-        if (r->textures.is_alive(i)) cpu_free(r, r->textures.items[i].pixels);
+    for (u32 i = 0; i < r->textures.len; ++i) {
+        if (!r->textures.is_alive(i)) continue;
+        cpu_free(r, r->textures.items[i].pixels);
+        for (Buffer& b : r->textures.items[i].mips) cpu_free(r, b);
+    }
     cpu_free(r, r->tables.sprites);
     cpu_free(r, r->tables.sorted);
     cpu_free(r, r->tables.bucket_of);
@@ -191,6 +194,12 @@ void rb_garbage_destroy(Renderer* r, const RbGarbage& g) {
 
 bool rb_texture_create(Renderer* r, Texture& t) {
     rb_buffer_retire(r, t.pixels);
+    for (Buffer& b : t.mips) rb_buffer_retire(r, b);
+    for (u32 i = 1, w = t.width, h = t.height; i < t.levels; ++i) {
+        w = w > 1 ? w / 2 : 1;
+        h = h > 1 ? h / 2 : 1;
+        if (!cpu_alloc(r, (u64)w * h * 4, t.mips[i - 1])) return false;
+    }
     t.resident = false;
     t.version = ++r->texture_version;
     return cpu_alloc(r, (u64)t.width * t.height * 4, t.pixels);
@@ -216,8 +225,16 @@ bool rb_stage_texture_region(Renderer* r, u32, Texture& t, const u8* pixels, u32
     return true;
 }
 
+bool rb_stage_texture_level(Renderer* r, u32, Texture& t, u32 level, const u8* pixels) {
+    if (level == 0 || level >= t.levels || !t.mips[level - 1].data) return false;
+    memcpy(t.mips[level - 1].data, pixels, (usize)t.mips[level - 1].size);
+    t.version = ++r->texture_version;
+    return true;
+}
+
 void rb_defer_destroy_texture(Renderer* r, Texture& t) {
     rb_buffer_retire(r, t.pixels);
+    for (Buffer& b : t.mips) rb_buffer_retire(r, b);
     t.resident = false;
 }
 

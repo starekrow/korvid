@@ -71,7 +71,8 @@ struct RenderCaps {
     u32         frames_in_flight = 0;
     bool        srgb_output      = false; // the swapchain encodes linear to sRGB in hardware
     bool        ui               = false; // the UI primitive is drawn (korvid/render/ui.h); else its lists are kept and not drawn
-    bool        paced            = true;  // its present can wait for the display (vsync); false: a frame ends when it is drawn, and the caller paces
+    bool        paced            = true;
+    bool        mipmaps          = false; // textures keep the mip levels they are given (renderer_texture_upload_levels)  // its present can wait for the display (vsync); false: a frame ends when it is drawn, and the caller paces
     bool        texture_formats[(u32)TextureFormat::Count] = {};
 };
 
@@ -263,6 +264,12 @@ bool   renderer_texture_upload(Renderer* r, Handle texture, u32 width, u32 heigh
 // RGBA8, the size it was uploaded at) and (x, y, w, h) what changed. A backend that copies
 // a rectangle into the live image copies only that; one that cannot uploads the whole image.
 bool   renderer_texture_update(Renderer* r, Handle texture, const void* pixels, u32 width, u32 height, u32 x, u32 y, u32 w, u32 h);
+// The image and its mip levels (3D slice 2): `levels` pointers, level 0 width x height, each
+// next half the one before (at least 1), tightly packed RGBA8, as a .ktex holds them. A backend
+// that keeps no levels (RenderCaps::mipmaps false) keeps level 0. An update afterwards writes
+// level 0 alone.
+bool   renderer_texture_upload_levels(Renderer* r, Handle texture, u32 width, u32 height, u32 levels, const void* const* pixels);
+u32    renderer_texture_levels(const Renderer* r, Handle texture); // levels it holds; 0 if stale
 void   renderer_texture_destroy(Renderer* r, Handle texture); // deferred past the frames in flight
 u32    renderer_texture_slot(const Renderer* r, Handle texture); // the GPU index; 0 if stale
 

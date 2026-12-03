@@ -95,9 +95,11 @@ int main() {
     KV_CHECK(c, run(4, argv) == 0);
     // Every scene the CPU draws, exactly as before, and within the tolerance of the GPU's.
     const char* const all[] = {"blends", "transform", "filter", "sort", "interpolate_0", "interpolate_50", "interpolate_90", "camera", "shaders", "ui"};
-    // The 3D scenes (3D slice 1): exact against the CPU's own; against Vulkan's by the
+    // The 3D scenes (3D slices 1 and 2): exact against the CPU's own; against Vulkan's by the
     // perceptual measure, in the render gate (tools/render-gate.sh).
-    const char* const three[] = {"cubes3", "ortho3", "depth3", "tonemap3_none", "tonemap3_neutral", "tonemap3_filmic", "debug3"};
+    const char* const three[] = {"cubes3", "ortho3", "depth3", "tonemap3_none", "tonemap3_neutral", "tonemap3_filmic", "debug3",
+                                 "mips3", "models3_transform", "models3_settings", "models3_coords", "models3_orientation",
+                                 "models3_alpha", "models3_spheres", "models3_unlit"};
     for (const char* s : all) KV_CHECK(c, compare(dir.c_str(), "cpu", s, 0, 0.0));
     for (const char* s : three) KV_CHECK(c, compare(dir.c_str(), "cpu", s, 0, 0.0));
     for (const char* s : all) KV_CHECK(c, compare(dir.c_str(), "vulkan", s, 8, 0.005));

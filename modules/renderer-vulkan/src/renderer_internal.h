@@ -31,6 +31,7 @@
 #define KV_RB_UI          1
 #define KV_RB_NS          rb_vk
 #define KV_RB_ID          KV_RENDER_ID_VULKAN
+#define KV_RB_MIPS        1
 #include "korvid/core/array.h"
 #include "korvid/core/log.h"
 #include "korvid/core/map.h"
@@ -91,6 +92,7 @@ struct PendingUpload {
     VkDeviceSize offset;
     u32          width, height;   // the copy's extent
     u32          x = 0, y = 0;    // where it goes in the image
+    u32          level = 0;       // the mip level
     bool         keep = false;    // into the live image (its other pixels kept), not a new one
 };
 
@@ -182,6 +184,7 @@ struct Renderer : RenderCore {
     VkQueue                  queue     = VK_NULL_HANDLE;
     VkPhysicalDeviceMemoryProperties mem_props{};
     bool                     multi_draw_indirect = false;
+    f32                      max_anisotropy = 0.0f; // 0: none; render3's trilinear samplers use up to 8
     bool                     debug_utils = false; // VK_EXT_debug_utils: names and labels for capture tools
     GpuProfiler              gpu_prof;
 

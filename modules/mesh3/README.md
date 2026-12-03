@@ -80,7 +80,7 @@ What the module registers with the engine: component `Mesh3`; system `mesh3.extr
 
 ## Not in this module
 
-Models from files (3D slice 2), lights, the camera (`camera3`), debug drawing (`debug3`).
+Models from files (`model3`), lights, the camera (`camera3`), debug drawing (`debug3`).
 
 ## Seen in
 

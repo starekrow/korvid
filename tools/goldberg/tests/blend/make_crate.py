@@ -1,4 +1,4 @@
-# Makes crate.blend beside this file (3D slice 2: the blend converter's test model):
+# Makes crate.blend beside this file (goldberg's test data, tools/goldberg/tests/blend) (3D slice 2: the blend converter's test model):
 #   blender -b --factory-startup --python make_crate.py
 # A bevelled box with a principled material, a checker image texture packed into the file, and a
 # custom property ("spawn": "crate") that reaches the .mok's node as glTF extras.

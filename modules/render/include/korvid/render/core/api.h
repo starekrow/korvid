@@ -37,6 +37,8 @@
     X(void, renderer_post_params, (Renderer* r_, const f32* params, u32 count), (r, params, count)) \
     X(Handle, renderer_texture_create, (Renderer* r_, const TextureDesc& desc), (r, desc)) \
     X(bool, renderer_texture_upload, (Renderer* r_, Handle texture, u32 width, u32 height, const void* pixels, usize bytes), (r, texture, width, height, pixels, bytes)) \
+    X(bool, renderer_texture_upload_levels, (Renderer* r_, Handle texture, u32 width, u32 height, u32 levels, const void* const* pixels), (r, texture, width, height, levels, pixels)) \
+    X(u32, renderer_texture_levels, (const Renderer* r_, Handle texture), (r, texture)) \
     X(bool, renderer_texture_update, (Renderer* r_, Handle texture, const void* pixels, u32 width, u32 height, u32 x, u32 y, u32 w, u32 h), (r, texture, pixels, width, height, x, y, w, h)) \
     X(void, renderer_texture_destroy, (Renderer* r_, Handle texture), (r, texture)) \
     X(u32, renderer_texture_slot, (const Renderer* r_, Handle texture), (r, texture)) \

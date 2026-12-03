@@ -50,6 +50,14 @@ struct Cpu3 {
 
 Cpu3* g_cpu3 = nullptr; // one renderer a process
 
+// A half float's value (the quantized vertices' uvs).
+f32 half_to_f32(u16 h) {
+    u32 sign = (u32)(h & 0x8000u) << 16, e = (h >> 10) & 0x1Fu, m = h & 0x3FFu;
+    if (e == 0) { f32 v = (f32)m * (1.0f / 16777216.0f); return sign ? -v : v; }
+    if (e == 31) return __builtin_bit_cast(f32, sign | 0x7F800000u | (m << 13));
+    return __builtin_bit_cast(f32, sign | ((e + 112u) << 23) | (m << 13));
+}
+
 u64 mix(u64 h, u64 v) {
     h ^= v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2);
     return h * 0xFF51AFD7ED558CCDull;
@@ -243,7 +251,11 @@ void setup_tri(Cpu3& s, ClipVert v[3], const Material3Desc& m, const CpuTexture&
         if (t.y1 > (i32)s.wh) t.y1 = (i32)s.wh;
         if (t.x0 >= t.x1 || t.y0 >= t.y1) continue;
         t.tex = tex;
-        t.filter = fast ? 0 : (m.filter == Filter3::Linear ? 1 : 0);
+        const TextureMap3& map = m.base_color_map;
+        // Level 0 alone until the CPU picks levels (3D slice 2, milestone 5): trilinear is linear here.
+        t.filter = fast ? 0 : (map.mag == Filter3::Nearest && map.min == Filter3::Nearest ? 0 : 1);
+        t.wrap_s = (u8)map.wrap_s;
+        t.wrap_t = (u8)map.wrap_t;
         t.mask = m.alpha_mode == AlphaMode3::Mask ? 1 : 0;
         t.cutoff = m.alpha_cutoff;
         s.tris.push(t);
@@ -304,22 +316,44 @@ void setup(Renderer* r, Cpu3& s, bool fast) {
         const Group3& grp = w.groups[g.group];
         const Mesh3Record& mesh = w.meshes.items[grp.mesh];
         const Material3Desc& mat = w.materials.is_alive(g.material) ? w.materials.items[g.material].desc : w.materials.items[0].desc;
-        CpuTexture tex = texture3(r, mat.base_color_texture);
+        const TextureMap3& map = mat.base_color_map;
+        CpuTexture tex = texture3(r, map.texture);
+        // The base color map's transform, applied per corner: it is affine, so the interpolated
+        // uv is the transform of the interpolated one.
+        f32 cs = cos(map.rotation), sn = sin(map.rotation);
+        f32 ta = map.scale[0] * cs, tb = map.scale[1] * sn, tc = map.offset[0]; // as world3's map_row
+        f32 td = -map.scale[0] * sn, te = map.scale[1] * cs, tf = map.offset[1];
         mat4 mvp = s.view_proj * mat4_of(s.placed[k]);
-        const Vertex3* vs = &w.vertices[mesh.first_vertex];
         const u32* is = &w.indices[mesh.first_index];
+        vec3 qlo{mesh.qmin[0], mesh.qmin[1], mesh.qmin[2]};
+        vec3 qsz = vec3{mesh.qmax[0], mesh.qmax[1], mesh.qmax[2]} - qlo;
         for (u32 i = 0; i + 2 < mesh.index_count; i += 3) {
             ClipVert v[3];
             for (u32 j = 0; j < 3; ++j) {
-                const Vertex3& src = vs[is[i + j]];
-                vec4 c = mvp * vec4{src.position[0], src.position[1], src.position[2], 1.0f};
+                f32 pos[3], uv[2], col[4];
+                if (mesh.format) {
+                    const Vertex3Q& q = w.qvertices[mesh.first_vertex + is[i + j]];
+                    pos[0] = qlo.x + (f32)q.pos[0] / 65535.0f * qsz.x;
+                    pos[1] = qlo.y + (f32)q.pos[1] / 65535.0f * qsz.y;
+                    pos[2] = qlo.z + (f32)q.pos[2] / 65535.0f * qsz.z;
+                    const u16* src_uv = map.uv_set == 1 ? q.uv1 : q.uv0;
+                    uv[0] = half_to_f32(src_uv[0]);
+                    uv[1] = half_to_f32(src_uv[1]);
+                    for (u32 c = 0; c < 4; ++c) col[c] = (f32)q.color[c] / 255.0f;
+                } else {
+                    const Vertex3& src = w.vertices[mesh.first_vertex + is[i + j]];
+                    pos[0] = src.position[0]; pos[1] = src.position[1]; pos[2] = src.position[2];
+                    uv[0] = src.uv[0]; uv[1] = src.uv[1];
+                    for (u32 c = 0; c < 4; ++c) col[c] = src.color[c];
+                }
+                vec4 c = mvp * vec4{pos[0], pos[1], pos[2], 1.0f};
                 v[j].c[0] = c.x; v[j].c[1] = c.y; v[j].c[2] = c.z; v[j].c[3] = c.w;
-                v[j].a[0] = src.uv[0];
-                v[j].a[1] = src.uv[1];
-                v[j].a[2] = src.color[0] * mat.base_color.r;
-                v[j].a[3] = src.color[1] * mat.base_color.g;
-                v[j].a[4] = src.color[2] * mat.base_color.b;
-                v[j].a[5] = src.color[3] * mat.base_color.a;
+                v[j].a[0] = ta * uv[0] + tb * uv[1] + tc;
+                v[j].a[1] = td * uv[0] + te * uv[1] + tf;
+                v[j].a[2] = col[0] * mat.base_color.r;
+                v[j].a[3] = col[1] * mat.base_color.g;
+                v[j].a[4] = col[2] * mat.base_color.b;
+                v[j].a[5] = col[3] * mat.base_color.a;
             }
             setup_tri(s, v, mat, tex, fast);
         }

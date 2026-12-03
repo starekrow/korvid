@@ -1,0 +1,242 @@
+// A cooked model made into the renderer's things, and placed (korvid/model3/model3.h).
+#include "korvid/model3/model3.h"
+#include "korvid/core/ktable.h"
+#include "korvid/core/log.h"
+#include "korvid/core/memory.h"
+#include "korvid/math/math3.h"
+#include "korvid/mesh3/mesh3.h"
+#include "korvid/mok/ktex.h"
+#include "korvid/mok/mok.h"
+#include "korvid/render/renderer.h"
+#include "korvid/render3/render3.h"
+#include "korvid/scene/parent.h"
+#include "korvid/scene3/transform3.h"
+#include <string.h>
+
+namespace kv {
+
+static_assert(sizeof(MokVertex) == sizeof(Vertex3Q) && offsetof(MokVertex, uv0) == offsetof(Vertex3Q, uv0) &&
+                  offsetof(MokVertex, color) == offsetof(Vertex3Q, color),
+              "a .mok's vertices are render's quantized vertices, byte for byte");
+
+namespace {
+
+Filter3 filter_of(u8 f) { return f == 0 ? Filter3::Nearest : f == 1 ? Filter3::Linear : Filter3::Trilinear; }
+
+TextureMap3 map_of(const MokTexture& t, Handle texture) {
+    TextureMap3 m;
+    m.texture = texture;
+    m.mag = t.mag_linear ? Filter3::Linear : Filter3::Nearest;
+    m.min = filter_of(t.min_filter);
+    m.wrap_s = (Wrap3)(t.wrap_s < 3 ? t.wrap_s : 0);
+    m.wrap_t = (Wrap3)(t.wrap_t < 3 ? t.wrap_t : 0);
+    m.uv_set = t.uv_set;
+    m.offset[0] = t.offset[0]; m.offset[1] = t.offset[1];
+    m.rotation = t.rotation;
+    m.scale[0] = t.scale[0]; m.scale[1] = t.scale[1];
+    return m;
+}
+
+// Each node's world placement, the model at `at`: parents first, whatever the order.
+void world_of(const Model3& m, const Placement3& at, Array<Placement3>& world) {
+    world.clear();
+    world.resize_fill(m.nodes.len, Placement3{});
+    MemScope scope;
+    u8* done = arena_push_n<u8>(*scope.arena, m.nodes.len + 1);
+    memset(done, 0, m.nodes.len + 1);
+    for (u32 left = m.nodes.len, pass = 0; left && pass <= m.nodes.len; ++pass)
+        for (u32 i = 0; i < m.nodes.len; ++i) {
+            if (done[i]) continue;
+            u32 p = m.nodes[i].parent;
+            if (p < m.nodes.len && !done[p]) continue;
+            world[i] = placement3_compose(p < m.nodes.len ? world[p] : at, m.nodes[i].local);
+            done[i] = 1;
+            --left;
+        }
+}
+
+} // namespace
+
+void model3_free(Renderer* r, Model3& m) {
+    if (r) {
+        for (Handle h : m.meshes) renderer3_mesh_destroy(r, h);
+        for (Handle h : m.materials) renderer3_material_destroy(r, h);
+        for (Handle h : m.textures) renderer_texture_destroy(r, h);
+    }
+    m.nodes.free(); m.primitives.free(); m.roots.free();
+    m.meshes.free(); m.materials.free(); m.textures.free(); m.strings.free();
+    m.ok = false;
+}
+
+bool model3_build(Renderer* r, const u8* bytes, usize size, Model3ReadFn read, void* user, Model3& out, const char** why) {
+    model3_free(r, out);
+    Allocator* a = mem_general();
+    out.nodes.alloc = a; out.primitives.alloc = a; out.roots.alloc = a;
+    out.meshes.alloc = a; out.materials.alloc = a; out.textures.alloc = a; out.strings.alloc = a;
+    MokView v;
+    if (!mok_read(bytes, size, &v, why)) return false;
+
+    // The textures, once each by path.
+    MemScope scope;
+    u32 max_tex = (u32)v.materials.len * 5;
+    u32* tex_path = arena_push_n<u32>(*scope.arena, max_tex + 1);
+    Handle* tex_handle = arena_push_n<Handle>(*scope.arena, max_tex + 1);
+    u32 ntex = 0;
+    auto texture = [&](u32 path) -> Handle {
+        if (path == kMokNone) return Handle{};
+        for (u32 i = 0; i < ntex; ++i)
+            if (tex_path[i] == path) return tex_handle[i];
+        Handle h;
+        const u8* data = nullptr;
+        usize n = 0;
+        KtexView kv;
+        const char* kwhy = nullptr;
+        // A .ktex read where its bytes are may not be aligned for the level table: copied.
+        if (r && read && read(user, v.str(path), &data, &n)) {
+            u8* copy = (u8*)alloc_in(a, n ? n : 16, 16);
+            memcpy(copy, data, n);
+            if (ktex_read(copy, n, &kv, &kwhy)) {
+                TextureDesc d;
+                d.name = v.str(path);
+                d.format = kv.format == KtexFormat::RGBA8_SRGB ? TextureFormat::RGBA8_SRGB : TextureFormat::RGBA8_UNORM;
+                h = renderer_texture_create(r, d);
+                const void* levels[kKtexMaxLevels];
+                for (u32 i = 0; i < kv.levels; ++i) levels[i] = kv.pixels[i];
+                if (!h.is_null() && renderer_texture_upload_levels(r, h, kv.width, kv.height, kv.levels, levels)) out.textures.push(h);
+                else if (!h.is_null()) { renderer_texture_destroy(r, h); h = Handle{}; }
+            } else {
+                KV_WARN("model3", "texture '%s': %s; its map draws white", v.str(path), kwhy);
+            }
+            free_in(a, copy, n ? n : 16);
+        } else if (r) {
+            KV_WARN("model3", "texture '%s' would not read; its map draws white", v.str(path));
+        }
+        tex_path[ntex] = path;
+        tex_handle[ntex] = h;
+        ++ntex;
+        return h;
+    };
+
+    bool told_blend = false;
+    for (const MokMaterial& mm : v.materials) {
+        Material3Desc d;
+        d.name = v.str(mm.name);
+        d.base_color = color{mm.base_color[0], mm.base_color[1], mm.base_color[2], mm.base_color[3]};
+        d.alpha_mode = mm.alpha_mode == (u32)MokAlpha::Opaque ? AlphaMode3::Opaque : AlphaMode3::Mask;
+        d.alpha_cutoff = mm.alpha_mode == (u32)MokAlpha::Blend ? 0.5f : mm.alpha_cutoff;
+        if (mm.alpha_mode == (u32)MokAlpha::Blend && !told_blend) {
+            told_blend = true;
+            KV_INFO("model3", "material '%s' blends: drawn as mask at 0.5 until 3D slice 5 sorts blending", d.name);
+        }
+        d.double_sided = (mm.flags & kMokDoubleSided) != 0;
+        d.unlit = (mm.flags & kMokUnlit) != 0;
+        d.metallic = mm.metallic;
+        d.roughness = mm.roughness;
+        d.normal_scale = mm.normal_scale;
+        d.occlusion_strength = mm.occlusion_strength;
+        for (u32 k = 0; k < 3; ++k) d.emissive[k] = mm.emissive[k];
+        d.emissive_strength = mm.emissive_strength;
+        d.base_color_map = map_of(mm.base_color_tex, texture(mm.base_color_tex.path));
+        d.metal_rough_map = map_of(mm.metal_rough_tex, texture(mm.metal_rough_tex.path));
+        d.normal_map = map_of(mm.normal_tex, texture(mm.normal_tex.path));
+        d.occlusion_map = map_of(mm.occlusion_tex, texture(mm.occlusion_tex.path));
+        d.emissive_map = map_of(mm.emissive_tex, texture(mm.emissive_tex.path));
+        Handle h = r ? renderer3_material_create(r, d) : Handle{};
+        out.materials.push(h);
+    }
+
+    for (const MokPrimitive& p : v.primitives) {
+        MeshDesc d;
+        d.qvertices = Span<const Vertex3Q>((const Vertex3Q*)(v.vertices.data + p.first_vertex), p.vertex_count);
+        for (u32 k = 0; k < 3; ++k) { d.qmin[k] = p.box_min[k]; d.qmax[k] = p.box_max[k]; }
+        if (p.index_width == 2) d.indices16 = Span<const u16>((const u16*)(v.indices + p.index_offset), p.index_count);
+        else d.indices32 = Span<const u32>((const u32*)(v.indices + p.index_offset), p.index_count);
+        Model3Primitive mp;
+        mp.mesh = r ? renderer3_mesh_create(r, d) : Handle{};
+        mp.material = p.material != kMokNone ? out.materials[p.material] : Handle{};
+        mp.box = aabb3{point3{p.box_min[0], p.box_min[1], p.box_min[2]}, point3{p.box_max[0], p.box_max[1], p.box_max[2]}};
+        if (!mp.mesh.is_null()) out.meshes.push(mp.mesh);
+        out.primitives.push(mp);
+    }
+
+    // The nodes; their extras copied out of the bytes, the pointers made once all are in.
+    Array<u32> extras_at;
+    extras_at.alloc = a;
+    for (const MokNode& n : v.nodes) {
+        Model3Node nd;
+        nd.name = name_intern(v.str(n.name));
+        nd.parent = n.parent;
+        if (n.mesh != kMokNone) {
+            nd.first_primitive = v.meshes[n.mesh].first_primitive;
+            nd.primitive_count = v.meshes[n.mesh].primitive_count;
+        }
+        nd.local = placement3_at(point3{n.translation[0], n.translation[1], n.translation[2]},
+                                 quat{n.rotation[0], n.rotation[1], n.rotation[2], n.rotation[3]}, vec3{n.scale[0], n.scale[1], n.scale[2]});
+        const char* ex = v.str(n.extras);
+        extras_at.push(out.strings.len);
+        usize len = strlen(ex) + 1;
+        memcpy(out.strings.push_n((u32)len), ex, len);
+        out.nodes.push(nd);
+    }
+    for (u32 i = 0; i < out.nodes.len; ++i) out.nodes[i].extras = out.strings.data + extras_at[i];
+    extras_at.free();
+    for (u32 root : v.roots) out.roots.push(root);
+
+    // Its box at the origin.
+    Array<Placement3> world;
+    world.alloc = a;
+    world_of(out, Placement3{}, world);
+    out.box = aabb3_empty();
+    for (u32 i = 0; i < out.nodes.len; ++i)
+        for (u32 k = 0; k < out.nodes[i].primitive_count; ++k) {
+            aabb3 b = aabb3_transform(affine3_trs(world[i]), out.primitives[out.nodes[i].first_primitive + k].box);
+            out.box = aabb3{pmin(out.box.min, b.min), pmax(out.box.max, b.max)};
+        }
+    world.free();
+    if (!aabb3_valid(out.box)) out.box = aabb3{};
+    out.ok = true;
+    return true;
+}
+
+void model3_instances(const Model3& m, const Placement3& at, Array<Model3Instance>& out) {
+    Array<Placement3> world;
+    world.alloc = mem_general();
+    world_of(m, at, world);
+    for (u32 i = 0; i < m.nodes.len; ++i)
+        for (u32 k = 0; k < m.nodes[i].primitive_count; ++k) {
+            const Model3Primitive& p = m.primitives[m.nodes[i].first_primitive + k];
+            out.push(Model3Instance{p.mesh, p.material, world[i]});
+        }
+    world.free();
+}
+
+Handle model3_spawn(KTable& table, const Model3& m, const Placement3& at) {
+    if (!m.ok) return Handle{};
+    Array<Placement3> world;
+    world.alloc = mem_general();
+    world_of(m, at, world);
+    Handle root = table.spawn(Transform3{at}, local3_at(point3{}), Parent{}, Mesh3{});
+    if (root.is_null()) { world.free(); return root; }
+    MemScope scope;
+    Handle* row = arena_push_n<Handle>(*scope.arena, m.nodes.len + 1);
+    for (u32 i = 0; i < m.nodes.len; ++i) row[i] = Handle{};
+    // Parents before children, as world_of orders them.
+    for (u32 left = m.nodes.len, pass = 0; left && pass <= m.nodes.len; ++pass)
+        for (u32 i = 0; i < m.nodes.len; ++i) {
+            if (!row[i].is_null()) continue;
+            u32 p = m.nodes[i].parent;
+            if (p < m.nodes.len && row[p].is_null()) continue;
+            const Placement3& l = m.nodes[i].local;
+            row[i] = table.spawn(Transform3{world[i]}, local3_at(l.position, l.rotation, l.scale), Parent{p < m.nodes.len ? row[p] : root}, Mesh3{});
+            if (row[i].is_null()) { world.free(); return root; } // the table is full: what fit is there
+            --left;
+            for (u32 k = 0; k < m.nodes[i].primitive_count; ++k) {
+                const Model3Primitive& pr = m.primitives[m.nodes[i].first_primitive + k];
+                table.spawn(Transform3{world[i]}, local3_at(point3{}), Parent{row[i]}, mesh3_of(pr.mesh, pr.material));
+            }
+        }
+    world.free();
+    return root;
+}
+
+} // namespace kv

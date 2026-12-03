@@ -20,7 +20,10 @@ namespace kv {
 constexpr u32 kR3MaxMeshes    = 16384;
 constexpr u32 kR3MaxMaterials = 4096;
 constexpr u32 kR3MaxInstances = 1u << 20;
-constexpr u32 kR3Pipelines    = 4;     // opaque, opaque double-sided, mask, mask double-sided
+constexpr u32 kR3Pipelines    = 8;     // opaque, opaque double-sided, mask, mask double-sided; then the same for quantized vertices
+constexpr u32 kR3Formats      = 2;     // Vertex3, Vertex3Q
+constexpr u32 kR3Maps         = 5;     // base color, metal/rough, normal, occlusion, emissive
+constexpr u32 kR3Samplers     = 54;    // (mag 2 x min 3 x wrap s 3 x wrap t 3): rw3_sampler_of
 constexpr u32 kR3Group        = 256;   // threads per workgroup in the 3D compute passes
 constexpr u32 kR3Culled       = 0xFFFFFFFFu;
 constexpr u32 kR3Alive        = 1;     // GpuInstance3::flags
@@ -37,26 +40,36 @@ struct GpuInstance3 {
 };
 static_assert(sizeof(GpuInstance3) == 128, "std430 instance row");
 
-// Sized for slice 2's PBR fields, which take the reserved words without moving these.
+// A material's map: its texture's bindless slot (0: none), its sampler (rw3_sampler_of), its
+// uv set, and its texture transform as two rows of a 2 x 3 matrix (uv' = m * (u, v, 1)).
+struct GpuMap3 {
+    u32 slot, sampler, uv_set, pad;
+    f32 row0[4], row1[4]; // a b c _, d e f _
+};
+static_assert(sizeof(GpuMap3) == 48, "std430 map");
+
 struct GpuMaterial3 {
     f32 base_color[4]; // linear
-    u32 texture;       // bindless slot; 0 the default (white is the default material's texture)
-    u32 filter;        // 0 nearest, 1 linear
+    f32 emissive[4];   // linear, its strength in it
+    f32 metallic, roughness, normal_scale, occlusion_strength;
     u32 alpha_mode;    // 0 opaque, 1 mask
-    u32 flags;         // bit 0 double-sided, bit 1 unlit, bit 2 textured
+    u32 flags;         // bit 0 double-sided, bit 1 unlit
     f32 alpha_cutoff;
-    f32 pad[3];
-    f32 reserved[20];
+    u32 pad;
+    GpuMap3 maps[kR3Maps]; // base color, metal/rough, normal, occlusion, emissive
+    f32 reserved[4];
 };
-static_assert(sizeof(GpuMaterial3) == 128, "std430 material row");
+static_assert(sizeof(GpuMaterial3) == 320, "std430 material row");
 
 struct GpuMesh3 {
     f32 sphere[4];     // center xyz, radius, in the mesh's space
+    f32 qmin[4];       // quantized: the box's min, and its size over 65535: p = qmin + q * qscale
+    f32 qscale[4];
     u32 first_index, index_count;
     i32 vertex_offset;
-    u32 pad;
+    u32 format;        // 0 Vertex3, 1 Vertex3Q
 };
-static_assert(sizeof(GpuMesh3) == 32, "std430 mesh row");
+static_assert(sizeof(GpuMesh3) == 64, "std430 mesh row");
 
 struct GpuGroup3 {
     u32 mesh, material, pipeline, pad;
@@ -78,6 +91,8 @@ struct GpuView3 {
 static_assert(sizeof(GpuView3) == 192, "std430 view");
 
 struct Mesh3Record {
+    u32     format = 0;     // 0 Vertex3, 1 Vertex3Q
+    f32     qmin[3] = {}, qmax[3] = {};
     u32     first_vertex = 0, vertex_count = 0;
     u32     first_index = 0, index_count = 0;
     aabb3   box;
@@ -115,10 +130,12 @@ struct RenderWorld3 {
     // Every mesh's geometry, packed: what the GPU's vertex and index buffers hold. Indices are
     // relative to their mesh's first vertex (the draw's vertex offset adds it).
     Array<Vertex3> vertices;
+    Array<Vertex3Q> qvertices;          // a cooked model's, in their own buffer
     Array<u32>     indices;
-    Array<Range3>  free_vertices, free_indices; // reusable runs (freed_at past the frames in flight)
-    Array<Range3>  retiring_vertices, retiring_indices;
+    Array<Range3>  free_vertices, free_indices, free_qvertices; // reusable runs (freed_at past the frames in flight)
+    Array<Range3>  retiring_vertices, retiring_indices, retiring_qvertices;
     u32            vertices_dirty_a = 0, vertices_dirty_b = 0; // [a, b) to upload; a == b: none
+    u32            qvertices_dirty_a = 0, qvertices_dirty_b = 0;
     u32            indices_dirty_a = 0, indices_dirty_b = 0;
 
     Array<Group3>  groups;
@@ -170,11 +187,16 @@ void rw3_build_draws(RenderWorld3& w);
 // The rows as the GPU holds them.
 u32  rw3_material_row_of(const RenderWorld3& w, Handle material);
 u32  rw3_mesh_slot_of(const RenderWorld3& w, Handle mesh); // 0xFFFFFFFF when null or stale
-void rw3_material_row(const RenderWorld3& w, u32 row, u32 texture_slot, GpuMaterial3& out);
+// A material's row; `slots` its maps' texture slots (the backend's), in GpuMaterial3's order.
+void rw3_material_row(const RenderWorld3& w, u32 row, const u32 slots[kR3Maps], GpuMaterial3& out);
+// The maps' textures of a material, in that order (null where it has none).
+void rw3_material_maps(const Material3Desc& m, Handle out[kR3Maps]);
+// The sampler a map names: ((mag * 3 + min) * 3 + wrap_s) * 3 + wrap_t, mag Nearest or Linear.
+u32  rw3_sampler_of(const TextureMap3& m);
 void rw3_mesh_row(const RenderWorld3& w, u32 slot, GpuMesh3& out);
 void rw3_group_row(const RenderWorld3& w, u32 group, GpuGroup3& out);
 void rw3_stage_instances(const RenderWorld3& w, u32 a, u32 b, GpuInstance3* dst);
-u32  rw3_pipeline_of(const Material3Desc& m);
+u32  rw3_pipeline_of(const Material3Desc& m, u32 format = 0);
 
 // The frame's view constants for an output of `aspect`: the matrix, the frustum, the alpha.
 void rw3_view_block(const RenderWorld3& w, f32 aspect, f32 alpha, GpuView3& out);

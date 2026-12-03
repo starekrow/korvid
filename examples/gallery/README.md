@@ -32,6 +32,8 @@ pixels.
 | `ortho3` | the same objects under an orthographic camera from another angle |
 | `depth3` | reverse-Z's precision under an infinite far plane: two boxes through each other, a box cut by the near plane, faces a few centimeters apart at 50 m and at 2 km, spheres from 100 m to 100 km |
 | `tonemap3_none`, `_neutral`, `_filmic` | ramps of linear grey, red, green and blue from 0 to 16 through each tonemap |
+| `mips3` | 3D slice 2: a texture with its mip levels (made as the cook makes them) on three strips to the horizon, sampled nearest, linear (level 0 alone) and trilinear with anisotropy; above, a quad its uvs past [0, 1] clamped and one mirrored. The CPU samples level 0 until 3D slice 2's milestone 5 |
+| `models3_transform`, `_settings`, `_coords`, `_orientation`, `_alpha`, `_spheres`, `_unlit` | 3D slice 2: the sample models (`examples/samples3`) cooked and drawn unlit, framed by their boxes: TextureTransformTest, TextureSettingsTest, TextureCoordinateTest, OrientationTest (from above and to the side), AlphaBlendModeTest (blend drawn as a mask at 0.5), MetalRoughSpheres and UnlitTest |
 
 `references/metal/` holds the pictures renderer-metal draws on an M3 Max (macOS 26.7), as
 PNGs; `references/vulkan/` those renderer-vulkan draws on Linux (a Radeon 780M, RADV 26.0.8,

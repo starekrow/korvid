@@ -42,6 +42,7 @@ RenderCaps renderer_caps([[maybe_unused]] const Renderer* r) {
     c.srgb_output      = true;
     c.ui               = KV_RB_UI != 0;
     c.paced            = KV_RB_PACED != 0;
+    c.mipmaps          = KV_RB_MIPS != 0;
     c.texture_formats[(u32)TextureFormat::RGBA8_SRGB]  = true;
     c.texture_formats[(u32)TextureFormat::RGBA8_UNORM] = true;
     return c;
@@ -238,12 +239,51 @@ bool renderer_texture_upload(Renderer* r, Handle texture, u32 width, u32 height,
     }
     t->width  = width;
     t->height = height;
+    t->levels = 1;
     if (!rb_texture_create(r, *t)) return false;
     if (!rb_stage_texture(r, texture.index(), *t, (const u8*)pixels)) return false;
     rc_mark_slot_dirty(r, texture.index());
     ++r->texture_stats.uploads;
     r->texture_stats.bytes += bytes;
     return true;
+}
+
+bool renderer_texture_upload_levels(Renderer* r, Handle texture, u32 width, u32 height, u32 levels, const void* const* pixels) {
+    Texture* t = r ? r->textures.get(texture) : nullptr;
+    if (!t || texture.index() == 0 || !pixels || !pixels[0] || levels == 0) return false;
+    if (width == 0 || height == 0 || width > 16384 || height > 16384) {
+        KV_ERROR(KV_RB_NAME, "texture '%s': %ux%u is no size for a texture", name_str(t->name), width, height);
+        return false;
+    }
+    u32 most = 1;
+    for (u32 w = width, h = height; (w > 1 || h > 1) && most < kMaxTextureLevels; ++most) { w = w > 1 ? w / 2 : 1; h = h > 1 ? h / 2 : 1; }
+    if (levels > most) levels = most;
+#if !KV_RB_MIPS
+    levels = 1; // this backend keeps level 0 alone
+#endif
+    t->width  = width;
+    t->height = height;
+    t->levels = levels;
+    if (!rb_texture_create(r, *t)) return false;
+    if (!rb_stage_texture(r, texture.index(), *t, (const u8*)pixels[0])) return false;
+    u64 bytes = (u64)width * height * 4;
+#if KV_RB_MIPS
+    for (u32 i = 1, w = width, h = height; i < levels; ++i) {
+        w = w > 1 ? w / 2 : 1;
+        h = h > 1 ? h / 2 : 1;
+        if (!pixels[i] || !rb_stage_texture_level(r, texture.index(), *t, i, (const u8*)pixels[i])) return false;
+        bytes += (u64)w * h * 4;
+    }
+#endif
+    rc_mark_slot_dirty(r, texture.index());
+    ++r->texture_stats.uploads;
+    r->texture_stats.bytes += bytes;
+    return true;
+}
+
+u32 renderer_texture_levels(const Renderer* r, Handle texture) {
+    const Texture* t = r ? r->textures.get(texture) : nullptr;
+    return t ? t->levels : 0;
 }
 
 bool renderer_texture_update(Renderer* r, Handle texture, const void* pixels, u32 width, u32 height, u32 x, u32 y, u32 w, u32 h) {

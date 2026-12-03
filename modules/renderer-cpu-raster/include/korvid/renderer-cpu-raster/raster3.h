@@ -18,6 +18,7 @@ struct Cpu3Tri {
     f32 a[3][6];        // u, v, r, g, b, a at each corner, times its 1 / w; the color linear, the material's factor in it
     CpuTexture tex;     // pixels null: no texture
     u8  filter;         // 0 nearest, 1 linear
+    u8  wrap_s, wrap_t; // 0 repeat, 1 clamp, 2 mirror
     u8  mask;           // discard where alpha < cutoff
     f32 cutoff;
 };

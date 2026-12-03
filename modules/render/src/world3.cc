@@ -62,7 +62,7 @@ u32 group_for(RenderWorld3& w, u32 mesh, u32 material) {
     Group3 g;
     g.mesh = mesh;
     g.material = material;
-    g.pipeline = rw3_pipeline_of(w.materials.items[material].desc);
+    g.pipeline = rw3_pipeline_of(w.materials.items[material].desc, w.meshes.is_alive(mesh) ? w.meshes.items[mesh].format : 0);
     u32 id = w.groups.len;
     w.groups.push(g);
     w.group_of.set(key, id);
@@ -91,15 +91,31 @@ Material3Record record_of(const Material3Desc& d) {
 
 } // namespace
 
-u32 rw3_pipeline_of(const Material3Desc& m) {
-    return (m.alpha_mode == AlphaMode3::Mask ? 2u : 0u) + (m.double_sided ? 1u : 0u);
+u32 rw3_pipeline_of(const Material3Desc& m, u32 format) {
+    return (m.alpha_mode == AlphaMode3::Mask ? 2u : 0u) + (m.double_sided ? 1u : 0u) + (format ? 4u : 0u);
+}
+
+u32 rw3_sampler_of(const TextureMap3& m) {
+    u32 mag = m.mag == Filter3::Nearest ? 0u : 1u;
+    u32 min = (u32)m.min < 3 ? (u32)m.min : 2u;
+    u32 ws = (u32)m.wrap_s < 3 ? (u32)m.wrap_s : 0u, wt = (u32)m.wrap_t < 3 ? (u32)m.wrap_t : 0u;
+    return ((mag * 3 + min) * 3 + ws) * 3 + wt;
+}
+
+void rw3_material_maps(const Material3Desc& m, Handle out[kR3Maps]) {
+    out[0] = m.base_color_map.texture;
+    out[1] = m.metal_rough_map.texture;
+    out[2] = m.normal_map.texture;
+    out[3] = m.occlusion_map.texture;
+    out[4] = m.emissive_map.texture;
 }
 
 bool rw3_init(RenderWorld3& w, Allocator* general) {
     w.instance_of_entity.init(general);
     w.group_of.init(general);
-    w.vertices.alloc = w.indices.alloc = general;
+    w.vertices.alloc = w.indices.alloc = w.qvertices.alloc = general;
     w.free_vertices.alloc = w.free_indices.alloc = w.retiring_vertices.alloc = w.retiring_indices.alloc = general;
+    w.free_qvertices.alloc = w.retiring_qvertices.alloc = general;
     w.groups.alloc = w.draw_order.alloc = general;
     w.debug_lines.alloc = general;
     w.instance_dirty.alloc = w.material_dirty.alloc = w.mesh_dirty.alloc = general;
@@ -118,8 +134,9 @@ void rw3_free(RenderWorld3& w) {
     w.instances.free();
     w.instance_of_entity.free();
     w.group_of.free();
-    w.vertices.free(); w.indices.free();
+    w.vertices.free(); w.indices.free(); w.qvertices.free();
     w.free_vertices.free(); w.free_indices.free(); w.retiring_vertices.free(); w.retiring_indices.free();
+    w.free_qvertices.free(); w.retiring_qvertices.free();
     w.groups.free(); w.draw_order.free();
     w.debug_lines.free();
     w.instance_dirty.free(); w.material_dirty.free(); w.mesh_dirty.free();
@@ -129,7 +146,9 @@ void rw3_free(RenderWorld3& w) {
 
 Handle rw3_mesh_create(RenderWorld3& w, const MeshDesc& desc) {
     const char* name = desc.name && *desc.name ? desc.name : "mesh3";
-    u32 nv = (u32)desc.vertices.len;
+    bool q = desc.qvertices.len > 0;
+    if (q && desc.vertices.len) { KV_ERROR("render3", "mesh '%s': both float and quantized vertices", name); return Handle{}; }
+    u32 nv = q ? (u32)desc.qvertices.len : (u32)desc.vertices.len;
     u32 ni = desc.indices16.len ? (u32)desc.indices16.len : desc.indices32.len ? (u32)desc.indices32.len : nv;
     if (nv == 0 || ni == 0 || ni % 3 != 0 || (desc.indices16.len && desc.indices32.len)) {
         KV_ERROR("render3", "mesh '%s': %u vertices and %u indices make no triangles", name, nv, ni);
@@ -143,19 +162,37 @@ Handle rw3_mesh_create(RenderWorld3& w, const MeshDesc& desc) {
     m.name = name_intern(name);
     m.vertex_count = nv;
     m.index_count = ni;
-    u32 vlen = w.vertices.len, ilen = w.indices.len;
-    m.first_vertex = take_range(w.free_vertices, nv, &vlen);
-    m.first_index  = take_range(w.free_indices, ni, &ilen);
-    if (vlen > w.vertices.len) w.vertices.resize_fill(vlen, Vertex3{});
+    u32 ilen = w.indices.len;
+    m.format = q ? 1u : 0u;
+    if (q) {
+        u32 vlen = w.qvertices.len;
+        m.first_vertex = take_range(w.free_qvertices, nv, &vlen);
+        if (vlen > w.qvertices.len) w.qvertices.resize_fill(vlen, Vertex3Q{});
+        memcpy(&w.qvertices[m.first_vertex], desc.qvertices.data, sizeof(Vertex3Q) * nv);
+        dirty_range(&w.qvertices_dirty_a, &w.qvertices_dirty_b, m.first_vertex, nv);
+        for (u32 k = 0; k < 3; ++k) { m.qmin[k] = desc.qmin[k]; m.qmax[k] = desc.qmax[k]; }
+    } else {
+        u32 vlen = w.vertices.len;
+        m.first_vertex = take_range(w.free_vertices, nv, &vlen);
+        if (vlen > w.vertices.len) w.vertices.resize_fill(vlen, Vertex3{});
+        memcpy(&w.vertices[m.first_vertex], desc.vertices.data, sizeof(Vertex3) * nv);
+        dirty_range(&w.vertices_dirty_a, &w.vertices_dirty_b, m.first_vertex, nv);
+    }
+    m.first_index = take_range(w.free_indices, ni, &ilen);
     if (ilen > w.indices.len) w.indices.resize_fill(ilen, 0u);
-    memcpy(&w.vertices[m.first_vertex], desc.vertices.data, sizeof(Vertex3) * nv);
     for (u32 i = 0; i < ni; ++i)
         w.indices[m.first_index + i] = desc.indices16.len ? desc.indices16[i] : desc.indices32.len ? desc.indices32[i] : i;
-    dirty_range(&w.vertices_dirty_a, &w.vertices_dirty_b, m.first_vertex, nv);
     dirty_range(&w.indices_dirty_a, &w.indices_dirty_b, m.first_index, ni);
 
     aabb3 box = aabb3_empty();
-    for (const Vertex3& v : desc.vertices) box = aabb3_grow(box, point3{v.position[0], v.position[1], v.position[2]});
+    if (q) {
+        // The box the positions are fractions of; the vertices' own extent within it.
+        vec3 lo{m.qmin[0], m.qmin[1], m.qmin[2]}, size = vec3{m.qmax[0], m.qmax[1], m.qmax[2]} - lo;
+        for (const Vertex3Q& v : desc.qvertices)
+            box = aabb3_grow(box, as_point(lo + vec3{v.pos[0] / 65535.0f * size.x, v.pos[1] / 65535.0f * size.y, v.pos[2] / 65535.0f * size.z}));
+    } else {
+        for (const Vertex3& v : desc.vertices) box = aabb3_grow(box, point3{v.position[0], v.position[1], v.position[2]});
+    }
     m.box = box;
     m.sphere = sphere3_of(box);
 
@@ -169,7 +206,7 @@ Handle rw3_mesh_create(RenderWorld3& w, const MeshDesc& desc) {
 void rw3_mesh_destroy(RenderWorld3& w, Handle mesh) {
     Mesh3Record* m = w.meshes.get(mesh);
     if (!m) return;
-    w.retiring_vertices.push(Range3{m->first_vertex, m->vertex_count, w.frame});
+    (m->format ? w.retiring_qvertices : w.retiring_vertices).push(Range3{m->first_vertex, m->vertex_count, w.frame});
     w.retiring_indices.push(Range3{m->first_index, m->index_count, w.frame});
     u32 slot = mesh.index();
     // Its groups stop drawing, and a mesh made later in the slot gets groups of its own.
@@ -204,7 +241,8 @@ bool rw3_material_set(RenderWorld3& w, Handle material, const Material3Desc& des
     ++w.version;
     u32 after = rw3_pipeline_of(m->desc);
     if (after != before) {
-        for (Group3& g : w.groups) if (g.material == row) g.pipeline = after;
+        for (Group3& g : w.groups)
+            if (g.material == row) g.pipeline = rw3_pipeline_of(m->desc, w.meshes.is_alive(g.mesh) ? w.meshes.items[g.mesh].format : 0);
         w.groups_dirty = w.draws_dirty = true;
     }
     return true;
@@ -349,19 +387,41 @@ void rw3_frame(RenderWorld3& w) {
     ++w.frame;
     retire(w.retiring_vertices, w.free_vertices, w.frame, w.frames_in_flight);
     retire(w.retiring_indices, w.free_indices, w.frame, w.frames_in_flight);
+    retire(w.retiring_qvertices, w.free_qvertices, w.frame, w.frames_in_flight);
     if (w.draws_dirty) rw3_build_draws(w);
 }
 
-void rw3_material_row(const RenderWorld3& w, u32 row, u32 texture_slot, GpuMaterial3& out) {
+namespace {
+
+// KHR_texture_transform's matrix, translation * rotation * scale, as two rows; its rotation
+// turns uvs clockwise as the texture is seen (glTF's uv origin is the top left).
+void map_row(const TextureMap3& m, u32 slot, GpuMap3& out) {
+    out = GpuMap3{};
+    out.slot = slot;
+    out.sampler = rw3_sampler_of(m);
+    out.uv_set = m.uv_set < 2 ? m.uv_set : 0;
+    f32 c = cos(m.rotation), s = sin(m.rotation);
+    out.row0[0] = m.scale[0] * c;  out.row0[1] = m.scale[1] * s; out.row0[2] = m.offset[0];
+    out.row1[0] = -m.scale[0] * s; out.row1[1] = m.scale[1] * c; out.row1[2] = m.offset[1];
+}
+
+} // namespace
+
+void rw3_material_row(const RenderWorld3& w, u32 row, const u32 slots[kR3Maps], GpuMaterial3& out) {
     out = GpuMaterial3{};
     const Material3Desc& m = w.materials.is_alive(row) ? w.materials.items[row].desc : w.materials.items[0].desc;
     out.base_color[0] = m.base_color.r; out.base_color[1] = m.base_color.g;
     out.base_color[2] = m.base_color.b; out.base_color[3] = m.base_color.a;
-    out.texture = texture_slot;
-    out.filter = m.filter == Filter3::Linear ? 1u : 0u;
+    for (u32 k = 0; k < 3; ++k) out.emissive[k] = m.emissive[k] * m.emissive_strength;
+    out.metallic = m.metallic;
+    out.roughness = m.roughness;
+    out.normal_scale = m.normal_scale;
+    out.occlusion_strength = m.occlusion_strength;
     out.alpha_mode = m.alpha_mode == AlphaMode3::Mask ? 1u : 0u;
-    out.flags = (m.double_sided ? 1u : 0u) | (m.unlit ? 2u : 0u) | (texture_slot ? 4u : 0u);
+    out.flags = (m.double_sided ? 1u : 0u) | (m.unlit ? 2u : 0u);
     out.alpha_cutoff = m.alpha_cutoff;
+    const TextureMap3* maps[kR3Maps] = {&m.base_color_map, &m.metal_rough_map, &m.normal_map, &m.occlusion_map, &m.emissive_map};
+    for (u32 i = 0; i < kR3Maps; ++i) map_row(*maps[i], slots[i], out.maps[i]);
 }
 
 void rw3_mesh_row(const RenderWorld3& w, u32 slot, GpuMesh3& out) {
@@ -373,6 +433,11 @@ void rw3_mesh_row(const RenderWorld3& w, u32 slot, GpuMesh3& out) {
     out.first_index = m.first_index;
     out.index_count = m.index_count;
     out.vertex_offset = (i32)m.first_vertex;
+    out.format = m.format;
+    for (u32 k = 0; k < 3; ++k) {
+        out.qmin[k] = m.qmin[k];
+        out.qscale[k] = (m.qmax[k] - m.qmin[k]) / 65535.0f;
+    }
 }
 
 void rw3_group_row(const RenderWorld3& w, u32 group, GpuGroup3& out) {

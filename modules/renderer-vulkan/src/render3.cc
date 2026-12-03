@@ -29,7 +29,7 @@ namespace {
 
 constexpr VkFormat kWorldFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
 constexpr VkFormat kDepthFormat = VK_FORMAT_D32_SFLOAT;
-constexpr u32      kBindings    = 12;
+constexpr u32      kBindings    = 12; // storage buffers; binding 12 is the samplers' array
 constexpr u32      kDrawStride  = 5 * sizeof(u32); // VkDrawIndexedIndirectCommand
 
 struct Image3 {
@@ -43,8 +43,9 @@ struct R3 {
     bool ready = false, failed = false;
 
     // The tables, device-local; capacities in rows.
-    Buffer instances, materials, meshes, groups, draw_order, counts, starts, ranks, order, matrices, indirect, vertices, indices;
-    u32    cap_instances = 0, cap_groups = 0, cap_draws = 0, cap_vertices = 0, cap_indices = 0;
+    Buffer instances, materials, meshes, groups, draw_order, counts, starts, ranks, order, matrices, indirect, vertices, indices, qvertices;
+    u32    cap_instances = 0, cap_groups = 0, cap_draws = 0, cap_vertices = 0, cap_indices = 0, cap_qvertices = 0;
+    VkSampler samplers[kR3Samplers] = {}; // the materials' (rw3_sampler_of), immutable in the set
     Buffer views[kFramesInFlight]; // host-visible GpuView3
     u32    generation = 1;          // moves when a table is replaced: each frame's set is written again
     u32    set_generation[kFramesInFlight] = {};
@@ -149,6 +150,13 @@ bool fit_tables(Renderer* r, R3& s) {
         w.vertices_dirty_a = 0;
         w.vertices_dirty_b = w.vertices.len;
     }
+    if (w.qvertices.len > s.cap_qvertices || !s.qvertices.buffer) {
+        s.cap_qvertices = grown(s.cap_qvertices, w.qvertices.len, 4096);
+        if (!make_table(r, s.qvertices, (u64)s.cap_qvertices * sizeof(Vertex3Q), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, "3d quantized vertices"))
+            return false;
+        w.qvertices_dirty_a = 0;
+        w.qvertices_dirty_b = w.qvertices.len;
+    }
     if (w.indices.len > s.cap_indices || !s.indices.buffer) {
         s.cap_indices = grown(s.cap_indices, w.indices.len, 8192);
         if (!make_table(r, s.indices, (u64)s.cap_indices * 4, VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, "3d indices"))
@@ -222,17 +230,48 @@ bool fit_targets(Renderer* r, R3& s, u32 width, u32 height) {
 
 // ---- pipelines ------------------------------------------------------------------------------
 
+// The materials' samplers: mag (nearest, linear) x min (nearest, linear from level 0,
+// trilinear and anisotropic) x wrap s x wrap t (repeat, clamp, mirror), in rw3_sampler_of's order.
+bool make_samplers(Renderer* r, R3& s) {
+    const VkSamplerAddressMode wraps[3] = {VK_SAMPLER_ADDRESS_MODE_REPEAT, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT};
+    for (u32 mag = 0; mag < 2; ++mag)
+        for (u32 min = 0; min < 3; ++min)
+            for (u32 ws = 0; ws < 3; ++ws)
+                for (u32 wt = 0; wt < 3; ++wt) {
+                    VkSamplerCreateInfo sci{};
+                    sci.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+                    sci.magFilter = mag ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+                    sci.minFilter = min ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+                    sci.mipmapMode = min == 2 ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST;
+                    sci.addressModeU = wraps[ws];
+                    sci.addressModeV = wraps[wt];
+                    sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+                    sci.minLod = 0.0f;
+                    sci.maxLod = min == 2 ? VK_LOD_CLAMP_NONE : 0.0f; // nearest and linear read level 0 alone
+                    sci.anisotropyEnable = min == 2 && r->max_anisotropy > 1.0f ? VK_TRUE : VK_FALSE;
+                    sci.maxAnisotropy = r->max_anisotropy > 1.0f ? r->max_anisotropy : 1.0f;
+                    VK_CHECK(vkCreateSampler(r->device, &sci, nullptr, &s.samplers[((mag * 3 + min) * 3 + ws) * 3 + wt]));
+                }
+    return true;
+}
+
 bool make_layouts(Renderer* r, R3& s) {
-    VkDescriptorSetLayoutBinding b[kBindings]{};
+    if (!make_samplers(r, s)) return false;
+    VkDescriptorSetLayoutBinding b[kBindings + 1]{};
     for (u32 i = 0; i < kBindings; ++i) {
         b[i].binding = i;
         b[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         b[i].descriptorCount = 1;
         b[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
     }
+    b[kBindings].binding = kBindings;
+    b[kBindings].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
+    b[kBindings].descriptorCount = kR3Samplers;
+    b[kBindings].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    b[kBindings].pImmutableSamplers = s.samplers;
     VkDescriptorSetLayoutCreateInfo lci{};
     lci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    lci.bindingCount = kBindings;
+    lci.bindingCount = kBindings + 1;
     lci.pBindings = b;
     VK_CHECK(vkCreateDescriptorSetLayout(r->device, &lci, nullptr, &s.set_layout));
     VkDescriptorSetLayout sets[2] = {s.set_layout, r->textures_layout};
@@ -241,12 +280,12 @@ bool make_layouts(Renderer* r, R3& s) {
     plci.setLayoutCount = 2;
     plci.pSetLayouts = sets;
     VK_CHECK(vkCreatePipelineLayout(r->device, &plci, nullptr, &s.layout));
-    VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kBindings * kFramesInFlight};
+    VkDescriptorPoolSize sizes[2] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kBindings * kFramesInFlight}, {VK_DESCRIPTOR_TYPE_SAMPLER, kR3Samplers * kFramesInFlight}};
     VkDescriptorPoolCreateInfo pci{};
     pci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
     pci.maxSets = kFramesInFlight;
-    pci.poolSizeCount = 1;
-    pci.pPoolSizes = &size;
+    pci.poolSizeCount = 2;
+    pci.pPoolSizes = sizes;
     VK_CHECK(vkCreateDescriptorPool(r->device, &pci, nullptr, &s.pool));
     VkDescriptorSetLayout ls[kFramesInFlight];
     for (u32 i = 0; i < kFramesInFlight; ++i) ls[i] = s.set_layout;
@@ -273,6 +312,7 @@ bool make_layouts(Renderer* r, R3& s) {
     plci.pPushConstantRanges = &range;
     VK_CHECK(vkCreatePipelineLayout(r->device, &plci, nullptr, &s.comp_layout));
     VkDescriptorPoolSize csize{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, kFramesInFlight};
+    pci.poolSizeCount = 1;
     pci.pPoolSizes = &csize;
     VK_CHECK(vkCreateDescriptorPool(r->device, &pci, nullptr, &s.comp_pool));
     for (u32 i = 0; i < kFramesInFlight; ++i) ls[i] = s.comp_set_layout;
@@ -295,8 +335,9 @@ bool make_compute(Renderer* r, R3& s, const char* entry, VkPipeline* out) {
 }
 
 // A graphics pipeline: two stages, a vertex layout or none, a depth attachment or none.
+// mesh: 0 none (a full-screen triangle, the lines), 1 Vertex3, 2 Vertex3Q.
 VkPipeline make_graphics(Renderer* r, VkPipelineLayout layout, VkShaderModule vm, const char* vs, VkShaderModule fm, const char* fs,
-                         bool mesh, bool cull, VkFormat color_format, const VkPipelineColorBlendAttachmentState& attachment, const char* label) {
+                         u32 mesh, bool cull, VkFormat color_format, const VkPipelineColorBlendAttachmentState& attachment, const char* label) {
     VkPipelineShaderStageCreateInfo stages[2]{};
     stages[0].sType  = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     stages[0].stage  = VK_SHADER_STAGE_VERTEX_BIT;
@@ -306,20 +347,28 @@ VkPipeline make_graphics(Renderer* r, VkPipelineLayout layout, VkShaderModule vm
     stages[1].stage  = VK_SHADER_STAGE_FRAGMENT_BIT;
     stages[1].module = fm;
     stages[1].pName  = fs;
-    VkVertexInputBindingDescription vb{0, sizeof(Vertex3), VK_VERTEX_INPUT_RATE_VERTEX};
+    VkVertexInputBindingDescription vb{0, mesh == 2 ? (u32)sizeof(Vertex3Q) : (u32)sizeof(Vertex3), VK_VERTEX_INPUT_RATE_VERTEX};
     VkVertexInputAttributeDescription va[4] = {
         {0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0},
         {1, 0, VK_FORMAT_R32G32B32_SFLOAT, 12},
         {2, 0, VK_FORMAT_R32G32_SFLOAT, 24},
         {3, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 32},
     };
+    VkVertexInputAttributeDescription vq[6] = {
+        {0, 0, VK_FORMAT_R16G16B16A16_UNORM, 0},
+        {1, 0, VK_FORMAT_R16G16_SNORM, 8},
+        {2, 0, VK_FORMAT_R16G16_SNORM, 12},
+        {3, 0, VK_FORMAT_R16G16_SFLOAT, 16},
+        {4, 0, VK_FORMAT_R16G16_SFLOAT, 20},
+        {5, 0, VK_FORMAT_R8G8B8A8_UNORM, 24},
+    };
     VkPipelineVertexInputStateCreateInfo vertex_input{};
     vertex_input.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
     if (mesh) {
         vertex_input.vertexBindingDescriptionCount = 1;
         vertex_input.pVertexBindingDescriptions = &vb;
-        vertex_input.vertexAttributeDescriptionCount = 4;
-        vertex_input.pVertexAttributeDescriptions = va;
+        vertex_input.vertexAttributeDescriptionCount = mesh == 2 ? 6 : 4;
+        vertex_input.pVertexAttributeDescriptions = mesh == 2 ? vq : va;
     }
     VkPipelineInputAssemblyStateCreateInfo assembly{};
     assembly.sType    = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
@@ -385,10 +434,12 @@ bool make_pipelines(Renderer* r, R3& s) {
         return false;
     VkPipelineColorBlendAttachmentState none{};
     none.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
-    static const char* const names[kR3Pipelines] = {"mesh3 opaque", "mesh3 opaque two-sided", "mesh3 mask", "mesh3 mask two-sided"};
+    static const char* const names[kR3Pipelines] = {"mesh3 opaque", "mesh3 opaque two-sided", "mesh3 mask", "mesh3 mask two-sided",
+                                                    "mesh3q opaque", "mesh3q opaque two-sided", "mesh3q mask", "mesh3q mask two-sided"};
     for (u32 p = 0; p < kR3Pipelines; ++p) {
-        s.pipes[p] = make_graphics(r, s.layout, s.mesh_shader, "vs_mesh", s.mesh_shader, p >= 2 ? "fs_mask" : "fs_opaque", true, (p & 1) == 0,
-                                   kWorldFormat, none, names[p]);
+        bool q = p >= 4;
+        s.pipes[p] = make_graphics(r, s.layout, s.mesh_shader, q ? "vs_mesh_q" : "vs_mesh", s.mesh_shader, (p & 2) ? "fs_mask" : "fs_opaque", q ? 2 : 1,
+                                   (p & 1) == 0, kWorldFormat, none, names[p]);
         if (!s.pipes[p]) return false;
     }
     return true;
@@ -407,7 +458,7 @@ bool fit_composite(Renderer* r, R3& s) {
     pre.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
     pre.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
     pre.alphaBlendOp        = VK_BLEND_OP_ADD;
-    s.composite = make_graphics(r, s.comp_layout, s.composite_shader, "vs_composite", s.composite_shader, "fs_composite", false, false,
+    s.composite = make_graphics(r, s.comp_layout, s.composite_shader, "vs_composite", s.composite_shader, "fs_composite", 0, false,
                                 r->swapchain.format, pre, "composite3");
     s.composite_format = r->swapchain.format;
     return s.composite != VK_NULL_HANDLE;
@@ -429,13 +480,15 @@ bool make_ready(Renderer* r, R3& s) {
 void destroy_now(Renderer* r, R3& s) {
     if (!r->device) return;
     Buffer* bufs[] = {&s.instances, &s.materials, &s.meshes, &s.groups, &s.draw_order, &s.counts, &s.starts, &s.ranks, &s.order,
-                      &s.matrices, &s.indirect, &s.vertices, &s.indices};
+                      &s.matrices, &s.indirect, &s.vertices, &s.indices, &s.qvertices};
     for (Buffer* b : bufs) rb_destroy_buffer(r, *b);
     for (Buffer& b : s.views) rb_destroy_buffer(r, b);
     destroy_image_now(r, s.target);
     destroy_image_now(r, s.depth);
-    VkPipeline pipes[] = {s.cs_cull, s.cs_scan, s.cs_scatter, s.composite, s.pipes[0], s.pipes[1], s.pipes[2], s.pipes[3]};
+    VkPipeline pipes[] = {s.cs_cull, s.cs_scan, s.cs_scatter, s.composite};
     for (VkPipeline p : pipes) if (p) vkDestroyPipeline(r->device, p, nullptr);
+    for (VkPipeline p : s.pipes) if (p) vkDestroyPipeline(r->device, p, nullptr);
+    for (VkSampler& sm : s.samplers) if (sm) vkDestroySampler(r->device, sm, nullptr);
     VkShaderModule mods[] = {s.cull_shader, s.mesh_shader, s.composite_shader};
     for (VkShaderModule m : mods) if (m) vkDestroyShaderModule(r->device, m, nullptr);
     if (s.pool) vkDestroyDescriptorPool(r->device, s.pool, nullptr);
@@ -524,14 +577,20 @@ bool copy_in(Renderer* r, FrameInFlight& f, Buffer& dst, u64 offset, const void*
     return true;
 }
 
-u32 material_slot(Renderer* r, R3& s, const Material3Desc& m) {
-    if (m.base_color_texture.is_null()) return 0;
-    u32 slot = renderer_texture_slot(r, m.base_color_texture);
-    if (slot && r->textures.is_alive(slot) && r->textures.items[slot].format == TextureFormat::RGBA8_UNORM && s.warned_unorm < 8) {
-        ++s.warned_unorm;
-        KV_WARN("vulkan", "texture '%s' is in a color slot but RGBA8_UNORM: read as it is, not decoded from sRGB", name_str(r->textures.items[slot].name));
+// A material's maps' texture slots (0 where it has none, or the texture has no pixels yet). A
+// color map's texture that is not sRGB is logged once by name (a few).
+void material_slots(Renderer* r, R3& s, const Material3Desc& m, u32 out[kR3Maps]) {
+    Handle maps[kR3Maps];
+    rw3_material_maps(m, maps);
+    for (u32 i = 0; i < kR3Maps; ++i) {
+        out[i] = maps[i].is_null() ? 0 : renderer_texture_slot(r, maps[i]);
+        u32 slot = out[i];
+        bool color = i == 0 || i == 4;
+        if (color && slot && r->textures.is_alive(slot) && r->textures.items[slot].format == TextureFormat::RGBA8_UNORM && s.warned_unorm < 8) {
+            ++s.warned_unorm;
+            KV_WARN("vulkan", "texture '%s' is in a color slot but RGBA8_UNORM: read as it is, not decoded from sRGB", name_str(r->textures.items[slot].name));
+        }
     }
-    return slot;
 }
 
 void uploads(Renderer* r, R3& s, FrameInFlight& f) {
@@ -562,8 +621,9 @@ void uploads(Renderer* r, R3& s, FrameInFlight& f) {
         if (!span.ptr) { ok = false; return; }
         GpuMaterial3* dst = (GpuMaterial3*)span.ptr;
         for (u32 i = a; i < b; ++i) {
-            u32 slot = w.materials.is_alive(i) ? material_slot(r, s, w.materials.items[i].desc) : 0;
-            rw3_material_row(w, i, slot, dst[i - a]);
+            u32 slots[kR3Maps] = {};
+            if (w.materials.is_alive(i)) material_slots(r, s, w.materials.items[i].desc, slots);
+            rw3_material_row(w, i, slots, dst[i - a]);
         }
         VkBufferCopy region{span.offset, (u64)a * sizeof(GpuMaterial3), bytes};
         vkCmdCopyBuffer(cmd, span.buffer.buffer, s.materials.buffer, 1, &region);
@@ -595,6 +655,11 @@ void uploads(Renderer* r, R3& s, FrameInFlight& f) {
         ok &= copy_in(r, f, s.vertices, (u64)w.vertices_dirty_a * sizeof(Vertex3), &w.vertices[w.vertices_dirty_a],
                       (u64)(w.vertices_dirty_b - w.vertices_dirty_a) * sizeof(Vertex3));
         w.vertices_dirty_a = w.vertices_dirty_b = 0;
+    }
+    if (w.qvertices_dirty_a != w.qvertices_dirty_b) {
+        ok &= copy_in(r, f, s.qvertices, (u64)w.qvertices_dirty_a * sizeof(Vertex3Q), &w.qvertices[w.qvertices_dirty_a],
+                      (u64)(w.qvertices_dirty_b - w.qvertices_dirty_a) * sizeof(Vertex3Q));
+        w.qvertices_dirty_a = w.qvertices_dirty_b = 0;
     }
     if (w.indices_dirty_a != w.indices_dirty_b) {
         ok &= copy_in(r, f, s.indices, (u64)w.indices_dirty_a * 4, &w.indices[w.indices_dirty_a], (u64)(w.indices_dirty_b - w.indices_dirty_a) * 4);
@@ -689,10 +754,12 @@ void world_pass(Renderer* r, R3& s, FrameInFlight& f) {
         VkDescriptorSet sets[2] = {s.sets[fi], f.textures};
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.layout, 0, 2, sets, 0, nullptr);
         VkDeviceSize zero = 0;
-        vkCmdBindVertexBuffers(cmd, 0, 1, &s.vertices.buffer, &zero);
         vkCmdBindIndexBuffer(cmd, s.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
+        u32 bound = 99;
         for (u32 p = 0; p < kR3Pipelines; ++p) {
             if (!w.pipeline_count[p]) continue;
+            u32 format = p >= 4 ? 1 : 0;
+            if (format != bound) { vkCmdBindVertexBuffers(cmd, 0, 1, format ? &s.qvertices.buffer : &s.vertices.buffer, &zero); bound = format; }
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.pipes[p]);
             u32 first = w.pipeline_first[p], n = w.pipeline_count[p];
             if (r->multi_draw_indirect) {
@@ -768,7 +835,7 @@ bool fit_debug(Renderer* r, R3& s) {
     alpha.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
     alpha.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
     alpha.alphaBlendOp        = VK_BLEND_OP_ADD;
-    s.debug_pipe = make_graphics(r, s.debug_layout, s.debug_shader, "vs_debug", s.debug_shader, "fs_debug", false, false, r->swapchain.format, alpha, "debug3");
+    s.debug_pipe = make_graphics(r, s.debug_layout, s.debug_shader, "vs_debug", s.debug_shader, "fs_debug", 0, false, r->swapchain.format, alpha, "debug3");
     s.debug_format = r->swapchain.format;
     return s.debug_pipe != VK_NULL_HANDLE;
 }

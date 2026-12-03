@@ -123,7 +123,7 @@ void record_texture_uploads(Renderer* r, VkCommandBuffer cmd) {
         to_dst.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         to_dst.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         to_dst.image               = up.image;
-        to_dst.subresourceRange    = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        to_dst.subresourceRange    = {VK_IMAGE_ASPECT_COLOR_BIT, up.level, 1, 0, 1}; // its level alone
         VkDependencyInfo dep{};
         dep.sType                   = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
         dep.imageMemoryBarrierCount = 1;
@@ -132,7 +132,7 @@ void record_texture_uploads(Renderer* r, VkCommandBuffer cmd) {
 
         VkBufferImageCopy region{};
         region.bufferOffset     = up.offset;
-        region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, up.level, 0, 1};
         region.imageOffset      = {(i32)up.x, (i32)up.y, 0};
         region.imageExtent      = {up.width, up.height, 1};
         vkCmdCopyBufferToImage(cmd, up.src, up.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);

@@ -15,6 +15,7 @@
 #define KV_RB_FRAME_SCOPE
 #define KV_RB_NS         rb_cpu
 #define KV_RB_ID         KV_RENDER_ID_CPU
+#define KV_RB_MIPS       1
 #define KV_RB_UI         1
 #define KV_RB_PACED      (r && r->display_paced) // its present waits for the display only where the window's surface has vsync
 #include "korvid/core/array.h"
@@ -45,6 +46,7 @@ namespace kv { namespace KV_RB_NS {
 // A texture's pixels as uploaded: RGBA8, sRGB or not as its format says.
 struct Texture : TextureCore {
     Buffer pixels;
+    Buffer mips[kMaxTextureLevels - 1]; // levels 1 and up (render3's sampling), when uploaded with levels
     u32    version = 0; // the renderer's count when its pixels were last written (tile hashes)
 };
 

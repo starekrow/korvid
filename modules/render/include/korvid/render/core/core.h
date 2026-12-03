@@ -129,8 +129,11 @@ KV_RENDER_API(KV_RB_DECLARE)
 
 // A bindless slot. Its pool index is the slot number. No image yet means the slot shows
 // the default texture.
+constexpr u32 kMaxTextureLevels = 16;
+
 struct TextureCore {
     u32           width  = 0, height = 0;
+    u32           levels = 1;     // mip levels uploaded (renderer_texture_upload_levels), level 0 the largest
     TextureFormat format = TextureFormat::RGBA8_SRGB;
     bool          resident = false;
     Name          name;   // TextureDesc::name, or "texture:<n>"
@@ -472,6 +475,18 @@ void rb_read_window(Renderer* r, FrameInFlight& f);
 bool rb_ui_buffer(Renderer* r, FrameInFlight& f, u64 bytes);
 void rb_ui_draw(Renderer* r, FrameInFlight& f, const PushData& push);
 bool rb_record_end(Renderer* r, FrameInFlight& f);
+
+// ---- mip levels (3D slice 2) ---------------------------------------------------------------
+// A backend that keeps a texture's mip levels defines KV_RB_MIPS 1 and this: level `level`
+// (1 and up; level 0 is rb_stage_texture's) of t, t.levels of them made by rb_texture_create,
+// tightly packed at its size (each level half the one before, at least 1). Without it, a
+// texture uploaded with levels keeps level 0 alone.
+#ifndef KV_RB_MIPS
+#define KV_RB_MIPS 0
+#endif
+#if KV_RB_MIPS
+bool rb_stage_texture_level(Renderer* r, u32 slot, Texture& t, u32 level, const u8* pixels);
+#endif
 
 // ---- the 3D pass (render3; docs/design/render3-seam.md) -----------------------------------
 // One pointer per backend, the one exception to the seam's rule 1: null unless the program

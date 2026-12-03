@@ -15,18 +15,30 @@ struct GpuInstance3 {
     uint   view_mask, pad0, pad1, pad2;
 };
 
+struct GpuMap3 {
+    uint   slot, sampler, uv_set, pad;
+    float4 row0, row1; // the texture transform: uv' = (dot(row0.xyz, (u, v, 1)), dot(row1.xyz, (u, v, 1)))
+};
+
+static const uint kR3Maps = 5; // base color, metal/rough, normal, occlusion, emissive
+
 struct GpuMaterial3 {
-    float4 base_color;
-    uint   texture, filter, alpha_mode, flags; // flags: 1 double-sided, 2 unlit, 4 textured
-    float  alpha_cutoff, pad0, pad1, pad2;
-    float4 reserved[5];
+    float4  base_color;
+    float4  emissive;
+    float   metallic, roughness, normal_scale, occlusion_strength;
+    uint    alpha_mode, flags; // flags: 1 double-sided, 2 unlit
+    float   alpha_cutoff;
+    uint    pad;
+    GpuMap3 maps[5];
+    float4  reserved;
 };
 
 struct GpuMesh3 {
     float4 sphere;
+    float4 qmin, qscale; // quantized positions: p = qmin + q * qscale (q in 0..65535)
     uint   first_index, index_count;
     int    vertex_offset;
-    uint   pad;
+    uint   format;       // 0 float, 1 quantized
 };
 
 struct GpuGroup3 {
@@ -66,6 +78,8 @@ struct InstanceMatrix {
 [[vk::binding(9, 0)]]  R3_RW(InstanceMatrix) gMatrices KV_REG(u9);
 [[vk::binding(10, 0)]] R3_RW(uint)           gIndirect KV_REG(u10);
 [[vk::binding(11, 0)]] StructuredBuffer<GpuView3>         gView KV_REG(t11);
+// The materials' samplers: ((mag * 3 + min) * 3 + wrap_s) * 3 + wrap_t (world3.h's rw3_sampler_of).
+[[vk::binding(12, 0)]] SamplerState                       gSamplers3[54] KV_REG(s1);
 
 float4 clip_of(float3 world) {
     GpuView3 v = gView[0];

@@ -141,7 +141,7 @@ bool rb_texture_create(Renderer* r, Texture& t) {
     ici.imageType     = VK_IMAGE_TYPE_2D;
     ici.format        = rb_vk_format(t.format);
     ici.extent        = {t.width, t.height, 1};
-    ici.mipLevels     = 1;
+    ici.mipLevels     = t.levels ? t.levels : 1;
     ici.arrayLayers   = 1;
     ici.samples       = VK_SAMPLE_COUNT_1_BIT;
     ici.tiling        = VK_IMAGE_TILING_OPTIMAL;
@@ -166,8 +166,39 @@ bool rb_texture_create(Renderer* r, Texture& t) {
     vci.image            = t.image;
     vci.viewType         = VK_IMAGE_VIEW_TYPE_2D;
     vci.format           = ici.format;
-    vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, ici.mipLevels, 0, 1};
     VK_CHECK(vkCreateImageView(r->device, &vci, nullptr, &t.view));
+    return true;
+}
+
+// A mip level below the image (3D slice 2), staged as level 0 is, copied with it.
+bool rb_stage_texture_level(Renderer* r, u32 slot, Texture& t, u32 level, const u8* pixels) {
+    if (!t.image || level >= t.levels) return false;
+    u32 w = t.width >> level, h = t.height >> level;
+    w = w ? w : 1;
+    h = h ? h : 1;
+    VkDeviceSize bytes = (VkDeviceSize)w * h * 4;
+    PendingUpload up{};
+    up.slot   = slot;
+    up.image  = t.image;
+    up.width  = w;
+    up.height = h;
+    up.level  = level;
+    if (bytes <= r->ring.size / 2) {
+        RingSpan span = rc_ring_alloc(r, bytes, 16);
+        if (!span.ptr) return false;
+        memcpy(span.ptr, pixels, (usize)bytes);
+        up.src    = span.buffer.buffer;
+        up.offset = span.offset;
+    } else {
+        Buffer staging;
+        if (!rb_create_host_buffer(r, bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, staging)) return false;
+        memcpy(staging.mapped, pixels, (usize)bytes);
+        up.src    = staging.buffer;
+        up.offset = 0;
+        rb_defer_destroy_buffer(r, staging);
+    }
+    r->uploads.push(up);
     return true;
 }
 

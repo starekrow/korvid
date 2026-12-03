@@ -2,7 +2,7 @@
 # SciFiHelmet (Khronos glTF-Sample-Assets, CC0-1.0; Michael Pavlovic, Norbert Nopper): the
 # whole model among the samples, 29 MB of textures, so it is fetched rather than kept in the
 # repository. Pinned to a commit, each file checked by its SHA-256. Run from anywhere:
-#   tools/viewer3/assets/samples/fetch-scifihelmet.sh
+#   examples/samples3/assets/fetch-scifihelmet.sh
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 dir="$here/SciFiHelmet"

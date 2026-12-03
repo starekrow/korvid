@@ -280,6 +280,9 @@ bool rb_create_device(Renderer* r) {
         vkGetPhysicalDeviceFeatures(r->gpu, &have);
         r->multi_draw_indirect = have.multiDrawIndirect == VK_TRUE; // one call per run of buckets, else one per bucket
         f2.features.multiDrawIndirect = have.multiDrawIndirect;
+        // Anisotropic filtering for render3's trilinear samplers (3D slice 2); the sprites' samplers do not use it.
+        f2.features.samplerAnisotropy = have.samplerAnisotropy;
+        r->max_anisotropy = have.samplerAnisotropy ? (props.limits.maxSamplerAnisotropy < 8.0f ? props.limits.maxSamplerAnisotropy : 8.0f) : 0.0f;
 #if KV_PROFILE
         r->gpu_prof.statistics = have.pipelineStatisticsQuery == VK_TRUE; // the frame's shader invocations, for overdraw
         f2.features.pipelineStatisticsQuery = have.pipelineStatisticsQuery;

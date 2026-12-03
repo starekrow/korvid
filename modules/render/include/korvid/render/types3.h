@@ -24,32 +24,83 @@ struct Vertex3 {
 };
 static_assert(sizeof(Vertex3) == 48, "Vertex3 is the GPU's vertex, packed");
 
-// Triangles, counter-clockwise seen from the front. Exactly one of indices16 and indices32
-// is non-empty (or neither: the vertices are a list of triangles). Copied.
+// A quantized vertex, as a cooked model (.mok's MokVertex) holds it, 28 bytes: position as
+// three 16-bit fractions of the mesh's box, the tangent's handedness (+-32767, or 0 for none);
+// normal and tangent octahedral (two snorm16 each); two uv sets as half floats; a linear color.
+struct Vertex3Q {
+    u16 pos[3];
+    i16 handedness;
+    i16 normal[2];
+    i16 tangent[2];
+    u16 uv0[2], uv1[2];
+    u8  color[4];
+};
+static_assert(sizeof(Vertex3Q) == 28, "the GPU's quantized vertex, packed");
+
+// Triangles, counter-clockwise seen from the front. Either `vertices` (made in code) or
+// `qvertices` with the box their positions are fractions of (a cooked model's). Exactly one of
+// indices16 and indices32 is non-empty (or neither: the vertices are a list of triangles).
+// Copied.
 struct MeshDesc {
-    Span<const Vertex3> vertices;
-    Span<const u16>     indices16;
-    Span<const u32>     indices32;
-    const char*         name = ""; // for tools and the log
+    Span<const Vertex3>  vertices;
+    Span<const Vertex3Q> qvertices;
+    f32                  qmin[3] = {}, qmax[3] = {}; // qvertices' box
+    Span<const u16>      indices16;
+    Span<const u32>      indices32;
+    const char*          name = ""; // for tools and the log
 };
 
 // ---- materials ------------------------------------------------------------------------
 enum class AlphaMode3 : u8 { Opaque, Mask };
-enum class Filter3 : u8 { Nearest, Linear };
+// How a map is sampled: magnified Nearest or Linear; minified Nearest or Linear (from level 0)
+// or Trilinear (between levels, anisotropic where the device has it).
+enum class Filter3 : u8 { Nearest, Linear, Trilinear };
+enum class Wrap3 : u8 { Repeat, Clamp, Mirror };
 
-// An unlit material: the base color factor (linear) times the vertex color times the base
-// color texture's texel (sRGB, decoded by the sampler). Mask discards what falls below the
-// cutoff. Single-sided materials are culled from behind. Slice 2's PBR fields arrive beside
-// these without moving them.
+// A texture as a material binds it: the renderer's texture, how it is sampled, which uv set,
+// and KHR_texture_transform's offset, rotation (radians) and scale, applied to the uv.
+struct TextureMap3 {
+    Handle  texture;                  // null: none
+    Filter3 mag = Filter3::Linear;
+    Filter3 min = Filter3::Trilinear;
+    Wrap3   wrap_s = Wrap3::Repeat, wrap_t = Wrap3::Repeat;
+    u8      uv_set = 0;               // 0 or 1
+    f32     offset[2] = {0.0f, 0.0f};
+    f32     rotation = 0.0f;
+    f32     scale[2] = {1.0f, 1.0f};
+};
+
+// A map sampled Nearest or Linear, as slice 1's materials were.
+inline TextureMap3 texture_map3(Handle texture, Filter3 filter = Filter3::Linear) {
+    TextureMap3 m;
+    m.texture = texture;
+    m.mag = m.min = filter == Filter3::Nearest ? Filter3::Nearest : Filter3::Linear;
+    return m;
+}
+
+// glTF's metal/roughness material. The base color factor (linear) times the vertex color times
+// the base color map's texel (sRGB, decoded by the sampler); mask discards what falls below the
+// cutoff; single-sided materials are culled from behind. Unlit (the default): the base color is
+// the light. Lit: metallic and roughness (the metal/rough map's B and G times the factors), the
+// normal map (scaled), occlusion (its R, by strength), and emission (factor times map times
+// strength) shape the light 3D slice 2's lights bring.
 struct Material3Desc {
-    color      base_color{1.0f, 1.0f, 1.0f, 1.0f};
-    Handle     base_color_texture;        // null: white
-    Filter3    filter       = Filter3::Linear;
-    AlphaMode3 alpha_mode   = AlphaMode3::Opaque;
-    f32        alpha_cutoff = 0.5f;
-    bool       double_sided = false;
-    bool       unlit        = true;       // the only kind until slice 2
-    const char* name        = "";
+    color       base_color{1.0f, 1.0f, 1.0f, 1.0f};
+    TextureMap3 base_color_map;
+    AlphaMode3  alpha_mode   = AlphaMode3::Opaque;
+    f32         alpha_cutoff = 0.5f;
+    bool        double_sided = false;
+    bool        unlit        = true;
+    f32         metallic = 1.0f, roughness = 1.0f;
+    TextureMap3 metal_rough_map;
+    TextureMap3 normal_map;
+    f32         normal_scale = 1.0f;
+    TextureMap3 occlusion_map;
+    f32         occlusion_strength = 1.0f;
+    f32         emissive[3] = {0.0f, 0.0f, 0.0f}; // linear
+    f32         emissive_strength = 1.0f;
+    TextureMap3 emissive_map;
+    const char* name         = "";
 };
 
 // ---- instances ------------------------------------------------------------------------

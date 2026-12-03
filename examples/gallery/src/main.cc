@@ -26,6 +26,9 @@
 #include "korvid/render/ui.h"
 #include "korvid/render3/render3.h"
 #include "korvid/mesh3/shapes.h"
+#include "korvid/model3/model3.h"
+#include "korvid/mok/ktex.h"
+#include "korvid/platform/paths.h"
 #include "korvid/debug3/debug3.h"
 #include "korvid/math/math3.h"
 #include "korvid/patherizer/patherizer.h"
@@ -56,6 +59,7 @@ struct Gallery {
     Array<Mesh3Delta> deltas3;
     Array<Handle>     live3;
     Array<DebugLine3> debug3;            // the debug3 scene's lines, handed over every frame
+    Array<Model3>     models;            // the model scenes' (3D slice 2), freed at the end
     u64 next_entity = 1;
     u32 written = 0, failed = 0;
 };
@@ -631,8 +635,7 @@ Handle material3(Gallery& g, const char* name, color c, Handle tex = Handle{}, F
     Material3Desc d;
     d.name = name;
     d.base_color = c;
-    d.base_color_texture = tex;
-    d.filter = filter;
+    d.base_color_map = texture_map3(tex, filter);
     d.alpha_mode = mode;
     d.double_sided = two_sided;
     return renderer3_material_create(g.r, d);
@@ -823,6 +826,131 @@ View3 scene_tonemap3(Gallery& g, Tonemap3 curve) {
     return v;
 }
 
+// ---- the model scenes (3D slice 2) ----------------------------------------------------------
+
+// A texture with its mip levels, made as the cook makes one (ktex_make, ktex_read): a 256x256
+// checker of 16-pixel cells, red and blue, with a white line every 64 pixels.
+Handle mip_texture(Gallery& g) {
+    const u32 n = 256;
+    Array<u8> px, file;
+    px.alloc = file.alloc = mem_general();
+    u8* p = px.push_n(n * n * 4);
+    for (u32 y = 0; y < n; ++y)
+        for (u32 x = 0; x < n; ++x) {
+            u8* q = p + (y * n + x) * 4;
+            bool line = x % 64 == 0 || y % 64 == 0, a = ((x / 16 + y / 16) & 1) != 0;
+            q[0] = line ? 255 : a ? 220 : 30; q[1] = line ? 255 : a ? 60 : 60; q[2] = line ? 255 : a ? 40 : 180; q[3] = 255;
+        }
+    ktex_make(p, n, n, KtexFormat::RGBA8_SRGB, true, file);
+    KtexView v;
+    const char* why = nullptr;
+    Handle t;
+    if (ktex_read(file.data, file.len, &v, &why)) {
+        TextureDesc d;
+        d.name = "gallery.mips";
+        t = renderer_texture_create(g.r, d);
+        const void* levels[kKtexMaxLevels];
+        for (u32 i = 0; i < v.levels; ++i) levels[i] = v.pixels[i];
+        renderer_texture_upload_levels(g.r, t, v.width, v.height, v.levels, levels);
+    } else {
+        KV_ERROR("gallery", "the mip texture: %s", why);
+    }
+    px.free();
+    file.free();
+    return t;
+}
+
+Handle mip_material(Gallery& g, Handle tex, Filter3 mag, Filter3 min, Wrap3 wrap, vec2 scale, vec2 offset = vec2{0, 0}) {
+    Material3Desc d;
+    d.name = "mips";
+    d.base_color_map = texture_map3(tex, mag);
+    d.base_color_map.min = min;
+    d.base_color_map.wrap_s = d.base_color_map.wrap_t = wrap;
+    d.base_color_map.scale[0] = scale.x; d.base_color_map.scale[1] = scale.y;
+    d.base_color_map.offset[0] = offset.x; d.base_color_map.offset[1] = offset.y;
+    return renderer3_material_create(g.r, d);
+}
+
+// Mip levels and the samplers: three strips of the same texture running away from the camera,
+// sampled nearest, linear (level 0 alone, so they shimmer into noise) and trilinear with
+// anisotropy (the backend's); above them, a quad its uvs taken past [0, 1] clamped and one
+// mirrored.
+View3 scene_mips3(Gallery& g) {
+    Handle tex = mip_texture(g);
+    const Filter3 min[3] = {Filter3::Nearest, Filter3::Linear, Filter3::Trilinear};
+    for (u32 i = 0; i < 3; ++i) {
+        Handle m = mip_material(g, tex, i ? Filter3::Linear : Filter3::Nearest, min[i], Wrap3::Repeat, vec2{2, 30});
+        put3(g, g.plane, m, placement3_at(point3{-4.2f + 4.2f * (f32)i, 0, -28}, quat{}, vec3{4, 1, 60}));
+    }
+    Handle clamp = mip_material(g, tex, Filter3::Linear, Filter3::Trilinear, Wrap3::Clamp, vec2{3, 3}, vec2{-1, -1});
+    Handle mirror = mip_material(g, tex, Filter3::Linear, Filter3::Trilinear, Wrap3::Mirror, vec2{3, 3}, vec2{-1, -1});
+    put3(g, g.plane, clamp, placement3_at(point3{-2.2f, 3.4f, -6}, quat_axis_angle(vec3_x(), KV_PI * 0.5f), vec3{3, 1, 3}));
+    put3(g, g.plane, mirror, placement3_at(point3{2.2f, 3.4f, -6}, quat_axis_angle(vec3_x(), KV_PI * 0.5f), vec3{3, 1, 3}));
+    View3 v = look(point3{0, 1.6f, 3}, point3{0, 1.0f, -8});
+    v.clear = true;
+    v.clear_color = color_rgba(0.05f, 0.06f, 0.08f);
+    return v;
+}
+
+// A cooked model's files, read whole from the gallery's asset tree.
+struct ModelRead {
+    const char* dir;
+    IoBytes     bytes; // the last texture read, until the next
+};
+
+bool read_cooked(void* user, const char* asset_path, const u8** data, usize* size) {
+    ModelRead& mr = *(ModelRead*)user;
+    mr.bytes.free();
+    char path[1024];
+    format(path, sizeof path, "%s/%s", mr.dir, asset_path);
+    if (!io_read_file(path, &mr.bytes)) return false;
+    *data = mr.bytes.data;
+    *size = mr.bytes.size;
+    return true;
+}
+
+// A sample model (examples/samples3) drawn unlit as 3D slice 2's second milestone draws it,
+// framed by its box: from the front (glTF's +Z), or from `yaw` around and `pitch` above.
+View3 scene_model3(Gallery& g, const char* name, f32 yaw = 0.0f, f32 pitch = 0.0f) {
+    View3 v = look(point3{0, 0, 5}, point3{0, 0, 0});
+    v.clear = true;
+    v.clear_color = color_rgba(0.18f, 0.19f, 0.21f);
+    LocalPath dir;
+    if (!platform_assets_dir(dir)) { KV_ERROR("gallery", "no asset tree: the model scenes draw nothing"); ++g.failed; return v; }
+    char path[1024];
+    format(path, sizeof path, "%s/samples3/%s/%s.mok", dir.c_str(), name, name);
+    ModelRead mr{dir.c_str(), IoBytes{}};
+    IoBytes mok;
+    Model3 model;
+    const char* why = "the file would not read";
+    if (!io_read_file(path, &mok) || !model3_build(g.r, mok.data, mok.size, read_cooked, &mr, model, &why)) {
+        KV_ERROR("gallery", "model '%s': %s", path, why);
+        ++g.failed;
+        mok.free();
+        mr.bytes.free();
+        return v;
+    }
+    mok.free();
+    mr.bytes.free();
+    Array<Model3Instance> parts;
+    parts.alloc = mem_general();
+    model3_instances(model, Placement3{}, parts);
+    for (const Model3Instance& p : parts) put3(g, p.mesh, p.material, p.placement);
+    parts.free();
+    g.models.push(model); // freed once its picture is taken
+    point3 c = lerp(model.box.min, model.box.max, 0.5f);
+    vec3 half = (model.box.max - model.box.min) * 0.5f;
+    f32 t = tan(v.fov_y * 0.5f), aspect = (f32)kWidth / (f32)kHeight;
+    f32 dist = yaw != 0.0f || pitch != 0.0f ? length(half) / t * 1.05f // turned: its bounding sphere
+                                            : (half.y / t > half.x / (t * aspect) ? half.y / t : half.x / (t * aspect)) * 1.1f + half.z;
+    vec3 toward{sin(yaw) * cos(pitch), sin(pitch), cos(yaw) * cos(pitch)};
+    v = look(c + toward * dist, c);
+    v.clear = true;
+    v.clear_color = color_rgba(0.18f, 0.19f, 0.21f);
+    v.near_z = dist * 0.01f;
+    return v;
+}
+
 // ---- the run ---------------------------------------------------------------------------------
 
 // A window whose framebuffer is kWidth x kHeight pixels on this display.
@@ -865,6 +993,7 @@ int run(int argc, char** argv) {
     g.e = &e;
     g.deltas.alloc = g.live.alloc = mem_general();
     g.deltas3.alloc = g.live3.alloc = mem_general();
+    g.models.alloc = mem_general();
     int rc = 0;
     // Headless: the CPU renderer draws the frame's kWidth x kHeight pixels with no window.
     g.window = headless ? nullptr : open_window(e);
@@ -920,7 +1049,7 @@ int run(int argc, char** argv) {
         // The 3D scenes, where the backend draws 3D (3D slice 1).
         if (renderer3_supported(g.r)) {
             make_meshes3(g);
-            auto scene3 = [&](const char* name, View3 (*build)(Gallery&)) {
+            auto scene3 = [&](const char* name, auto build) {
                 if (!want(name)) return;
                 clear(g); clear3(g); tick(g);
                 View3 v = build(g);
@@ -938,7 +1067,18 @@ int run(int argc, char** argv) {
             scene3("debug3", scene_debug3);
             g.debug3.free();
 #endif
+            // 3D slice 2: mip levels and samplers; the sample models, unlit.
+            scene3("mips3", scene_mips3);
+            const char* const models[][2] = {{"models3_transform", "TextureTransformTest"}, {"models3_settings", "TextureSettingsTest"},
+                                             {"models3_coords", "TextureCoordinateTest"}, {"models3_orientation", "OrientationTest"},
+                                             {"models3_alpha", "AlphaBlendModeTest"}, {"models3_spheres", "MetalRoughSpheres"},
+                                             {"models3_unlit", "UnlitTest"}};
+            for (const auto& m : models) {
+                bool turned = !strcmp(m[1], "OrientationTest"); // its arrows point along the axes: seen from one, they are edges
+                scene3(m[0], [&](Gallery& gg) { return scene_model3(gg, m[1], turned ? 0.6f : 0.0f, turned ? 0.45f : 0.0f); });
+            }
             clear(g); clear3(g); flush(g);
+            for (Model3& m : g.models) model3_free(g.r, m);
         }
         KV_INFO("gallery", "%u pictures written to %s, %u failed", g.written, g.out, g.failed);
         if (g.failed) rc = 1;
@@ -947,6 +1087,7 @@ int run(int argc, char** argv) {
     g.live.free();
     g.deltas3.free();
     g.live3.free();
+    g.models.free();
     engine_shutdown(e);
     names_shutdown();
     mem_shutdown();

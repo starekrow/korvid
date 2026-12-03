@@ -132,7 +132,7 @@ cook computes):
   desktop, ASTC on mobile) through KTX-Software are P1: a level is then a compressed block
   image, and the CPU renderer decodes it at upload.
 
-The sample models (below) live under `examples/viewer3/assets/` with their licenses; a test
+The sample models (below) live under `examples/samples3/assets/` with their licenses; a test
 cooks them twice and compares every output's hash.
 
 ### Textures and samplers
@@ -348,11 +348,12 @@ Milestone 1 done on Linux:
   own reader before it is written; the files a `.gltf` names are edges of its step (kim's
   discovered edges, opened to the model cook); `?pattern` outputs, which a step may write none
   of.
-- The sample models (`tools/viewer3/assets/samples`: the materials set, without DamagedHelmet,
+- The sample models (`examples/samples3/assets`, a module of their own so any program links
+  them: the materials set, without DamagedHelmet,
   whose license is partly non-commercial, and BoxTextured, whose texture is a trademark;
   SciFiHelmet fetched by a pinned script, 29 MB) cook twice, on one thread and on every core,
   to the same 37 files, held to Linux's hashes by `tools/model-cook-check.sh`. A `.blend` made
-  by script (`tools/viewer3/assets/blend`) cooks through Blender 5.3 to the same bytes twice,
+  by script (`tools/goldberg/tests/blend`) cooks through Blender 5.3 to the same bytes twice,
   its custom property in the node's extras.
 
 Found on the way:
@@ -366,3 +367,27 @@ Found on the way:
   a `.berg` under an asset root, and Blender's exporter belongs to goldberg.
 - **Uncompressed textures are large**: the samples cook to 240 MB, most of it SciFiHelmet's
   four 2048 x 2048 maps with their levels. Compression (TM5) matters sooner than the P1 said.
+
+Milestone 2 done on Linux (Vulkan; the CPU renderer draws all of it at level 0):
+
+- `model3`: `model3_build` makes a `.mok`'s textures, materials and meshes with no engine (the
+  gallery's path), `model3_instances` places them, `model3_spawn` makes the rows (a root, a row
+  per node, a row per primitive under its node) for scene3 and mesh3; `model3_load` is the
+  asset layer, the `.mok` and its `.ktex` files read as blobs and built again when any of them
+  changes. A rebuilt model's rows draw nothing until spawned again: the game decides (by
+  `Model3Asset::generation`), until the viewer shows whether rebuilding in place is wanted.
+- The quantized vertex (a `.mok`'s own 28 bytes, as the GPU reads them) beside slice 1's, in
+  pipelines of its own; mip levels (`renderer_texture_upload_levels`), and render3's 54
+  immutable samplers (the filters, the wraps, anisotropy up to 8x where the device has it);
+  KHR_texture_transform per map, on Vulkan and on the CPU.
+- The gallery's `mips3` and seven `models3_*` pictures (the sample models that test textures
+  and their settings, unlit); slice 1's seventeen pictures byte-identical on Vulkan, the CPU
+  and the CPU's fast setting.
+
+Found on the way:
+
+- **KHR_texture_transform's rotation** turns the uvs the other way from a plain rotation
+  matrix (its `R` is `[cos, sin; -sin, cos]`); TextureTransformTest's arrows showed it.
+- **Mip selection on the CPU waits for milestone 5**: until then the CPU's `mips3` and
+  `models3_alpha` are exact against its own references and held out of the comparison with
+  Vulkan's in the render gate, which says so.

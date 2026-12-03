@@ -69,8 +69,11 @@ Header `korvid/render3/render3.h`:
 | `renderer3_view` | function | the view the next frames draw; null for none |
 | `renderer3_stats`, `Render3Stats` | function, record | instances, groups, draws, meshes, materials, rows uploaded |
 
-Header `korvid/render/types3.h` (render's): `Vertex3`, `MeshDesc`, `AlphaMode3`, `Filter3`,
-`Material3Desc`, `RenderMesh3State`, `Mesh3DeltaKind`, `Mesh3Delta`, `Projection3`, `Tonemap3`,
+Header `korvid/render/types3.h` (render's): `Vertex3`, `Vertex3Q` (3D slice 2's quantized vertex,
+a `.mok`'s own, decoded by the mesh's `qmin` and `qmax`), `MeshDesc`, `AlphaMode3`, `Filter3`
+(nearest, linear, trilinear), `Wrap3` (repeat, clamp, mirror), `TextureMap3` (a texture, its
+filters and wraps, its uv set and KHR_texture_transform), `texture_map3`, `Material3Desc`,
+`RenderMesh3State`, `Mesh3DeltaKind`, `Mesh3Delta`, `Projection3`, `Tonemap3`,
 `View3`, `view3_view`, `view3_projection`.
 
 Header `korvid/render3/module.h`:
