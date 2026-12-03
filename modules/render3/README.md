@@ -60,6 +60,14 @@ cutoff over a pixel's change of it) through the shader's coverage output rather 
 hardware's alpha to coverage, so the target's alpha, which the composite reads as the world's
 coverage, stays 1. One sample is slice 1's path exactly.
 
+**Debug views** (3D slice 2). `View3::debug` (`Debug3View`) has a lit material show one input
+of its shading in its place: base color, the world normal, roughness, metallic, occlusion,
+emission, the point lights the cull chose for its instance (a color a count), or its base
+map's mip level (a color a level; an unlit material shows it too). The passes are the same;
+the shader returns early. A value in [0, 1] shows as itself (`renderer3_view` sets exposure 1
+and no tonemap while a view is on), and fog is off. An unlit material shows its color as base
+color and emission, gray for the rest. camera3's F7 cycles them in any program (dev builds).
+
 **The color pipeline.** Factors and vertex colors are linear; the base color texture is
 sampled as sRGB (one made `RGBA8_UNORM` is logged by name and read as it is); the world stays
 linear until the tonemap: `None` clamps, `Neutral` (Khronos PBR Neutral, the default) leaves
@@ -114,7 +122,7 @@ a `.mok`'s own, decoded by the mesh's `qmin` and `qmax`), `MeshDesc`, `AlphaMode
 filters and wraps, its uv set and KHR_texture_transform), `texture_map3`, `Material3Desc`,
 `RenderMesh3State`, `Mesh3DeltaKind`, `Mesh3Delta`, `DirLight3`, `RenderLight3State`,
 `Light3DeltaKind`, `Light3Delta`, `Fog3`, `Sky3`, `Environment3` (a view's light, fog and sky),
-`Projection3`, `Tonemap3`, `View3`, `view3_view`, `view3_projection`.
+`Projection3`, `Tonemap3`, `Debug3View`, `debug3_view_name`, `View3`, `view3_view`, `view3_projection`.
 
 Header `korvid/render3/module.h`:
 

@@ -5,5 +5,5 @@
 module "orbit" {
   output        = "exe",
   engine_module = true,
-  deps   = { "core", "platform", "platform_hid", "math", "render", "render3", "sprite", "scene", "scene3", "mesh3", "camera3", "debug3", "frameloop" },
+  deps   = { "core", "platform", "platform_hid", "math", "render", "render3", "sprite", "scene", "scene3", "mesh3", "camera3", "debug3", "frameloop", "light3", "model3" },
 }

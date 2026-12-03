@@ -1,0 +1,7 @@
+{
+  "//": "orbit's brazier is made in Blender (brazier.blend, from make_brazier.py) and committed exported (brazier.glb, by tools/blend-export.sh), so no build needs Blender: the .glb cooks, the .blend and its script do not. The viewer watches the .blend itself.",
+  "rules": [
+    { "match": "*.blend", "meta": { "cook": false } },
+    { "match": "*.py",    "meta": { "cook": false } }
+  ]
+}

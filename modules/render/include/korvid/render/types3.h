@@ -197,6 +197,14 @@ enum class Projection3 : u8 { Perspective, Orthographic };
 // leaves colors below about 0.8 as they are; Filmic is an ACES fit; None clamps.
 enum class Tonemap3 : u8 { None, Neutral, Filmic };
 
+// A debug view (3D slice 2): what a lit material shows in place of its shading, the passes
+// unchanged. A value in [0, 1] shows as itself on the screen (exposure 1, no tonemap); counts
+// and levels as colors: dark navy 0 (for mips, magnified), then blue, green, yellow, red,
+// magenta, white. An unlit material shows its color as base color and emissive, gray
+// otherwise. Fog is off.
+enum class Debug3View : u8 { None, BaseColor, Normals, Roughness, Metallic, Occlusion, Emissive, Lights, MipLevel, Count };
+const char* debug3_view_name(Debug3View v); // "base color", "normals", ...
+
 struct View3 {
     point3      position;              // the camera; it looks down its -z, +y up
     quat        rotation;
@@ -219,6 +227,9 @@ struct View3 {
     // coverage from their alpha under more than one.
     u32         samples = 4;
     Environment3 env;                 // its light, fog and sky (3D slice 2)
+    // What lit materials show (Debug3View): their shading, or one of its inputs; camera3's F7
+    // cycles it in dev builds. Not None: exposure 1, no tonemap, no fog.
+    Debug3View  debug = Debug3View::None;
 };
 
 // The view's matrices for a window of `aspect` (width / height): world to view, view to

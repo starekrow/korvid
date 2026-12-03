@@ -60,7 +60,7 @@ struct GpuView3 {
     float4 fog;          // start, end, density, mode: 0 none, 1 linear, 2 exp, 3 exp2
     float4 sky_zenith, sky_horizon, sky_ground;
     float4 sky;          // sharpness, mode (0 none, 1 gradient, 2 cubemap), fogged, _
-    uint4  sky_slots[2]; // +x -x +y -y | +z -z _ _
+    uint4  sky_slots[2]; // +x -x +y -y | +z -z, then the debug view (Debug3View), _
 };
 
 // A point light as the frame has it (interpolated, packed).

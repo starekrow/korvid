@@ -37,6 +37,7 @@ struct Camera3 {
     u32         view_mask = 0xFFFFFFFFu;
     u32         samples = 4;               // MSAA (View3's, 3D slice 2)
     Environment3 env;                      // the view's light, fog and sky (3D slice 2)
+    Debug3View  debug = Debug3View::None;  // what lit materials show (View3's); F7 overrides it in dev builds
 };
 
 // A placement `distance` from `target`, looking at it, turned `yaw` about +y and raised
@@ -52,5 +53,9 @@ Camera3* camera3_camera(Engine& e);
 
 // Whether the free camera (dev and debug builds: F8) has the view now.
 bool camera3_free(Engine& e);
+
+// The debug view F7 chose (dev and debug builds: F7 the next, Shift+F7 the one before), which
+// replaces Camera3::debug while it is not None.
+Debug3View camera3_debug(Engine& e);
 
 } // namespace kv

@@ -109,7 +109,9 @@ struct GpuView3 {
     f32 fog[4];            // start, end, density, mode (Fog3)
     f32 sky_zenith[4], sky_horizon[4], sky_ground[4];
     f32 sky[4];            // sharpness, mode (Sky3), fogged (1), _
-    u32 sky_slots[8];      // the cubemap's faces' texture slots (the backend's), +x -x +y -y +z -z
+    u32 sky_slots[6];      // the cubemap's faces' texture slots (the backend's), +x -x +y -y +z -z
+    u32 debug;             // the debug view (Debug3View)
+    u32 pad_;
 };
 static_assert(sizeof(GpuView3) == 592, "std430 view");
 

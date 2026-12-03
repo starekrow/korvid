@@ -517,6 +517,11 @@ mat4 view3_view(const View3& v) {
     return mat4_from_mat3(r, -(r * as_vec(v.position)));
 }
 
+const char* debug3_view_name(Debug3View v) {
+    static const char* const k_names[] = {"shaded", "base color", "normals", "roughness", "metallic", "occlusion", "emissive", "lights", "mip level"};
+    return (u32)v < (u32)Debug3View::Count ? k_names[(u32)v] : "?";
+}
+
 mat4 view3_projection(const View3& v, f32 aspect) {
     if (v.projection == Projection3::Orthographic) return mat4_ortho(v.height, aspect, v.near_z, v.far_z > v.near_z ? v.far_z : v.near_z + 1000.0f);
     return mat4_perspective(v.fov_y, aspect, v.near_z, v.far_z);
@@ -553,7 +558,8 @@ void rw3_view_block(const RenderWorld3& w, f32 aspect, f32 alpha, u32 lights, Gp
     out.fog[0] = v.env.fog_start;
     out.fog[1] = v.env.fog_end > v.env.fog_start ? v.env.fog_end : v.env.fog_start + 1e-3f;
     out.fog[2] = v.env.fog_density;
-    out.fog[3] = (f32)(u32)v.env.fog;
+    out.fog[3] = v.debug != Debug3View::None ? 0.0f : (f32)(u32)v.env.fog;
+    out.debug = (u32)v.debug;
     put(out.sky_zenith, v.env.sky_zenith);
     put(out.sky_horizon, v.env.sky_horizon);
     put(out.sky_ground, v.env.sky_ground);

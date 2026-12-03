@@ -114,6 +114,13 @@ done
 for s in mips3 normal3 models3_alpha models3_mirror models3_emissive; do
     [ -f "$out/3d/gallery_$s.ppm" ] && mv "$out/3d/gallery_$s.ppm" "$out/3d-filtering/"
 done
+# The mip level's debug view is held to the CPU's own references alone: its bands' edges are
+# where each backend's uv derivatives round to the next level, the GPU's a 2 x 2 quad's, the
+# CPU's the pixel's own.
+mkdir -p "$out/3d-own"
+for s in debug3_mips; do
+    [ -f "$out/3d/gallery_$s.ppm" ] && mv "$out/3d/gallery_$s.ppm" "$out/3d-own/"
+done
 if "$dev/kvimagetool$exe" compare "$out" examples/gallery/references/vulkan >"$out/compare-vulkan.log" 2>&1; then
     pass "against Vulkan's: $(tail -1 "$out/compare-vulkan.log")"
 else fail "gallery outside the tolerance of Vulkan's"; cat "$out/compare-vulkan.log"; fi

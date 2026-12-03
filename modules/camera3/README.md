@@ -29,6 +29,11 @@ view, Q and E down and up, Shift is four times as fast, the wheel changes the sp
 a notch. F8 again gives the view back. It starts where the view was. Right-drag stands in for
 mouse look until relative mouse mode exists.
 
+**The debug views** (dev and debug builds, 3D slice 2). F7 shows the next of render's debug
+views (`Debug3View`: base color, normals, roughness, metallic, occlusion, emissive, lights,
+mip level), Shift+F7 the one before, logged by name; back at "shaded" the camera's own
+`debug` holds again. Any program with camera3 has them.
+
 ## Using it
 
 ```cpp
@@ -47,10 +52,11 @@ Header `korvid/camera3/camera3.h`:
 
 | name | kind | what |
 |---|---|---|
-| `Camera3` | record | `placement`, `projection`, `fov_y`, `height`, `near_z`, `far_z`, `follow`, `offset`, `offset_in_world`, `enabled`, `layer`, `clear`, `clear_color`, `exposure`, `tonemap`, `view_mask`, `samples` (MSAA), `env` (the view's light, fog and sky: render's `Environment3`, 3D slice 2) |
+| `Camera3` | record | `placement`, `projection`, `fov_y`, `height`, `near_z`, `far_z`, `follow`, `offset`, `offset_in_world`, `enabled`, `layer`, `clear`, `clear_color`, `exposure`, `tonemap`, `view_mask`, `samples` (MSAA), `env` (the view's light, fog and sky: render's `Environment3`, 3D slice 2), `debug` (a debug view: `Debug3View`) |
 | `camera3_orbit(target, yaw, pitch, distance)` | function | a placement looking at `target`, turned and raised |
 | `camera3_resolve(engine, cam, alpha)` | function | the `View3` a frame draws |
 | `camera3_camera(engine)`, `camera3_free(engine)` | functions | the resource outside the schedule; whether the free camera has the view |
+| `camera3_debug(engine)` | function | the debug view F7 chose (None: the camera's own) |
 
 Header `korvid/camera3/module.h`: `camera3_module`.
 

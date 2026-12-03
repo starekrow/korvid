@@ -470,3 +470,40 @@ Found on the way:
   backend; FLIP weighs one level heavily in dark tones. `msaa3`'s clear moved off the edge.
 - **Rounding the CPU's world to half floats, as the GPU's target, did not bring them closer**,
   so it does not.
+
+Milestone 6 done on Linux (the viewer, the debug views, orbit), but for the review against the
+Khronos sample viewer:
+
+- **`tools/viewer3`**: a `.blend`, `.gltf` or `.glb` cooked by a `goldberg watch` the viewer
+  starts on the source's folder into a work tree of its own, mounted at `/assets/view`; the
+  `.mok` and its textures looked at four times a second through the I/O queue and reloaded
+  when the cook writes them, the model built and spawned again. Saving orbit's brazier in
+  Blender 5.3 put it on screen again 0.63 s after the save ended. A `.mok` is shown where it
+  is; `--asset` shows one in the viewer's tree. The panel (Krome) has the light, fog, sky,
+  tonemap, exposure, MSAA and the debug view, the statistics, the node tree and the
+  materials; F12 a screenshot, `--shot` one picture and out.
+- **Debug views** (`View3::debug`, `Debug3View`): base color, normals, roughness, metallic,
+  occlusion, emissive, the lights each instance chose, the base map's mip level, in
+  mesh3.slang and the CPU's shading alike; exposure 1, no tonemap and no fog while one is on.
+  camera3's F7 cycles them in any program with camera3 in a dev build. Seven gallery scenes
+  (`debug3_*`) hold them; six against Vulkan's at the default limits, the mip level to the
+  CPU's own references alone, since its bands' edges are where each backend's derivatives
+  round (a 2 x 2 quad's on the GPU, the pixel's own on the CPU).
+- **orbit** lit as a night: a moonlit directional light, a sky-and-ground ambient, Exp2 fog in
+  the backdrop's color, the moon a point light, and eight braziers along the walls, a model
+  made in Blender (`assets/brazier.blend`, by `make_brazier.py`) with a torch light at its
+  "Flame" node. `--lights N` adds N point lights wandering the arena. Its determinism hash is
+  unchanged (`ced437a2798c100d` at tick 600): the braziers and their lights are cosmetic rows,
+  spawned when the model arrives, and the lights' camera state is not hashed.
+
+Decided on the way:
+
+- **orbit's Blender model is committed exported** (`brazier.glb` beside `brazier.blend`, by
+  `tools/blend-export.sh`, goldberg's own export script and settings) and the `.blend` is not
+  cooked, so no build needs Blender, the D3D12 and Metal machines included. The viewer is how
+  the `.blend` is worked on live; exporting again is a step of its own.
+- **Overdraw is not a debug view yet**: it needs a pass of its own (additive, no depth test),
+  where the views replace the shading in the passes there are.
+
+Left from the milestone: the sample models side by side with the Khronos sample viewer under a
+neutral light (TM17's review, and Open's last question).

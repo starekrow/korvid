@@ -29,6 +29,8 @@ struct Camera3State {
     Camera3    camera;
     FreeCamera free;
     View3      last;  // the view the last frame drew, where the free camera starts
+    Debug3View debug = Debug3View::None; // F7's, over the camera's
+    bool       f7_was = false;
 };
 
 View3 view_of(const Camera3& c, const Placement3& p) {
@@ -48,6 +50,7 @@ View3 view_of(const Camera3& c, const Placement3& p) {
     v.view_mask = c.view_mask;
     v.samples = c.samples;
     v.env = c.env;
+    v.debug = c.debug;
     return v;
 }
 
@@ -104,6 +107,19 @@ void fly(FreeCamera& fc, const Input& in, f32 dt, View3& v) {
     v.position = fc.position;
     v.rotation = rot;
 }
+
+// F7 shows the next debug view, Shift+F7 the one before; back at "shaded" the camera's own.
+void debug_key(Camera3State& st, const Input& in) {
+    const InputState& s = in.raw;
+    bool f7 = s.down(Key::F7);
+    bool pressed = f7 && !st.f7_was;
+    st.f7_was = f7;
+    if (!pressed) return;
+    u32 n = (u32)Debug3View::Count, k = (u32)st.debug;
+    k = (s.down(Key::LShift) || s.down(Key::RShift)) ? (k + n - 1) % n : (k + 1) % n;
+    st.debug = (Debug3View)k;
+    KV_INFO("camera3", "debug view: %s (F7 the next, Shift+F7 the one before)", debug3_view_name(st.debug));
+}
 #endif
 
 // Phase Frame: the camera at the frame's alpha (or the free camera's), to the renderer.
@@ -114,7 +130,11 @@ void camera3_view(TickContext& ctx) {
     Renderer* r = renderer_get(e);
     View3 v = camera3_resolve(e, s.camera, e.clock.alpha());
 #if KV_DEV
-    if (const Input* in = ctx.resource<const Input>("input.state")) fly(s.free, *in, (f32)ctx.dt, v);
+    if (const Input* in = ctx.resource<const Input>("input.state")) {
+        fly(s.free, *in, (f32)ctx.dt, v);
+        debug_key(s, *in);
+    }
+    if (s.debug != Debug3View::None) v.debug = s.debug;
 #endif
     s.last = v;
     if (!r) return;
@@ -173,6 +193,16 @@ View3 camera3_resolve(Engine& e, const Camera3& cam, f32 alpha) {
 Camera3* camera3_camera(Engine& e) {
     Camera3State* s = engine_module_state_as<Camera3State>(e, "camera3");
     return s ? &s->camera : nullptr;
+}
+
+Debug3View camera3_debug(Engine& e) {
+#if KV_DEV
+    Camera3State* s = engine_module_state_as<Camera3State>(e, "camera3");
+    return s ? s->debug : Debug3View::None;
+#else
+    KV_UNUSED(e);
+    return Debug3View::None;
+#endif
 }
 
 bool camera3_free(Engine& e) {

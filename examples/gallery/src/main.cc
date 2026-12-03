@@ -1344,6 +1344,18 @@ int run(int argc, char** argv) {
                 bool turned = !strcmp(m[1], "OrientationTest"); // its arrows point along the axes: seen from one, they are edges
                 scene3(m[0], [&](Gallery& gg) { return scene_model3(gg, m[1], turned ? 0.6f : 0.0f, turned ? 0.45f : 0.0f); });
             }
+            // The debug views (View3::debug), each over a scene that has what it shows.
+            auto debug_of = [&](const char* name, Debug3View d, auto build) {
+                scene3(name, [&](Gallery& gg) { View3 v = build(gg); v.debug = d; return v; });
+            };
+            auto spheres = [](Gallery& gg) { return scene_model3(gg, "MetalRoughSpheres", 0.0f, 0.0f); };
+            debug_of("debug3_base", Debug3View::BaseColor, spheres);
+            debug_of("debug3_roughness", Debug3View::Roughness, spheres);
+            debug_of("debug3_metallic", Debug3View::Metallic, spheres);
+            debug_of("debug3_normals", Debug3View::Normals, [](Gallery& gg) { return scene_model3(gg, "NormalTangentTest", 0.0f, 0.0f); });
+            debug_of("debug3_emissive", Debug3View::Emissive, [](Gallery& gg) { return scene_model3(gg, "EmissiveStrengthTest", 0.0f, 0.0f); });
+            debug_of("debug3_lights", Debug3View::Lights, scene_lights3);
+            debug_of("debug3_mips", Debug3View::MipLevel, scene_mips3);
             clear(g); clear3(g); flush(g);
             for (Model3& m : g.models) model3_free(g.r, m);
         }

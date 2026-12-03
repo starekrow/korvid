@@ -119,7 +119,12 @@ void renderer3_view(Renderer* r, const View3* view) {
     RenderWorld3* w = world_of(r);
     if (!w) return;
     w->has_view = view != nullptr;
-    if (view) w->view = *view;
+    if (view) {
+        w->view = *view;
+        if ((u32)w->view.debug >= (u32)Debug3View::Count) w->view.debug = Debug3View::None;
+        // A debug view shows values as themselves.
+        if (w->view.debug != Debug3View::None) { w->view.exposure = 1.0f; w->view.tonemap = Tonemap3::None; }
+    }
 }
 
 #if KV_DEV

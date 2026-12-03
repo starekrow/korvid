@@ -1,0 +1,104 @@
+// The viewer's panel (tools/viewer3, 3D slice 2), out of krome/std, at the window's right; the
+// model shows in the rest. Its values are read by src/viewer.cc each tick; viewer.lua holds
+// what they start at.
+
+use "krome/std"
+script "viewer.lua"
+
+style section {
+    color=muted size=12
+}
+
+// A label and its control in a row.
+def prop label {
+    row gap=8 middle w=fill {
+        text "{label}" w=84 color=muted
+        slot
+    }
+}
+
+screen viewer {
+    stack w=fill h=fill {
+        col [page] id=panel r=0 t=0 b=0 w=340 pad=12 gap=8 {
+            heading "{title}"
+            text "{status}" color=muted
+            text "{stats1}" size=12
+            text "{stats2}" size=12
+            text "{stats3}" size=12
+
+            text "View" [section]
+            prop "Debug" {
+                dropdown id=debug @debug w=fill {
+                    option "shaded" id=shaded
+                    option "base color" id=base
+                    option "normals" id=normals
+                    option "roughness" id=roughness
+                    option "metallic" id=metallic
+                    option "occlusion" id=occlusion
+                    option "emissive" id=emissive
+                    option "lights" id=lights
+                    option "mip level" id=mips
+                }
+            }
+            prop "Tonemap" {
+                dropdown id=tonemap @tonemap w=fill {
+                    option "neutral" id=neutral
+                    option "filmic" id=filmic
+                    option "none" id=none
+                }
+            }
+            prop "Exposure" {
+                slider id=exposure @exposure 0.1..4 step=0.05 w=fill
+                text "{exposure}" w=36
+            }
+            prop "MSAA" { checkbox "4x" id=msaa @msaa }
+
+            text "Light" [section]
+            prop "Ambient" { slider id=ambient @ambient 0..2 step=0.05 w=fill }
+            prop "Sun" {
+                checkbox "on" id=sun @sun
+                slider id=sun_lux @sun_lux 0..10 step=0.1 w=fill
+            }
+            prop "Sun turn" { slider id=sun_turn @sun_turn 0..360 step=5 w=fill }
+            prop "Points" {
+                slider id=points @points 0..4 step=1 w=fill
+                text "{points}" w=20
+            }
+            prop "Point cd" { slider id=point_cd @point_cd 0..40 step=0.5 w=fill }
+            prop "" { checkbox "Turn the points" id=spin @spin }
+            prop "Fog" {
+                checkbox "on" id=fog @fog
+                slider id=fog_density @fog_density 0..0.3 step=0.005 w=fill
+            }
+            prop "Sky" { checkbox "gradient" id=sky @sky }
+
+            tabs {
+                tab "Nodes" id=tab_nodes @tab=nodes
+                tab "Materials" id=tab_materials @tab=materials
+            }
+            if tab=nodes {
+                col [list] scroll h=fill w=fill gap=1 {
+                    each n in nodes {
+                        row gap=4 w=fill {
+                            box w=@n.indent h=1
+                            text "{n.name}" w=fill nowrap
+                            text "{n.prims}" color=muted size=12
+                        }
+                    }
+                }
+            }
+            if tab=materials {
+                col [list] scroll h=fill w=fill gap=6 {
+                    each m in materials {
+                        col w=fill {
+                            text "{m.name}"
+                            text "{m.a}" color=muted size=12
+                            text "{m.b}" color=muted size=12
+                        }
+                    }
+                }
+            }
+            text "Drag to turn, wheel to zoom, F to frame, F12 a screenshot; F7 the debug views, F8 the free camera." color=muted size=11
+        }
+    }
+}

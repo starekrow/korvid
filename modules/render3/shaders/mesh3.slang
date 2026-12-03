@@ -169,16 +169,54 @@ float3 fogged(float3 c, float3 world) {
     return lerp(c, v.fog_color.rgb, f);
 }
 
+// The debug views' colors for counts and levels (renderer-cpu's k_debug_heat).
+float3 debug_heat(uint k) {
+    static const float3 kHeat[7] = {float3(0.01, 0.01, 0.04), float3(0.0, 0.08, 0.8), float3(0.0, 0.5, 0.06),
+                                    float3(0.8, 0.65, 0.0), float3(0.8, 0.04, 0.0), float3(0.6, 0.0, 0.65), float3(0.8, 0.8, 0.8)};
+    return kHeat[min(k, 6u)];
+}
+
+// A value in [0, 1] as the light that shows it as itself once encoded to sRGB.
+float3 debug_show(float3 x) { return pow(saturate(x), 2.2); }
+
+// The base map's level of detail at the pixel, as the sampler finds it.
+float mip_level(GpuMaterial3 m, MeshVaryings i) {
+    uint w, h;
+    gTextures[NonUniformResourceIndex(m.maps[0].slot)].GetDimensions(w, h);
+    float2 uv = map_uv(m.maps[0], i), size = float2((float)w, (float)h);
+    float2 dx = ddx(uv) * size, dy = ddy(uv) * size;
+    return 0.5 * log2(max(max(dot(dx, dx), dot(dy, dy)), 1e-20));
+}
+
 float4 shade(MeshVaryings i, bool front) {
     GpuMaterial3 m = gMaterials3[i.material];
     float4 base = i.color * map_texel(m.maps[0], i);
-    if ((m.flags & 2u) != 0u) return float4(fogged(base.rgb, i.world), base.a);
     GpuView3 v = gView[0];
+    uint debug = v.sky_slots[1].z;
+    if (debug == 8u) // the mip level, lit or not
+        return float4(m.maps[0].slot == 0u ? float3(0.2, 0.2, 0.2) : debug_heat((uint)clamp(round(mip_level(m, i)) + 1.0, 0.0, 6.0)), base.a);
+    if ((m.flags & 2u) != 0u) {
+        if (debug == 0u || debug == 1u || debug == 6u) return float4(fogged(base.rgb, i.world), base.a);
+        return float4(0.2, 0.2, 0.2, base.a);
+    }
+    if (debug == 1u) return float4(base.rgb, base.a);
     float3 n = surface_normal(m, i, front);
     float3 view_dir = v.camera.w > 0.5 ? -v.forward.xyz : normalize(v.camera.xyz - i.world);
     float4 mr = map_texel(m.maps[1], i);
     float roughness = clamp(m.roughness * mr.g, 0.03, 1.0);
     float metallic = saturate(m.metallic * mr.b);
+    if (debug != 0u) {
+        uint4 ch = gInstanceLights[i.row];
+        uint count = 0;
+        for (uint k = 0; k < kR3LightsEach; ++k) if (ch[k] != kR3Culled) ++count; else break;
+        float3 c = debug == 2u ? debug_show(n * 0.5 + 0.5)
+                 : debug == 3u ? debug_show(float3(roughness, roughness, roughness))
+                 : debug == 4u ? debug_show(float3(metallic, metallic, metallic))
+                 : debug == 5u ? debug_show((1.0 + m.occlusion_strength * (map_texel(m.maps[3], i).r - 1.0)).xxx)
+                 : debug == 6u ? m.emissive.rgb * map_texel(m.maps[4], i).rgb
+                               : debug_heat(v.lights == 0u ? 0u : count);
+        return float4(c, base.a);
+    }
     float a = roughness * roughness;
     float3 c_diff = lerp(base.rgb, float3(0.0, 0.0, 0.0), metallic);
     float3 f0 = lerp(float3(0.04, 0.04, 0.04), base.rgb, metallic);

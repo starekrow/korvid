@@ -577,6 +577,15 @@ vec3 fogged(const Cpu3& s, vec3 c, point3 world) {
     return c + (fc - c) * f;
 }
 
+// The debug views' colors for counts and levels (mesh3.slang's debug_heat).
+constexpr f32 k_debug_heat[7][3] = {{0.01f, 0.01f, 0.04f}, {0.0f, 0.08f, 0.8f}, {0.0f, 0.5f, 0.06f}, {0.8f, 0.65f, 0.0f},
+                                    {0.8f, 0.04f, 0.0f}, {0.6f, 0.0f, 0.65f}, {0.8f, 0.8f, 0.8f}};
+
+void debug_out(f32 out[4], f32 r, f32 g, f32 b) { out[0] = r; out[1] = g; out[2] = b; out[3] = 1.0f; }
+void debug_heat(f32 out[4], u32 k) { k = k < 6 ? k : 6; debug_out(out, k_debug_heat[k][0], k_debug_heat[k][1], k_debug_heat[k][2]); }
+// A value in [0, 1] as the light that shows it as itself (mesh3.slang's debug_show).
+f32 debug_show(f32 x) { return pow(clampf(x, 0.0f, 1.0f), 2.2f); }
+
 // The triangle's color at pixel (x, y)'s centre (mesh3.slang's shade).
 void shade(const Renderer*, const Cpu3& s, u32 index, i32 x, i32 y, f32 out[4]) {
     const Cpu3Tri& t = s.tris[index];
@@ -609,6 +618,26 @@ void shade(const Renderer*, const Cpu3& s, u32 index, i32 x, i32 y, f32 out[4]) 
     const Environment3& e = s.world.view.env;
     const Material3Desc& d = *m.d;
     point3 world{at_px(p, l.a, 4), at_px(p, l.a, 5), at_px(p, l.a, 6)};
+    const Debug3View debug = (Debug3View)s.block.debug;
+    if (debug == Debug3View::MipLevel) { // the base map's level, as the sampler finds it, lit or not
+        if (!t.tex) { debug_out(out, 0.2f, 0.2f, 0.2f); return; }
+        f32 dux = ((p.bx[0] * t.a[0][0] + p.bx[1] * t.a[1][0] + p.bx[2] * t.a[2][0]) - v[0] * p.dwx) * p.w;
+        f32 duy = ((p.by[0] * t.a[0][0] + p.by[1] * t.a[1][0] + p.by[2] * t.a[2][0]) - v[0] * p.dwy) * p.w;
+        f32 dvx = ((p.bx[0] * t.a[0][1] + p.bx[1] * t.a[1][1] + p.bx[2] * t.a[2][1]) - v[1] * p.dwx) * p.w;
+        f32 dvy = ((p.by[0] * t.a[0][1] + p.by[1] * t.a[1][1] + p.by[2] * t.a[2][1]) - v[1] * p.dwy) * p.w;
+        f32 tw = (f32)t.tex->base.width, th = (f32)t.tex->base.height;
+        f32 xx = dux * tw, xy = dvx * th, yx = duy * tw, yy = dvy * th;
+        f32 lod = 0.5f * log2(maxf(maxf(xx * xx + xy * xy, yx * yx + yy * yy), 1e-20f));
+        f32 k = clampf(round(lod) + 1.0f, 0.0f, 6.0f);
+        debug_heat(out, (u32)k);
+        return;
+    }
+    if (debug != Debug3View::None && d.unlit) {
+        if (debug == Debug3View::BaseColor || debug == Debug3View::Emissive) debug_out(out, c[0], c[1], c[2]);
+        else debug_out(out, 0.2f, 0.2f, 0.2f);
+        return;
+    }
+    if (debug == Debug3View::BaseColor) { debug_out(out, c[0], c[1], c[2]); return; }
     if (d.unlit) {
         if (e.fog == Fog3::None) { out[0] = c[0]; out[1] = c[1]; out[2] = c[2]; out[3] = 1.0f; return; }
         vec3 f = fogged(s, vec3{c[0], c[1], c[2]}, world);
@@ -651,6 +680,29 @@ void shade(const Renderer*, const Cpu3& s, u32 index, i32 x, i32 y, f32 out[4]) 
     f32 mr[4], ao[4], em[4];
     map_texel(m, 1, p, l.a, mr);
     f32 roughness = clampf(d.roughness * mr[1], 0.03f, 1.0f), metallic = clampf(d.metallic * mr[2], 0.0f, 1.0f);
+    if (debug != Debug3View::None) {
+        if (debug == Debug3View::Normals) { debug_out(out, debug_show(n.x * 0.5f + 0.5f), debug_show(n.y * 0.5f + 0.5f), debug_show(n.z * 0.5f + 0.5f)); return; }
+        if (debug == Debug3View::Roughness) { f32 g = debug_show(roughness); debug_out(out, g, g, g); return; }
+        if (debug == Debug3View::Metallic) { f32 g = debug_show(metallic); debug_out(out, g, g, g); return; }
+        if (debug == Debug3View::Occlusion) {
+            f32 o[4];
+            map_texel(m, 3, p, l.a, o);
+            f32 g = debug_show(1.0f + d.occlusion_strength * (o[0] - 1.0f));
+            debug_out(out, g, g, g);
+            return;
+        }
+        if (debug == Debug3View::Emissive) {
+            f32 o[4];
+            map_texel(m, 4, p, l.a, o);
+            debug_out(out, d.emissive[0] * d.emissive_strength * o[0], d.emissive[1] * d.emissive_strength * o[1], d.emissive[2] * d.emissive_strength * o[2]);
+            return;
+        }
+        u32 count = 0;
+        const u32* ch = &s.inst_lights[l.slot * kR3LightsEach];
+        for (u32 k = 0; k < kR3LightsEach && s.lights.len && ch[k] != kR3Culled; ++k) ++count;
+        debug_heat(out, count);
+        return;
+    }
     f32 a = roughness * roughness;
     vec3 base{c[0], c[1], c[2]};
     vec3 c_diff = base * (1.0f - metallic);

@@ -8,7 +8,14 @@
 // moon interpolated between ticks. Debug drawing (dev builds): the player's bounds and the
 // chain's axes from the sim, a grid from a Frame system; F8 flies the free camera.
 //
-// --bench N adds N small boxes that bob every tick, for the renderer's numbers.
+// 3D slice 2 lights it: a night, a moonlit directional light, a dim sky-and-ground ambient,
+// fog in the backdrop's color, the moon a point light, and braziers along the walls, a model
+// made in Blender (assets/brazier.blend, committed exported as brazier.glb), each with a torch
+// light where the model's "Flame" node is. The braziers and their lights are cosmetic rows,
+// spawned when the model is in (and again when it changes), which no tick depends on.
+//
+// --bench N adds N small boxes that bob every tick, for the renderer's numbers; --lights N,
+// N point lights that wander the arena.
 #include "korvid/orbit/module.h"
 #include "korvid/camera3/camera3.h"
 #include "korvid/core/engine.h"
@@ -16,9 +23,11 @@
 #include "korvid/core/log.h"
 #include "korvid/debug3/debug3.h"
 #include "korvid/frameloop/frameloop.h"
+#include "korvid/light3/light3.h"
 #include "korvid/math/math3.h"
 #include "korvid/mesh3/mesh3.h"
 #include "korvid/mesh3/shapes.h"
+#include "korvid/model3/model3.h"
 #include "korvid/platform_hid/input.h"
 #include "korvid/render/renderer.h"
 #include "korvid/render3/render3.h"
@@ -35,6 +44,9 @@ constexpr f32 kArena = 14.0f;        // the floor is 2 * kArena on a side
 constexpr f32 kSpeed = 6.0f;         // the player's top speed, meters a second
 constexpr f32 kTurn  = 8.0f;         // how fast it faces where it goes
 constexpr u32 kBenchMax = 16384;
+constexpr u32 kLightsMax = 256;
+constexpr u32 kBraziers = 8;
+const color   kNight = color_rgba(0.05f, 0.07f, 0.12f); // the backdrop, and the fog
 
 struct Look {
     Handle box, sphere, capsule, cone, ground;            // meshes
@@ -46,7 +58,11 @@ struct Game {
     Look   look;
     bool   demo = false;
     u32    bench = 0;
+    u32    lights = 0;
     bool   made = false;
+    Handle brazier;                     // the model (an asset)
+    u32    brazier_generation = ~0u;    // the one spawned
+    Handle braziers[kBraziers];         // their roots
     Handle player, pivot, moon, moonlet;
     vec3   velocity;
     f32    heading = 0.0f;
@@ -57,10 +73,17 @@ struct Game {
 
 Handle mesh(Renderer* r, MeshData& m) { return renderer3_mesh_create(r, m.desc()); }
 
-Handle mat3(Renderer* r, const char* name, color c) {
+// Lit (3D slice 2): a rough dielectric, glowing by `glow` if it is given.
+Handle mat3(Renderer* r, const char* name, color c, f32 roughness = 0.8f, color glow = color_rgba(0, 0, 0)) {
     Material3Desc d;
     d.name = name;
     d.base_color = c;
+    d.unlit = false;
+    d.metallic = 0.0f;
+    d.roughness = roughness;
+    d.emissive[0] = glow.r;
+    d.emissive[1] = glow.g;
+    d.emissive[2] = glow.b;
     return renderer3_material_create(r, d);
 }
 
@@ -87,8 +110,8 @@ bool make_look(Renderer* r, Look& l) {
     l.body    = mat3(r, "orbit.body", color_rgba(0.15f, 0.3f, 0.75f));
     l.head    = mat3(r, "orbit.head", color_rgba(0.9f, 0.75f, 0.6f));
     l.hat     = mat3(r, "orbit.hat", color_rgba(0.75f, 0.15f, 0.1f));
-    l.moon    = mat3(r, "orbit.moon", color_rgba(0.9f, 0.9f, 0.8f));
-    l.moonlet = mat3(r, "orbit.moonlet", color_rgba(0.95f, 0.6f, 0.2f));
+    l.moon    = mat3(r, "orbit.moon", color_rgba(0.9f, 0.9f, 0.8f), 0.8f, color_rgba(0.9f, 0.9f, 0.75f));
+    l.moonlet = mat3(r, "orbit.moonlet", color_rgba(0.95f, 0.6f, 0.2f), 0.4f);
     l.bench   = mat3(r, "orbit.bench", color_rgba(0.3f, 0.7f, 0.4f));
     // A white texel for the sprites, tinted.
     TextureDesc td;
@@ -96,7 +119,7 @@ bool make_look(Renderer* r, Look& l) {
     Handle white = renderer_texture_create(r, td);
     const u8 px[4] = {255, 255, 255, 255};
     renderer_texture_upload(r, white, 1, 1, px, 4);
-    l.sky     = mat2(r, "orbit.sky", white, color_rgba(0.05f, 0.07f, 0.12f), BlendMode::Opaque);
+    l.sky     = mat2(r, "orbit.sky", white, kNight, BlendMode::Opaque);
     l.hud     = mat2(r, "orbit.hud", white, color_rgba(0.0f, 0.0f, 0.0f, 0.55f), BlendMode::Alpha);
     l.hud_dot = mat2(r, "orbit.hud_dot", white, color_rgba(1.0f, 0.8f, 0.3f, 1.0f), BlendMode::Alpha);
     return !l.box.is_null() && !l.ground.is_null();
@@ -134,6 +157,18 @@ void make_scene(TickContext& ctx, Game& g) {
     g.pivot = attached.spawn(Transform3{}, mesh3_of(Handle{}), local3_at(point3{0, 0.9f, 0}), Parent{g.player});
     g.moon = attached.spawn(Transform3{}, mesh3_of(l.sphere, l.moon), local3_at(point3{2.2f, 0, 0}, quat{}, vec3{0.45f, 0.45f, 0.45f}), Parent{g.pivot});
     g.moonlet = attached.spawn(Transform3{}, mesh3_of(l.sphere, l.moonlet), local3_at(point3{1.4f, 0, 0}, quat{}, vec3{0.4f, 0.4f, 0.4f}), Parent{g.moon});
+    // The moon is a light, a cosmetic child of it.
+    ctx.write_ktable("orbit.lights")->spawn(Transform3{}, local3_at(point3{}), Parent{g.moon}, light3_of(color_rgba(0.75f, 0.8f, 1.0f), 5.0f, 7.0f));
+    // --lights: lights that wander the arena, each its own color.
+    if (g.lights) {
+        KTable& wisps = *ctx.write_ktable("orbit.wisps");
+        for (u32 i = 0; i < g.lights; ++i) {
+            f32 h = (f32)i * 0.618034f;
+            h -= (f32)(i32)h;
+            color c = color_rgba(0.5f + 0.5f * cos(6.2831853f * h), 0.5f + 0.5f * cos(6.2831853f * (h - 0.3333f)), 0.5f + 0.5f * cos(6.2831853f * (h + 0.3333f)));
+            wisps.spawn(transform3_at(point3{}), light3_of(c, 3.0f, 4.5f));
+        }
+    }
 
     // The backdrop, below the world (layer -1), and a HUD over it (layer 2), in window pixels.
     Sprite sky;
@@ -177,10 +212,56 @@ void make_scene(TickContext& ctx, Game& g) {
         cam->offset_in_world = true;
         cam->fov_y = 0.8f;
         cam->layer = 0;
+        // The night: the moon's light from above, a dim ambient, fog in the backdrop's color.
+        Environment3& env = cam->env;
+        env.hemisphere = true;
+        env.ambient = color_rgba(0.09f, 0.11f, 0.17f);
+        env.ambient_ground = color_rgba(0.04f, 0.035f, 0.03f);
+        env.sun_count = 1;
+        env.suns[0].direction = normalize(vec3{0.35f, -1.0f, 0.5f});
+        env.suns[0].color = color_rgba(0.65f, 0.75f, 1.0f);
+        env.suns[0].lux = 0.35f;
+        env.fog = Fog3::Exp2;
+        env.fog_color = kNight;
+        env.fog_density = 0.03f;
     }
     g.made = true;
-    KV_INFO("orbit", "%s. F8 flies the free camera (dev builds).%s", g.demo ? "Demo: the player walks itself" : "Arrows walk",
-            g.bench ? " Bench boxes bob behind the north wall." : "");
+    KV_INFO("orbit", "%s. F8 flies the free camera (dev builds).%s%s", g.demo ? "Demo: the player walks itself" : "Arrows walk",
+            g.bench ? " Bench boxes bob behind the north wall." : "", g.lights ? " Lights wander the arena." : "");
+}
+
+// The model's node `name` placed in the model's own space: its local placements composed up
+// to its root. False when there is none.
+bool node_placement(const Model3& m, const char* name, Placement3& out) {
+    for (u32 i = 0; i < m.nodes.len; ++i) {
+        if (m.nodes[i].name != name_lookup(name)) continue;
+        out = m.nodes[i].local;
+        for (u32 p = m.nodes[i].parent; p < m.nodes.len; p = m.nodes[p].parent) out = placement3_compose(m.nodes[p].local, out);
+        return true;
+    }
+    return false;
+}
+
+// The braziers, once the model is in and again each time it is built anew: the old rows go
+// (their lights with them, as children), the new spawn, each with its torch at "Flame".
+void place_braziers(TickContext& ctx, Game& g) {
+    const Model3Asset* a = model3_asset(*ctx.engine, g.brazier);
+    if (!a || a->state != Model3State::Ready || a->generation == g.brazier_generation) return;
+    KTable& props = *ctx.write_ktable("orbit.props");
+    KTable& lights = *ctx.write_ktable("orbit.lights");
+    Placement3 flame;
+    bool lit = node_placement(a->model, "Flame", flame);
+    if (!lit) KV_WARN("orbit", "the brazier has no node \"Flame\": no torch lights");
+    for (u32 i = 0; i < kBraziers; ++i) {
+        if (!g.braziers[i].is_null()) ctx.destroy(g.braziers[i]);
+        // Two along each wall, inside it, either side of the door.
+        f32 s = (i & 1) ? 5.0f : -5.0f, in = kArena - 1.2f;
+        const point3 at[4] = {point3{s, 0, -in}, point3{s, 0, in}, point3{-in, 0, s}, point3{in, 0, s}};
+        g.braziers[i] = model3_spawn(props, a->model, placement3_at(at[i / 2], quat{}, vec3{0.9f, 0.9f, 0.9f}));
+        if (lit && !g.braziers[i].is_null())
+            lights.spawn(Transform3{}, local3_at(flame.position), Parent{g.braziers[i]}, light3_of(color_rgba(1.0f, 0.55f, 0.2f), 7.0f, 7.5f));
+    }
+    g.brazier_generation = a->generation;
 }
 
 // Where the player wants to go: the arrows, or the demo's figure of eight.
@@ -241,6 +322,19 @@ void orbit_tick(TickContext& ctx) {
         }
     }
 
+    // The wandering lights: each on its own loop over the arena.
+    if (g.lights) {
+        KTable& wisps = *ctx.write_ktable("orbit.wisps");
+        Span<Transform3> rows = wisps.rows_of<Transform3>();
+        for (u32 i = 0; i < rows.len; ++i) {
+            if (!wisps.is_alive(i)) continue;
+            f32 k = (f32)i, t = g.spin * (0.3f + 0.05f * (f32)(i % 7)) + k * 2.39996f;
+            f32 rad = 3.0f + 9.0f * (f32)((i * 37) % 64) / 64.0f;
+            rows[i].position = point3{rad * cos(t), 1.0f + 0.6f * sin(t * 1.7f + k), rad * sin(t * 0.9f)};
+        }
+    }
+    place_braziers(ctx, g);
+
     // Debug drawing: the player's bounds; the chain as axes (where they were composed last
     // tick, which is where the frames between show them).
     debug3_box(ctx, *p, vec3{0.4f, 1.0f, 0.4f}, debug3_style(color_rgba(1, 1, 0, 1), 1.5f));
@@ -270,6 +364,11 @@ bool orbit_startup(Engine& engine, ModuleInstance& self) {
         long v = strtol(n, nullptr, 10);
         g->bench = v < 0 ? 0 : v > (long)kBenchMax ? kBenchMax : (u32)v;
     }
+    if (const char* n = frameloop_option(engine, "--lights")) {
+        long v = strtol(n, nullptr, 10);
+        g->lights = v < 0 ? 0 : v > (long)kLightsMax ? kLightsMax : (u32)v;
+    }
+    g->brazier = model3_load(engine, "orbit/brazier.mok");
     return make_look(r, g->look);
 }
 
@@ -278,12 +377,17 @@ constinit const KTableDesc k_ktables[] = {
     {.name = ".player", .components = "Transform3, Mesh3", .capacity = 1},
     {.name = ".attached", .components = "Transform3, Mesh3, Local3, Parent", .capacity = 16},
     {.name = ".bench", .components = "Transform3, Mesh3", .capacity = kBenchMax},
+    {.name = ".wisps", .components = "Transform3, Light3", .capacity = kLightsMax},
+    // Cosmetic: the braziers come from a file, in when it is, which no tick may depend on; and
+    // the lights that ride on them and on the moon.
+    {.name = ".props", .components = "Transform3, Local3, Parent, Mesh3", .capacity = 512, .cosmetic = true},
+    {.name = ".lights", .components = "Transform3, Local3, Parent, Light3", .capacity = 32, .cosmetic = true},
 };
 
 constinit const SystemDesc k_systems[] = {
     {.name = ".tick", .phase = Phase::Sim, .fn = orbit_tick,
      .reads = "input.state, ExitRequested",
-     .writes = ".scenery, .player, .attached, .bench, sprite.entity, camera3.camera",
+     .writes = ".scenery, .player, .attached, .bench, .wisps, .props, .lights, sprite.entity, camera3.camera",
      .appends = "debug3.shapes"},
     {.name = ".frame", .phase = Phase::Frame, .fn = orbit_frame, .appends = "debug3.shapes"},
 };
