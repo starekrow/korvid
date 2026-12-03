@@ -154,6 +154,17 @@ if [ ! -d "$refs" ]; then
 elif "$dev/kvimagetool$exe" compare "$out" "$refs" --threshold 0 --max-fraction 0 --max-channel 0 >"$out/compare.log" 2>&1; then
     pass "$(tail -1 "$out/compare.log")"
 else fail "gallery differs"; cat "$out/compare.log"; fi
+if [ "$backend" != vulkan ]; then
+# The 3D scenes (3D slice 1) against Vulkan's by the perceptual measure, as the CPU's are.
+# The mean's limit is wider here: another vendor's sRGB encode rounds a value within about
+# 0.05 of a half the other way (Apple's does: docs/design/renderer-metal.md, "3D"), and the
+# gallery's floors are wide areas of one such color. The percentiles keep their limits.
+mkdir -p "$out/3d"
+for f in "$out"/gallery_*3.ppm "$out"/gallery_*3_*.ppm; do [ -f "$f" ] && cp "$f" "$out/3d/"; done
+if "$dev/kvimagetool$exe" compare "$out/3d" examples/gallery/references/vulkan --perceptual --max-mean 0.02 >"$out/compare-vulkan-3d.log" 2>&1; then
+    pass "3D against Vulkan's, perceptual: $(tail -1 "$out/compare-vulkan-3d.log")"
+else fail "3D scenes outside the perceptual limits of Vulkan's"; cat "$out/compare-vulkan-3d.log"; fi
+fi
 fi
 
 step "sort check (testbed, debug, validation on)"
