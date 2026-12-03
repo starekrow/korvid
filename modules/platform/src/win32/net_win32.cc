@@ -15,6 +15,7 @@
 #include <iphlpapi.h>
 #include <errno.h>
 #include <string.h>
+#include "../net_sockaddr.h" // after the socket headers: it is written in their types
 #pragma comment(lib, "ws2_32.lib")
 #pragma comment(lib, "iphlpapi.lib") // a system DLL, as ws2_32 is: an interface's index by its name
 
@@ -58,6 +59,8 @@ i32 errno_from_wsa(int code) {
     case WSAEMFILE:        return EMFILE;
     case WSAENOBUFS:       return ENOBUFS;
     case WSAEINVAL:        return EINVAL;
+    case WSAEAFNOSUPPORT:  return EAFNOSUPPORT;    // the machine has no such family: a listener goes on without it
+    case WSAEPROTONOSUPPORT: return EPROTONOSUPPORT;
     case WSANOTINITIALISED: case WSASYSNOTREADY: case WSAENETDOWN: return ENETDOWN;
     default:               return EIO;
     }
@@ -78,61 +81,98 @@ bool set_nonblocking(SOCKET s) {
 
 bool would_block(int e) { return e == WSAEWOULDBLOCK || e == WSAEINTR || e == WSAEINPROGRESS; }
 
-// Not inherited by child processes, as SOCK_CLOEXEC makes a descriptor.
-SOCKET new_socket() {
-    SOCKET s = WSASocketW(AF_INET, SOCK_STREAM, IPPROTO_TCP, nullptr, 0, WSA_FLAG_NO_HANDLE_INHERIT);
+// Not inherited by child processes, as SOCK_CLOEXEC makes a descriptor. An IPv6 one hears
+// IPv6 alone: Windows' default already, said outright as on every OS.
+SOCKET new_socket(NetFamily family) {
+    int af = family == NetFamily::V6 ? AF_INET6 : AF_INET;
+    SOCKET s = WSASocketW(af, SOCK_STREAM, IPPROTO_TCP, nullptr, 0, WSA_FLAG_NO_HANDLE_INHERIT);
+    DWORD one = 1;
+    if (s != INVALID_SOCKET && af == AF_INET6) setsockopt(s, IPPROTO_IPV6, IPV6_V6ONLY, (const char*)&one, sizeof one);
     return s;
 }
 
 } // namespace
 
-bool NetListener::open(u16 want_port, NetScope scope, i32* err) {
-    close();
-    auto fail = [&](i32 why) { error = why; return os_fail(err, why); };
-    if (!winsock_up()) return fail(ENETDOWN);
-    SOCKET s = new_socket();
-    if (s == INVALID_SOCKET) return fail(errno_from_wsa(WSAGetLastError()));
+i64 net_os_listen(const NetAddr& at, u16* port, i32* err) {
+    if (!winsock_up()) { *err = ENETDOWN; return -1; }
+    sockaddr_storage addr;
+    int len = net_to_sockaddr(at, &addr);
+    if (!len) { *err = EINVAL; return -1; }
+    SOCKET s = new_socket(at.family);
+    if (s == INVALID_SOCKET) { *err = errno_from_wsa(WSAGetLastError()); return -1; }
     BOOL one = TRUE;
     setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char*)&one, sizeof one);
-    sockaddr_in addr{};
-    addr.sin_family      = AF_INET;
-    addr.sin_port        = htons(want_port);
-    addr.sin_addr.s_addr = htonl(scope == NetScope::Loopback ? INADDR_LOOPBACK : INADDR_ANY);
-    if (bind(s, (sockaddr*)&addr, sizeof addr) != 0 || listen(s, 8) != 0 || !set_nonblocking(s)) {
-        int e = WSAGetLastError();
+    if (bind(s, (sockaddr*)&addr, len) != 0 || listen(s, 8) != 0 || !set_nonblocking(s)) {
+        *err = errno_from_wsa(WSAGetLastError());
         closesocket(s);
-        return fail(errno_from_wsa(e));
+        return -1;
     }
+    *port = at.port;
+    len = sizeof addr;
+    NetAddr bound;
+    if (getsockname(s, (sockaddr*)&addr, &len) == 0 && net_from_sockaddr(addr, &bound)) *port = bound.port;
+    return (i64)s;
+}
+
+i64 net_os_accept(Handle listener, NetAddr* peer) {
+    sockaddr_storage addr{};
     int len = sizeof addr;
-    if (getsockname(s, (sockaddr*)&addr, &len) == 0) port = ntohs(addr.sin_port);
-    char what[48];
-    kv::format(what, sizeof what, "listener %s:%u", scope == NetScope::Loopback ? "127.0.0.1" : "0.0.0.0", port);
-    fd = handle_of(s, what);
-    error = 0;
-    return true;
-}
-
-void NetListener::close() {
-    close_socket(fd);
-    fd = Handle{};
-    port = 0;
-    warned = false;
-}
-
-Handle NetListener::accept() {
-    if (!os_handle_open(fd)) { misuse_listener(*this); return Handle{}; }
-    SOCKET c = ::accept(socket_of(fd), nullptr, nullptr);
+    SOCKET c = ::accept(socket_of(listener), (sockaddr*)&addr, &len);
     if (c == INVALID_SOCKET) {
         int e = WSAGetLastError();
         if (!would_block(e)) KV_WARN("net", "accept: %s", net_error(e));
-        return Handle{};
+        return -1;
     }
-    // An accepted socket takes the listener's non-blocking mode; set it anyway, and keep
+    // An accepted socket takes the listener's non-blocking mode (adopt sets it anyway); keep
     // it out of child processes.
     SetHandleInformation((HANDLE)c, HANDLE_FLAG_INHERIT, 0);
-    char what[48];
-    kv::format(what, sizeof what, "accepted on :%u", port);
-    return handle_of(c, what);
+    net_from_sockaddr(addr, peer);
+    return (i64)c;
+}
+
+i64 net_os_connect(const NetAddr& to, i32* err) {
+    if (!winsock_up()) { *err = ENETDOWN; return -1; }
+    sockaddr_storage addr;
+    int len = net_to_sockaddr(to, &addr);
+    if (!len) { *err = EINVAL; return -1; }
+    SOCKET s = new_socket(to.family);
+    if (s == INVALID_SOCKET) { *err = errno_from_wsa(WSAGetLastError()); return -1; }
+    set_nonblocking(s);
+    if (connect(s, (sockaddr*)&addr, len) != 0) {
+        int e = WSAGetLastError();
+        if (e != WSAEWOULDBLOCK) {
+            *err = errno_from_wsa(e);
+            closesocket(s);
+            return -1;
+        }
+    }
+    return (i64)s;
+}
+
+void net_os_close(i64 s) { closesocket((SOCKET)s); }
+
+void net_os_names(Handle fd, NetAddr* local, NetAddr* peer) {
+    *local = NetAddr{};
+    *peer = NetAddr{};
+    i64 v = os_handle_value(fd, OsKind::Socket);
+    if (v < 0) return;
+    sockaddr_storage addr{};
+    int len = sizeof addr;
+    if (getsockname((SOCKET)v, (sockaddr*)&addr, &len) == 0) net_from_sockaddr(addr, local);
+    addr = sockaddr_storage{};
+    len = sizeof addr;
+    if (getpeername((SOCKET)v, (sockaddr*)&addr, &len) == 0) net_from_sockaddr(addr, peer);
+}
+
+bool net_os_shut_write(Handle fd, i32* err) {
+    if (::shutdown(socket_of(fd), SD_SEND) == 0) return true;
+    *err = errno_from_wsa(WSAGetLastError());
+    return false;
+}
+
+bool net_os_nodelay(Handle fd, bool on) {
+    BOOL v = on ? TRUE : FALSE;
+    return setsockopt(socket_of(fd), IPPROTO_TCP, TCP_NODELAY, (const char*)&v, sizeof v) == 0;
 }
 
 void NetSocket::adopt(Handle new_fd) {
@@ -143,14 +183,16 @@ void NetSocket::adopt(Handle new_fd) {
     }
     fd = new_fd;
     closed = false;
+    shut = false;
     error = 0;
     warned = false;
-    link_state = os_handle_open(fd) ? NetLink::Up : NetLink::None; // accepted: connected already. net_connect_local says Connecting
+    link_state = os_handle_open(fd) ? NetLink::Up : NetLink::None; // accepted: connected already. net_connect says Connecting
     if (os_handle_open(fd)) {
         set_nonblocking(socket_of(fd));
         BOOL one = TRUE;
         setsockopt(socket_of(fd), IPPROTO_TCP, TCP_NODELAY, (const char*)&one, sizeof one); // lines, not bulk
     }
+    net_os_names(fd, &local, &peer);
 }
 
 NetLink NetSocket::link() {
@@ -167,7 +209,12 @@ NetLink NetSocket::link() {
     if (getsockopt(s, SOL_SOCKET, SO_ERROR, (char*)&e, &len) != 0) e = WSAGetLastError();
     if (e == 0 && FD_ISSET(s, &failed)) e = WSAECONNREFUSED;
     if (e) { error = errno_from_wsa(e); closed = true; link_state = NetLink::Failed; }
-    else link_state = NetLink::Up;
+    else {
+        link_state = NetLink::Up;
+        NetAddr to = peer; // what was asked for: its scope is the caller's word
+        net_os_names(fd, &local, &peer);
+        if (to.family != NetFamily::None) peer = to;
+    }
     return link_state;
 }
 
@@ -186,7 +233,7 @@ i32 NetSocket::read(void* buf, u32 cap) {
 }
 
 bool NetSocket::write(const void* data, u32 size) {
-    if (!os_handle_open(fd) || closed) { misuse_socket(*this, "write"); return false; }
+    if (!os_handle_open(fd) || closed || shut) { misuse_socket(*this, "write"); return false; }
     if (out.len + size > out_limit) { dropped += size; return false; }
     memcpy(out.push_n(size), data, size);
     net_mark_queued(*this);
@@ -220,12 +267,17 @@ void net_wait_writable(NetSocket& sock, f64 seconds) {
     select(0, nullptr, &can_write, &failed, &t);
 }
 
-void net_wait_readable(Handle fd, f64 seconds) {
-    i64 v = os_handle_value(fd, OsKind::Socket);
-    if (v < 0) return;
+void net_wait_readable(const Handle* fds, u32 count, f64 seconds) {
     fd_set can_read, failed;
     FD_ZERO(&can_read); FD_ZERO(&failed);
-    FD_SET((SOCKET)v, &can_read); FD_SET((SOCKET)v, &failed);
+    u32 n = 0;
+    for (u32 i = 0; i < count; ++i) {
+        i64 v = os_handle_value(fds[i], OsKind::Socket);
+        if (v < 0) continue;
+        FD_SET((SOCKET)v, &can_read); FD_SET((SOCKET)v, &failed);
+        ++n;
+    }
+    if (!n) return;
     long us = seconds <= 0.0 ? 0 : (long)(seconds * 1e6);
     timeval t{us / 1000000, us % 1000000};
     select(0, &can_read, nullptr, &failed, &t);
@@ -260,31 +312,11 @@ void NetSocket::close() {
     fd = Handle{};
     out.free(); // the queue's memory with it: its allocator stays, for the next use
     closed = false;
+    shut = false;
     link_state = NetLink::None;
     warned = false;
-}
-
-bool net_connect_local(u16 port, NetSocket* out, i32* err) {
-    if (!winsock_up()) return os_fail(err, ENETDOWN);
-    SOCKET s = new_socket();
-    if (s == INVALID_SOCKET) return os_fail(err, errno_from_wsa(WSAGetLastError()));
-    set_nonblocking(s);
-    sockaddr_in addr{};
-    addr.sin_family      = AF_INET;
-    addr.sin_port        = htons(port);
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    if (connect(s, (sockaddr*)&addr, sizeof addr) != 0) {
-        int e = WSAGetLastError();
-        if (e != WSAEWOULDBLOCK) {
-            closesocket(s);
-            return os_fail(err, errno_from_wsa(e));
-        }
-    }
-    char what[48];
-    kv::format(what, sizeof what, "to 127.0.0.1:%u", port);
-    out->adopt(handle_of(s, what));
-    out->link_state = NetLink::Connecting; // link() finds out which way it went
-    return true;
+    peer = NetAddr{};
+    local = NetAddr{};
 }
 
 void net_close(Handle fd) { close_socket(fd); }

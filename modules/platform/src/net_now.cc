@@ -71,7 +71,7 @@ bool send_now(NetSocket& s, const u8* bytes, u32 size, f64 seconds) {
 
 bool NetSocket::write_now(const void* data, u32 size, f64 seconds) {
     BlockingCall blocking("NetSocket::write_now", nullptr);
-    if (!os_handle_open(fd) || closed) { misuse_socket(*this, "write_now"); return false; }
+    if (!os_handle_open(fd) || closed || shut) { misuse_socket(*this, "write_now"); return false; }
     bool all = send_now(*this, (const u8*)data, size, seconds);
     net_mark_queued(*this); // what a watch of it reads, on every way out
     return all;
@@ -83,10 +83,10 @@ Handle NetListener::accept(f64 seconds) {
     for (;;) {
         Handle h = accept();
         if (os_handle_open(h)) return h;
-        if (!os_handle_open(fd)) { time_sleep(seconds >= 0.0 ? seconds : kWaitSlice); return h; } // no listener (accept() has warned): wait out the time, so a loop of these idles, not spins
+        if (!is_open()) { time_sleep(seconds >= 0.0 ? seconds : kWaitSlice); return h; } // no listener (accept() has warned): wait out the time, so a loop of these idles, not spins
         f64 left = time_left(deadline);
         if (left <= 0.0) return Handle{};
-        net_wait_readable(fd, left < kWaitSlice ? left : kWaitSlice);
+        net_wait_readable(fds, 2, left < kWaitSlice ? left : kWaitSlice);
     }
 }
 
@@ -101,14 +101,15 @@ i32 NetSocket::read(void* buf, u32 cap, f64 seconds) {
         if (left <= 0.0) return 0;
         f64 d = left < kWaitSlice ? left : kWaitSlice;
         if (link_state == NetLink::Connecting) net_wait_writable(*this, d); // the connect settles first
-        else net_wait_readable(fd, d);
+        else net_wait_readable(&fd, 1, d);
     }
 }
 
-bool net_connect_local_now(u16 port, NetSocket* out, f64 seconds, i32* err) {
-    BlockingCall blocking("net_connect_local_now", nullptr);
+namespace {
+
+bool connect_now(const NetAddr& to, NetSocket* out, f64 seconds, i32* err) {
     i32 why = 0;
-    if (!net_connect_local(port, out, &why)) { if (err) *err = why; return false; }
+    if (!net_connect(to, out, &why)) { if (err) *err = why; return false; }
     f64 deadline = seconds >= 0.0 ? time_now() + seconds : -1.0;
     while (out->link() == NetLink::Connecting) {
         f64 left = time_left(deadline);
@@ -121,6 +122,33 @@ bool net_connect_local_now(u16 port, NetSocket* out, f64 seconds, i32* err) {
     out->error = why; // close() keeps no reason of its own: this one says what happened
     if (err) *err = why;
     return false;
+}
+
+} // namespace
+
+bool net_connect_now(const NetAddr& to, NetSocket* out, f64 seconds, i32* err) {
+    BlockingCall blocking("net_connect_now", nullptr);
+    return connect_now(to, out, seconds, err);
+}
+
+bool net_connect_local_now(u16 port, NetSocket* out, f64 seconds, i32* err) {
+    BlockingCall blocking("net_connect_local_now", nullptr);
+    return connect_now(net_addr_loopback(NetFamily::V4, port), out, seconds, err);
+}
+
+bool NetSocket::shut_write(f64 seconds) {
+    if (!os_handle_open(fd) || closed) { misuse_socket(*this, "shut_write"); return false; }
+    if (shut) return true;
+    if (out.len || link_state == NetLink::Connecting) { // only then is there anything to wait for
+        BlockingCall blocking("NetSocket::shut_write", nullptr);
+        bool all = send_now(*this, nullptr, 0, seconds);
+        net_mark_queued(*this);
+        if (!all) return false; // over, or the time ran out with bytes still queued: nothing said to the peer
+    }
+    i32 why = 0;
+    if (!net_os_shut_write(fd, &why)) { error = why; closed = true; return false; }
+    shut = true;
+    return true;
 }
 
 } // namespace kv

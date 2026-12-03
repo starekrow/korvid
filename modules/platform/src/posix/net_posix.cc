@@ -16,6 +16,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include "../net_sockaddr.h" // after the socket headers: it is written in their types
 
 // Linux sets close-on-exec and non-blocking as a socket is made (SOCK_CLOEXEC, accept4) and
 // suppresses SIGPIPE per send (MSG_NOSIGNAL). macOS has neither creation flag nor accept4,
@@ -54,68 +55,101 @@ constexpr int kSendFlags = 0;
 constexpr int kSendFlags = MSG_NOSIGNAL;
 #endif
 
-// A TCP socket that is not inherited by child processes and never raises SIGPIPE.
-int tcp_socket() {
+// A TCP socket of a family that is not inherited by child processes and never raises
+// SIGPIPE. An IPv6 one hears IPv6 alone: what one hears otherwise is each OS's own idea.
+int tcp_socket(NetFamily family) {
+    int af = family == NetFamily::V6 ? AF_INET6 : AF_INET;
 #if KV_NET_APPLE
-    int s = socket(AF_INET, SOCK_STREAM, 0);
+    int s = socket(af, SOCK_STREAM, 0);
     if (s >= 0) apple_socket_flags(s);
-    return s;
 #else
-    return socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    int s = socket(af, SOCK_STREAM | SOCK_CLOEXEC, 0);
 #endif
+    int one = 1;
+    if (s >= 0 && af == AF_INET6) setsockopt(s, IPPROTO_IPV6, IPV6_V6ONLY, &one, sizeof one);
+    return s;
 }
 
 } // namespace
 
-bool NetListener::open(u16 want_port, NetScope scope, i32* err) {
-    close();
-    auto fail = [&](i32 why) { error = why; return os_fail(err, why); };
-    int s = tcp_socket();
-    if (s < 0) return fail(errno);
+i64 net_os_listen(const NetAddr& at, u16* port, i32* err) {
+    sockaddr_storage addr;
+    socklen_t len = (socklen_t)net_to_sockaddr(at, &addr);
+    if (!len) { *err = EINVAL; return -1; }
+    int s = tcp_socket(at.family);
+    if (s < 0) { *err = errno; return -1; }
     int one = 1;
     setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
-    sockaddr_in addr{};
-    addr.sin_family      = AF_INET;
-    addr.sin_port        = htons(want_port);
-    addr.sin_addr.s_addr = htonl(scope == NetScope::Loopback ? INADDR_LOOPBACK : INADDR_ANY);
-    if (bind(s, (sockaddr*)&addr, sizeof addr) != 0 || listen(s, 8) != 0 || !set_nonblocking(s)) {
-        int e = errno;
+    if (bind(s, (sockaddr*)&addr, len) != 0 || listen(s, 8) != 0 || !set_nonblocking(s)) {
+        *err = errno;
         ::close(s);
-        return fail(e);
+        return -1;
     }
+    *port = at.port;
+    len = sizeof addr;
+    NetAddr bound;
+    if (getsockname(s, (sockaddr*)&addr, &len) == 0 && net_from_sockaddr(addr, &bound)) *port = bound.port;
+    return s;
+}
+
+i64 net_os_accept(Handle listener, NetAddr* peer) {
+    sockaddr_storage addr{};
     socklen_t len = sizeof addr;
-    if (getsockname(s, (sockaddr*)&addr, &len) == 0) port = ntohs(addr.sin_port);
-    char what[48];
-    kv::format(what, sizeof what, "listener %s:%u", scope == NetScope::Loopback ? "127.0.0.1" : "0.0.0.0", port);
-    fd = os_handle_make(OsKind::Socket, s, what);
-    error = 0;
-    return true;
-}
-
-void NetListener::close() {
-    close_socket(fd);
-    fd = Handle{};
-    port = 0;
-    warned = false;
-}
-
-Handle NetListener::accept() {
-    if (!os_handle_open(fd)) { misuse_listener(*this); return Handle{}; }
 #if KV_NET_APPLE
     // A socket accepted from a non-blocking listener does not inherit O_NONBLOCK on macOS
     // (it does not on Linux either, which is why accept4 is asked for it there).
-    int c = ::accept((int)os_handle_value(fd), nullptr, nullptr);
+    int c = ::accept((int)os_handle_value(listener), (sockaddr*)&addr, &len);
     if (c >= 0) { apple_socket_flags(c); set_nonblocking(c); }
 #else
-    int c = ::accept4((int)os_handle_value(fd), nullptr, nullptr, SOCK_CLOEXEC | SOCK_NONBLOCK);
+    int c = ::accept4((int)os_handle_value(listener), (sockaddr*)&addr, &len, SOCK_CLOEXEC | SOCK_NONBLOCK);
 #endif
     if (c < 0) {
         if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) KV_WARN("net", "accept: %s", os_error_text(errno));
-        return Handle{};
+        return -1;
     }
-    char what[48];
-    kv::format(what, sizeof what, "accepted on :%u", port);
-    return os_handle_make(OsKind::Socket, c, what);
+    net_from_sockaddr(addr, peer);
+    return c;
+}
+
+i64 net_os_connect(const NetAddr& to, i32* err) {
+    sockaddr_storage addr;
+    socklen_t len = (socklen_t)net_to_sockaddr(to, &addr);
+    if (!len) { *err = EINVAL; return -1; }
+    int s = tcp_socket(to.family);
+    if (s < 0) { *err = errno; return -1; }
+    set_nonblocking(s);
+    if (connect(s, (sockaddr*)&addr, len) != 0 && errno != EINPROGRESS) {
+        *err = errno;
+        ::close(s);
+        return -1;
+    }
+    return s;
+}
+
+void net_os_close(i64 s) { ::close((int)s); }
+
+void net_os_names(Handle fd, NetAddr* local, NetAddr* peer) {
+    *local = NetAddr{};
+    *peer = NetAddr{};
+    i64 v = os_handle_value(fd, OsKind::Socket);
+    if (v < 0) return;
+    sockaddr_storage addr{};
+    socklen_t len = sizeof addr;
+    if (getsockname((int)v, (sockaddr*)&addr, &len) == 0) net_from_sockaddr(addr, local);
+    addr = sockaddr_storage{};
+    len = sizeof addr;
+    if (getpeername((int)v, (sockaddr*)&addr, &len) == 0) net_from_sockaddr(addr, peer);
+}
+
+bool net_os_shut_write(Handle fd, i32* err) {
+    if (::shutdown((int)os_handle_value(fd), SHUT_WR) == 0) return true;
+    *err = errno;
+    return false;
+}
+
+bool net_os_nodelay(Handle fd, bool on) {
+    int v = on ? 1 : 0;
+    return setsockopt((int)os_handle_value(fd), IPPROTO_TCP, TCP_NODELAY, &v, sizeof v) == 0;
 }
 
 void NetSocket::adopt(Handle new_fd) {
@@ -126,14 +160,16 @@ void NetSocket::adopt(Handle new_fd) {
     }
     fd = new_fd;
     closed = false;
+    shut = false;
     error = 0;
     warned = false;
-    link_state = os_handle_open(fd) ? NetLink::Up : NetLink::None; // accepted: connected already. net_connect_local says Connecting
+    link_state = os_handle_open(fd) ? NetLink::Up : NetLink::None; // accepted: connected already. net_connect says Connecting
     if (os_handle_open(fd)) {
         set_nonblocking((int)os_handle_value(fd));
         int one = 1;
         setsockopt((int)os_handle_value(fd), IPPROTO_TCP, TCP_NODELAY, &one, sizeof one); // lines, not bulk
     }
+    net_os_names(fd, &local, &peer);
 }
 
 NetLink NetSocket::link() {
@@ -146,7 +182,12 @@ NetLink NetSocket::link() {
     socklen_t len = sizeof e;
     if (getsockopt((int)os_handle_value(fd), SOL_SOCKET, SO_ERROR, &e, &len) != 0) e = errno;
     if (e) { error = e; closed = true; link_state = NetLink::Failed; }
-    else link_state = NetLink::Up;
+    else {
+        link_state = NetLink::Up;
+        NetAddr to = peer; // what was asked for: its scope is the caller's word
+        net_os_names(fd, &local, &peer);
+        if (to.family != NetFamily::None) peer = to;
+    }
     return link_state;
 }
 
@@ -164,7 +205,7 @@ i32 NetSocket::read(void* buf, u32 cap) {
 }
 
 bool NetSocket::write(const void* data, u32 size) {
-    if (!os_handle_open(fd) || closed) { misuse_socket(*this, "write"); return false; }
+    if (!os_handle_open(fd) || closed || shut) { misuse_socket(*this, "write"); return false; }
     if (out.len + size > out_limit) { dropped += size; return false; }
     memcpy(out.push_n(size), data, size);
     net_mark_queued(*this);
@@ -196,12 +237,16 @@ void net_wait_writable(NetSocket& sock, f64 seconds) {
     ::poll(&p, 1, ms);
 }
 
-void net_wait_readable(Handle fd, f64 seconds) {
-    i64 v = os_handle_value(fd, OsKind::Socket);
-    if (v < 0) return;
-    struct pollfd p = {(int)v, POLLIN, 0};
+void net_wait_readable(const Handle* fds, u32 count, f64 seconds) {
+    struct pollfd p[4];
+    nfds_t n = 0;
+    for (u32 i = 0; i < count && n < 4; ++i) {
+        i64 v = os_handle_value(fds[i], OsKind::Socket);
+        if (v >= 0) p[n++] = {(int)v, POLLIN, 0};
+    }
+    if (!n) return;
     int ms = seconds <= 0.0 ? 0 : (int)(seconds * 1000.0 + 0.999);
-    ::poll(&p, 1, ms);
+    ::poll(p, n, ms);
 }
 
 bool NetSocket::write_str(const char* s) { return write(s, (u32)strlen(s)); }
@@ -232,28 +277,11 @@ void NetSocket::close() {
     fd = Handle{};
     out.free(); // the queue's memory with it: its allocator stays, for the next use
     closed = false;
+    shut = false;
     link_state = NetLink::None;
     warned = false;
-}
-
-bool net_connect_local(u16 port, NetSocket* out, i32* err) {
-    int s = tcp_socket();
-    if (s < 0) return os_fail(err, errno);
-    set_nonblocking(s);
-    sockaddr_in addr{};
-    addr.sin_family      = AF_INET;
-    addr.sin_port        = htons(port);
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    if (connect(s, (sockaddr*)&addr, sizeof addr) != 0 && errno != EINPROGRESS) {
-        int e = errno;
-        ::close(s);
-        return os_fail(err, e);
-    }
-    char what[48];
-    kv::format(what, sizeof what, "to 127.0.0.1:%u", port);
-    out->adopt(os_handle_make(OsKind::Socket, s, what));
-    out->link_state = NetLink::Connecting; // link() finds out which way it went
-    return true;
+    peer = NetAddr{};
+    local = NetAddr{};
 }
 
 void net_close(Handle fd) { close_socket(fd); }

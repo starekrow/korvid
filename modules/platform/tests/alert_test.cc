@@ -136,13 +136,13 @@ void test_alert(kv::TestCtx& c) {
     KV_CHECK(c, platform_wait(e, 0.1) == PlatformWoken::Time);
 
     // A listener is alertable too: a connection waiting is something to read.
-    peers->get<Alertable>(idle)->source = l.fd;
+    peers->get<Alertable>(idle)->source = l.fds[0]; // the IPv4 socket: net_connect_local comes in there
     for (u32 i = 0; i < 3; ++i) frame();
     KV_CHECK(c, g_seen.alerts == 0);
     NetSocket second;
     KV_CHECK(c, net_connect_local(l.port, &second));
     for (u32 i = 0; i < 400 && g_seen.alerts == 0; ++i) { frame(); if (!g_seen.alerts) time_sleep(0.005); }
-    KV_CHECK(c, g_seen.alerts >= 1 && g_seen.entity == idle && g_seen.source == l.fd);
+    KV_CHECK(c, g_seen.alerts >= 1 && g_seen.entity == idle && g_seen.source == l.fds[0]);
 
     second.close();
     client.close();
