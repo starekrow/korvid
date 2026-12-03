@@ -261,16 +261,18 @@ the surface's own pixels, with no render scale and no tile cache.
 
 ## The 3D path
 
-3D slice 1 (`docs/PRDs/3D-Slice-1-PRD.md`). Meshes are drawn the way sprites are, and only in a
-program that links `render3`.
+3D slices 1 and 2 (`docs/PRDs/3D-Slice-1-PRD.md`, `3D-Slice-2-PRD.md`). Meshes are drawn the
+way sprites are, and only in a program that links `render3`.
 
 - **Where it lives.** The types and the GPU-free world (`korvid/render/types3.h`, `world3.h`,
   `rw3_`) are `render`'s, so the backends see them; the functions a game calls (`renderer3_`)
   are `render3`'s; each backend's 3D half is a source of its own (`src/render3.cc`), out of its
   unity file. The core's frame calls the half through one hook per backend, `rc_hook3`, null
   unless `render3` is linked (`docs/design/render3-seam.md`).
-- **The world.** Meshes packed into one vertex and one index array; materials as rows (sized
-  for slice 2's PBR fields); instances as persistent rows keyed by entity, with previous and
+- **The world.** Meshes packed into one vertex and one index array, and a cooked model's
+  quantized vertices (`Vertex3Q`, 28 bytes, decoded by the mesh's box) into one of their own,
+  each format with its own pipelines; materials as rows (glTF's factors and five maps, each a
+  texture slot, one of 54 immutable samplers, a uv set and a transform); instances as persistent rows keyed by entity, with previous and
   current placement and a tick stamp, written by `Mesh3Delta`s, so a Tick copies nothing and
   only rows that were set upload. Each instance belongs to a draw group (a mesh and a
   material) whose live count the world keeps; the groups with instances, by pipeline (opaque,
@@ -285,12 +287,22 @@ program that links `render3`.
   layer, before its buckets: exposure, the tonemap (None, Neutral, Filmic), premultiplied over
   the layers below. Debug lines (dev and debug builds) follow the composite, as quads in clip
   space tested against the world's depth.
+- **The light** (slice 2). Point lights are rows like instances (`Light3Delta`), interpolated
+  into a table each frame; the cull scores each against each visible instance's sphere and
+  keeps the best four beside its row, so the CPU visits no instance for its lights. The view's
+  block carries the ambient, up to four suns, the fog and the sky; the world pass shades glTF's
+  BRDF, fogs in linear light, and a sky pass fills where nothing was drawn. MSAA (4x by
+  default) is the world target's and its depth's, resolved before the composite; a mask takes
+  coverage from its alpha in the shader. `View3::debug` turns the shading into one of its
+  inputs.
 - **The colors.** Factors and vertex colors are linear; a base color texture is sampled as
   sRGB; the world is linear until the composite; the output's encode is the one everything
   gets.
 - **On the CPU** the same steps run in C++ (`docs/design/renderer-cpu.md`, "3D slice 1"): the
   world into a float image at the target's size or half (`cpu_quality`), the composite and the
-  debug lines as span-function quads in the pass's own draws.
+  debug lines as span-function quads in the pass's own draws. Slice 2's light is mesh3.slang's
+  shading in C++, a pixel at a time after a visibility pass of four samples a pixel at Good;
+  that shading is most of its 3D frame.
 - **Numbers**: `docs/design/render3-notes.md`.
 
 ## The core and the backends

@@ -329,8 +329,10 @@ Choices the draft made that the slice can still turn:
 
 - [ ] Whether the box filter's mipmaps are good enough against a Kaiser filter on the sample
       textures; KTX-Software's are the comparison.
-- [ ] The vertex quantization's error budget: 16-bit positions against the meshes' sizes in
+- [x] The vertex quantization's error budget: 16-bit positions against the meshes' sizes in
       the sample models, and whether any needs 32-bit floats (the format keeps a flag for it).
+      At most half a step of a primitive's own box: 0.18 mm on a 24 m primitive, under 0.1 mm
+      on the rest; none needs floats (`docs/design/render3-notes.md`, "Models and the cook").
 - [ ] How the Khronos viewer comparison is recorded: screenshots of both under a neutral
       light, side by side in the notes.
 
@@ -514,3 +516,32 @@ slice 1's world on macOS and iOS). It does not build here yet: slice 2 changed w
 shaders bind (eight pipelines, the quantized vertices, the light table and the cull's picks,
 the 54 samplers, the sky pass, MSAA). Bringing it up to slice 2 is milestone 7's Metal half,
 done on the Mac from this branch; until then Metal builds and draws from `3dcore`, not here.
+
+Milestone 8 (the close) done on Linux, but for D3D12 and Metal (milestone 7) and the review
+against the Khronos viewer:
+
+- **The numbers** (`docs/design/render3-notes.md`, "3D slice 2"), slice 1's orbit measured again
+  beside slice 2's. On Vulkan the lit frame is 0.50 ms of GPU time at one sample and 1.06 ms
+  at four, against slice 1's 0.27 ms: MSAA is most of it at this laptop's 2560 x 1440. 32
+  moving point lights over 10,000 moving instances cost the GPU 0.01 ms and the CPU nothing
+  but their upload, which is the exit criterion. The CPU renderer draws orbit lit at 19.8 ms
+  (Good) and 7.0 ms (Fast), against slice 1's 4.3 and 2.9: the shading is 80% of it. The
+  sample models' 15 MB of geometry cook to 13 MB of `.mok`, and their 33 MB of images to
+  313 MB of uncompressed `.ktex`; the cook is 1.5 s cold and 6 ms warm.
+- **One change for speed**: the CPU renderer skips a point light at or past its range before
+  its BRDF (it added exactly zero there): Good from 30.4 ms to 19.8 ms, the pictures the same
+  bytes.
+- `orbit --samples N`, for the MSAA numbers.
+- **The docs**: the 3D path in `docs/design/renderer.md`, the task index's 3D entries, the
+  project README's orbit, the roadmap corrected ("Found in slice 2").
+
+Found at the close:
+
+- **The CPU's zones follow the GPU's load** on a machine whose CPU and GPU share memory and
+  power: `mesh3.extract`, the same code in both slices, takes 0.8 ms beside slice 1's frame
+  and 1.5 ms beside slice 2's at 4x. Comparisons of the CPU's share run under vsync.
+- **The CPU renderer's lit shading wants SIMD**: scalar, at about 1,000 cycles a pixel, it is
+  the frame. Eight pixels at once, as the 2D kernels draw, is a project of its own.
+- **Textures want compression** (TM5) sooner than its P1 said: 9.6 times their images.
+
+The slice does not close until milestone 7 is done on Windows and macOS.

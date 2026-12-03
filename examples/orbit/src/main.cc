@@ -2,13 +2,13 @@
 
 namespace {
 const char* const k_flags[]   = {"--demo"};
-const char* const k_options[] = {"--bench", "--lights"};
+const char* const k_options[] = {"--bench", "--lights", "--samples"};
 constinit const kv::FrameLoopConfig k_config = {
     .title   = "korvid orbit",
     .width   = 1280,
     .height  = 720,
     .flags   = kv::Span<const char* const>(k_flags, 1),
-    .options = kv::Span<const char* const>(k_options, 2),
+    .options = kv::Span<const char* const>(k_options, 3),
 };
 }
 

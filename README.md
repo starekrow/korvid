@@ -233,8 +233,10 @@ you are in; at the root it builds everything. `tools/kormake/README.md` is the m
                      in order; the engine supplies the window, the keys, the sprites and
                      reflection for the log, and nothing else is asked of it
     orbit            3D: a Diablo-like scene made in C++, a player walked in the sim, a
-                     camera following it, a moon on a parented chain; --demo walks itself,
-                     --bench N adds N moving instances; F8 flies the free camera (dev)
+                     camera following it, a moon on a parented chain, lit as a night with
+                     fog and braziers modeled in Blender; --demo walks itself, --bench N adds
+                     N moving instances, --lights N wandering lights; F8 flies the free
+                     camera, F7 the debug views (dev)
     cpukiller        a stress tool, no window: the job pool's dispatch overhead and
                      contention, nested batches, the memory system under cross-thread
                      load, and the engine's tick rate on one thread against many with the

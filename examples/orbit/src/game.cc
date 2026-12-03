@@ -15,7 +15,7 @@
 // spawned when the model is in (and again when it changes), which no tick depends on.
 //
 // --bench N adds N small boxes that bob every tick, for the renderer's numbers; --lights N,
-// N point lights that wander the arena.
+// N point lights that wander the arena; --samples N, the world's MSAA samples a pixel (4).
 #include "korvid/orbit/module.h"
 #include "korvid/camera3/camera3.h"
 #include "korvid/core/engine.h"
@@ -59,6 +59,7 @@ struct Game {
     bool   demo = false;
     u32    bench = 0;
     u32    lights = 0;
+    u32    samples = 4;   // --samples
     bool   made = false;
     Handle brazier;                     // the model (an asset)
     u32    brazier_generation = ~0u;    // the one spawned
@@ -212,6 +213,7 @@ void make_scene(TickContext& ctx, Game& g) {
         cam->offset_in_world = true;
         cam->fov_y = 0.8f;
         cam->layer = 0;
+        cam->samples = g.samples;
         // The night: the moon's light from above, a dim ambient, fog in the backdrop's color.
         Environment3& env = cam->env;
         env.hemisphere = true;
@@ -367,6 +369,10 @@ bool orbit_startup(Engine& engine, ModuleInstance& self) {
     if (const char* n = frameloop_option(engine, "--lights")) {
         long v = strtol(n, nullptr, 10);
         g->lights = v < 0 ? 0 : v > (long)kLightsMax ? kLightsMax : (u32)v;
+    }
+    if (const char* n = frameloop_option(engine, "--samples")) {
+        long v = strtol(n, nullptr, 10);
+        g->samples = v < 1 ? 1 : v > 8 ? 8 : (u32)v;
     }
     g->brazier = model3_load(engine, "orbit/brazier.mok");
     return make_look(r, g->look);

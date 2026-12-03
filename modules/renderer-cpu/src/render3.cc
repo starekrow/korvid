@@ -723,6 +723,7 @@ void shade(const Renderer*, const Cpu3& s, u32 index, i32 x, i32 y, f32 out[4]) 
         if (pl.position[3] > 0.0f) {
             f32 q = d2 / (pl.position[3] * pl.position[3]);
             f32 win = clampf(1.0f - q * q, 0.0f, 1.0f);
+            if (win <= 0.0f) continue; // at or past its range: it adds nothing
             fall *= win * win;
         }
         light += brdf(n, view_dir, to * (1.0f / sqrt(d2)), c_diff, f0, a) * vec3{pl.color[0], pl.color[1], pl.color[2]} * fall;

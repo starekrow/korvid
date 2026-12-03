@@ -69,6 +69,12 @@ the [module catalog](README.md#modules) has everything.
 - **Follow the player with a 3D camera, or fly one:** [camera3](../modules/camera3/README.md), `Camera3`, `camera3_orbit`, F8
 - **Draw debug shapes in 3D:** [debug3](../modules/debug3/README.md), `debug3_box`, `debug3_axes`
 - **Put sprites under or over the 3D world:** [render3](../modules/render3/README.md), `View3::layer`
+- **Load a model made in Blender or saved as glTF:** [model3](../modules/model3/README.md), `model3_load`, `model3_spawn`; [goldberg](../tools/goldberg/README.md), `.blend`, `.gltf`, `.glb` cooked to `.mok`
+- **Light a scene: ambient, sun, point lights, fog, a sky:** [render3](../modules/render3/README.md#using-it), `View3::env`, `Environment3`; [light3](../modules/light3/README.md), `Light3`, `light3_of`
+- **Give a mesh a lit material with texture maps:** [render3](../modules/render3/README.md), `Material3Desc`, `TextureMap3`
+- **Smooth the world's edges:** [render3](../modules/render3/README.md#how-it-works), `View3::samples`, `Camera3::samples`
+- **Look at a model live as it is saved:** [viewer3](../tools/viewer3/README.md)
+- **See normals, roughness, the lights chosen, mip levels:** [render3](../modules/render3/README.md#how-it-works), `Debug3View`; [camera3](../modules/camera3/README.md), F7
 - **See all of it in one program:** [orbit](../examples/orbit/README.md)
 
 ## Movement and collision
@@ -110,4 +116,4 @@ the [module catalog](README.md#modules) has everything.
 
 ## Not built yet
 
-- **Models, lighting, 3D collision, skins, particles:** planned in [the 3D roadmap](PRDs/3D-Roadmap.md); physics and more animation types are on the roadmap in [the project README](../README.md)
+- **3D collision, skins, particles, shadows:** planned in [the 3D roadmap](PRDs/3D-Roadmap.md); physics and more animation types are on the roadmap in [the project README](../README.md)

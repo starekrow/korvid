@@ -166,8 +166,9 @@ projected size, when geometric LOD comes.
 
 ### Textures and mipmaps
 
-**Mipmaps** for every 3D texture: cooked ahead (KTX-Software), generated on upload for
-textures made at runtime. Samplers gain trilinear filtering and anisotropy; pixel art keeps
+**Mipmaps** for every 3D texture: cooked ahead (a box filter in linear light, goldberg's own,
+so a cook needs no host tool and gives the same bytes everywhere; KTX-Software for the
+compressed formats), generated on upload for textures made at runtime. Samplers gain trilinear filtering and anisotropy; pixel art keeps
 nearest. Compressed formats per target (BCn on desktop, ASTC on mobile) come from the cook.
 The CPU renderer picks a mip per pixel quad from the UV derivatives, as a GPU does, and
 filters within it.
@@ -192,8 +193,10 @@ with the engine's PBR instead, and says so once in the log.
 - **Directional**: a few per view, always applied.
 - **Point**: range-limited, with a smooth falloff to zero at the range.
 - **A light cap per object**, four point lights to begin with and configurable later. The
-  CPU picks the most influential point lights for each instance (by its bounds) and writes
-  their indices into the row; the shader loops over at most that many. A clustered light
+  GPU's cull picks the most influential point lights for each visible instance (by its
+  bounding sphere) and writes their indices beside its row, so lighting costs the CPU
+  nothing per instance (slice 2 moved this off the CPU); the shader loops over at most that
+  many. A clustered light
   list is the step after, if a game needs more.
 - **Fog**: linear, exponential and exponential-squared by distance, per view, applied in
   the material shader in linear light, so blended surfaces fog correctly too. Height fog
@@ -425,7 +428,7 @@ or as their own milestone, as Krome's slices did.
    *Done when* a scene of cubes and spheres made in C++ spins under a camera that orbits
    and flies, behind a HUD of sprites that looks exactly as it did, the same on Vulkan and
    CPU within tolerance, with a 2D example's render-gate images unchanged.
-2. **Models** ([3D-Slice-2-PRD.md](3D-Slice-2-PRD.md), draft). glTF through goldberg (Blender's converter first) into the model format;
+2. **Models** ([3D-Slice-2-PRD.md](3D-Slice-2-PRD.md); done on Linux, D3D12 and Metal to come). glTF through goldberg (Blender's converter first) into the model format;
    textures with mipmaps; PBR and unlit; ambient, directional and point lights; fog; MSAA;
    a sky; the model viewer.
    *Done when* a model saved in Blender appears lit and fogged in the viewer and in a
@@ -505,6 +508,34 @@ Dec 2, 2026, at slice 1's close (`3D-Slice-1-PRD.md`, `docs/design/render3-notes
   pixel); the world's tiles at Good the next.
 - **D3D12 and Metal** keep the 3D world and draw no view yet: slice 1's milestone 5 waits for
   their machines.
+
+## Found in slice 2
+
+Dec 3, 2026, at slice 2's close on Linux (`3D-Slice-2-PRD.md`, `docs/design/render3-notes.md`):
+
+- **Point lights are chosen in the cull**, not by the CPU: 32 moving lights over 10,000
+  moving instances cost the CPU their upload alone. The GPU scores every light against every
+  visible instance, which wants the clustered list in the hundreds of lights.
+- **Textures are cooked per model**: a texture's slot (sRGB or linear, a normal map) is known
+  only from the material that binds it, and goldberg's steps take one source. Two models that
+  name one image each get a copy; sharing waits for a project that shares.
+- **Compressed textures sooner**: uncompressed with their levels, the sample models' 33 MB of
+  images cook to 313 MB of `.ktex`, where their 15 MB of geometry cook to 13 MB of `.mok`.
+- **The `.blend` converter is goldberg's own** (Blender's exporter in a background run), and a
+  save reaches a running viewer in well under a second (0.63 s for a small model, Blender's
+  start included). The Blender monitor is for editing without saving, not for speed: slice 6
+  starts from the viewer's watch and `asset_reload`.
+- **Content made in Blender is committed exported** (`.glb` beside the `.blend`), so a build
+  needs no Blender.
+- **MSAA is the largest part of the lit frame** on an integrated GPU at a 2x display (0.50 ms
+  to 1.06 ms on the laptop's Radeon 780M): it is a setting a game chooses, not a constant.
+  The CPU renderer's four samples at Good cost its visibility pass; it shades once a pixel.
+- **The CPU renderer's lit shading is its frame** (80% of it): scalar glTF BRDF at about 1,000
+  cycles a pixel puts orbit at 20 ms at Good. Shading eight pixels at once, as the 2D kernels
+  draw, is the step it needs before a lit game runs at 60 fps on it.
+- **Overdraw** needs a pass of its own; the other debug views are early returns in the shading.
+- **Metal draws slice 1** (slice 1's milestone 5, on macOS and iOS); its slice 2 half, and
+  D3D12's, are slice 2's milestone 7.
 
 ## Open
 

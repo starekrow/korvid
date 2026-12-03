@@ -25,6 +25,7 @@ to move, Shift for speed, the wheel to change it); F8 again puts the view back o
     build/linux-dev/bin/orbit --demo              # the player walks a figure of eight by itself
     build/linux-dev/bin/orbit --bench 10000       # and 10,000 boxes bobbing every tick beyond the north wall
     build/linux-dev/bin/orbit --lights 32         # and 32 point lights wandering the arena
+    build/linux-dev/bin/orbit --samples 1         # the world without MSAA (4 samples a pixel by default)
 
 `tools/determinism-check.sh` runs `--demo` on one and sixteen threads, in debug and ship, on
 Vulkan and the CPU renderer, and checks its hash at tick 600 against Linux's.
@@ -33,6 +34,6 @@ Vulkan and the CPU renderer, and checks its hash at tick 600 against Linux's.
 | --- | --- |
 | `src/game.cc` | the meshes and materials, the scene made on the first tick, the night, the braziers, the tick, the frame's grid |
 | `assets/` | the brazier: its `.blend`, the script that makes it, its exported `.glb` |
-| `src/main.cc` | the frame loop's configuration: `--demo`, `--bench N`, `--lights N` |
+| `src/main.cc` | the frame loop's configuration: `--demo`, `--bench N`, `--lights N`, `--samples N` |
 
 Modules: `scene3`, `mesh3`, `camera3`, `debug3`, `render3`, `light3`, `model3`, `sprite`, `frameloop`.
