@@ -56,13 +56,13 @@ constexpr int kSendFlags = MSG_NOSIGNAL;
 
 // A TCP socket of a family that is not inherited by child processes and never raises
 // SIGPIPE. An IPv6 one hears IPv6 alone: what one hears otherwise is each OS's own idea.
-int tcp_socket(NetFamily family) {
+int tcp_socket(NetFamily family, int type = SOCK_STREAM) {
     int af = family == NetFamily::V6 ? AF_INET6 : AF_INET;
 #if KV_NET_APPLE
-    int s = socket(af, SOCK_STREAM, 0);
+    int s = socket(af, type, 0);
     if (s >= 0) apple_socket_flags(s);
 #else
-    int s = socket(af, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    int s = socket(af, type | SOCK_CLOEXEC, 0);
 #endif
     int one = 1;
     if (s >= 0 && af == AF_INET6) setsockopt(s, IPPROTO_IPV6, IPV6_V6ONLY, &one, sizeof one);
@@ -71,15 +71,18 @@ int tcp_socket(NetFamily family) {
 
 } // namespace
 
-i64 net_os_listen(const NetAddr& at, u16* port, i32* err) {
+i64 net_os_bound(const NetAddr& at, bool datagram, u16* port, i32* err) {
     sockaddr_storage addr;
     socklen_t len = (socklen_t)net_to_sockaddr(at, &addr);
     if (!len) { *err = EINVAL; return -1; }
-    int s = tcp_socket(at.family);
+    int s = tcp_socket(at.family, datagram ? SOCK_DGRAM : SOCK_STREAM);
     if (s < 0) { *err = errno; return -1; }
     int one = 1;
-    setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
-    if (bind(s, (sockaddr*)&addr, len) != 0 || listen(s, 8) != 0 || !set_nonblocking(s)) {
+    // A listener may take a port whose last holder's connections are still winding down. A
+    // datagram socket may not share: on Linux that option would let a second program bind
+    // the same port and take datagrams meant for the first.
+    if (!datagram) setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    if (bind(s, (sockaddr*)&addr, len) != 0 || (!datagram && listen(s, 8) != 0) || !set_nonblocking(s)) {
         *err = errno;
         ::close(s);
         return -1;
@@ -284,5 +287,76 @@ void NetSocket::close() {
 }
 
 void net_close(Handle fd) { close_socket(fd); }
+
+i32 net_os_send_to(Handle fd, const NetAddr& to, const void* data, u32 size) {
+    sockaddr_storage addr;
+    socklen_t len = (socklen_t)net_to_sockaddr(to, &addr);
+    if (!len) return EINVAL;
+    for (;;) {
+        ssize_t n = ::sendto((int)os_handle_value(fd), data, size, kSendFlags, (sockaddr*)&addr, len);
+        if (n >= 0) return 0;
+        if (errno == EINTR) continue;
+        if (errno == EAGAIN || errno == EWOULDBLOCK || errno == ENOBUFS) return Err::WouldBlock; // ENOBUFS: the interface's queue is full
+        return errno;
+    }
+}
+
+i32 net_os_recv_from(Handle fd, void* buf, u32 cap, u32* size, NetAddr* from, bool* truncated) {
+    sockaddr_storage addr{};
+    iovec io = {buf, cap};
+    msghdr msg{};
+    msg.msg_name = &addr;
+    msg.msg_namelen = sizeof addr;
+    msg.msg_iov = &io;
+    msg.msg_iovlen = 1;
+    for (;;) {
+        ssize_t n = ::recvmsg((int)os_handle_value(fd), &msg, 0);
+        if (n >= 0) {
+            *size = (u32)n;
+            *truncated = (msg.msg_flags & MSG_TRUNC) != 0; // larger than the buffer: the rest is gone
+            net_from_sockaddr(addr, from);
+            return 0;
+        }
+        if (errno == EINTR) continue;
+        if (errno == EAGAIN || errno == EWOULDBLOCK) return Err::WouldBlock;
+        return errno; // ECONNREFUSED where an OS reports a refusal on an unconnected socket (Linux does not)
+    }
+}
+
+bool net_os_broadcast(Handle fd, bool on) {
+    int v = on ? 1 : 0;
+    return setsockopt((int)os_handle_value(fd), SOL_SOCKET, SO_BROADCAST, &v, sizeof v) == 0;
+}
+
+bool net_os_membership(Handle fd, const NetAddr& group, u32 interface_index, bool join) {
+    int s = (int)os_handle_value(fd);
+    if (group.family == NetFamily::V4) {
+        ip_mreqn m{};
+        memcpy(&m.imr_multiaddr, group.ip, 4);
+        m.imr_ifindex = (int)interface_index;
+        return setsockopt(s, IPPROTO_IP, join ? IP_ADD_MEMBERSHIP : IP_DROP_MEMBERSHIP, &m, sizeof m) == 0;
+    }
+    ipv6_mreq m{};
+    memcpy(&m.ipv6mr_multiaddr, group.ip, 16);
+    m.ipv6mr_interface = interface_index ? interface_index : group.scope;
+    return setsockopt(s, IPPROTO_IPV6, join ? IPV6_JOIN_GROUP : IPV6_LEAVE_GROUP, &m, sizeof m) == 0;
+}
+
+bool net_os_multicast(Handle fd, NetFamily family, u8 hops, bool loop_back, u32 interface_index) {
+    int s = (int)os_handle_value(fd);
+    if (family == NetFamily::V4) {
+        unsigned char ttl = hops, loop = loop_back ? 1 : 0; // a byte each: what the BSDs take, and Linux too
+        ip_mreqn via{};
+        via.imr_ifindex = (int)interface_index;
+        return setsockopt(s, IPPROTO_IP, IP_MULTICAST_TTL, &ttl, sizeof ttl) == 0 &&
+               setsockopt(s, IPPROTO_IP, IP_MULTICAST_LOOP, &loop, sizeof loop) == 0 &&
+               setsockopt(s, IPPROTO_IP, IP_MULTICAST_IF, &via, sizeof via) == 0;
+    }
+    int ttl = hops;
+    unsigned loop = loop_back ? 1 : 0, via = interface_index;
+    return setsockopt(s, IPPROTO_IPV6, IPV6_MULTICAST_HOPS, &ttl, sizeof ttl) == 0 &&
+           setsockopt(s, IPPROTO_IPV6, IPV6_MULTICAST_LOOP, &loop, sizeof loop) == 0 &&
+           setsockopt(s, IPPROTO_IPV6, IPV6_MULTICAST_IF, &via, sizeof via) == 0;
+}
 
 } // namespace kv

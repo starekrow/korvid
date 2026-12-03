@@ -57,6 +57,7 @@ primitives can do. `--compare` prints both in one table with a mode column.
 | fs read sync | the synchronous backend, hot (direct mode only; the platform's queue chose its backend) |
 | sockets bulk | `--conns` connections each streaming `--chunk` KB chunks, echoed and verified byte for byte |
 | sockets lines | four connections sending `N\n` lines, timed round trip: the CLI's shape |
+| datagrams | `--conns` UDP sockets each sending 1,200-byte datagrams (`kNetDatagramSafe`) to one that echoes them, every byte verified: a netcode's shape. At most 64 are out at once, which is what one socket's receive buffer holds at the OS's default. Lost datagrams are counted and are not errors; wrong ones are |
 | both | file reads and the echo together, with the queue's byte budget |
 | both, no budget | the same with the budget lifted: what the budget buys |
 | idle reads cold, hot | every read at `IoPriority::Idle`, frames paced at `--frame-ms` (one tick by default): the disk served only from the slack |
@@ -100,6 +101,22 @@ partly warm (macOS cannot drop one file's pages without privileges). Sockets as 
 120 MB/s each way in engine mode, 629 MB/s and 10.4 M lines per second direct. Zero data
 errors.
 
+Datagrams and IPv6 (net slice 1, 2026-12-02, the same laptop, dev build). `--v6` runs the
+socket and datagram scenarios over `::1`, and costs nothing that shows: engine mode is the
+same 120.0 MB/s each way and 245,760 lines per second as over `127.0.0.1`, direct mode
+634 MB/s against 655 and 12.8 M lines per second against 13.0. The datagram echo in engine
+mode is 3,840 datagrams per second at 60 Hz and 15,360 at 240: the 64 out at once times the
+tick rate, with a round trip of one tick (16.6 ms) and a worst frame of 1.0 ms. Direct mode
+is 133,000 a second over `127.0.0.1` (152 MB/s, round trip 0.48 ms) and 122,000 over `::1`.
+None lost and none wrong in any run. With 256 out for each socket instead of 64 in all, the
+first round lost 7,332 of them every time, in both modes: the echo socket's buffer was full,
+and nothing queues. A netcode on `NetDatagram` paces what it sends by what comes back, or
+loses it.
+
+The run's exit is non-zero on this machine before and after net slice 1: every engine-mode
+scenario reports the same 5 allocations (84 KB) live against its baseline. They are freed
+by the exit, and are not the scenarios'.
+
 The findings that changed the engine: a pump's cost is proportional to the bytes it
 admits, hence the queue's byte budget; sockets served from a tick system are bound by
 what the kernel buffers hold per tick; the first cold submission of 64 MB costs 43 ms
@@ -119,6 +136,7 @@ where 8 MB costs 5. `docs/design/idle.md` has the design that came of it.
 | `--frame-ms N` | one tick | the paced period of the idle scenarios |
 | `--quick` | | a small set, one-second socket runs |
 | `--keep` | | leave the files behind |
+| `--v6` | | the socket and datagram scenarios over `::1` instead of `127.0.0.1` |
 | `--io sync`, `--io ring` | the platform's choice | the queue's backend in both modes: `ring` is io_uring, Windows I/O rings, or the dispatch ring on the Apple family |
 | `--direct`, `--compare` | | the tight loop instead; both |
 
@@ -126,6 +144,6 @@ where 8 MB costs 5. `docs/design/idle.md` has the design that came of it.
 
 | file | what |
 |---|---|
-| `src/torture.h`, `src/torture.cc` | `Options`, the pattern, `PumpClock`, the working set, `FsJob`, `SockJob`, and the module with its two systems |
+| `src/torture.h`, `src/torture.cc` | `Options`, the pattern, `PumpClock`, the working set, `FsJob`, `SockJob`, `DgramJob`, and the module with its two systems |
 | `src/main.cc` | the driver (engine or direct), the scenarios, the report, `main` |
-| `include/korvid/sockit2m/module.h` | the record, `sockit2m_set_jobs`, `sockit2m_allocator` |
+| `include/korvid/sockit2m/module.h` | the record, `sockit2m_set_jobs`, `sockit2m_set_datagrams`, `sockit2m_allocator` |

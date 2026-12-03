@@ -72,6 +72,26 @@ char shown[kNetAddrText];
 net_addr_format(a, shown, sizeof shown);             // "10.0.0.2:7000", "[fe80::1%2]:7000"
 ```
 
+**Datagrams** (`net.h`, net slice 1). `NetDatagram` is UDP on both families, bound by port
+as a listener is or to one address: what a game's own netcode is written on. Nothing waits
+and nothing queues. A datagram the kernel will not take now is dropped and counted; one
+larger than the buffer it is received into is cut and counted; a send to a port nobody
+holds breaks nothing, on any OS (Windows' report of it as a reset is turned off).
+`recv_from` says whether there was a datagram and gives its size apart, since an empty one
+is one. Broadcast and multicast are options, for finding a game on a LAN: `join` a group on
+an interface, `set_multicast` for how far sends go, whether this machine hears its own,
+and which interface they leave by. Watched like a socket.
+
+```cpp
+NetDatagram d;
+d.open(7000, NetScope::Any);
+u8 buf[kNetDatagramSafe]; u32 n; NetAddr from;
+while (d.recv_from(buf, sizeof buf, &n, &from)) d.send_to(from, reply, reply_size);
+```
+
+Not here: a port shared by two programs on one machine (the second to open it gets
+`Err::AddrInUse`, as a listener does), connected UDP, and path-MTU discovery. `kNetDatagramSafe` (1,200) is a payload that crosses the internet whole.
+
 **Names** (`net.h`, net slice 1). `net_lookup_now` gives a host name's addresses under a
 deadline that is kept: the OS's lookup cannot be stopped, so on POSIX it runs on a helper
 thread that is left to finish when the caller's time is up (8 left behind at most, then
@@ -481,6 +501,8 @@ Header `korvid/platform/net.h`:
 | `NetSocket` | record | `adopt(handle)`, `read(buf, cap)` (bytes, 0, or -1 closed), `read(buf, cap, seconds)` (waits for bytes or the end), `write(data, size)`, `write_str(s)`, `write_now(data, size, seconds)` (blocks till the kernel has it all; false: over, or with `seconds`, the time ran out and the rest is queued), `flush()`, `shut_write(seconds)` (half-close: what is queued, then no more; reads go on), `set_nodelay(on)`, `pending()`, `room()`, `close()`, `is_open()`, `link()`, `out_limit`, `closed`, `shut`, `error`, `peer`, `local`, `bytes_in`, `bytes_out`, `dropped` |
 | `net_connect(addr, &sock, &err)`, `net_connect_now(addr, &sock, seconds, &err)` | functions | a connect to an address of either family: non-blocking, or waiting for the answer (false: refused, or `Err::TimedOut`). A link-local IPv6 address with no scope is `Err::Invalid` |
 | `net_connect_local(port, &sock)`, `net_connect_local_now(port, &sock, seconds, &err)` | functions | the same to `127.0.0.1`, for tools and tests |
+| `NetDatagram` | record | `open(port, scope, &err)`, `open(addr, &err)`, `close()`, `is_open()`, `send_to(addr, data, size)`, `recv_from(buf, cap, &size, &from)` (false: none waiting), `recv_from(..., seconds)`, `set_broadcast(on)`, `join(group, interface)`, `leave(group, interface)`, `set_multicast(hops, loop_back, interface)`, `fds[2]`, `port`, `families`, `skip`, `error`, `sent`, `received`, `dropped`, `truncated`, `refused` |
+| `kNetDatagramSafe` | constant | 1,200: a datagram's payload that is not fragmented on the way |
 | `net_lookup_now(host, port, &addrs, seconds, only, &err)`, `NetAddrs` (`at[16]`, `count`, `more`), `kNetLookupsLeft` | function, record, constant | a name's addresses in the OS's order, each at `port`, waiting no longer than `seconds`; false with `Err::NoName`, `Again`, `TimedOut`, `Busy` or `Invalid`. Literals and `localhost` need no resolver |
 | `net_interfaces(fn, user, &err)`, `NetInterface` | function, record | `fn` once for each address of this machine (`name`, `index`, `addr`, `prefix`, `broadcast`, `up`, `loopback`, `multicast`, `point_to_point`); the count, or -1 |
 | `net_connect_unix_now(name, NetUnixName::Path or Abstract, &sock, seconds, &err)`, `net_socket_pair(&a, &b, &err)` | functions | a Unix-domain socket by name (ENOENT, ECONNREFUSED, ENAMETOOLONG; Abstract is Linux's), or two connected ends (POSIX; EAFNOSUPPORT on Windows) |
@@ -519,7 +541,7 @@ Header `korvid/platform/module.h`:
 | `platform_wake(engine)` | function | ends the wait under way or the next; any thread |
 | `platform_set_waiter(engine, w)`, `PlatformWaiter` | function, record | the window's `wait(user, seconds)` (1 early, 0 the time, -1 cannot now) and `wake(user)`; null clears |
 | `platform_waits(engine)`, `PlatformWaits` | function, record | `waits`, and of them ended by the `window`, `woken`, `timed` |
-| `platform_watch_add(engine, owner, thing)`, `platform_watch_remove(engine, owner, thing)` | functions | a standing watch: a listener, a socket, a `Process` (pipes and exit) or a `Handle`, watched till it closes, no waker |
+| `platform_watch_add(engine, owner, thing)`, `platform_watch_remove(engine, owner, thing)` | functions | a standing watch: a listener, a socket, a datagram socket, a `Process` (pipes and exit) or a `Handle`, watched till it closes, no waker |
 | `PlatformWatch`, `platform_watch(engine, owner, w)`, `platform_unwatch(engine, owner)` | record, functions | what an owner's waiting loop is woken by: `add` a listener, a socket, an `FsWatcher`, a `Process`, an `IoQueue` or a `Handle`, `at(when)`, `soon()`; replaces what the owner stated (its standing members stay); `platform_unwatch` forgets both; what this OS cannot watch is asked again in `kPlatformSoon` |
 
 What the module registers with the engine:

@@ -24,6 +24,7 @@ struct Options {
     bool keep     = false;
     bool direct   = false;  // the tight loop instead of the engine
     bool compare  = false;  // both
+    bool v6       = false;  // the socket and datagram scenarios over ::1 instead of 127.0.0.1
     IoBackend io  = IoBackend::Auto; // --io: the queue's backend in both modes (the platform's, in engine mode)
 };
 extern Options g_opt;
@@ -117,6 +118,34 @@ struct SockJob {
 private:
     void client_send(Client& c, u32 id);
     void client_receive(Client& c, u32 id, const u8* data, u32 len);
+};
+
+// Datagrams: each client sends datagrams of kNetDatagramSafe bytes, numbered and filled with
+// its pattern; one socket echoes each back to where it came from; the client checks every
+// byte of what returns. A datagram that does not return is lost, which is counted and is
+// not an error (it is UDP); one that returns wrong is.
+struct DgramJob {
+    NetDatagram server;
+    struct Client {
+        NetDatagram sock;
+        u64 sent = 0, back = 0, lost = 0;
+        f64 heard_at = 0.0;       // when the last echo came, to tell a stall from a wait
+        f64 sent_at[1024];        // by sequence & 1023
+    } clients[64];
+    NetAddr to;                   // the echo socket's address
+    u32 n = 0;
+    u64 tx = 0, rx = 0, echoed = 0, verified = 0, lost = 0, refused_sends = 0;
+    f64 rtt_sum = 0.0, rtt_max = 0.0;
+    f64 t0 = 0.0, t1 = 0.0, until = 0.0;
+    u32 steps = 0;
+    bool failed = false;
+
+    bool begin(u32 conns, f64 seconds);
+    bool done() const;
+    void step();
+    void drain();  // steps until every client has its echoes back, or they are given up as lost (bounded)
+    f64  seconds() const { return t1 - t0; }
+    void end();
 };
 
 } // namespace kv

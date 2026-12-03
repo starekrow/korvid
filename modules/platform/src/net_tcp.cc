@@ -38,12 +38,9 @@ Handle listener_handle(i64 s, const NetAddr& at, u16 port) {
 
 } // namespace
 
-bool NetListener::open(u16 want_port, NetScope scope, i32* err) {
-    close();
-    i64 s[2] = {-1, -1};
+bool net_open_families(u16 want_port, NetScope scope, u8 skip, bool datagram, const char* who, i64 s[2], NetAddr at[2], u16* port, i32* err) {
     i32 why[2] = {0, 0};
     bool skipped[2] = {(skip & kNetV4) != 0, (skip & kNetV6) != 0};
-    NetAddr at[2];
     u16 got = 0;
     for (u32 attempt = 0; attempt < kPortTries; ++attempt) {
         got = want_port;
@@ -54,7 +51,7 @@ bool NetListener::open(u16 want_port, NetScope scope, i32* err) {
             NetFamily f = i == 0 ? NetFamily::V4 : NetFamily::V6;
             at[i] = scope == NetScope::Loopback ? net_addr_loopback(f, got) : net_addr_any(f, got);
             u16 bound = 0;
-            s[i] = net_os_listen(at[i], &bound, &why[i]);
+            s[i] = net_os_bound(at[i], datagram, &bound, &why[i]);
             if (s[i] >= 0) got = bound; // the OS's pick for the first is what the second asks for
         }
         // The OS picked a port for IPv4 that IPv6 has taken: let both go and have it pick again.
@@ -67,19 +64,30 @@ bool NetListener::open(u16 want_port, NetScope scope, i32* err) {
     i32 refusal = 0; // the first that is not "no such family here"
     for (u32 i = 0; i < 2; ++i) if (s[i] < 0 && !family_missing(why[i]) && !refusal) refusal = why[i];
     if (refusal || (s[0] < 0 && s[1] < 0)) {
-        for (u32 i = 0; i < 2; ++i) if (s[i] >= 0) net_os_close(s[i]);
-        error = refusal ? refusal : why[0];
-        return os_fail(err, error);
+        for (u32 i = 0; i < 2; ++i) if (s[i] >= 0) { net_os_close(s[i]); s[i] = -1; }
+        *err = refusal ? refusal : why[0];
+        return false;
     }
-    port = got;
+    *port = got;
     for (u32 i = 0; i < 2; ++i) {
-        if (s[i] >= 0) {
-            fds[i] = listener_handle(s[i], at[i], port);
-            families |= (u8)(1u << i);
-        } else {
-            KV_INFO("net", "listener on port %u: no %s (%s), %s alone", port, family_name(i),
+        at[i].port = got;
+        if (s[i] < 0)
+            KV_INFO("net", "%s on port %u: no %s (%s), %s alone", who, got, family_name(i),
                     skipped[i] ? "left out by its opener" : os_error_text(why[i]), family_name(i ^ 1));
-        }
+    }
+    return true;
+}
+
+bool NetListener::open(u16 want_port, NetScope scope, i32* err) {
+    close();
+    i64 s[2] = {-1, -1};
+    NetAddr at[2];
+    i32 why = 0;
+    if (!net_open_families(want_port, scope, skip, false, "listener", s, at, &port, &why)) { error = why; return os_fail(err, why); }
+    for (u32 i = 0; i < 2; ++i) {
+        if (s[i] < 0) continue;
+        fds[i] = listener_handle(s[i], at[i], port);
+        families |= (u8)(1u << i);
     }
     error = 0;
     return true;
@@ -89,7 +97,7 @@ bool NetListener::open(const NetAddr& at, i32* err) {
     close();
     i32 why = EINVAL;
     u16 bound = 0;
-    i64 s = at.family == NetFamily::None ? -1 : net_os_listen(at, &bound, &why);
+    i64 s = at.family == NetFamily::None ? -1 : net_os_bound(at, false, &bound, &why);
     if (s < 0) { error = why; return os_fail(err, why); }
     u32 i = at.family == NetFamily::V4 ? 0 : 1;
     port = bound;

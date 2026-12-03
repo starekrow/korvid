@@ -12,6 +12,8 @@
 #include "wide.h"
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <mstcpip.h> // SIO_UDP_CONNRESET
+#include "korvid/core/os_error.h"
 #include <errno.h>
 #include <string.h>
 #include "../net_sockaddr.h" // after the socket headers: it is written in their types
@@ -57,6 +59,7 @@ i32 errno_from_wsa(int code) {
     case WSAEMFILE:        return EMFILE;
     case WSAENOBUFS:       return ENOBUFS;
     case WSAEINVAL:        return EINVAL;
+    case WSAEMSGSIZE:      return EMSGSIZE;
     case WSAEAFNOSUPPORT:  return EAFNOSUPPORT;    // the machine has no such family: a listener goes on without it
     case WSAEPROTONOSUPPORT: return EPROTONOSUPPORT;
     case WSANOTINITIALISED: case WSASYSNOTREADY: case WSAENETDOWN: return ENETDOWN;
@@ -81,9 +84,9 @@ bool would_block(int e) { return e == WSAEWOULDBLOCK || e == WSAEINTR || e == WS
 
 // Not inherited by child processes, as SOCK_CLOEXEC makes a descriptor. An IPv6 one hears
 // IPv6 alone: Windows' default already, said outright as on every OS.
-SOCKET new_socket(NetFamily family) {
+SOCKET new_socket(NetFamily family, bool datagram = false) {
     int af = family == NetFamily::V6 ? AF_INET6 : AF_INET;
-    SOCKET s = WSASocketW(af, SOCK_STREAM, IPPROTO_TCP, nullptr, 0, WSA_FLAG_NO_HANDLE_INHERIT);
+    SOCKET s = WSASocketW(af, datagram ? SOCK_DGRAM : SOCK_STREAM, datagram ? IPPROTO_UDP : IPPROTO_TCP, nullptr, 0, WSA_FLAG_NO_HANDLE_INHERIT);
     DWORD one = 1;
     if (s != INVALID_SOCKET && af == AF_INET6) setsockopt(s, IPPROTO_IPV6, IPV6_V6ONLY, (const char*)&one, sizeof one);
     return s;
@@ -91,16 +94,24 @@ SOCKET new_socket(NetFamily family) {
 
 } // namespace
 
-i64 net_os_listen(const NetAddr& at, u16* port, i32* err) {
+i64 net_os_bound(const NetAddr& at, bool datagram, u16* port, i32* err) {
     if (!winsock_up()) { *err = ENETDOWN; return -1; }
     sockaddr_storage addr;
     int len = net_to_sockaddr(at, &addr);
     if (!len) { *err = EINVAL; return -1; }
-    SOCKET s = new_socket(at.family);
+    SOCKET s = new_socket(at.family, datagram);
     if (s == INVALID_SOCKET) { *err = errno_from_wsa(WSAGetLastError()); return -1; }
     BOOL one = TRUE;
     setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char*)&one, sizeof one);
-    if (bind(s, (sockaddr*)&addr, len) != 0 || listen(s, 8) != 0 || !set_nonblocking(s)) {
+    if (datagram) {
+        // Windows reports a send that found nobody (an ICMP refusal) as WSAECONNRESET on a
+        // later receive of the same socket, as if a datagram socket had a connection to
+        // lose. Turned off: a refusal breaks nothing here.
+        BOOL off = FALSE;
+        DWORD got = 0;
+        WSAIoctl(s, SIO_UDP_CONNRESET, &off, sizeof off, nullptr, 0, &got, nullptr, nullptr);
+    }
+    if (bind(s, (sockaddr*)&addr, len) != 0 || (!datagram && listen(s, 8) != 0) || !set_nonblocking(s)) {
         *err = errno_from_wsa(WSAGetLastError());
         closesocket(s);
         return -1;
@@ -318,5 +329,67 @@ void NetSocket::close() {
 }
 
 void net_close(Handle fd) { close_socket(fd); }
+
+i32 net_os_send_to(Handle fd, const NetAddr& to, const void* data, u32 size) {
+    sockaddr_storage addr;
+    int len = net_to_sockaddr(to, &addr);
+    if (!len) return EINVAL;
+    int n = ::sendto(socket_of(fd), (const char*)data, (int)size, 0, (sockaddr*)&addr, len);
+    if (n >= 0) return 0;
+    int e = WSAGetLastError();
+    if (would_block(e) || e == WSAENOBUFS) return Err::WouldBlock;
+    if (e == WSAEMSGSIZE) return EMSGSIZE;
+    return errno_from_wsa(e);
+}
+
+i32 net_os_recv_from(Handle fd, void* buf, u32 cap, u32* size, NetAddr* from, bool* truncated) {
+    sockaddr_storage addr{};
+    int len = sizeof addr;
+    int n = ::recvfrom(socket_of(fd), (char*)buf, (int)(cap > 0x7FFFFFFFu ? 0x7FFFFFFFu : cap), 0, (sockaddr*)&addr, &len);
+    *truncated = false;
+    if (n < 0) {
+        int e = WSAGetLastError();
+        if (would_block(e)) return Err::WouldBlock;
+        if (e == WSAECONNRESET || e == WSAENETRESET) return Err::Refused; // a refusal heard all the same: counted, nothing else
+        if (e != WSAEMSGSIZE) return errno_from_wsa(e);
+        n = (int)cap; // larger than the buffer: Windows says so with an error, the buffer filled
+        *truncated = true;
+    }
+    *size = (u32)n;
+    net_from_sockaddr(addr, from);
+    return 0;
+}
+
+bool net_os_broadcast(Handle fd, bool on) {
+    BOOL v = on ? TRUE : FALSE;
+    return setsockopt(socket_of(fd), SOL_SOCKET, SO_BROADCAST, (const char*)&v, sizeof v) == 0;
+}
+
+bool net_os_membership(Handle fd, const NetAddr& group, u32 interface_index, bool join) {
+    if (group.family == NetFamily::V4) {
+        ip_mreq m{};
+        memcpy(&m.imr_multiaddr, group.ip, 4);
+        m.imr_interface.s_addr = htonl(interface_index); // Winsock: an address in 0.0.0.0/8 is an interface's index
+        return setsockopt(socket_of(fd), IPPROTO_IP, join ? IP_ADD_MEMBERSHIP : IP_DROP_MEMBERSHIP, (const char*)&m, sizeof m) == 0;
+    }
+    ipv6_mreq m{};
+    memcpy(&m.ipv6mr_multiaddr, group.ip, 16);
+    m.ipv6mr_interface = interface_index ? interface_index : group.scope;
+    return setsockopt(socket_of(fd), IPPROTO_IPV6, join ? IPV6_ADD_MEMBERSHIP : IPV6_DROP_MEMBERSHIP, (const char*)&m, sizeof m) == 0;
+}
+
+bool net_os_multicast(Handle fd, NetFamily family, u8 hops, bool loop_back, u32 interface_index) {
+    DWORD ttl = hops, loop = loop_back ? 1 : 0;
+    if (family == NetFamily::V4) {
+        DWORD via = htonl(interface_index);
+        return setsockopt(socket_of(fd), IPPROTO_IP, IP_MULTICAST_TTL, (const char*)&ttl, sizeof ttl) == 0 &&
+               setsockopt(socket_of(fd), IPPROTO_IP, IP_MULTICAST_LOOP, (const char*)&loop, sizeof loop) == 0 &&
+               setsockopt(socket_of(fd), IPPROTO_IP, IP_MULTICAST_IF, (const char*)&via, sizeof via) == 0;
+    }
+    DWORD via = interface_index;
+    return setsockopt(socket_of(fd), IPPROTO_IPV6, IPV6_MULTICAST_HOPS, (const char*)&ttl, sizeof ttl) == 0 &&
+           setsockopt(socket_of(fd), IPPROTO_IPV6, IPV6_MULTICAST_LOOP, (const char*)&loop, sizeof loop) == 0 &&
+           setsockopt(socket_of(fd), IPPROTO_IPV6, IPV6_MULTICAST_IF, (const char*)&via, sizeof via) == 0;
+}
 
 } // namespace kv

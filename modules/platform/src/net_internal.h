@@ -22,9 +22,15 @@ void net_wait_readable(const Handle* fds, u32 count, f64 seconds);
 
 // ---- What each OS gives the listener and the connect (net_tcp.cc), which are written once.
 // A socket is the OS's own value, -1 for none; an error is an errno on every OS.
-// A TCP socket of `at`'s family bound to it and listening, non-blocking, not inherited; an
-// IPv6 one hears IPv6 alone. *port is what it was bound to. -1 with *err.
-i64  net_os_listen(const NetAddr& at, u16* port, i32* err);
+// A socket of `at`'s family bound to it, non-blocking, not inherited: TCP and listening, or
+// with `datagram` UDP. An IPv6 one hears IPv6 alone. *port is what it was bound to. -1 with *err.
+i64  net_os_bound(const NetAddr& at, bool datagram, u16* port, i32* err);
+// One socket for each family at one port, as a listener and a datagram socket both open
+// (net_tcp.cc): s[i] is the socket or -1, at[i] where it is bound, *port the one port.
+// `skip` leaves families out. False with *err when neither opened, or either was refused
+// for a reason other than the machine not having the family; `who` names it in the info
+// line that says a family is missing.
+bool net_open_families(u16 want_port, NetScope scope, u8 skip, bool datagram, const char* who, i64 s[2], NetAddr at[2], u16* port, i32* err);
 // A connection waiting on a listener's socket, non-blocking and not inherited, with where it
 // came from; -1 when there is none (anything but "none yet" is logged).
 i64  net_os_accept(Handle listener, NetAddr* peer);
@@ -37,6 +43,21 @@ void net_os_names(Handle fd, NetAddr* local, NetAddr* peer);
 // shutdown(write) and TCP_NODELAY. False with *err.
 bool net_os_shut_write(Handle fd, i32* err);
 bool net_os_nodelay(Handle fd, bool on);
+
+// ---- What each OS gives a datagram socket (net_datagram.cc).
+// One datagram sent without waiting: 0, Err::WouldBlock when the kernel will take none now,
+// or why not.
+i32  net_os_send_to(Handle fd, const NetAddr& to, const void* data, u32 size);
+// One datagram received without waiting: 0 with its bytes (cut to `cap`, *truncated saying
+// so), *size and who sent it; Err::WouldBlock when none waits; Err::Refused when what was
+// waiting was the OS's report that an earlier send found nobody (nothing received: ask
+// again); or why not.
+i32  net_os_recv_from(Handle fd, void* buf, u32 cap, u32* size, NetAddr* from, bool* truncated);
+// SO_BROADCAST; a group joined or left on an interface (0: the OS's choice); a socket's own
+// multicast sends. False if the OS refuses.
+bool net_os_broadcast(Handle fd, bool on);
+bool net_os_membership(Handle fd, const NetAddr& group, u32 interface_index, bool join);
+bool net_os_multicast(Handle fd, NetFamily family, u8 hops, bool loop_back, u32 interface_index);
 // What a watch of the socket reads (kOsQueued): whether it has output queued. After every
 // change to `out`: write, flush, write_now.
 inline void net_mark_queued(const NetSocket& s) { os_handle_set_flag(s.fd, kOsQueued, s.out.len != 0); }
