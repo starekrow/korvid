@@ -417,11 +417,11 @@ Choices the draft made that the slice can still turn:
 
 ## Status
 
-Milestones 1, 2, 3, 4 and 6 done on Linux; milestone 5 (D3D12 and Metal) not started, waiting
-for their machines: their 3D halves keep the 3D world and draw no view, and the gallery skips
-the 3D scenes there (`renderer3_supported`). The slice does not close until it is done and
-`tools/render-gate.sh` and `tools/determinism-check.sh` pass on Windows and macOS; orbit's
-tick-600 hash is pinned to Linux's for them.
+Milestones 1 to 4 and 6 done on Linux; milestone 5's Metal half done on macOS and iOS. Its
+D3D12 half is not started, waiting for its machine: that half keeps the 3D world and draws no
+view, and the gallery skips the 3D scenes there (`renderer3_supported`). The slice does not
+close until it is done and `tools/render-gate.sh` and `tools/determinism-check.sh` pass on
+Windows; orbit's tick-600 hash is pinned to Linux's there.
 
 Milestone 1: the 3D math (`korvid/math/math3.h`, tested, the chain hash the same in debug,
 dev and ship), `Placement2` moved to `korvid/math/placement2.h`, `scene3`, and the seam: the
@@ -464,6 +464,21 @@ by FLIP. Its limits come from Vulkan against the CPU at Good: the worst scene's 
 99th percentile 0.040, 99.9th 0.061, set at 0.005, 0.08 and 0.15. One GPU only was at hand.
 The world image is `f32`, not the 16-bit the draft named, and the tonemaps run per pixel:
 `docs/design/renderer-cpu.md`, "3D slice 1", has why.
+
+Milestone 5, Metal (on the M3 Max, macOS 27.2): the 3D half in `renderer-metal/src/render3.mm`
+(`docs/design/renderer-metal.md`, "3D"), with `mesh3.slang` declaring the sprites' argument
+buffer for Metal. The gallery's 3D scenes are run to run identical and committed as Metal's
+references; against Vulkan's, every pixel is within one unit but a few edge pixels, which is
+Apple's sRGB encode rounding values near a half the other way. Over the gallery's wide yellow
+floors that puts FLIP's mean at 0.015, so the gate holds a GPU backend other than Vulkan to a
+mean of 0.02 (the percentiles keep 0.08 and 0.15; the worst is 0.054 and 0.10). Metal's
+`gallery_ui` reference was stale since Krome slice 8 changed the scene; taken again, it is
+within one unit of Vulkan's. `orbit` runs clean under `MTL_DEBUG_LAYER` and
+`MTL_SHADER_VALIDATION`, and `tools/determinism-check.sh` passes on macOS with orbit's
+tick-600 hash Linux's. The seam holds: `rocks` and `stones` (ship) have no 3D symbol. On iOS
+both configurations build; the Simulator draws `orbit` with the CPU renderer, its GPU being
+too old for this one, and an iPhone 15 Pro Max (A17 Pro) draws it with Metal's 3D half at
+60 fps (2796x1290), with no error in a 30-second demo run.
 
 Milestone 6: the numbers (`docs/design/render3-notes.md`: Vulkan and the CPU renderer at both
 settings with 10,000 moving instances, the perceptual measures, a 2D program's size), the 3D
