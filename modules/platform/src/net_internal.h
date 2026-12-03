@@ -42,7 +42,22 @@ bool net_os_nodelay(Handle fd, bool on);
 inline void net_mark_queued(const NetSocket& s) { os_handle_set_flag(s.fd, kOsQueued, s.out.len != 0); }
 
 // The index of the interface called `name` ("eth0"), or 0 when the machine has none of that
-// name: what a scope written by name means (net_addr_parse).
+// name with an address: what a scope written by name means (net_addr_parse). Asked of
+// net_interfaces.
 u32 net_scope_index(const char* name);
+
+// ---- The lookup (net_lookup.cc), over each OS's resolver.
+// `host` is an ASCII name already checked, not a literal and not localhost. Fills *out with
+// the OS's answer in its order (every address given `port`, duplicates dropped, `more` set
+// past the room), waiting no longer than `seconds`. False with *err, one of Err's names.
+bool net_os_lookup(const char* host, u16 port, NetFamily only, NetAddrs* out, f64 seconds, i32* err);
+// Adds an address unless it is there already; sets `more` when there is no room.
+void net_addrs_add(NetAddrs* out, const NetAddr& a);
+// A test's own resolver in place of the OS's (POSIX: it runs on the helper thread, and may
+// block as a resolver does); null for the OS's again. It returns 0 or one of Err's names.
+using NetResolveFn = i32 (*)(const char* host, u16 port, NetFamily only, NetAddrs* out);
+void net_lookup_seam(NetResolveFn fn);
+// How many helpers are still out on a lookup their caller gave up on.
+u32  net_lookups_left();
 
 } // namespace kv

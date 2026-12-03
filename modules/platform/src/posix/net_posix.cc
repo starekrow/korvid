@@ -9,7 +9,6 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <net/if.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
@@ -285,7 +284,5 @@ void NetSocket::close() {
 }
 
 void net_close(Handle fd) { close_socket(fd); }
-
-u32 net_scope_index(const char* name) { return if_nametoindex(name); }
 
 } // namespace kv

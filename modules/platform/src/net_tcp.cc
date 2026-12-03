@@ -7,6 +7,7 @@
 #include "korvid/core/log.h"
 #include "korvid/core/os_error.h"
 #include <errno.h>
+#include <string.h>
 
 namespace kv {
 
@@ -137,7 +138,17 @@ bool net_connect(const NetAddr& to, NetSocket* out, i32* err) {
     char text[kNetAddrText];
     net_addr_format(to, text, sizeof text);
     if (to.family == NetFamily::V6 && to.is_link_local() && to.scope == 0) {
-        KV_WARN("net", "connect to %s: a link-local address needs a scope, the interface it is on (fe80::1%%eth0)", text);
+        // Which interfaces there are to name: each once, those that are up and not loopback.
+        struct Names { char text[256]; u32 len; char last[64]; } names = {{}, 0, {}};
+        net_interfaces([](void* user, const NetInterface& i) {
+            Names& n = *(Names*)user;
+            if (!i.up || i.loopback || strstr(n.text, i.name)) return true; // the OS lists a name once for each address
+            format(n.last, sizeof n.last, "%s", i.name);
+            if (n.len < sizeof n.text) n.len += (u32)format(n.text + n.len, sizeof n.text - n.len, "%s%s", n.len ? ", " : "", i.name);
+            return true;
+        }, &names);
+        KV_WARN("net", "connect to %s: a link-local address needs a scope, the interface it is on, as in %s%%%s (this machine has: %s)",
+                text, "fe80::1", names.last[0] ? names.last : "eth0", names.text[0] ? names.text : "none that is up");
         return os_fail(err, Err::Invalid);
     }
     i32 why = 0;

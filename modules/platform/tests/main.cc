@@ -32,6 +32,8 @@ void test_net_addr(kv::TestCtx&);
 void test_net_addr_fuzz(kv::TestCtx&);
 void test_net(kv::TestCtx&);
 void test_net_families(kv::TestCtx&);
+void test_net_lookup(kv::TestCtx&);
+void test_net_interfaces(kv::TestCtx&);
 void test_net_write_now(kv::TestCtx&);
 void test_net_blocking(kv::TestCtx&);
 void test_net_waiting_on_nothing(kv::TestCtx&);
@@ -92,6 +94,8 @@ int main(int argc, char** argv) {
     test_net_blocking(c);
     test_net_waiting_on_nothing(c);
     test_net_families(c);
+    test_net_lookup(c);
+    test_net_interfaces(c);
     test_net_unix(c);
     test_fs_watch(c);
     test_process(c);
