@@ -436,3 +436,37 @@ Found on the way:
   pipelines of another layout, which leaves push constants undefined; at one sample it held by
   luck, and RADV's depth resolve took it away (the sprites under the world vanished). The world
   pass now marks the block stale, as the composite did.
+
+Milestone 5 done on Linux (the CPU renderer, both settings):
+
+- The CPU's 3D path is now visibility, then shading: `raster3.cc` writes each sample's depth
+  and triangle (one sample at the pixel's centre, or four at the standard 4x positions at Good
+  when the view asks for MSAA; a mask tested at the centre, its coverage from alpha by finite
+  differences as a GPU's `fwidth`), and renderer-cpu shades each distinct triangle once a
+  pixel with the engine's math: mesh3.slang's BRDF and maps, the view's light, each visible
+  instance's four point lights chosen in C++ as cull3.slang chooses them, mip levels and
+  anisotropy (up to 8 trilinear probes along the footprint) from analytic derivatives, fog,
+  the sky behind; the samples averaged. At Fast: half size, one sample, nearest.
+- Slice 1's CPU pictures are byte-identical at both settings (the unlit path is the same
+  arithmetic, and a mask at one sample is tested as before).
+
+The limits found, CPU against Vulkan by the perceptual measure (the render gate's tiers):
+
+| Tier | Scenes | Limits (mean, p99, p99.9) |
+|---|---|---|
+| default | slice 1's 3D, `lights3`, `msaa3_*`, `sky3_cube`, the sample models but those below (18) | 0.005, 0.08, 0.15 |
+| gradients | `fog3_*`, `pbr3`, `sky3_gradient` | 0.008, 0.08, 0.15 |
+| filtering | `mips3`, `normal3`, `models3_alpha`, `_mirror`, `_emissive` | 0.025, 0.16, 0.25 |
+
+Found on the way:
+
+- **Smooth light differs by a level here and there**, where the GPU's `pow`, `exp` and
+  `normalize` round differently from the engine's; FLIP's mean is just past its default limit
+  on a whole sky of it, which no eye sees.
+- **Aliasing cannot match between rasterizers**: `mips3`'s nearest and level-0 strips are
+  meant to alias, and a uv a few bits apart moves which texel lands; the same holds at a
+  texture's hard edges (the domes in `normal3`, the marble's veins in `models3_alpha`).
+- **A clear on the edge of an sRGB level** (0.05 linear encodes to 33.5) rounds either way by
+  backend; FLIP weighs one level heavily in dark tones. `msaa3`'s clear moved off the edge.
+- **Rounding the CPU's world to half floats, as the GPU's target, did not bring them closer**,
+  so it does not.

@@ -137,8 +137,10 @@ What the module registers with the engine: nothing but its startup. Its shaders 
   is lit by the four that score best at its sphere, so split a floor into tiles where lights
   should pool on it (the gallery's `lights3` shows the seam a cap makes).
 - **No shadows**: slice 5 brings blob shadows.
-- **The CPU renderer draws light, fog and sky from 3D slice 2's milestone 5**: until then it
-  draws every material unlit, with no sky.
+- **The CPU renderer draws all of it**, within perceptual limits of Vulkan's pictures that the
+  render gate holds it to: the defaults for most scenes; looser where smooth light differs by a
+  level (the backends' transcendental functions) and where texture filtering differs (designed
+  aliasing, hard texture edges). At most four samples a pixel, and none at Fast.
 - **One view a frame.** `View3` is a record so slice 5 can draw several.
 - **Changing `samples` makes the world's pipelines and targets again** on the next frame
   (logged); it is a setting, not a per-frame choice.

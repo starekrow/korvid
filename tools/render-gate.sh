@@ -102,22 +102,31 @@ else fail "gallery differs from references/cpu"; cat "$out/compare.log"; fi
 # The 3D scenes (3D slice 1) against Vulkan's by the perceptual measure; the rest as before.
 mkdir -p "$out/3d"
 for f in "$out"/gallery_*3.ppm "$out"/gallery_*3_*.ppm; do [ -f "$f" ] && mv "$f" "$out/3d/"; done
-# 3D slice 2's light, fog, sky, minified textures and antialiasing, until the CPU draws them
-# (its milestone 5): exact against references/cpu above, and not yet held to Vulkan's.
-mkdir -p "$out/3d-later"
-rm -f "$out/3d-later"/*.ppm
-for s in mips3 pbr3 lights3 normal3 fog3_linear fog3_exp fog3_exp2 sky3_gradient sky3_cube msaa3_1x msaa3_4x models3_transform \
-         models3_settings models3_coords models3_orientation models3_alpha models3_spheres models3_unlit models3_normals \
-         models3_mirror models3_emissive; do
-    [ -f "$out/3d/gallery_$s.ppm" ] && mv "$out/3d/gallery_$s.ppm" "$out/3d-later/"
+# 3D slice 2's limits found (its milestone 5): smooth light a level apart here and there, where
+# the backends' transcendental functions differ; and texture filtering's own differences, where
+# a scene aliases by design (mips3's nearest and level-0 strips) or a texture's hard edges move
+# a texel with the last bits of a uv. Each tier against Vulkan's at its own limits.
+mkdir -p "$out/3d-gradients" "$out/3d-filtering"
+rm -f "$out/3d-gradients"/*.ppm "$out/3d-filtering"/*.ppm
+for s in fog3_linear fog3_exp fog3_exp2 pbr3 sky3_gradient; do
+    [ -f "$out/3d/gallery_$s.ppm" ] && mv "$out/3d/gallery_$s.ppm" "$out/3d-gradients/"
 done
-printf 'note against Vulkan'"'"'s, not yet (3D slice 2'"'"'s milestone 5 brings them to the CPU): %s\n' "$(cd "$out/3d-later" && ls | sed 's/^gallery_//; s/[.]ppm$//' | tr '\n' ' ')"
+for s in mips3 normal3 models3_alpha models3_mirror models3_emissive; do
+    [ -f "$out/3d/gallery_$s.ppm" ] && mv "$out/3d/gallery_$s.ppm" "$out/3d-filtering/"
+done
 if "$dev/kvimagetool$exe" compare "$out" examples/gallery/references/vulkan >"$out/compare-vulkan.log" 2>&1; then
     pass "against Vulkan's: $(tail -1 "$out/compare-vulkan.log")"
 else fail "gallery outside the tolerance of Vulkan's"; cat "$out/compare-vulkan.log"; fi
 if "$dev/kvimagetool$exe" compare "$out/3d" examples/gallery/references/vulkan --perceptual >"$out/compare-vulkan-3d.log" 2>&1; then
     pass "3D against Vulkan's, perceptual: $(tail -1 "$out/compare-vulkan-3d.log")"
 else fail "3D scenes outside the perceptual limits of Vulkan's"; cat "$out/compare-vulkan-3d.log"; fi
+if "$dev/kvimagetool$exe" compare "$out/3d-gradients" examples/gallery/references/vulkan --perceptual --max-mean 0.008 >"$out/compare-vulkan-3d-gradients.log" 2>&1; then
+    pass "3D gradients against Vulkan's, perceptual (mean 0.008): $(tail -1 "$out/compare-vulkan-3d-gradients.log")"
+else fail "3D gradients outside their limits of Vulkan's"; cat "$out/compare-vulkan-3d-gradients.log"; fi
+if "$dev/kvimagetool$exe" compare "$out/3d-filtering" examples/gallery/references/vulkan --perceptual --max-mean 0.025 --max-p99 0.16 --max-p999 0.25 \
+       >"$out/compare-vulkan-3d-filtering.log" 2>&1; then
+    pass "3D filtering against Vulkan's, perceptual (mean 0.025, p99 0.16, p99.9 0.25): $(tail -1 "$out/compare-vulkan-3d-filtering.log")"
+else fail "3D filtering outside its limits of Vulkan's"; cat "$out/compare-vulkan-3d-filtering.log"; fi
 step "gallery (headless, --cpu-quality fast): the 3D scenes exact against references/cpu-fast"
 mkdir -p "$out/fast"
 fast_out=$native_out/fast

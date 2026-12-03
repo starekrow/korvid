@@ -1200,7 +1200,7 @@ View3 scene_msaa3(Gallery& g, u32 samples) {
     studio(v, 3.0f);
     v.samples = samples;
     v.clear = true;
-    v.clear_color = color_rgba(0.05f, 0.05f, 0.06f);
+    v.clear_color = color_rgba(0.045f, 0.045f, 0.06f); // 0.05 encodes to 33.5: on the edge of a level, which backends round either way
     return v;
 }
 

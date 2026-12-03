@@ -9,7 +9,13 @@
 //   - the setup: each triangle transformed, clipped in clip space against the frustum's
 //     planes, projected into the world image, culled from behind unless two-sided, wound
 //     positive, binned into 64-pixel tiles;
-//   - the tiles, a job each (raster3.cc), into a float image and a reverse-Z depth.
+//   - the lights: the frame's point lights interpolated, each visible row given the four that
+//     light it most, as cull3.slang chooses them;
+//   - the tiles, a job each: visibility (raster3.cc: each sample's depth and triangle, 4 samples
+//     a pixel at Good where the view asks for MSAA), then shading here with the engine's math
+//     (mesh3.slang's: unlit, or glTF's BRDF under the view's light; mip levels from the uvs'
+//     change across a pixel; fog; the sky behind), each distinct triangle once a pixel, the
+//     samples averaged, into a float image and a reverse-Z depth (the samples' nearest).
 // The world image is the target's size (Good) or half each way (Fast, nearest), and is drawn
 // again only when the world, the view or the target moved: a still 3D frame draws no tile.
 // At the Composite point the world goes into the pass's draws as one quad whose pixels a
@@ -29,10 +35,42 @@ namespace kv { namespace KV_RB_NS {
 
 namespace {
 
+// A material as the shading reads it: its maps' textures, samplers, uv sets and transforms.
+struct Cpu3Mat {
+    const Material3Desc* d = nullptr;
+    const Cpu3Texture*   tex[kR3Maps] = {};
+    Cpu3Sampler          smp[kR3Maps];
+    u8                   uv_set[kR3Maps] = {};
+    f32                  row[kR3Maps][6] = {}; // the transform: u' = r0 u + r1 v + r2, v' = r3 u + r4 v + r5
+};
+
+// A triangle's lit varyings (uv0, uv1, world, normal, tangent, times 1 / w at each corner), its
+// material and the visible slot whose point lights light it.
+struct Cpu3Lit {
+    f32  a[3][14];
+    u32  material = 0, slot = 0;
+    bool back = false; // seen from behind (two-sided): the normal turned
+};
+
 struct Cpu3 {
     RenderWorld3 world;
     bool   drawing = false;
     Buffer color, depth;               // the world image: RGBA and depth, f32
+    Buffer vis_depth, vis_tri;         // visibility: each sample's depth and triangle
+    u32    samples = 1;
+    bool   fast = false, told = false;
+    Array<Cpu3Lit>     lit;            // by triangle, beside `tris`
+    Array<Cpu3Texture> texs;           // this frame's, by texture slot
+    Array<u8>          tex_made;
+    Array<Cpu3Mat>     mats;           // this frame's, by material row
+    Array<u8>          mat_made;
+    const Cpu3Texture* sky_faces[6] = {};
+    Array<GpuLight3>   lights;         // this frame's point lights
+    Array<u32>         inst_lights;    // four a visible slot
+    GpuView3           block;
+    mat4   inv_view_proj;
+    vec3   camera, forward;
+    bool   ortho = false;
     u32    ww = 0, wh = 0;             // its size
     f32    scale = 1.0f;               // world image pixels per target pixel
     u64    drawn_key = 0;              // what the image holds; 0: nothing
@@ -72,7 +110,9 @@ u64 hash_bytes(u64 h, const void* p, usize n) {
 void free_buffers(Renderer* r, Cpu3& s) {
     free_in(r->general, s.color.data, (usize)s.color.size);
     free_in(r->general, s.depth.data, (usize)s.depth.size);
-    s.color = s.depth = Buffer{};
+    free_in(r->general, s.vis_depth.data, (usize)s.vis_depth.size);
+    free_in(r->general, s.vis_tri.data, (usize)s.vis_tri.size);
+    s.color = s.depth = s.vis_depth = s.vis_tri = Buffer{};
 }
 
 // ---- tonemaps (the composite's; composite3.slang has the GPU's) --------------------------
@@ -148,11 +188,14 @@ void debug_span(const CpuShaderCall& c) {
 }
 #endif
 
-// ---- the world: cull, setup, tiles ---------------------------------------------------------
+// ---- the world: cull, setup, visibility, shading ---------------------------------------------
+
+constexpr u32 kLit = 14;          // uv0 (2), uv1 (2), world (3), normal (3), tangent (4)
+constexpr u32 kAll = 6 + kLit;
 
 struct ClipVert {
-    f32 c[4];   // clip space
-    f32 a[6];   // u, v, r, g, b, a
+    f32 c[4];      // clip space
+    f32 a[kAll];   // u, v (the base map's), r, g, b, a; then the lit varyings
 };
 
 // Its distance inside one of the frustum's planes in clip space (reverse-Z: depth in [0, w]).
@@ -182,7 +225,7 @@ u32 clip_poly(ClipVert* in, u32 n, ClipVert* tmp) {
                 f32 t = da / (da - db);
                 ClipVert v;
                 for (u32 k = 0; k < 4; ++k) v.c[k] = a.c[k] + (b.c[k] - a.c[k]) * t;
-                for (u32 k = 0; k < 6; ++k) v.a[k] = a.a[k] + (b.a[k] - a.a[k]) * t;
+                for (u32 k = 0; k < kAll; ++k) v.a[k] = a.a[k] + (b.a[k] - a.a[k]) * t;
                 dst[m++] = v;
             }
         }
@@ -193,23 +236,69 @@ u32 clip_poly(ClipVert* in, u32 n, ClipVert* tmp) {
     return n;
 }
 
-CpuTexture texture3(const Renderer* r, Handle h) {
-    CpuTexture t{};
-    if (h.is_null()) return t;
+// A texture's levels, made once a frame by its slot; null for none.
+const Cpu3Texture* texture3(const Renderer* r, Cpu3& s, Handle h) {
+    if (h.is_null()) return nullptr;
     u32 slot = renderer_texture_slot(r, h);
-    if (!slot || !r->textures.is_alive(slot)) return t;
+    if (!slot || slot >= s.texs.len || !r->textures.is_alive(slot)) return nullptr;
+    Cpu3Texture& t = s.texs[slot];
+    if (s.tex_made[slot]) return t.base.pixels ? &t : nullptr;
+    s.tex_made[slot] = 1;
+    t = Cpu3Texture{};
     const Texture& tx = r->textures.items[slot];
-    if (!tx.pixels.data || !tx.width || !tx.height) return t;
-    t.pixels = tx.pixels.data;
-    t.width = tx.width;
-    t.height = tx.height;
-    t.version = tx.version;
-    t.srgb = tx.format == TextureFormat::RGBA8_SRGB;
-    return t;
+    if (!tx.pixels.data || !tx.width || !tx.height) return nullptr;
+    t.base.pixels = tx.pixels.data;
+    t.base.width = tx.width;
+    t.base.height = tx.height;
+    t.base.version = tx.version;
+    t.base.srgb = tx.format == TextureFormat::RGBA8_SRGB;
+    t.level[0] = tx.pixels.data;
+    t.levels = 1;
+    for (u32 i = 1; i < tx.levels && i < 16; ++i) {
+        if (!tx.mips[i - 1].data) break;
+        t.level[i] = tx.mips[i - 1].data;
+        t.levels = i + 1;
+    }
+    return &t;
 }
 
-// One triangle of an instance, clipped and set up into `s.tris`.
-void setup_tri(Cpu3& s, ClipVert v[3], const Material3Desc& m, const CpuTexture& tex, bool fast) {
+Cpu3Sampler sampler_of(const TextureMap3& m, bool fast) {
+    Cpu3Sampler s;
+    s.wrap_s = (u8)m.wrap_s;
+    s.wrap_t = (u8)m.wrap_t;
+    if (fast) { s.mag = s.min = 0; s.mips = 0; return s; } // Fast: nearest, level 0
+    s.mag = m.mag == Filter3::Nearest ? 0 : 1;
+    s.min = m.min == Filter3::Nearest ? 0 : 1;
+    s.mips = m.min == Filter3::Trilinear ? 1 : 0;
+    // Level 0 alone: one filter, linear unless both are nearest (slice 1's sampling, exact).
+    if (!s.mips) s.mag = s.min = (m.mag == Filter3::Nearest && m.min == Filter3::Nearest) ? 0 : 1;
+    return s;
+}
+
+// A material as the shading reads it, made once a frame by its row.
+const Cpu3Mat& material3(const Renderer* r, Cpu3& s, u32 row, bool fast) {
+    RenderWorld3& w = s.world;
+    if (row >= s.mats.len || !w.materials.is_alive(row)) row = 0;
+    Cpu3Mat& m = s.mats[row];
+    if (s.mat_made[row]) return m;
+    s.mat_made[row] = 1;
+    m = Cpu3Mat{};
+    m.d = &w.materials.items[row].desc;
+    const TextureMap3* maps[kR3Maps] = {&m.d->base_color_map, &m.d->metal_rough_map, &m.d->normal_map, &m.d->occlusion_map, &m.d->emissive_map};
+    for (u32 i = 0; i < kR3Maps; ++i) {
+        const TextureMap3& map = *maps[i];
+        m.tex[i] = texture3(r, s, map.texture);
+        m.smp[i] = sampler_of(map, fast);
+        m.uv_set[i] = map.uv_set == 1 ? 1 : 0;
+        f32 c = cos(map.rotation), sn = sin(map.rotation); // as world3's map_row
+        m.row[i][0] = map.scale[0] * c;  m.row[i][1] = map.scale[1] * sn; m.row[i][2] = map.offset[0];
+        m.row[i][3] = -map.scale[0] * sn; m.row[i][4] = map.scale[1] * c; m.row[i][5] = map.offset[1];
+    }
+    return m;
+}
+
+// One triangle of an instance, clipped and set up into `s.tris` and `s.lit`.
+void setup_tri(Cpu3& s, ClipVert v[3], const Cpu3Mat& m, u32 row, u32 slot) {
     ClipVert poly[9] = {v[0], v[1], v[2]}, tmp[9];
     u32 n = clip_poly(poly, 3, tmp);
     if (n < 3) return;
@@ -224,15 +313,18 @@ void setup_tri(Cpu3& s, ClipVert v[3], const Material3Desc& m, const CpuTexture&
         py[i] = (i32)kv::floor(sy * 256.0f + 0.5f);
         z[i] = poly[i].c[2] * iw[i];
     }
+    const Material3Desc& d = *m.d;
     for (u32 k = 1; k + 1 < n; ++k) {
         u32 idx[3] = {0, k, k + 1};
         i64 area = (i64)(px[idx[1]] - px[idx[0]]) * (py[idx[2]] - py[idx[0]]) - (i64)(py[idx[1]] - py[idx[0]]) * (px[idx[2]] - px[idx[0]]);
         if (area == 0) continue;
         // y runs down: a face toward the camera (counter-clockwise in the world's view) has a
         // negative area here. Wound positive; one from behind is culled unless two-sided.
-        if (area > 0 && !m.double_sided) continue;
+        if (area > 0 && !d.double_sided) continue;
+        bool back = area > 0;
         if (area < 0) { u32 t = idx[1]; idx[1] = idx[2]; idx[2] = t; }
         Cpu3Tri t;
+        Cpu3Lit l;
         i32 minx = 0x7FFFFFFF, miny = 0x7FFFFFFF, maxx = -0x7FFFFFFF, maxy = -0x7FFFFFFF;
         for (u32 j = 0; j < 3; ++j) {
             u32 i = idx[j];
@@ -240,6 +332,7 @@ void setup_tri(Cpu3& s, ClipVert v[3], const Material3Desc& m, const CpuTexture&
             t.z[j] = z[i];
             t.iw[j] = iw[i];
             for (u32 q = 0; q < 6; ++q) t.a[j][q] = poly[i].a[q] * iw[i];
+            for (u32 q = 0; q < kLit; ++q) l.a[j][q] = poly[i].a[6 + q] * iw[i];
             minx = px[i] < minx ? px[i] : minx; maxx = px[i] > maxx ? px[i] : maxx;
             miny = py[i] < miny ? py[i] : miny; maxy = py[i] > maxy ? py[i] : maxy;
         }
@@ -250,19 +343,37 @@ void setup_tri(Cpu3& s, ClipVert v[3], const Material3Desc& m, const CpuTexture&
         if (t.x1 > (i32)s.ww) t.x1 = (i32)s.ww;
         if (t.y1 > (i32)s.wh) t.y1 = (i32)s.wh;
         if (t.x0 >= t.x1 || t.y0 >= t.y1) continue;
-        t.tex = tex;
-        const TextureMap3& map = m.base_color_map;
-        // Level 0 alone until the CPU picks levels (3D slice 2, milestone 5): trilinear is linear here.
-        t.filter = fast ? 0 : (map.mag == Filter3::Nearest && map.min == Filter3::Nearest ? 0 : 1);
-        t.wrap_s = (u8)map.wrap_s;
-        t.wrap_t = (u8)map.wrap_t;
-        t.mask = m.alpha_mode == AlphaMode3::Mask ? 1 : 0;
-        t.cutoff = m.alpha_cutoff;
+        t.tex = m.tex[0];
+        t.sampler = m.smp[0];
+        t.mask = d.alpha_mode == AlphaMode3::Mask ? 1 : 0;
+        t.cutoff = d.alpha_cutoff;
+        l.material = row;
+        l.slot = slot;
+        l.back = back;
         s.tris.push(t);
+        s.lit.push(l);
     }
 }
 
-// The cull: the visible rows by group in the draw order, each with its transform.
+// The four point lights that light a sphere most, as cull3.slang chooses them.
+void choose_lights(const Cpu3& s, point3 center, f32 radius, u32 out[kR3LightsEach]) {
+    f32 score[kR3LightsEach] = {};
+    for (u32 k = 0; k < kR3LightsEach; ++k) out[k] = kR3Culled;
+    for (u32 i = 0; i < s.lights.len; ++i) {
+        const GpuLight3& l = s.lights[i];
+        vec3 to{l.position[0] - center.x, l.position[1] - center.y, l.position[2] - center.z};
+        f32 d = maxf(length(to) - radius, 0.0f);
+        if (l.position[3] > 0.0f && d >= l.position[3]) continue;
+        f32 sc = (l.color[0] * 0.2126f + l.color[1] * 0.7152f + l.color[2] * 0.0722f) / maxf(d * d, 0.01f);
+        if (sc <= score[kR3LightsEach - 1]) continue;
+        u32 at = kR3LightsEach - 1;
+        while (at > 0 && sc > score[at - 1]) { score[at] = score[at - 1]; out[at] = out[at - 1]; --at; }
+        score[at] = sc;
+        out[at] = i;
+    }
+}
+
+// The cull: the visible rows by group in the draw order, each with its transform and lights.
 void cull(Cpu3& s, f32 alpha) {
     RenderWorld3& w = s.world;
     frustum3 f = frustum3_of(s.view_proj);
@@ -271,6 +382,7 @@ void cull(Cpu3& s, f32 alpha) {
     u32* count = arena_push_n<u32>(*scope.arena, groups + 1);
     u32* rank = arena_push_n<u32>(*scope.arena, w.instances.len + 1);
     affine3* m = arena_push_n<affine3>(*scope.arena, w.instances.len + 1);
+    sphere3* sph = arena_push_n<sphere3>(*scope.arena, w.instances.len + 1);
     memset(count, 0, sizeof(u32) * (groups + 1));
     for (u32 i = 0; i < w.instances.len; ++i) {
         rank[i] = kR3Culled;
@@ -285,8 +397,10 @@ void cull(Cpu3& s, f32 alpha) {
         Placement3 b = placement3_at(point3{g.cur_pos[0], g.cur_pos[1], g.cur_pos[2]}, quat{g.cur_rot[0], g.cur_rot[1], g.cur_rot[2], g.cur_rot[3]},
                                      vec3{g.cur_scale[0], g.cur_scale[1], g.cur_scale[2]});
         affine3 x = affine3_trs(lerp(a, b, t));
-        if (!frustum3_sphere(f, sphere3_transform(x, w.meshes.items[grp.mesh].sphere))) continue;
+        sphere3 ws = sphere3_transform(x, w.meshes.items[grp.mesh].sphere);
+        if (!frustum3_sphere(f, ws)) continue;
         m[i] = x;
+        sph[i] = ws;
         rank[i] = count[g.group]++;
     }
     // Starts by the draw order; then each visible row at its group's start plus its rank.
@@ -298,6 +412,8 @@ void cull(Cpu3& s, f32 alpha) {
     s.order.resize_fill(at, 0u);
     s.placed.clear();
     s.placed.resize_fill(at, affine3{});
+    s.inst_lights.clear();
+    s.inst_lights.resize_fill(at * kR3LightsEach, kR3Culled);
     for (u32 i = 0; i < w.instances.len; ++i) {
         if (rank[i] == kR3Culled) continue;
         u32 g = w.instances.items[i].gpu.group;
@@ -305,46 +421,73 @@ void cull(Cpu3& s, f32 alpha) {
         u32 slot = s.group_start[g] + rank[i];
         s.order[slot] = i;
         s.placed[slot] = m[i];
+        if (s.lights.len) choose_lights(s, sph[i].center, sph[i].radius, &s.inst_lights[slot * kR3LightsEach]);
     }
+}
+
+f32 snorm16(i16 v) { f32 f = (f32)v / 32767.0f; return f < -1.0f ? -1.0f : f; }
+
+vec3 oct_decode(const i16 e[2]) {
+    f32 x = snorm16(e[0]), y = snorm16(e[1]);
+    vec3 n{x, y, 1.0f - fabs(x) - fabs(y)};
+    if (n.z < 0.0f) {
+        f32 ox = (1.0f - fabs(n.y)) * (n.x >= 0.0f ? 1.0f : -1.0f), oy = (1.0f - fabs(n.x)) * (n.y >= 0.0f ? 1.0f : -1.0f);
+        n.x = ox;
+        n.y = oy;
+    }
+    return normalize(n);
 }
 
 void setup(Renderer* r, Cpu3& s, bool fast) {
     RenderWorld3& w = s.world;
     s.tris.clear();
+    s.lit.clear();
     for (u32 k = 0; k < s.order.len; ++k) {
         const GpuInstance3& g = w.instances.items[s.order[k]].gpu;
         const Group3& grp = w.groups[g.group];
         const Mesh3Record& mesh = w.meshes.items[grp.mesh];
-        const Material3Desc& mat = w.materials.is_alive(g.material) ? w.materials.items[g.material].desc : w.materials.items[0].desc;
+        u32 row = w.materials.is_alive(g.material) ? g.material : 0;
+        const Cpu3Mat& cm = material3(r, s, row, fast);
+        const Material3Desc& mat = *cm.d;
         const TextureMap3& map = mat.base_color_map;
-        CpuTexture tex = texture3(r, map.texture);
         // The base color map's transform, applied per corner: it is affine, so the interpolated
         // uv is the transform of the interpolated one.
-        f32 cs = cos(map.rotation), sn = sin(map.rotation);
-        f32 ta = map.scale[0] * cs, tb = map.scale[1] * sn, tc = map.offset[0]; // as world3's map_row
-        f32 td = -map.scale[0] * sn, te = map.scale[1] * cs, tf = map.offset[1];
-        mat4 mvp = s.view_proj * mat4_of(s.placed[k]);
+        f32 ta = cm.row[0][0], tb = cm.row[0][1], tc = cm.row[0][2];
+        f32 td = cm.row[0][3], te = cm.row[0][4], tf = cm.row[0][5];
+        const affine3& x = s.placed[k];
+        mat4 mvp = s.view_proj * mat4_of(x);
+        // A normal goes by the inverse transpose (each column over its length squared); a
+        // tangent by the matrix; a mirror flips the bitangent.
+        vec3 nc[3] = {x.m.x * (1.0f / maxf(dot(x.m.x, x.m.x), 1e-20f)), x.m.y * (1.0f / maxf(dot(x.m.y, x.m.y), 1e-20f)),
+                      x.m.z * (1.0f / maxf(dot(x.m.z, x.m.z), 1e-20f))};
+        f32 mirror = dot(x.m.x, cross(x.m.y, x.m.z)) < 0.0f ? -1.0f : 1.0f;
         const u32* is = &w.indices[mesh.first_index];
         vec3 qlo{mesh.qmin[0], mesh.qmin[1], mesh.qmin[2]};
         vec3 qsz = vec3{mesh.qmax[0], mesh.qmax[1], mesh.qmax[2]} - qlo;
         for (u32 i = 0; i + 2 < mesh.index_count; i += 3) {
             ClipVert v[3];
             for (u32 j = 0; j < 3; ++j) {
-                f32 pos[3], uv[2], col[4];
+                f32 pos[3], uv[2], uv0[2], uv1[2], col[4], tw = 0.0f;
+                vec3 nrm, tan{0, 0, 0};
                 if (mesh.format) {
                     const Vertex3Q& q = w.qvertices[mesh.first_vertex + is[i + j]];
                     pos[0] = qlo.x + (f32)q.pos[0] / 65535.0f * qsz.x;
                     pos[1] = qlo.y + (f32)q.pos[1] / 65535.0f * qsz.y;
                     pos[2] = qlo.z + (f32)q.pos[2] / 65535.0f * qsz.z;
-                    const u16* src_uv = map.uv_set == 1 ? q.uv1 : q.uv0;
-                    uv[0] = half_to_f32(src_uv[0]);
-                    uv[1] = half_to_f32(src_uv[1]);
+                    uv0[0] = half_to_f32(q.uv0[0]); uv0[1] = half_to_f32(q.uv0[1]);
+                    uv1[0] = half_to_f32(q.uv1[0]); uv1[1] = half_to_f32(q.uv1[1]);
+                    uv[0] = map.uv_set == 1 ? uv1[0] : uv0[0];
+                    uv[1] = map.uv_set == 1 ? uv1[1] : uv0[1];
                     for (u32 c = 0; c < 4; ++c) col[c] = (f32)q.color[c] / 255.0f;
+                    nrm = oct_decode(q.normal);
+                    if (q.tangent[0] || q.tangent[1]) { tan = oct_decode(q.tangent); tw = q.handedness < 0 ? -1.0f : 1.0f; }
                 } else {
                     const Vertex3& src = w.vertices[mesh.first_vertex + is[i + j]];
                     pos[0] = src.position[0]; pos[1] = src.position[1]; pos[2] = src.position[2];
                     uv[0] = src.uv[0]; uv[1] = src.uv[1];
+                    uv0[0] = uv1[0] = src.uv[0]; uv0[1] = uv1[1] = src.uv[1];
                     for (u32 c = 0; c < 4; ++c) col[c] = src.color[c];
+                    nrm = vec3{src.normal[0], src.normal[1], src.normal[2]};
                 }
                 vec4 c = mvp * vec4{pos[0], pos[1], pos[2], 1.0f};
                 v[j].c[0] = c.x; v[j].c[1] = c.y; v[j].c[2] = c.z; v[j].c[3] = c.w;
@@ -354,17 +497,291 @@ void setup(Renderer* r, Cpu3& s, bool fast) {
                 v[j].a[3] = col[1] * mat.base_color.g;
                 v[j].a[4] = col[2] * mat.base_color.b;
                 v[j].a[5] = col[3] * mat.base_color.a;
+                point3 wp = transform_point(x, point3{pos[0], pos[1], pos[2]});
+                vec3 wn = nc[0] * nrm.x + nc[1] * nrm.y + nc[2] * nrm.z;
+                vec3 wt = x.m * tan;
+                f32* a = v[j].a + 6;
+                a[0] = uv0[0]; a[1] = uv0[1]; a[2] = uv1[0]; a[3] = uv1[1];
+                a[4] = wp.x; a[5] = wp.y; a[6] = wp.z;
+                a[7] = wn.x; a[8] = wn.y; a[9] = wn.z;
+                a[10] = wt.x; a[11] = wt.y; a[12] = wt.z; a[13] = tw * mirror;
             }
-            setup_tri(s, v, mat, tex, fast);
+            setup_tri(s, v, cm, row, k);
         }
     }
 }
 
+// ---- shading ---------------------------------------------------------------------------------
+
+// A varying at the pixel: its value, and its change a pixel across and down.
+struct Vary { f32 w, dwx, dwy; f32 b[3], bx[3], by[3]; };
+
+inline f32 at_px(const Vary& p, const f32 a[3][kLit], u32 k) {
+    return (p.b[0] * a[0][k] + p.b[1] * a[1][k] + p.b[2] * a[2][k]) * p.w;
+}
+inline void grad(const Vary& p, const f32 a[3][kLit], u32 k, f32 value, f32* dx, f32* dy) {
+    *dx = ((p.bx[0] * a[0][k] + p.bx[1] * a[1][k] + p.bx[2] * a[2][k]) - value * p.dwx) * p.w;
+    *dy = ((p.by[0] * a[0][k] + p.by[1] * a[1][k] + p.by[2] * a[2][k]) - value * p.dwy) * p.w;
+}
+
+// A lit map's texel at the pixel: its uv set, its transform, its level. White without a texture.
+void map_texel(const Cpu3Mat& m, u32 i, const Vary& p, const f32 a[3][kLit], f32 out[4]) {
+    if (!m.tex[i]) { out[0] = out[1] = out[2] = out[3] = 1.0f; return; }
+    u32 k = m.uv_set[i] ? 2 : 0;
+    f32 u = at_px(p, a, k), v = at_px(p, a, k + 1), dux, duy, dvx, dvy;
+    grad(p, a, k, u, &dux, &duy);
+    grad(p, a, k + 1, v, &dvx, &dvy);
+    const f32* r = m.row[i];
+    f32 tu = r[0] * u + r[1] * v + r[2], tv = r[3] * u + r[4] * v + r[5];
+    f32 tux = r[0] * dux + r[1] * dvx, tvx = r[3] * dux + r[4] * dvx;
+    f32 tuy = r[0] * duy + r[1] * dvy, tvy = r[3] * duy + r[4] * dvy;
+    cpu3_sample(*m.tex[i], m.smp[i], cpu_luts(), tu, tv, tux, tvx, tuy, tvy, out);
+}
+
+vec3 fresnel(vec3 f0, f32 vh) {
+    f32 k = 1.0f - vh, k2 = k * k, k5 = k2 * k2 * k;
+    return f0 + (vec3{1, 1, 1} - f0) * k5;
+}
+
+// glTF's BRDF for one light from `l`, times the cosine (mesh3.slang's).
+vec3 brdf(vec3 n, vec3 v, vec3 l, vec3 c_diff, vec3 f0, f32 a) {
+    f32 nl = clampf(dot(n, l), 0.0f, 1.0f);
+    if (nl <= 0.0f) return vec3{0, 0, 0};
+    vec3 h = normalize(v + l);
+    f32 nv = maxf(dot(n, v), 1e-4f), nh = clampf(dot(n, h), 0.0f, 1.0f), vh = clampf(dot(v, h), 0.0f, 1.0f);
+    f32 a2 = a * a;
+    f32 dd = nh * nh * (a2 - 1.0f) + 1.0f;
+    f32 d = a2 / (KV_PI * dd * dd);
+    f32 vis = 0.5f / maxf(nl * sqrt(nv * nv * (1.0f - a2) + a2) + nv * sqrt(nl * nl * (1.0f - a2) + a2), 1e-6f);
+    vec3 f = fresnel(f0, vh);
+    vec3 diffuse = (vec3{1, 1, 1} - f) * c_diff * (1.0f / KV_PI);
+    return (diffuse + f * (d * vis)) * nl;
+}
+
+vec3 env_specular(vec3 f0, f32 roughness, f32 nv) {
+    f32 r0 = roughness * -1.0f + 1.0f, r1 = roughness * -0.0275f + 0.0425f, r2 = roughness * -0.572f + 1.04f, r3 = roughness * 0.022f + -0.04f;
+    f32 a004 = minf(r0 * r0, exp2(-9.28f * nv)) * r0 + r1;
+    f32 ax = -1.04f * a004 + r2, ay = 1.04f * a004 + r3;
+    return f0 * ax + vec3{ay, ay, ay};
+}
+
+vec3 fogged(const Cpu3& s, vec3 c, point3 world) {
+    const Environment3& e = s.world.view.env;
+    if (e.fog == Fog3::None) return c;
+    vec3 to = as_vec(world) - s.camera;
+    f32 d = s.ortho ? fabs(dot(to, s.forward)) : length(to);
+    f32 f = e.fog == Fog3::Linear ? clampf((d - e.fog_start) / ((e.fog_end > e.fog_start ? e.fog_end : e.fog_start + 1e-3f) - e.fog_start), 0.0f, 1.0f)
+          : e.fog == Fog3::Exp    ? 1.0f - exp(-d * e.fog_density)
+                                  : 1.0f - exp(-(d * e.fog_density) * (d * e.fog_density));
+    vec3 fc{e.fog_color.r, e.fog_color.g, e.fog_color.b};
+    return c + (fc - c) * f;
+}
+
+// The triangle's color at pixel (x, y)'s centre (mesh3.slang's shade).
+void shade(const Renderer*, const Cpu3& s, u32 index, i32 x, i32 y, f32 out[4]) {
+    const Cpu3Tri& t = s.tris[index];
+    const Cpu3Lit& l = s.lit[index];
+    const Cpu3Mat& m = s.mats[l.material];
+    const CpuLuts& lut = cpu_luts();
+    Vary p;
+    cpu3_bary(t, x, y, p.b, p.bx, p.by);
+    f32 iw = p.b[0] * t.iw[0] + p.b[1] * t.iw[1] + p.b[2] * t.iw[2];
+    p.w = 1.0f / iw;
+    p.dwx = p.bx[0] * t.iw[0] + p.bx[1] * t.iw[1] + p.bx[2] * t.iw[2];
+    p.dwy = p.by[0] * t.iw[0] + p.by[1] * t.iw[1] + p.by[2] * t.iw[2];
+    f32 v[6];
+    for (u32 k = 0; k < 6; ++k) v[k] = (p.b[0] * t.a[0][k] + p.b[1] * t.a[1][k] + p.b[2] * t.a[2][k]) * p.w;
+    f32 c[4] = {v[2], v[3], v[4], v[5]};
+    if (t.tex) {
+        f32 smp[4];
+        const Cpu3Sampler& ms = t.sampler;
+        if (!ms.mips) {
+            cpu3_sample0(t.tex->base, ms.min, ms.wrap_s, ms.wrap_t, lut, v[0], v[1], smp);
+        } else {
+            f32 dux = ((p.bx[0] * t.a[0][0] + p.bx[1] * t.a[1][0] + p.bx[2] * t.a[2][0]) - v[0] * p.dwx) * p.w;
+            f32 duy = ((p.by[0] * t.a[0][0] + p.by[1] * t.a[1][0] + p.by[2] * t.a[2][0]) - v[0] * p.dwy) * p.w;
+            f32 dvx = ((p.bx[0] * t.a[0][1] + p.bx[1] * t.a[1][1] + p.bx[2] * t.a[2][1]) - v[1] * p.dwx) * p.w;
+            f32 dvy = ((p.by[0] * t.a[0][1] + p.by[1] * t.a[1][1] + p.by[2] * t.a[2][1]) - v[1] * p.dwy) * p.w;
+            cpu3_sample(*t.tex, ms, lut, v[0], v[1], dux, dvx, duy, dvy, smp);
+        }
+        for (u32 k = 0; k < 4; ++k) c[k] *= smp[k];
+    }
+    const Environment3& e = s.world.view.env;
+    const Material3Desc& d = *m.d;
+    point3 world{at_px(p, l.a, 4), at_px(p, l.a, 5), at_px(p, l.a, 6)};
+    if (d.unlit) {
+        if (e.fog == Fog3::None) { out[0] = c[0]; out[1] = c[1]; out[2] = c[2]; out[3] = 1.0f; return; }
+        vec3 f = fogged(s, vec3{c[0], c[1], c[2]}, world);
+        out[0] = f.x; out[1] = f.y; out[2] = f.z; out[3] = 1.0f;
+        return;
+    }
+    // The normal, bent by the normal map through the tangent or the screen's frame.
+    vec3 n = normalize(vec3{at_px(p, l.a, 7), at_px(p, l.a, 8), at_px(p, l.a, 9)});
+    f32 side = l.back ? -1.0f : 1.0f;
+    if (m.tex[2]) {
+        f32 tn4[4];
+        map_texel(m, 2, p, l.a, tn4);
+        vec3 tn{(tn4[0] * 2.0f - 1.0f) * d.normal_scale, (tn4[1] * 2.0f - 1.0f) * d.normal_scale, tn4[2] * 2.0f - 1.0f};
+        vec3 tt, bb;
+        f32 hand = at_px(p, l.a, 13);
+        if (hand != 0.0f) {
+            vec3 tv{at_px(p, l.a, 10), at_px(p, l.a, 11), at_px(p, l.a, 12)};
+            tt = normalize(tv - n * dot(n, tv));
+            bb = cross(n, tt) * (hand < 0.0f ? -1.0f : 1.0f);
+        } else {
+            u32 k = m.uv_set[2] ? 2 : 0;
+            f32 u = at_px(p, l.a, k), vv = at_px(p, l.a, k + 1), dux, duy, dvx, dvy;
+            grad(p, l.a, k, u, &dux, &duy);
+            grad(p, l.a, k + 1, vv, &dvx, &dvy);
+            const f32* r = m.row[2];
+            f32 tux = r[0] * dux + r[1] * dvx, tvx = r[3] * dux + r[4] * dvx, tuy = r[0] * duy + r[1] * dvy, tvy = r[3] * duy + r[4] * dvy;
+            vec3 dpx, dpy;
+            grad(p, l.a, 4, world.x, &dpx.x, &dpy.x);
+            grad(p, l.a, 5, world.y, &dpx.y, &dpy.y);
+            grad(p, l.a, 6, world.z, &dpx.z, &dpy.z);
+            f32 det = tux * tvy - tuy * tvx;
+            vec3 tv = (dpx * tvy - dpy * tvx) * (1.0f / (fabs(det) > 1e-12f ? det : 1e-12f));
+            tt = normalize(tv - n * dot(n, tv));
+            bb = cross(n, tt);
+        }
+        n = normalize(tt * tn.x + bb * tn.y + n * tn.z);
+    }
+    n = n * side;
+    vec3 view_dir = s.ortho ? -s.forward : normalize(s.camera - as_vec(world));
+    f32 mr[4], ao[4], em[4];
+    map_texel(m, 1, p, l.a, mr);
+    f32 roughness = clampf(d.roughness * mr[1], 0.03f, 1.0f), metallic = clampf(d.metallic * mr[2], 0.0f, 1.0f);
+    f32 a = roughness * roughness;
+    vec3 base{c[0], c[1], c[2]};
+    vec3 c_diff = base * (1.0f - metallic);
+    vec3 f0 = vec3{0.04f, 0.04f, 0.04f} + (base - vec3{0.04f, 0.04f, 0.04f}) * metallic;
+    vec3 light{0, 0, 0};
+    const GpuView3& b = s.block;
+    for (u32 k = 0; k < b.suns; ++k)
+        light += brdf(n, view_dir, vec3{b.sun_dir[k][0], b.sun_dir[k][1], b.sun_dir[k][2]}, c_diff, f0, a) *
+                 vec3{b.sun_color[k][0], b.sun_color[k][1], b.sun_color[k][2]};
+    const u32* chosen = &s.inst_lights[l.slot * kR3LightsEach];
+    for (u32 k = 0; k < kR3LightsEach && s.lights.len; ++k) {
+        u32 idx = chosen[k];
+        if (idx == kR3Culled) break;
+        const GpuLight3& pl = s.lights[idx];
+        vec3 to{pl.position[0] - world.x, pl.position[1] - world.y, pl.position[2] - world.z};
+        f32 d2 = maxf(dot(to, to), 1e-8f);
+        f32 fall = 1.0f / maxf(d2, 1e-4f);
+        if (pl.position[3] > 0.0f) {
+            f32 q = d2 / (pl.position[3] * pl.position[3]);
+            f32 win = clampf(1.0f - q * q, 0.0f, 1.0f);
+            fall *= win * win;
+        }
+        light += brdf(n, view_dir, to * (1.0f / sqrt(d2)), c_diff, f0, a) * vec3{pl.color[0], pl.color[1], pl.color[2]} * fall;
+    }
+    vec3 amb{b.ambient[0], b.ambient[1], b.ambient[2]};
+    if (b.ambient_up[3] > 0.5f) {
+        f32 h = dot(n, vec3{b.ambient_up[0], b.ambient_up[1], b.ambient_up[2]}) * 0.5f + 0.5f;
+        vec3 g{b.ambient_ground[0], b.ambient_ground[1], b.ambient_ground[2]};
+        amb = g + (amb - g) * h;
+    }
+    map_texel(m, 3, p, l.a, ao);
+    f32 occlusion = 1.0f + d.occlusion_strength * (ao[0] - 1.0f);
+    light += amb * (c_diff + env_specular(f0, roughness, maxf(dot(n, view_dir), 1e-4f))) * occlusion;
+    map_texel(m, 4, p, l.a, em);
+    light += vec3{d.emissive[0] * d.emissive_strength * em[0], d.emissive[1] * d.emissive_strength * em[1], d.emissive[2] * d.emissive_strength * em[2]};
+    vec3 f = fogged(s, light, world);
+    out[0] = f.x; out[1] = f.y; out[2] = f.z; out[3] = 1.0f;
+}
+
+// What is behind the world at pixel (x, y): the sky, or the clear (or nothing).
+void background(const Renderer*, const Cpu3& s, i32 x, i32 y, f32 out[4]) {
+    const View3& v = s.world.view;
+    const Environment3& e = v.env;
+    if (e.sky == Sky3::None) {
+        if (v.clear) { out[0] = v.clear_color.r; out[1] = v.clear_color.g; out[2] = v.clear_color.b; out[3] = v.clear_color.a; }
+        else out[0] = out[1] = out[2] = out[3] = 0.0f;
+        return;
+    }
+    f32 cx = ((f32)x + 0.5f) / (f32)s.ww * 2.0f - 1.0f, cy = ((f32)y + 0.5f) / (f32)s.wh * 2.0f - 1.0f;
+    vec4 a = s.inv_view_proj * vec4{cx, cy, 0.5f, 1.0f}, b = s.inv_view_proj * vec4{cx, cy, 1.0f, 1.0f};
+    vec3 d = normalize(vec3{a.x / a.w - b.x / b.w, a.y / a.w - b.y / b.w, a.z / a.w - b.z / b.w});
+    vec3 c;
+    if (e.sky == Sky3::Cubemap) {
+        vec3 q{fabs(d.x), fabs(d.y), fabs(d.z)};
+        u32 face;
+        f32 sc, tc, ma;
+        if (q.x >= q.y && q.x >= q.z) { face = d.x > 0.0f ? 0 : 1; ma = q.x; sc = d.x > 0.0f ? -d.z : d.z; tc = -d.y; }
+        else if (q.y >= q.z)          { face = d.y > 0.0f ? 2 : 3; ma = q.y; sc = d.x; tc = d.y > 0.0f ? d.z : -d.z; }
+        else                          { face = d.z > 0.0f ? 4 : 5; ma = q.z; sc = d.z > 0.0f ? d.x : -d.x; tc = -d.y; }
+        const Cpu3Texture* t = s.sky_faces[face];
+        c = vec3{0, 0, 0};
+        if (t) {
+            f32 px[4];
+            cpu3_sample0(t->base, s.fast ? 0 : 1, 1, 1, cpu_luts(), sc / ma * 0.5f + 0.5f, tc / ma * 0.5f + 0.5f, px);
+            c = vec3{px[0], px[1], px[2]};
+        }
+    } else {
+        vec3 hz{e.sky_horizon.r, e.sky_horizon.g, e.sky_horizon.b};
+        f32 sh = e.sky_sharpness > 0.0f ? e.sky_sharpness : 1.0f;
+        if (d.y >= 0.0f) c = hz + (vec3{e.sky_zenith.r, e.sky_zenith.g, e.sky_zenith.b} - hz) * pow(d.y, sh);
+        else c = hz + (vec3{e.sky_ground.r, e.sky_ground.g, e.sky_ground.b} - hz) * pow(clampf(-d.y * 4.0f, 0.0f, 1.0f), sh);
+    }
+    if (e.sky_fog) {
+        f32 k = 1.0f - clampf(fabs(d.y) * 3.0f, 0.0f, 1.0f);
+        vec3 fc{e.fog_color.r, e.fog_color.g, e.fog_color.b};
+        c = c + (fc - c) * (k * k);
+    }
+    out[0] = c.x; out[1] = c.y; out[2] = c.z; out[3] = 1.0f;
+}
+
+// A tile's pixels from its visibility: each distinct triangle shaded once, at the pixel's
+// centre; the samples averaged with what is behind them; the depth the samples' nearest.
+void shade_tile(const Renderer* r, const Cpu3& s, u32 tx, u32 ty, u32 tw, u32 th) {
+    const u32 n = s.samples;
+    f32* color = (f32*)s.color.data;
+    f32* depth = (f32*)s.depth.data;
+    const f32* vd = (const f32*)s.vis_depth.data;
+    const u32* vt = (const u32*)s.vis_tri.data;
+    for (u32 y = ty; y < ty + th; ++y)
+        for (u32 x = tx; x < tx + tw; ++x) {
+            usize px = (usize)y * s.ww + x, at = px * n;
+            f32* out = color + px * 4;
+            if (n == 1) {
+                if (vt[at] == kCpu3NoTri) background(r, s, (i32)x, (i32)y, out);
+                else shade(r, s, vt[at], (i32)x, (i32)y, out);
+                depth[px] = vd[at];
+                continue;
+            }
+            u32 seen[kCpu3MaxSamples];
+            f32 col[kCpu3MaxSamples][4];
+            u32 kinds = 0;
+            f32 sum[4] = {0, 0, 0, 0}, bg[4];
+            bool have_bg = false;
+            f32 nearest = 0.0f;
+            for (u32 k = 0; k < n; ++k) {
+                u32 tri = vt[at + k];
+                nearest = vd[at + k] > nearest ? vd[at + k] : nearest;
+                const f32* c;
+                if (tri == kCpu3NoTri) {
+                    if (!have_bg) { background(r, s, (i32)x, (i32)y, bg); have_bg = true; }
+                    c = bg;
+                } else {
+                    u32 j = 0;
+                    while (j < kinds && seen[j] != tri) ++j;
+                    if (j == kinds) { seen[j] = tri; shade(r, s, tri, (i32)x, (i32)y, col[j]); ++kinds; }
+                    c = col[j];
+                }
+                for (u32 q = 0; q < 4; ++q) sum[q] += c[q];
+            }
+            for (u32 q = 0; q < 4; ++q) out[q] = sum[q] * (1.0f / (f32)n);
+            depth[px] = nearest;
+        }
+}
+
 struct World3Job {
-    Cpu3Frame  frame;
-    u32        across;
-    const u32* starts;
-    const u32* items;
+    const Renderer* r;
+    const Cpu3*     s;
+    Cpu3Frame       frame;
+    u32             across;
+    const u32*      starts;
+    const u32*      items;
 };
 
 void world_tiles(u32, u32 begin, u32 end, void* user) {
@@ -374,10 +791,11 @@ void world_tiles(u32, u32 begin, u32 end, void* user) {
         u32 tw = j.frame.width - tx < kTile ? j.frame.width - tx : kTile;
         u32 th = j.frame.height - ty < kTile ? j.frame.height - ty : kTile;
         cpu3_raster_tile(j.frame, j.items + j.starts[t], j.starts[t + 1] - j.starts[t], tx, ty, tw, th);
+        shade_tile(j.r, *j.s, tx, ty, tw, th);
     }
 }
 
-void raster_world(Cpu3& s) {
+void raster_world(const Renderer* r, Cpu3& s) {
     KV_ZONE("cpu.world3");
     u32 across = (s.ww + kTile - 1) / kTile, down = (s.wh + kTile - 1) / kTile, tiles = across * down;
     s.bin_counts.clear();
@@ -397,14 +815,15 @@ void raster_world(Cpu3& s) {
             for (u32 tx = (u32)t.x0 / kTile; tx <= (u32)(t.x1 - 1) / kTile; ++tx) s.bin_items[fill[ty * across + tx]++] = i;
     }
     World3Job j;
+    j.r = r;
+    j.s = &s;
     j.frame.tris = s.tris.data;
     j.frame.luts = &cpu_luts();
-    j.frame.color = (f32*)s.color.data;
-    j.frame.depth = (f32*)s.depth.data;
+    j.frame.depth = (f32*)s.vis_depth.data;
+    j.frame.tri = (u32*)s.vis_tri.data;
     j.frame.width = s.ww;
     j.frame.height = s.wh;
-    const View3& v = s.world.view;
-    if (v.clear) { j.frame.clear[0] = v.clear_color.r; j.frame.clear[1] = v.clear_color.g; j.frame.clear[2] = v.clear_color.b; j.frame.clear[3] = v.clear_color.a; }
+    j.frame.samples = s.samples;
     j.across = across;
     j.starts = s.bin_counts.data;
     j.items = s.bin_items.data;
@@ -419,33 +838,68 @@ bool world(Renderer* r, Cpu3& s, const RenderView& view) {
     bool fast = r->quality == CpuQuality::Fast;
     u32 ww = fast ? (r->target_width + 1) / 2 : r->target_width;
     u32 wh = fast ? (r->target_height + 1) / 2 : r->target_height;
+    // Antialiasing at Good: four samples where the view asks for more than one (at most four);
+    // Fast takes one.
+    u32 samples = !fast && s.world.view.samples > 1 ? 4 : 1;
     if (!ww || !wh) return false;
-    if (ww != s.ww || wh != s.wh) {
+    if (ww != s.ww || wh != s.wh || samples != s.samples) {
         free_buffers(r, s);
-        if (!cpu_alloc(r, (u64)ww * wh * 16, s.color) || !cpu_alloc(r, (u64)ww * wh * 4, s.depth)) { free_buffers(r, s); s.ww = s.wh = 0; return false; }
+        if (!cpu_alloc(r, (u64)ww * wh * 16, s.color) || !cpu_alloc(r, (u64)ww * wh * 4, s.depth) ||
+            !cpu_alloc(r, (u64)ww * wh * 4 * samples, s.vis_depth) || !cpu_alloc(r, (u64)ww * wh * 4 * samples, s.vis_tri)) {
+            free_buffers(r, s);
+            s.ww = s.wh = 0;
+            return false;
+        }
         s.ww = ww;
         s.wh = wh;
+        s.samples = samples;
         s.drawn_key = 0;
     }
     s.scale = (f32)ww / (f32)r->target_width;
+    s.fast = fast;
     RenderWorld3& w = s.world;
-    GpuView3 block;
-    rw3_view_block(w, (f32)r->target_width / (f32)r->target_height, view.alpha, 0, block); // lit at milestone 5
+    s.lights.clear();
+    s.lights.resize_fill(w.lights.live, GpuLight3{});
+    u32 lights = w.lights.live ? rw3_light_table(w, view.alpha, s.lights.data, w.lights.live) : 0;
+    s.lights.len = lights;
+    rw3_view_block(w, (f32)r->target_width / (f32)r->target_height, view.alpha, lights, s.block);
+    const GpuView3& block = s.block;
     s.view_proj = mat4{vec4{block.view_proj[0], block.view_proj[1], block.view_proj[2], block.view_proj[3]},
                        vec4{block.view_proj[4], block.view_proj[5], block.view_proj[6], block.view_proj[7]},
                        vec4{block.view_proj[8], block.view_proj[9], block.view_proj[10], block.view_proj[11]},
                        vec4{block.view_proj[12], block.view_proj[13], block.view_proj[14], block.view_proj[15]}};
+    s.inv_view_proj = mat4{vec4{block.inv_view_proj[0], block.inv_view_proj[1], block.inv_view_proj[2], block.inv_view_proj[3]},
+                           vec4{block.inv_view_proj[4], block.inv_view_proj[5], block.inv_view_proj[6], block.inv_view_proj[7]},
+                           vec4{block.inv_view_proj[8], block.inv_view_proj[9], block.inv_view_proj[10], block.inv_view_proj[11]},
+                           vec4{block.inv_view_proj[12], block.inv_view_proj[13], block.inv_view_proj[14], block.inv_view_proj[15]}};
+    s.camera = vec3{block.camera[0], block.camera[1], block.camera[2]};
+    s.forward = vec3{block.forward[0], block.forward[1], block.forward[2]};
+    s.ortho = block.camera[3] > 0.5f;
     u64 key = mix(mix(mix(0xC0FFEEull, w.version), ((u64)ww << 32) | wh), (u64)r->texture_version);
     key = hash_bytes(key, &w.view, sizeof w.view);
     key = mix(key, (u64)fast);
-    if (w.sets_this_tick) { u32 a; memcpy(&a, &view.alpha, 4); key = mix(mix(key, a), w.tick); }
+    if (w.sets_this_tick || lights) { u32 a; memcpy(&a, &view.alpha, 4); key = mix(mix(key, a), w.tick); }
     key |= 1;
     s.key = key;
     if (key == s.drawn_key) return true; // the picture is what the image holds
     KV_ZONE("cpu.render3");
+    if (!s.told && (w.view.samples > 4 || w.lights.live)) {
+        s.told = true;
+        KV_INFO(KV_RB_NAME, "3D on the CPU: at most 4 samples a pixel (1 at Fast); anisotropy by up to 8 probes along a footprint");
+    }
+    // This frame's textures and materials, made as they are first named.
+    s.texs.clear();
+    s.texs.resize_fill(r->textures.len + 1, Cpu3Texture{});
+    s.tex_made.clear();
+    s.tex_made.resize_fill(r->textures.len + 1, (u8)0);
+    s.mats.clear();
+    s.mats.resize_fill(w.materials.len + 1, Cpu3Mat{});
+    s.mat_made.clear();
+    s.mat_made.resize_fill(w.materials.len + 1, (u8)0);
+    for (u32 f = 0; f < 6; ++f) s.sky_faces[f] = w.view.env.sky == Sky3::Cubemap ? texture3(r, s, w.view.env.sky_faces[f]) : nullptr;
     cull(s, view.alpha);
     setup(r, s, fast);
-    raster_world(s);
+    raster_world(r, s);
     s.drawn_key = key;
     return true;
 }
@@ -546,6 +1000,7 @@ bool frame3(Renderer* r, FrameInFlight* f, const RenderView& view, Rc3Point at, 
     case Rc3Point::Destroy:
         free_buffers(r, *s);
         s->tris.free(); s->bin_counts.free(); s->bin_items.free(); s->order.free(); s->group_start.free(); s->placed.free();
+        s->lit.free(); s->texs.free(); s->tex_made.free(); s->mats.free(); s->mat_made.free(); s->lights.free(); s->inst_lights.free();
         rw3_free(s->world);
         s->~Cpu3();
         free_in(r->general, s, sizeof(Cpu3));
@@ -593,6 +1048,8 @@ RenderWorld3* r3_world(Renderer* r) {
     g_cpu3->tris.alloc = a;
     g_cpu3->bin_counts.alloc = g_cpu3->bin_items.alloc = g_cpu3->order.alloc = g_cpu3->group_start.alloc = a;
     g_cpu3->placed.alloc = a;
+    g_cpu3->lit.alloc = g_cpu3->texs.alloc = g_cpu3->tex_made.alloc = g_cpu3->mats.alloc = g_cpu3->mat_made.alloc = a;
+    g_cpu3->lights.alloc = g_cpu3->inst_lights.alloc = a;
     g_cpu3->world.frames_in_flight = kFramesInFlight;
     return &g_cpu3->world;
 }

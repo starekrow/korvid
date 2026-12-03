@@ -7,7 +7,13 @@ into a buffer, for tests and captures (`gallery --headless`).
 
 It draws everything the GPU backends do: sprites with every blend and both filters, the sort's
 keys, layers and screen rows, the UI primitive (and so Krome), the post pass, and the games'
-shaders.
+shaders; and render3's 3D world (`src/render3.cc`, compiled alone): visibility a tile at a time
+(`renderer-cpu-raster`'s `raster3.cc`: each sample's depth and triangle, four samples a pixel at
+Good where the view asks for MSAA, a mask's coverage from its alpha), then shading with the
+engine's math, mesh3.slang's in C++ (glTF's BRDF, the view's light and each instance's four
+point lights chosen as the cull does, mip levels and anisotropy up to 8 probes from the uvs'
+change across a pixel, fog, the sky), each distinct triangle once a pixel. At Fast the world
+is half size each way, one sample, nearest. Slice 1's scenes draw the bytes they did.
 
 - `renderer.cc`: making and ending it, resources, the frame's steps as the core calls them.
 - `frame.cc`: the sort and cull (the GPU's, on the CPU), quads and UI items, tiles and their
