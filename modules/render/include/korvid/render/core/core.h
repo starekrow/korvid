@@ -473,4 +473,22 @@ bool rb_ui_buffer(Renderer* r, FrameInFlight& f, u64 bytes);
 void rb_ui_draw(Renderer* r, FrameInFlight& f, const PushData& push);
 bool rb_record_end(Renderer* r, FrameInFlight& f);
 
+// ---- the 3D pass (render3; docs/design/render3-seam.md) -----------------------------------
+// One pointer per backend, the one exception to the seam's rule 1: null unless the program
+// links render3, whose startup calls this backend's r3_install. That function and the
+// whole 3D half live in sources the backend compiles alone, out of its unity file, so a
+// program without render3 references none of them and the linker leaves them out. The
+// frame (frame.inl) calls the hook at each point the 3D path works in; null, the frame is
+// the 2D one it always was.
+enum class Rc3Point : u8 {
+    Begin,     // first: whether a 3D view draws this frame, and its world layer (*layer)
+    Uploads,   // inside the uploads, every frame, image or not: the instance and material rows
+    Compute,   // after the sprite sort, when a 3D view draws: the cull, the scan, the scatter
+    World,     // before the sprite passes, likewise: the world target's own pass
+    Composite, // inside the pass that draws the world layer, before its buckets: the world
+               // composited over what is below it, then the debug lines
+};
+typedef bool (*Rc3Hook)(Renderer* r, FrameInFlight& f, const RenderView& view, Rc3Point at, i32* layer);
+extern Rc3Hook rc_hook3;
+
 } } // namespace kv::KV_RB_NS

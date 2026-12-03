@@ -10,4 +10,6 @@ module "renderer-vulkan" {
   deps      = { "core", "math", "render", "platform", "platform_hid" },
   external  = { vulkan = ">=1.3", sdl3 = { ">=3.2", platforms = { "linux" } } },
   engine_module = true,
+  -- The 3D half, out of the unity file so a 2D program links none of it (docs/design/render3-seam.md).
+  codegen_sources = { alone = { "src/render3.cc" } },
 }

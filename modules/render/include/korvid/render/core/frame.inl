@@ -13,7 +13,9 @@
 //   4. Record: the uploads (staged textures, then the rows the ticks changed); the sort,
 //      when there is something to draw; the world's pass up to the post layer when the post
 //      pass is on; the window's pass, the post shader first, the rest of the runs over it;
-//      a Surface pass for each other window acquired, its lists alone.
+//      a Surface pass for each other window acquired, its lists alone. With render3 linked,
+//      its hook (core.h, "the 3D pass") adds its rows to the uploads, its compute after the
+//      sort, its own pass before the sprites', and the composite before the world layer.
 //   5. Submit and present, the main window and then the others. Uploads are submitted even
 //      when nothing is presented.
 //   6. A requested screenshot or sort check waits for the frame and is written or verified.
@@ -118,8 +120,13 @@ bool record_frame(Renderer* r, FrameInFlight& f, const RenderView& view, bool ui
 
     // Uploads first: textures, then the rows the ticks changed. The frame before read the
     // tables in its sort and its draws; the backend orders this frame's copies after them.
+    // With render3 linked, the 3D path says first whether a view draws this frame and at
+    // which layer; its rows upload with the sprites' whether or not it does.
+    i32  layer3 = 0;
+    bool w3     = rc_hook3 && rc_hook3(r, f, view, Rc3Point::Begin, &layer3) && f.have_image;
     rb_upload_begin(r, f);
     bool copied = record_table_copies(r, f);
+    if (rc_hook3) rc_hook3(r, f, view, Rc3Point::Uploads, &layer3);
     rb_upload_end(r, f);
     if (!copied) return false;
 
@@ -130,6 +137,10 @@ bool record_frame(Renderer* r, FrameInFlight& f, const RenderView& view, bool ui
         if (r->check_pending) { rc_snapshot_keys(r, view.alpha); rb_read_sort(r, f); }
     }
     rb_sort_end(r, f, draw);
+    if (w3) {
+        rc_hook3(r, f, view, Rc3Point::Compute, &layer3);
+        rc_hook3(r, f, view, Rc3Point::World, &layer3);
+    }
 
     if (f.have_image) {
         // With a post shader, the world (the layers below the post layer) goes into the
@@ -142,14 +153,25 @@ bool record_frame(Renderer* r, FrameInFlight& f, const RenderView& view, bool ui
         u32  split = post ? rw_bucket_of(r->post.layer, 0) : 0;
         u32  draws = 0;
         u32  ui_at = 0;
+        // The buckets [a, b) of a pass, with the 3D world composited before the world
+        // layer's buckets when that layer is in them; the sprites' bindings again after it.
+        u32  split3 = w3 ? rw_bucket_of(layer3, 0) : kBucketCount;
+        auto pass_runs = [&](u32 a, u32 b) {
+            if (split3 >= a && split3 < b) {
+                if (bind) { rb_bind_sprites(r, f, push); draws += draw_with_ui(r, f, push, draw, ui, a, split3, &ui_at); }
+                rc_hook3(r, f, view, Rc3Point::Composite, &layer3);
+                a = split3;
+            }
+            if (bind) { rb_bind_sprites(r, f, push); draws += draw_with_ui(r, f, push, draw, ui, a, b, &ui_at); }
+        };
         if (post) {
             rb_pass_begin(r, f, RcPass::World, view);
-            if (bind) { rb_bind_sprites(r, f, push); draws += draw_with_ui(r, f, push, draw, ui, 0, split, &ui_at); }
+            pass_runs(0, split);
             rb_pass_end(r, f, RcPass::World);
         }
         rb_pass_begin(r, f, RcPass::Window, view);
         if (post) rb_pass_post(r, f, view);
-        if (bind) { rb_bind_sprites(r, f, push); draws += draw_with_ui(r, f, push, draw, ui, split, kBucketCount, &ui_at); }
+        pass_runs(split, kBucketCount);
         KV_COUNTER("indirect draws", draws);
         rb_pass_end(r, f, RcPass::Window);
         if (r->shot_pending) rb_read_window(r, f);

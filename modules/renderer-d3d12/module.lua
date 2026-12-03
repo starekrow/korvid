@@ -13,4 +13,6 @@ module "renderer-d3d12" {
   deps      = { "core", "math", "render", "platform", "platform_hid", "pack", "inflate" },
   external  = { d3d12 = ">=12" },
   engine_module = true,
+  -- The 3D half, out of the unity file so a 2D program links none of it (docs/design/render3-seam.md).
+  codegen_sources = { alone = { "src/render3.cc" } },
 }

@@ -39,6 +39,7 @@ module "toolchain.linux" {
   -- contraction would make the pictures differ by platform) and never -ffast-math (its
   -- crtfastmath.o flushes denormals for the whole process): docs/design/renderer-cpu.md.
   codegen_profiles = {
+    alone = {}, -- no flags: the source leaves the unity file and is an object of its own, which a program that never calls it does not link (a backend's 3D half, docs/design/render3-seam.md)
     fast  = { "-O3", "-fno-trapping-math" },
     wrapv = { "-fwrapv" }, -- signed arithmetic wraps, as a codec's bit tricks assume: what a source asks for by name (codegen_sources)
   },

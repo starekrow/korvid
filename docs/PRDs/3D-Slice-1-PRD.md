@@ -417,10 +417,11 @@ Choices the draft made that the slice can still turn:
 
 ## Status
 
-Milestone 1 in progress. In: the 3D math (`korvid/math/math3.h`, tested, the chain hash
-the same in debug, dev and ship), `Placement2` moved to `korvid/math/placement2.h`, and
-`scene3`. Open: the seam. `dispatch.cc` is not built per program as the draft assumed: it
-is one object in `libkv_render.a`, and the `KV_BIND_*` defines are the build's, not a
-program's. The per-program code kormake does write is each program's `modules.gen.cc`.
-The backends are unity builds, so a 3D half in a backend's sources is in every program
-that links it.
+Milestone 1 done on Linux: the 3D math (`korvid/math/math3.h`, tested, the chain hash the
+same in debug, dev and ship), `Placement2` moved to `korvid/math/placement2.h`, `scene3`,
+and the seam. The seam is the first candidate, one hook per backend set by `render3`, with
+the 3D halves and the 3D math compiled alone, out of their modules' unity files; the second
+needed kormake to write per-program code, since `dispatch.cc` is not built per program as
+this draft assumed. `docs/design/render3-seam.md` has the reasons and the measurements: a 2D
+program holds no 3D symbol and gains the hook's call sites, about 570 bytes of text per
+bound backend; its frame is unchanged within noise. Windows and macOS have not built it.

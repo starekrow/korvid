@@ -59,6 +59,7 @@ module "toolchain.windows" {
   -- and without it folds (x * 2) / 2 to x. So the profile has no flags, and kormake warns
   -- where it is asked for (docs/PRDs/Engine-Slice-10-PRD.md).
   codegen_profiles = {
+    alone = {}, -- no flags: the source leaves the unity file and is an object of its own, which a program that never calls it does not link (a backend's 3D half, docs/design/render3-seam.md)
     fast  = { "/O2", "/Ob3" },
     wrapv = { warn = "cl has no switch for wrapping signed arithmetic; built without one, so overflow is still undefined there" },
   },

@@ -315,6 +315,8 @@ the command buffer, the drawable and the open encoder) lives in its `FrameInFlig
    the byte a renderer starts with (`RenderCore::backend_id`). With one bound the switch has one case; with two (a GPU
    backend and `renderer-cpu`, `docs/PRDs/CPU-Renderer-PRD.md`) it chooses at start-up. `korvid/render/core/api.h`
    lists the API once, for both sides.
+   The one exception is the 3D pass: a pointer per backend, `rc_hook3`, null unless the program links `render3`
+   ([render3-seam.md](render3-seam.md) says why).
 2. A function is the core's when its bodies in the backends are the same once the names are normalised. If they are
    only alike, it stays in the backends (the post pass's objects, the profiler, the swapchain, the binding model,
    barriers and resource states).

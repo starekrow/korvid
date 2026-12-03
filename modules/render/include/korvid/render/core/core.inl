@@ -20,6 +20,8 @@
 
 namespace kv { namespace KV_RB_NS {
 
+Rc3Hook rc_hook3 = nullptr; // set by render3 (core.h, "the 3D pass")
+
 RendererSurface renderer_surface() { return KV_RB_SURFACE; }
 
 u8 renderer_window_surface() {
