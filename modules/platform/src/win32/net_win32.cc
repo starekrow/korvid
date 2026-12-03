@@ -12,9 +12,11 @@
 #include "wide.h"
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <iphlpapi.h>
 #include <errno.h>
 #include <string.h>
 #pragma comment(lib, "ws2_32.lib")
+#pragma comment(lib, "iphlpapi.lib") // a system DLL, as ws2_32 is: an interface's index by its name
 
 namespace kv {
 
@@ -286,5 +288,7 @@ bool net_connect_local(u16 port, NetSocket* out, i32* err) {
 }
 
 void net_close(Handle fd) { close_socket(fd); }
+
+u32 net_scope_index(const char* name) { return if_nametoindex(name); }
 
 } // namespace kv

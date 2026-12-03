@@ -48,6 +48,21 @@ arrived and queues what is to be sent, draining the queue when flushed. A queue 
 grows past its limit drops writes and counts them rather than stall the frame. Loopback
 by default. This is the CLI's transport and may be a game's.
 
+**Addresses** (`net.h`, net slice 1). A `NetAddr` is an IPv4 or IPv6 address with its port:
+24 bytes of plain data, the one type for both families. `net_addr_parse` reads
+`127.0.0.1:80`, `[::1]:80`, `fe80::1%eth0` and a bare address, and refuses what other
+parsers disagree about: a host name, the short and hex dotted forms, a leading zero.
+`net_addr_format` writes the one form the engine logs (RFC 5952, a scope as its index), so
+two addresses that are equal print the same. An IPv4 address carried inside an IPv6 one
+(`::ffff:1.2.3.4`) is always V4.
+
+```cpp
+NetAddr a;
+if (!net_addr_parse(text, &a, 7000)) return false;   // 7000 unless the text has a port
+char shown[kNetAddrText];
+net_addr_format(a, shown, sizeof shown);             // "10.0.0.2:7000", "[fe80::1%2]:7000"
+```
+
 **Unix-domain sockets** (`net.h`, KR49) are for the other way of using a socket: a thread of
 its own that speaks a local protocol (D-Bus, a desktop portal). `net_connect_unix_now`
 reaches a name (a path, or Linux's abstract namespace), `net_socket_pair` makes two ends
@@ -432,6 +447,9 @@ Header `korvid/platform/net.h`:
 
 | name | kind | what |
 |---|---|---|
+| `NetAddr`, `NetFamily` (`None`, `V4`, `V6`) | record, enum | an address of either family: `family`, `port` (host order), `scope` (an interface's index, for a link-local IPv6 address), `ip[16]` (network order; V4 in the first 4); `is_loopback()`, `is_any()`, `is_link_local()`, `is_multicast()` |
+| `net_addr_parse(text, &addr, default_port)`, `net_addr_format(addr, out, cap, with_port)`, `net_addr_equal(a, b, with_port)`, `kNetAddrText` | functions, constant | text to an address (false, and the address cleared, for anything but an address) and the one canonical form back; `kNetAddrText` (64) bytes hold any |
+| `net_addr_loopback(family, port)`, `net_addr_any(family, port)` | functions | `127.0.0.1` or `::1`, `0.0.0.0` or `::` |
 | `NetListener` | record | `open(port, scope, &err)` (port 0: the OS picks, see `port`; `NetScope::Loopback` or `Any`; `error` keeps why it failed), `close()`, `is_open()`, `accept()` (a `Handle`, or null), `accept(seconds)` (waits for one) |
 | `NetSocket` | record | `adopt(handle)`, `read(buf, cap)` (bytes, 0, or -1 closed), `read(buf, cap, seconds)` (waits for bytes or the end), `write(data, size)`, `write_str(s)`, `write_now(data, size, seconds)` (blocks till the kernel has it all; false: over, or with `seconds`, the time ran out and the rest is queued), `flush()`, `pending()`, `room()`, `close()`, `is_open()`, `link()`, `out_limit`, `closed`, `error`, `bytes_in`, `bytes_out`, `dropped` |
 | `net_connect_local(port, &sock)`, `net_connect_local_now(port, &sock, seconds, &err)` | functions | a connect to loopback, for tools and tests: non-blocking, or waiting for the answer (false: refused, or the time ran out) |

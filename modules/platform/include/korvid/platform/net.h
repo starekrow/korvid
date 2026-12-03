@@ -16,6 +16,57 @@
 
 namespace kv {
 
+// ---- Addresses (net slice 1, N1) --------------------------------------------------------
+// An IPv4 or IPv6 address with its port: plain data, 24 bytes, no pointer, so it is copied,
+// compared and kept like a number. The one type for both families everywhere an address is
+// taken or handed back.
+//
+//   NetAddr a;
+//   if (!net_addr_parse("[fe80::1%eth0]:7000", &a)) ...   // or "10.0.0.2", with default_port
+//   char text[kNetAddrText]; net_addr_format(a, text, sizeof text);   // "[fe80::1%2]:7000"
+//
+// An IPv4 address carried inside an IPv6 one (::ffff:1.2.3.4) is never a NetAddr: it parses
+// as V4 1.2.3.4, and a peer that arrives that way is handed up as V4.
+enum class NetFamily : u8 { None, V4, V6 };
+
+struct NetAddr {
+    NetFamily family = NetFamily::None;
+    u16       port   = 0;  // host order
+    u32       scope  = 0;  // an interface's index, for a link-local IPv6 address; else 0
+    u8        ip[16] = {}; // V4: the first 4 bytes. Network order
+
+    bool is_loopback() const;   // 127.0.0.0/8, ::1
+    bool is_any() const;        // 0.0.0.0, ::
+    bool is_link_local() const; // 169.254.0.0/16, fe80::/10: an IPv6 one needs a scope to be reached
+    bool is_multicast() const;  // 224.0.0.0/4, ff00::/8
+};
+
+// The bytes that hold any address net_addr_format writes, its NUL included.
+constexpr u32 kNetAddrText = 64;
+
+// Reads an address: `127.0.0.1`, `127.0.0.1:80`, `::1`, `[::1]`, `[::1]:80`, `fe80::1%eth0`,
+// `[fe80::1%3]:80`, and an IPv6 address whose last part is dotted (`::ffff:1.2.3.4`, which
+// is V4). A scope is an interface's name or its index; a name is asked of the OS here, once,
+// and one the machine does not have is refused. Without a port in the text, the port is
+// `default_port`.
+//
+// False, with *out cleared, for anything else: an empty string, a host name, the short and
+// hex forms inet_aton takes (`1.2.3`, `0x7f.1`), a leading zero in a dotted part or a port
+// (octal to some parsers), a port past 65,535, a bare IPv6 address followed by `:port`
+// (brackets say where the address ends), a scope on an IPv4 address, anything after the
+// end. The engine's own parser, so the answer is the same on every OS.
+bool net_addr_parse(const char* text, NetAddr* out, u16 default_port = 0);
+// Writes the one form the engine uses (RFC 5952): lower case, the longest run of zero groups
+// folded once, a scope as its index (`fe80::1%3`), and with a port `1.2.3.4:80` or
+// `[::1]:80`. Two addresses that are equal print the same. No address at all is "none".
+// Always NUL-ended; kNetAddrText bytes hold any.
+void net_addr_format(const NetAddr& a, char* out, u32 cap, bool with_port = true);
+// The same family, address and scope, and the same port unless told not to look.
+bool net_addr_equal(const NetAddr& a, const NetAddr& b, bool with_port = true);
+// 127.0.0.1 or ::1, and 0.0.0.0 or ::, at a port.
+NetAddr net_addr_loopback(NetFamily f, u16 port);
+NetAddr net_addr_any(NetFamily f, u16 port);
+
 // Who may connect to a listener: this machine only, or anyone who can reach it.
 enum class NetScope : u8 { Loopback, Any };
 

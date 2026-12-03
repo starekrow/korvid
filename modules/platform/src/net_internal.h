@@ -23,4 +23,8 @@ void net_wait_readable(Handle fd, f64 seconds);
 // change to `out`: write, flush, write_now.
 inline void net_mark_queued(const NetSocket& s) { os_handle_set_flag(s.fd, kOsQueued, s.out.len != 0); }
 
+// The index of the interface called `name` ("eth0"), or 0 when the machine has none of that
+// name: what a scope written by name means (net_addr_parse).
+u32 net_scope_index(const char* name);
+
 } // namespace kv
