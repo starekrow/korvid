@@ -6,28 +6,9 @@
 #pragma once
 #include "korvid/core/handle.h"
 #include "korvid/math/math.h"
+#include "korvid/math/placement2.h" // Placement2, which a sprite's state holds
 
 namespace kv {
-
-// A 2D placement as the sim stores it: interpolated per field, then built into an affine2.
-struct Placement2 {
-    point2 position;
-    f32    rotation = 0.0f; // radians, counter-clockwise
-    vec2   scale{1.0f, 1.0f};
-};
-
-inline Placement2 lerp(const Placement2& a, const Placement2& b, f32 t) {
-    Placement2 r;
-    r.position = lerp(a.position, b.position, t);
-    r.rotation = lerp(a.rotation, b.rotation, t);
-    r.scale    = lerp(a.scale, b.scale, t);
-    return r;
-}
-
-inline bool operator==(const Placement2& a, const Placement2& b) {
-    return a.position == b.position && a.rotation == b.rotation && a.scale == b.scale;
-}
-inline bool operator!=(const Placement2& a, const Placement2& b) { return !(a == b); }
 
 // Where a sprite's placement lives. World sprites go through the camera; Screen sprites
 // are in window pixels, +y up, whatever the camera does, measured from their anchor. Both

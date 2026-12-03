@@ -1,8 +1,10 @@
 # math
 
-2D math as plain structs and free functions: vectors and points that are different
-types, rectangles, linear RGBA colors, 2x3 affine transforms, the field traits that let
-all of them appear in component schemas, and the scalar functions (`sin`, `atan2`,
+2D and 3D math as plain structs and free functions: vectors and points that are different
+types, rectangles, linear RGBA colors, 2x3 and 3x4 affine transforms, 3x3 and 4x4
+matrices, quaternions, the placements the sim stores (`Placement2`, `Placement3`), the
+shapes a 3D cull and a pick need, the field traits that let all of them appear in
+component schemas, and the scalar functions (`sin`, `atan2`,
 `pow`, `floor`, ...) that the whole engine calls instead of the platform's libm. No SIMD,
 no templates.
 
@@ -65,6 +67,37 @@ color  c  = color_rgba(0.3f, 0.8f, 1.0f) * tint;
 Interpolate placements per field and rebuild with `affine2_trs` where rotation matters;
 `lerp(affine2, affine2)` is component-wise and shrinks a rotation through the middle.
 
+## 3D
+
+`korvid/math/math3.h` is the 3D umbrella; `math.h` stays 2D, so a 2D program's files never
+read the 3D headers. The conventions are glTF's (`docs/PRDs/3D-Roadmap.md`): right-handed,
+Y up, meters, and a camera looks down -z.
+
+`vec3`, `point3` and `vec4` work as the 2D ones do. `mat3` and `mat4` are column-major,
+one vector per column, as the shaders read them; `(m * n)` applies `n` first. `affine3` is a
+`mat3` and a translation. `quat` is a unit quaternion, `(q * r)` rotating by `r` first;
+`euler3` names yaw (about y), pitch (about x) and roll (about z), applied roll first.
+
+`Placement3` is position, rotation and scale: `Transform3` in `scene3`, an instance's
+placement in `render3`. `lerp` of two placements nlerps the rotation (the renderer's
+interpolation); `placement3_compose(parent, local)` is glTF's node composition, and under a
+rotated parent with a non-uniform scale it keeps the parent's scale along the child's own
+axes, since the true product shears and a placement cannot hold a shear.
+
+The projections map to the clip space `ortho2d` does: x right, y **down**, and depth 0 to 1
+**reversed**, 1 at the near plane and 0 at the far one. `mat4_perspective` with no far plane
+puts it at infinity (depth = near / distance). Metal and D3D12 flip y as they flip `ortho2d`.
+
+```cpp
+#include "korvid/math/math3.h"
+
+Placement3 p = placement3_at(point3{0, 1, 5}, quat_from_euler(euler3{.yaw = 0.5f}));
+mat4 view = mat4_look_at(point3{0, 8, 10}, p.position);
+mat4 proj = mat4_perspective(KV_PI / 3, 16.0f / 9.0f, 0.1f);      // infinite far plane
+frustum3 f = frustum3_of(proj * view);
+bool seen = frustum3_sphere(f, sphere3_transform(affine3_trs(p), bounds));
+```
+
 ## Quick reference
 
 Header `korvid/math/scalar.h` (in `kv`, each for `f32` and `f64`, by argument type):
@@ -124,7 +157,52 @@ Header `korvid/math/affine2.h`:
 Header `korvid/math/fields.h`: `KV_FIELD_TRAITS` for `vec2`, `point2`, `rect2`, `color`
 (`F32` x 2, 2, 4, 4), with a static assert that the types are packed floats.
 
-Header `korvid/math/math.h`: the umbrella.
+Header `korvid/math/placement2.h`: `Placement2{position, rotation, scale}`, its `lerp` (per
+field) and `==`. `Transform2` is this; `korvid/render/sprite.h` includes it.
+
+Header `korvid/math/vec3.h`: `vec3`, `point3`, `vec4`, with the 2D types' operators and
+`dot`, `cross`, `length`, `normalize`, `distance`, `lerp`, `vmin`, `vmax`, `vabs`, `pmin`,
+`pmax`, `as_vec`, `as_point`, `vec4_of`, `xyz`, `nearly`; `vec3_x`, `vec3_y` (up), `vec3_z`,
+`vec3_one`.
+
+Header `korvid/math/mat.h`:
+
+| name | kind | what |
+|---|---|---|
+| `mat3{x, y, z}`, `mat4{x, y, z, w}` | records | columns; identity by default |
+| `*`, `transpose`, `determinant`, `inverse`, `nearly` | operators, functions | a singular inverse is the identity |
+| `mat3_identity`, `mat4_identity`, `mat3_scale`, `mat4_translate`, `mat4_from_mat3(r, t)`, `mat3_of(m4)` | functions | constructors and the upper 3x3 |
+| `transform_point(m4, p)`, `transform_vec(m4, v)` | functions | affine, no divide by w |
+| `mat4_perspective(fov_y, aspect, near, far = infinite)`, `mat4_ortho(height, aspect, near, far)` | functions | reverse-Z, clip y down |
+| `mat4_look_at(eye, target, up = +y)` | function | the view matrix |
+
+Header `korvid/math/quat.h`:
+
+| name | kind | what |
+|---|---|---|
+| `quat{x, y, z, w}`, `euler3{yaw, pitch, roll}` | records | identity and zero by default |
+| `*`, `conjugate`, `normalize`, `dot`, `rotate(q, v)`, `nearly` | operators, functions | `nearly` treats q and -q as one |
+| `quat_identity`, `quat_axis_angle`, `quat_from_euler`, `quat_to_euler`, `quat_to_mat3`, `quat_from_mat3` | functions | conversions |
+| `quat_slerp`, `quat_nlerp` | functions | the shorter way round |
+| `quat_look_rotation(forward, up = +y)` | function | turns -z toward forward |
+
+Header `korvid/math/affine3.h`: `affine3{m, t}` with `*`, `inverse`, `transform_point`,
+`transform_vec`, `mat4_of`, `affine3_of`; `Placement3{position, rotation, scale}` with
+`placement3_at`, `affine3_trs`, `mat4_trs`, `lerp`, `==`, `nearly`, `placement3_compose`,
+`placement3_decompose(m4)`.
+
+Header `korvid/math/shapes3.h`: `plane3{n, d}`, `ray3{origin, dir}`, `aabb3{min, max}`,
+`sphere3{center, radius}`, `frustum3{planes[6]}`; `plane3_from_point`, `plane3_distance`,
+`ray3_at`, `ray3_plane`, `ray3_aabb`, `aabb3_empty`, `aabb3_grow`, `aabb3_center`,
+`aabb3_extents`, `aabb3_valid`, `aabb3_contains`, `aabb3_overlaps`, `aabb3_transform`,
+`sphere3_of`, `sphere3_transform`, `frustum3_of(view_proj)`, `frustum3_sphere`,
+`frustum3_aabb` (both conservative).
+
+Header `korvid/math/fields3.h`: `KV_FIELD_TRAITS` for `vec3`, `point3` (`F32` x 3), `vec4`
+and `quat` (x 4).
+
+Header `korvid/math/math.h`: the 2D umbrella. `korvid/math/math3.h`: the 3D one, which
+includes it.
 
 The module registers nothing with the engine; it has no `ModuleDesc`.
 
@@ -137,7 +215,11 @@ The module registers nothing with the engine; it has no `ModuleDesc`.
   should keep its angle unwrapped if it wants smooth interpolation.
 - **Compare with `nearly`**, not `==`, after any arithmetic; `==` is exact and is there
   for the schema's change detection, where exact is right.
-- **No 3D, and doubles only in the scalar functions.** `f64` appears in the engine for
+- **3D composes the same everywhere.** The 3D functions go through the scalar functions
+  above and are compiled as the rest of the module is; the tests hash a long chain of
+  compositions, projections and inverses against a constant that every platform must
+  match.
+- **Doubles only in the scalar functions.** `f64` appears in the engine for
   time, and in `scalar.h` for the vendored decoders (stb_vorbis, stb_truetype), whose
   math is routed here too.
 - **Never `<math.h>`.** Nothing in the engine includes it except `asset`'s stb_vorbis
@@ -147,6 +229,6 @@ The module registers nothing with the engine; it has no `ModuleDesc`.
 
 ## Not in this module
 
-3D vectors and matrices, quaternions, SIMD, integer vectors, bounding shapes beyond
-`rect2`, random numbers (`core/random.h`), noise, splines, easing. The collision module
-owns its circle and box tests.
+SIMD, integer vectors, random numbers (`core/random.h`), noise, splines, easing. The
+collision module owns its circle and box tests, and will own the 3D tests beyond the cull's
+and the pick's (3D slice 3).

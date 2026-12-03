@@ -417,4 +417,10 @@ Choices the draft made that the slice can still turn:
 
 ## Status
 
-Not started.
+Milestone 1 in progress. In: the 3D math (`korvid/math/math3.h`, tested, the chain hash
+the same in debug, dev and ship), `Placement2` moved to `korvid/math/placement2.h`, and
+`scene3`. Open: the seam. `dispatch.cc` is not built per program as the draft assumed: it
+is one object in `libkv_render.a`, and the `KV_BIND_*` defines are the build's, not a
+program's. The per-program code kormake does write is each program's `modules.gen.cc`.
+The backends are unity builds, so a 3D half in a backend's sources is in every program
+that links it.
