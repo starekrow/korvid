@@ -59,6 +59,7 @@ const char* os_error_text(i32 err) {
     case EINPROGRESS:     return "in progress";
     case EALREADY:        return "already in progress";
     case ENOTSOCK:        return "not a socket";
+    case Err::NoName:     return "no such host";
     default: break;
     }
 #if defined(EWOULDBLOCK) && EWOULDBLOCK != EAGAIN
@@ -84,6 +85,8 @@ const char* os_error_name(i32 err) {
     case Err::NameTooLong:  return "NameTooLong";
     case Err::CrossDevice:  return "CrossDevice";
     case Err::NoSpace:      return "NoSpace";
+    case Err::ReadOnly:     return "ReadOnly";
+    case Err::TooBig:       return "TooBig";
     case Err::TooManyOpen:  return "TooManyOpen";
     case Err::Busy:         return "Busy";
     case Err::Io:           return "Io";
@@ -102,6 +105,7 @@ const char* os_error_name(i32 err) {
     case Err::Reset:        return "Reset";
     case Err::NotConnected: return "NotConnected";
     case Err::Unreachable:  return "Unreachable";
+    case Err::NoName:       return "NoName";
     default: break;
     }
     if (err == Err::Again) return "WouldBlock"; // one thing under two numbers on Windows

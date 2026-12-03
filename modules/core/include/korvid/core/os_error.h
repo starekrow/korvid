@@ -7,6 +7,10 @@
 //
 //     if (c.error == Err::NotFound) ...          switch (err) { case Err::Denied: ...
 //
+// Not every failure has an errno: a host name that does not exist is the resolver's answer,
+// in a numbering of its own on each OS. Those are Err's own, numbered from Err::Own, above
+// any OS's errno and any Windows socket error, and the same number everywhere.
+//
 // A number is good inside one run of one program. What is saved, sent or logged for
 // another machine is the name (os_error_name) or the words (os_error_text).
 #pragma once
@@ -48,10 +52,13 @@ enum : i32 {
     Reset        = ECONNRESET,   // the peer went away without closing
     NotConnected = ENOTCONN,
     Unreachable  = EHOSTUNREACH,
+
+    Own          = 1 << 20,      // where Err's own begin: no errno is behind what follows
+    NoName       = Own + 1,      // no such host: the name does not exist, or has no address of the family asked for
 };
 } // namespace Err
 
-// The words for an errno value: "no such file or directory", "address in use". The same
+// The words for an errno value or one of Err's own: "no such file or directory", "address in use". The same
 // text on every platform, lower case, no full stop; never null. A value it has no words
 // for is "error N", in a buffer that is the calling thread's until its next such call. 0 is
 // "no error".

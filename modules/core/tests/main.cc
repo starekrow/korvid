@@ -39,6 +39,7 @@ void test_glob(kv::TestCtx&);
 void test_path(kv::TestCtx&);
 void test_casefold(kv::TestCtx&);
 void test_sha256(kv::TestCtx&);
+void test_os_error(kv::TestCtx&);
 void test_pause(kv::TestCtx&);
 void test_qualify(kv::TestCtx&);
 void test_utf8(kv::TestCtx&);
@@ -94,6 +95,7 @@ int main() {
     test_glob(c);
     test_path(c);
     test_casefold(c);
+    test_os_error(c);
     test_sha256(c);
     test_utf8(c);
     test_pause(c);
