@@ -119,6 +119,7 @@ PlatformWaits platform_waits(Engine& e);
 // one nobody drains wakes each wait, not the thread for ever.
 struct NetListener;
 struct NetSocket;
+struct NetDatagram;
 struct FsWatcher;
 struct Process;
 // How long "soon" is: one pass of a loop that polls, 250 a second. The wait keeps to it on
@@ -129,6 +130,7 @@ struct PlatformWatch {
     explicit PlatformWatch(Engine& e) : engine(&e) {}
     void add(const NetListener& l);  // a connection waiting to be accepted
     void add(const NetSocket& s);    // bytes to read; and soon, while what was written is still queued
+    void add(const NetDatagram& d);  // a datagram to receive, on either family
     void add(FsWatcher& w);          // news for its poll(): sets the watcher's wake, and takes its due()
     // Output to read on either pipe, a pipe's end, and the child's exit, where the OS gives a
     // handle for it (every desktop OS; Linux from 5.3). Where it gives none, soon once both
@@ -175,11 +177,13 @@ void platform_unwatch(Engine& e, const void* owner);
 // each pass, or that wants a time (PlatformWatch::at); an owner may have both. Loop's thread.
 void platform_watch_add(Engine& e, const void* owner, const NetListener& l);
 void platform_watch_add(Engine& e, const void* owner, const NetSocket& s);
+void platform_watch_add(Engine& e, const void* owner, const NetDatagram& d);
 void platform_watch_add(Engine& e, const void* owner, const Process& p);
 void platform_watch_add(Engine& e, const void* owner, Handle h);
 // Takes one back before it closes; nothing if it is not a member.
 void platform_watch_remove(Engine& e, const void* owner, const NetListener& l);
 void platform_watch_remove(Engine& e, const void* owner, const NetSocket& s);
+void platform_watch_remove(Engine& e, const void* owner, const NetDatagram& d);
 void platform_watch_remove(Engine& e, const void* owner, const Process& p);
 void platform_watch_remove(Engine& e, const void* owner, Handle h);
 

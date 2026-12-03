@@ -16,6 +16,8 @@ the [module catalog](README.md#modules) has everything.
 - **Run a command and read its output:** [platform](../modules/platform/README.md), `Process::spawn`, `Process::shell`
 - **Write a tool top to bottom, with blocking calls, and keep the engine running:** [tool](../modules/tool/README.md#straight-line-work), `tool_task`, `NetListener::accept(seconds)`, `NetSocket::read(buf, cap, seconds)`, `NetSocket::write_now`, `net_connect_now`, `Process::wait`
 - **Connect to another machine, over IPv4 or IPv6, with a timeout:** [platform](../modules/platform/README.md), `net_addr_parse`, `net_connect_now`
+- **Send and receive UDP datagrams, for my own netcode:** [platform](../modules/platform/README.md), `NetDatagram`, `kNetDatagramSafe`
+- **Find other copies of my game on the local network:** [platform](../modules/platform/README.md), `NetDatagram::join`, `NetDatagram::set_multicast`, `NetDatagram::set_broadcast`, `net_interfaces`
 - **Find a host's addresses by name, with a timeout:** [platform](../modules/platform/README.md), `net_lookup_now`, `NetAddrs`
 - **List this machine's network addresses:** [platform](../modules/platform/README.md), `net_interfaces`, `NetInterface`
 - **Listen on IPv4 and IPv6 at once:** [platform](../modules/platform/README.md), `NetListener::open`, `NetScope::Any`, `NetListener::families`

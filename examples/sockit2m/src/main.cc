@@ -19,7 +19,7 @@
 //
 //   sockit2m [--dir PATH] [--files N] [--size KB] [--inflight N] [--conns N]
 //                    [--chunk KB] [--seconds S] [--tick-hz N] [--budget KB] [--frame-ms N]
-//                    [--quick] [--keep] [--direct | --compare]
+//                    [--quick] [--keep] [--v6] [--direct | --compare]
 //
 // The working set goes next to the executable unless --dir says otherwise (/tmp is often
 // a tmpfs, which would measure memory, not a disk). Files are left behind with --keep.
@@ -88,6 +88,7 @@ struct Driver {
     f64 pace_s = 0.0;     // > 0: frames are paced to this period, idle work in the slack
     f64 idle_s = 0.0;     // what the paced frames spent on idle work
     u64 paced_frames = 0;
+    DgramJob* dgram = nullptr; // the datagram echo, while its scenario runs
 
     IoQueue*   queue() { return e ? platform_io(*e) : nullptr; }
     Allocator* alloc() { return e ? sockit2m_allocator(*e) : nullptr; }
@@ -119,6 +120,7 @@ struct Driver {
         } else {
             if (fs) fs->step();
             if (sock) sock->step();
+            if (dgram) dgram->step();
         }
         return (time_now() - t) * 1e3;
     }
@@ -175,19 +177,49 @@ void scenario_sockets(Driver& d, bool lines, const char* name) {
     f64 s = sj.seconds();
     clock_note(cn, sizeof cn, d, clock);
     if (lines) {
-        format(what, sizeof what, "%u conns, \"N\\n\" lines echoed, %.0f s", conns, seconds);
+        format(what, sizeof what, "%u conns%s, \"N\\n\" lines echoed, %.0f s", conns, g_opt.v6 ? " over ::1" : "", seconds);
         format(numbers, sizeof numbers, "%8.0f lines/s %7.1f MB/s", (f64)sj.round_trips / s, (f64)(sj.tx + sj.rx) / 1048576.0 / s);
         format(note, sizeof note, "%llu round trips, rtt avg %.3f ms, max %.2f ms; %s%s",
                  (unsigned long long)sj.round_trips, sj.round_trips ? sj.rtt_sum / (f64)sj.round_trips * 1e3 : 0.0, sj.rtt_max * 1e3,
                  cn, sj.failed ? "; DATA ERRORS" : "");
     } else {
-        format(what, sizeof what, "%u conns x %u KB chunks echoed, %.0f s", conns, g_opt.chunk_kb, seconds);
+        format(what, sizeof what, "%u conns%s x %u KB chunks echoed, %.0f s", conns, g_opt.v6 ? " over ::1" : "", g_opt.chunk_kb, seconds);
         format(numbers, sizeof numbers, "%8.1f MB/s out %7.1f MB/s back", (f64)sj.tx / 1048576.0 / s, (f64)sj.rx / 1048576.0 / s);
         format(note, sizeof note, "%llu MB verified byte for byte; %s%s", (unsigned long long)(sj.verified / 1048576), cn, sj.failed ? "; DATA ERRORS" : "");
         g_sock_solo_mbs = (f64)sj.rx / 1048576.0 / s;
     }
     report(name, what, numbers, note);
     sj.end();
+    mem_settled(name);
+}
+
+// An echo over UDP at the size that crosses the internet whole: what a game's netcode sends.
+void scenario_datagrams(Driver& d, const char* name) {
+    static DgramJob dj; // its clients' rings of send times are large for a stack
+    dj = DgramJob{};
+    PumpClock clock;
+    f64 seconds = g_opt.quick ? 1.0 : g_opt.seconds;
+    if (!dj.begin(g_opt.conns, seconds)) { report(name, "could not start", "", "FAILED"); ++g_errors; dj.end(); return; }
+    d.dgram = &dj;
+    if (d.e) sockit2m_set_datagrams(*d.e, &dj);
+    d.begin(nullptr, nullptr);
+    while (!dj.done()) clock.add(d.step(nullptr, nullptr));
+    d.finish(nullptr, nullptr);
+    if (d.e) sockit2m_set_datagrams(*d.e, nullptr);
+    d.dgram = nullptr;
+    dj.drain();
+    char what[96], numbers[64], note[400], cn[160];
+    f64 s = dj.seconds();
+    u64 sent = dj.tx / kNetDatagramSafe, back = dj.rx / kNetDatagramSafe;
+    clock_note(cn, sizeof cn, d, clock);
+    format(what, sizeof what, "%u sockets%s, %u-byte datagrams echoed, %.0f s", dj.n, g_opt.v6 ? " over ::1" : "", kNetDatagramSafe, seconds);
+    format(numbers, sizeof numbers, "%8.0f dgrams/s %7.1f MB/s", (f64)back / s, (f64)dj.rx / 1048576.0 / s);
+    format(note, sizeof note, "%llu sent, %llu back and verified, %llu lost, %llu sends the kernel would not take; rtt avg %.3f ms, max %.2f ms; %s%s",
+             (unsigned long long)sent, (unsigned long long)back, (unsigned long long)dj.lost, (unsigned long long)dj.refused_sends,
+             back ? dj.rtt_sum / (f64)back * 1e3 : 0.0, dj.rtt_max * 1e3, cn, dj.failed ? "; DATA ERRORS" : "");
+    report(name, what, numbers, note);
+    if (!back) { KV_ERROR("sockit2m", "no datagram came back"); ++g_errors; }
+    dj.end();
     mem_settled(name);
 }
 
@@ -255,6 +287,7 @@ void run_all(Driver& d) {
     if (!d.e && g_opt.io != IoBackend::Sync) scenario_fs_read(d, IoBackend::Sync, "fs read sync", false);
     scenario_sockets(d, false, "sockets bulk");
     scenario_sockets(d, true, "sockets lines");
+    scenario_datagrams(d, "datagrams");
     scenario_both(d, g_opt.inflight, "both");
     if (g_opt.budget_kb != 0) { // the same with the byte budget lifted: what the budget buys
         i64 saved = g_opt.budget_kb;
@@ -316,11 +349,12 @@ int main(int argc, char** argv) {
         else if (strcmp(argv[i], "--frame-ms") == 0 && i + 1 < argc) o.frame_ms = atof(argv[++i]);
         else if (strcmp(argv[i], "--quick") == 0) o.quick = true;
         else if (strcmp(argv[i], "--keep") == 0) o.keep = true;
+        else if (strcmp(argv[i], "--v6") == 0) o.v6 = true;
         else if (strcmp(argv[i], "--direct") == 0) o.direct = true;
         else if (strcmp(argv[i], "--compare") == 0) o.compare = true;
         else if (strcmp(argv[i], "--io") == 0 && i + 1 < argc && !strcmp(argv[i + 1], "sync")) { o.io = IoBackend::Sync; ++i; }
         else if (strcmp(argv[i], "--io") == 0 && i + 1 < argc && (!strcmp(argv[i + 1], "ring") || !strcmp(argv[i + 1], "uring"))) { o.io = IoBackend::Ring; ++i; }
-        else { print_err("usage: %s [--dir PATH] [--files N] [--size KB] [--inflight N] [--conns N] [--chunk KB] [--seconds S] [--tick-hz N] [--budget KB] [--frame-ms N] [--io sync|ring] [--quick] [--keep] [--direct | --compare]\n", argv[0]); return 2; }
+        else { print_err("usage: %s [--dir PATH] [--files N] [--size KB] [--inflight N] [--conns N] [--chunk KB] [--seconds S] [--tick-hz N] [--budget KB] [--frame-ms N] [--io sync|ring] [--quick] [--keep] [--v6] [--direct | --compare]\n", argv[0]); return 2; }
     }
     if (o.quick) { o.files = o.files > 32 ? 32 : o.files; o.size_kb = o.size_kb > 256 ? 256 : o.size_kb; }
     if (o.files < 1) o.files = 1;

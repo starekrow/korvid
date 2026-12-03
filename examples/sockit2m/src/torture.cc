@@ -156,7 +156,8 @@ bool SockJob::begin(u32 conns, bool line_mode, f64 seconds, Allocator* a) {
         clients[i] = Client{};
         clients[i].sock.out.alloc = alloc;
         clients[i].sock.out_limit = kOutLimit;
-        if (!net_connect_local(listener.port, &clients[i].sock)) return false;
+        // The listener hears both loopback addresses: --v6 picks which one the torture runs over.
+        if (!net_connect(net_addr_loopback(g_opt.v6 ? NetFamily::V6 : NetFamily::V4, listener.port), &clients[i].sock)) return false;
     }
     // Accept them all before the clock starts.
     f64 deadline = time_now() + 2.0;
@@ -265,6 +266,102 @@ void SockJob::end() {
     chunk = nullptr;
 }
 
+// ---- datagrams ------------------------------------------------------------------------------------------
+
+constexpr u32 kDgramSize   = kNetDatagramSafe;
+constexpr u32 kDgramHead   = 12;   // the client's number and the datagram's, before the pattern
+// Sent and not yet back, all clients together: past it, they wait. What one socket's receive
+// buffer holds at the OS's default (Linux: 208 KB, which is about 90 of these with the
+// kernel's own bookkeeping for each): more out at once is more lost, since nothing here
+// queues and a datagram the buffer has no room for is gone.
+constexpr u32 kDgramOut    = 64;
+constexpr f64 kDgramStall  = 0.25; // nothing back for this long with a full window: those are lost
+
+namespace {
+
+void dgram_fill(u8* d, u32 client, u64 seq) {
+    memcpy(d, &client, 4);
+    memcpy(d + 4, &seq, 8);
+    for (u32 i = kDgramHead; i < kDgramSize; ++i) d[i] = pattern(client, seq * kDgramSize + i);
+}
+
+} // namespace
+
+bool DgramJob::begin(u32 conns, f64 seconds) {
+    n = conns > 64 ? 64 : conns;
+    const NetFamily f = g_opt.v6 ? NetFamily::V6 : NetFamily::V4;
+    if (!server.open(0)) return false; // both families, as a game's port would be
+    to = net_addr_loopback(f, server.port);
+    for (u32 i = 0; i < n; ++i) {
+        clients[i].sent = clients[i].back = clients[i].lost = 0;
+        if (!clients[i].sock.open(net_addr_loopback(f, 0))) return false;
+    }
+    t0 = time_now();
+    until = t0 + seconds;
+    for (u32 i = 0; i < n; ++i) clients[i].heard_at = t0;
+    return true;
+}
+
+bool DgramJob::done() const { return time_now() >= until; }
+
+void DgramJob::step() {
+    u8 buf[kDgramSize + 64];
+    u32 size = 0;
+    NetAddr from;
+    ++steps;
+    // The echo: everything waiting, back to where it came from.
+    while (server.recv_from(buf, sizeof buf, &size, &from)) {
+        if (server.send_to(from, buf, size)) ++echoed;
+    }
+    bool sending = !done();
+    f64 now = time_now();
+    const u32 window = kDgramOut / n ? kDgramOut / n : 1;
+    for (u32 i = 0; i < n; ++i) {
+        Client& c = clients[i];
+        while (c.sock.recv_from(buf, sizeof buf, &size, &from)) {
+            u32 who = 0;
+            u64 seq = 0;
+            bool ok = size == kDgramSize;
+            if (ok) { memcpy(&who, buf, 4); memcpy(&seq, buf + 4, 8); ok = who == i && seq < c.sent; }
+            for (u32 k = kDgramHead; ok && k < kDgramSize; ++k) ok = buf[k] == pattern(i, seq * kDgramSize + k);
+            if (!ok) { ++g_errors; failed = true; continue; }
+            f64 rtt = now - c.sent_at[seq & 1023];
+            rtt_sum += rtt; if (rtt > rtt_max) rtt_max = rtt;
+            ++c.back; rx += size; verified += size;
+            if (c.back + c.lost > c.sent) c.lost = c.sent - c.back; // one given up as lost came back late
+            c.heard_at = now;
+        }
+        // A window that stays full with nothing coming back: what is out is lost, and the client goes on.
+        if (c.sent - c.back - c.lost >= window && now - c.heard_at > kDgramStall) { c.lost = c.sent - c.back; c.heard_at = now; }
+        while (sending && c.sent - c.back - c.lost < window) {
+            dgram_fill(buf, i, c.sent);
+            if (!c.sock.send_to(to, buf, kDgramSize)) { ++refused_sends; break; } // the kernel takes no more now: next round
+            c.sent_at[c.sent & 1023] = now;
+            ++c.sent; tx += kDgramSize;
+        }
+    }
+    if (!sending && t1 == 0.0) t1 = time_now();
+}
+
+void DgramJob::drain() {
+    if (t1 == 0.0) t1 = time_now();
+    f64 deadline = time_now() + 0.5;
+    for (;;) {
+        bool quiet = true;
+        for (u32 i = 0; i < n; ++i) if (clients[i].back + clients[i].lost != clients[i].sent) quiet = false;
+        if (quiet || time_now() > deadline) break;
+        step();
+    }
+    for (u32 i = 0; i < n; ++i) lost += clients[i].sent - clients[i].back;
+}
+
+void DgramJob::end() {
+    u64 cut = server.truncated;
+    for (u32 i = 0; i < n; ++i) { cut += clients[i].sock.truncated; clients[i].sock.close(); }
+    if (cut) { KV_ERROR("sockit2m", "%llu datagrams cut to the buffer", (unsigned long long)cut); ++g_errors; }
+    server.close();
+}
+
 // ---- the module -----------------------------------------------------------------------------------------
 
 namespace {
@@ -272,6 +369,7 @@ namespace {
 struct Sockit2m {
     FsJob*     fs   = nullptr;
     SockJob*   sock = nullptr;
+    DgramJob*  dgram = nullptr;
     Allocator* general = nullptr;
     u64        ticks = 0;
 };
@@ -289,6 +387,7 @@ void sockit2m_sockets(TickContext& ctx) {
     Sockit2m& s = ctx.state_as<Sockit2m>();
     ++s.ticks;
     if (s.sock) s.sock->step();
+    if (s.dgram) s.dgram->step();
 }
 
 // Phase PreSim, after the platform pumped the queue this frame: reap what landed and
@@ -319,6 +418,10 @@ void sockit2m_set_jobs(Engine& e, FsJob* fs, SockJob* sock) {
     if (!s) return;
     s->fs = fs;
     s->sock = sock;
+}
+
+void sockit2m_set_datagrams(Engine& e, DgramJob* dgram) {
+    if (Sockit2m* s = engine_module_state_as<Sockit2m>(e, "sockit2m")) s->dgram = dgram;
 }
 
 Allocator* sockit2m_allocator(Engine& e) {

@@ -236,6 +236,72 @@ bool net_connect_local_now(u16 port, NetSocket* out, f64 seconds, i32* err = nul
 // Closes a socket nobody adopted (one accept returned that is being turned away).
 void net_close(Handle fd);
 
+// ---- Datagrams (net slice 1, N7) ----------------------------------------------------------
+// UDP: what a game's own netcode is written on, and how one finds another on a LAN. Bound
+// to a port on both families, as a listener is, or to exactly one address. Nothing waits
+// and nothing queues: a datagram the kernel will not take now is dropped and counted, since
+// a datagram late is a datagram wrong and its sender already lives with loss.
+//
+//   NetDatagram d; d.open(7000, NetScope::Any);
+//   d.send_to(peer, packet, size);
+//   u8 buf[kNetDatagramSafe]; u32 n; NetAddr from;
+//   while (d.recv_from(buf, sizeof buf, &n, &from)) ...      // each tick, until none is waiting
+//
+// Watched like a socket (PlatformWatch::add, platform_watch_add), and either handle is an
+// Alertable's source. No connected UDP, no batched sends, no path-MTU discovery.
+struct NetDatagram {
+    Handle fds[2];       // OsKind::Socket: the IPv4 socket, the IPv6 one, as a listener's
+    u16    port = 0;     // the bound port, one for both
+    u8     families = 0; // what is open: kNetV4, kNetV6, or both
+    u8     skip = 0;     // families open(port, scope) leaves out, as a listener's
+    u8     turn = 0;     // which socket recv_from asks first next time
+    bool   warned = false; // the log has said, once, that a send had no socket of its family
+    i32    error = 0;    // why the last open or send failed, as an errno; 0 once one succeeds
+    u64    sent = 0, received = 0; // datagrams each way
+    u64    dropped = 0;   // sends the kernel would not take now
+    u64    truncated = 0; // received larger than the buffer given, and cut to it
+    u64    refused = 0;   // refusals heard from a port nobody holds (the OS's report of one; never an error)
+
+    // As NetListener::open: both families at one port (0: the OS picks one both can have), a
+    // family the machine lacks not a failure, or exactly one address.
+    bool open(u16 port, NetScope scope = NetScope::Loopback, i32* err = nullptr);
+    bool open(const NetAddr& at, i32* err = nullptr);
+    void close();
+    bool is_open() const { return os_handle_open(fds[0]) || os_handle_open(fds[1]); }
+
+    // Sends one datagram, from the socket of `to`'s family. False when it was not sent:
+    // the kernel would take none now (`dropped` counts it), the socket has no such family
+    // (`error` Err::NotSupported, logged once), or the OS refused it (`error`: no route,
+    // too large for the link, a broadcast not asked for). Never blocks. A send to a port
+    // nobody holds succeeds, and never breaks the socket on any OS.
+    bool send_to(const NetAddr& to, const void* data, u32 size);
+    // The next datagram waiting, from either family in turn: true with its bytes in `buf`,
+    // *size of them, and who sent it. False when none is waiting. The size is apart from
+    // the answer because an empty datagram is a datagram. One larger than `cap` is cut to
+    // `cap` and counted in `truncated`: never an error.
+    bool recv_from(void* buf, u32 cap, u32* size, NetAddr* from);
+    // The same, waiting up to `seconds` (less than 0: as long as it takes) for one.
+    bool recv_from(void* buf, u32 cap, u32* size, NetAddr* from, f64 seconds);
+
+    // Options, off until asked for. Each false if the OS refuses, or no socket here is of
+    // the family it is about.
+    // Lets send_to reach a broadcast address (255.255.255.255, a NetInterface's
+    // `broadcast`). IPv4: IPv6 has none, and uses a multicast group.
+    bool set_broadcast(bool on);
+    // Joins or leaves a multicast group of either family, on an interface by its index
+    // (NetInterface::index; 0: the OS's choice). Datagrams sent to the group at this
+    // socket's port then arrive here.
+    bool join(const NetAddr& group, u32 interface_index = 0);
+    bool leave(const NetAddr& group, u32 interface_index = 0);
+    // What this socket's own sends to a group do: how many hops they live (1: this link
+    // only), whether this machine hears them too (`loop_back`: what two programs on one
+    // machine need to find each other), and the interface they leave by (0: the OS's
+    // choice, by its routes).
+    bool set_multicast(u8 hops, bool loop_back, u32 interface_index = 0);
+};
+// A payload that crosses the internet unfragmented, with room for a tunnel's header.
+constexpr u32 kNetDatagramSafe = 1200;
+
 // ---- Names (net slice 1, N5) -------------------------------------------------------------
 // A host name's addresses, with a deadline that is kept. The OS's lookup blocks for as long
 // as its resolver likes and cannot be stopped; this one costs the caller `seconds` and no
