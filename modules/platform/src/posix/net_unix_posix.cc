@@ -188,7 +188,7 @@ i32 NetSocket::read_with(void* buf, u32 cap, Handle* handles, u32 handle_cap, u3
 
 bool NetSocket::write_now_with(const void* data, u32 size, const Handle* handles, u32 count, f64 seconds) {
     BlockingCall blocking("NetSocket::write_now_with", nullptr);
-    if (!os_handle_open(fd) || closed) { misuse_socket(*this, "write_now_with"); return false; }
+    if (!os_handle_open(fd) || closed || shut) { misuse_socket(*this, "write_now_with"); return false; }
     if (count == 0) return write_now(data, size, seconds);
     int fds[kNetMaxHandles];
     if (size == 0 || count > kNetMaxHandles) { error = EINVAL; return false; }

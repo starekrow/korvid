@@ -2,9 +2,14 @@
 // is to be sent, draining it when the pump flushes. None of that blocks, and nothing spawns
 // a thread: whoever owns a socket polls it once per frame. For straight-line code (a
 // tool_task) each has a twin that waits, given a time: accept(seconds), read(buf, cap,
-// seconds), write_now, net_connect_local_now. The CLI's transport, and a game's if it wants
-// one. IPv4 loopback by default; a listener may open to every interface, and should think
-// before it does.
+// seconds), write_now, net_connect_now. The CLI's transport, and a game's if it wants one.
+// Loopback by default, 127.0.0.1 and ::1; a listener may open to every interface, and
+// should think before it does.
+//
+// IPv4 and IPv6 are one thing here (net slice 1): an address is a NetAddr of either family,
+// and a listener opened by port hears both, on a socket for each. Every IPv6 socket the
+// engine makes hears IPv6 alone (IPV6_V6ONLY), since the OSes disagree about what one
+// would hear otherwise, so a peer's address is never an IPv4 one dressed as IPv6.
 //
 // A socket or listener used after it is over or closed (a write to a connection gone, a
 // read after close(), an accept on a listener whose open failed) says false, 0 or -1 as
@@ -70,22 +75,43 @@ NetAddr net_addr_any(NetFamily f, u16 port);
 // Who may connect to a listener: this machine only, or anyone who can reach it.
 enum class NetScope : u8 { Loopback, Any };
 
+// A family as a bit, in NetListener's `families` and `skip`.
+constexpr u8 kNetV4 = 1;
+constexpr u8 kNetV6 = 2;
+
 struct NetListener {
-    Handle fd;      // OsKind::Socket
-    u16   port = 0; // the bound port; what the OS chose when asked for 0
-    i32   error = 0; // why the last open failed, as an errno (EADDRINUSE); 0 once one succeeds
+    Handle fds[2];       // OsKind::Socket: the IPv4 socket, the IPv6 one. Either may be null
+    u16   port = 0;      // the bound port, one for both; what the OS chose when asked for 0
+    u8    families = 0;  // what is open: kNetV4, kNetV6, or both
+    u8    skip = 0;      // families open(port, scope) leaves out, as on a machine without them: an IPv4-only listener, a test's
+    u8    turn = 0;      // which socket accept() asks first next time
+    i32   error = 0;     // why the last open failed, as an errno (EADDRINUSE); 0 once one succeeds
     bool  warned = false; // a dev or debug build has warned of its use while not open
 
-    // False (*err and `error`: EADDRINUSE, EACCES, the OS's errno) if it cannot listen.
-    // Nothing is logged: the failure is the caller's to report (os_error_text). A port in
-    // use is EADDRINUSE on every OS (Windows' exclusive-use bind included).
+    // Listens on both families at one port: 127.0.0.1 and ::1, or with NetScope::Any
+    // 0.0.0.0 and ::. Asked for port 0, the OS picks one that both can have.
+    //
+    // A family the machine does not have is not a failure: with IPv6 turned off it opens
+    // with IPv4 alone, `families` says so, and one info line in the log says which is
+    // missing and why. False (*err and `error`: EADDRINUSE, EACCES, the OS's errno) if
+    // neither can listen, or if either is refused for any other reason: a port taken in
+    // one family is a port taken. A failure is not logged: it is the caller's to report
+    // (os_error_text). A port in use is EADDRINUSE on every OS (Windows' exclusive-use
+    // bind included).
     bool open(u16 port, NetScope scope = NetScope::Loopback, i32* err = nullptr);
+    // Listens at exactly this address: one socket, of its family. Port 0: the OS picks.
+    bool open(const NetAddr& at, i32* err = nullptr);
     void close();
-    bool is_open() const { return os_handle_open(fd); }
-    // A connected socket, or none (not is_open) when nobody is waiting. Non-blocking. On a
-    // listener that is not open, none, and a dev or debug build's warning saying why (its
-    // open's error): a loop waiting on it would wait for ever.
+    bool is_open() const { return os_handle_open(fds[0]) || os_handle_open(fds[1]); }
+    // A connected socket, or none (not is_open) when nobody is waiting. Non-blocking. The
+    // two sockets are asked in turn, the other one first each time, so neither family
+    // waits on the other. On a listener that is not open, none, and a dev or debug
+    // build's warning saying why (its open's error): a loop waiting on it would wait for
+    // ever.
     Handle accept();
+    // The same, and who it is: *peer is the address the connection came from (also the
+    // socket's `peer` once adopted).
+    Handle accept(NetAddr* peer);
     // The same, waiting up to `seconds` for one (less than 0: as long as it takes): for
     // straight-line code, which waits here instead of looping on accept() with a sleep. The
     // null handle when the time ran out. On a listener that is not open, the null handle
@@ -106,6 +132,8 @@ struct NetSocket {
     i32       error = 0;             // why it is closed, as an errno: ECONNREFUSED, ECONNRESET; 0 for a peer that closed in order
     u64       bytes_in = 0, bytes_out = 0, dropped = 0; // read; taken by the kernel (flush, write_now); refused by write past out_limit
     bool      warned = false;        // a dev or debug build has warned of its use after it was over or closed
+    bool      shut = false;          // shut_write() has told the peer no more is coming
+    NetAddr   peer, local;           // the far end and this one, from adopt or the connect; family None for a Unix-domain socket
 
     // Takes ownership of a socket (from accept) and makes it non-blocking.
     void adopt(Handle fd);
@@ -153,6 +181,20 @@ struct NetSocket {
     // Sends what the kernel will take now, without waiting: what it will not take stays
     // queued for the next flush.
     void flush();
+    // Half-close: sends what is queued, waiting as write_now does and no longer than
+    // `seconds`, then tells the peer no more is coming. Reads go on: what the peer sends
+    // after still arrives, until its own end. A write after it is refused, as one after
+    // close() is. False if the connection is over, or the time ran out with bytes still
+    // queued: then nothing was said to the peer, and the call may be made again. It waits
+    // only when something is queued or a connect is still under way.
+    //
+    // The peer reads the end as any end, -1 with no error. A NetSocket that has read it is
+    // over and takes no more writes, so a peer that is one answers before it reads that far.
+    bool shut_write(f64 seconds = -1.0);
+    // TCP_NODELAY, which adopt turns on: the engine queues and flushes whole writes, and
+    // the OS's own delay on top only adds 40 ms to a line protocol. False turns the OS's
+    // delay back on, for a socket that sends many small pieces it does not gather itself.
+    bool set_nodelay(bool on);
     // Closes the socket and gives the queue's memory back: nothing else to free. What was
     // still pending() is not sent: flush until it is 0 first, to send everything.
     void close();
@@ -170,18 +212,25 @@ struct NetSocket {
     u64  handles_dropped = 0; // received past what read_with was given room for, and closed
 };
 
-// Non-blocking connect to 127.0.0.1:port. The socket is usable at once: writes queue,
-// and flush() sends once the connection is up; link() says when it is, or that it was
-// refused. False (*err) only when no socket could be made at all. For tools and tests.
-// A refusal comes at once on POSIX; on Windows the OS retries the connect first, and a port
-// nobody listens on is Failed (ECONNREFUSED) about 2 seconds later.
-// Nothing here logs: a failure is the caller's to report, with err.
-bool net_connect_local(u16 port, NetSocket* out, i32* err = nullptr);
+// Non-blocking connect to an address of either family. The socket is usable at once:
+// writes queue, and flush() sends once the connection is up; link() says when it is, or
+// that it was refused. False (*err) when no socket could be made or the OS refuses the
+// address outright (no route to it, no such family here), and with Err::Invalid for no
+// address at all or a link-local IPv6 address with no scope: every OS fails that connect,
+// each with another error, so it is refused here, with a log line saying a scope is needed.
+// A refusal by the peer comes at once on POSIX; on Windows the OS retries the connect
+// first, and a port nobody listens on is Failed (ECONNREFUSED) about 2 seconds later.
+// Nothing else here logs: a failure is the caller's to report, with err.
+bool net_connect(const NetAddr& to, NetSocket* out, i32* err = nullptr);
 // The same, waiting up to `seconds` (less than 0: as long as it takes) for the connect to
 // go one way or the other: true once it is Up; false, with *err and the socket's `error`
-// saying why (ECONNREFUSED: nobody listens there; ETIMEDOUT: the time ran out), and the
+// saying why (ECONNREFUSED: nobody listens there; ETIMEDOUT: the time ran out, which is
+// how an address that drops packets ends: left to itself the OS waits minutes), and the
 // socket closed. A refusal is an answer here, where a read would see it only as an end.
 // On Windows a refusal takes about 2 seconds to come (above). For straight-line code.
+bool net_connect_now(const NetAddr& to, NetSocket* out, f64 seconds, i32* err = nullptr);
+// The two above, to 127.0.0.1:port. For tools and tests.
+bool net_connect_local(u16 port, NetSocket* out, i32* err = nullptr);
 bool net_connect_local_now(u16 port, NetSocket* out, f64 seconds, i32* err = nullptr);
 
 // Closes a socket nobody adopted (one accept returned that is being turned away).

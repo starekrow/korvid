@@ -20,6 +20,8 @@ inline void misuse_socket(NetSocket& s, const char* what) {
     s.warned = true;
     if (!os_handle_open(s.fd))
         KV_WARN("net", "%s on a socket that is not open (never connected or adopted, or closed): it does nothing", what);
+    else if (s.shut && !s.closed)
+        KV_WARN("net", "%s on a socket after shut_write: the peer was told no more is coming, so it does nothing", what);
     else
         KV_WARN("net", "%s on a connection that is over (%s): it does nothing; is_open() says so", what,
                 s.error ? os_error_text(s.error) : "the peer closed it");

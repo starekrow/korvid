@@ -48,6 +48,15 @@ arrived and queues what is to be sent, draining the queue when flushed. A queue 
 grows past its limit drops writes and counts them rather than stall the frame. Loopback
 by default. This is the CLI's transport and may be a game's.
 
+A listener opened by port hears IPv4 and IPv6, on a socket for each (`fds[2]`), at one
+port: `127.0.0.1` and `::1`, or with `NetScope::Any` every interface. Every IPv6 socket of
+the engine's hears IPv6 alone, so the answer is the same on every OS and a peer's address
+is never an IPv4 one dressed as IPv6. A machine without one family opens with the other,
+says so in one log line, and `families` has the bits. `net_connect` reaches an address of
+either family, `net_connect_now` with a deadline that is kept (an address that drops
+packets is `Err::TimedOut` at that time, not minutes later), and each socket knows its
+`peer` and `local`. `shut_write` half-closes: no more from this end, reads go on.
+
 **Addresses** (`net.h`, net slice 1). A `NetAddr` is an IPv4 or IPv6 address with its port:
 24 bytes of plain data, the one type for both families. `net_addr_parse` reads
 `127.0.0.1:80`, `[::1]:80`, `fe80::1%eth0` and a bare address, and refuses what other
@@ -450,9 +459,10 @@ Header `korvid/platform/net.h`:
 | `NetAddr`, `NetFamily` (`None`, `V4`, `V6`) | record, enum | an address of either family: `family`, `port` (host order), `scope` (an interface's index, for a link-local IPv6 address), `ip[16]` (network order; V4 in the first 4); `is_loopback()`, `is_any()`, `is_link_local()`, `is_multicast()` |
 | `net_addr_parse(text, &addr, default_port)`, `net_addr_format(addr, out, cap, with_port)`, `net_addr_equal(a, b, with_port)`, `kNetAddrText` | functions, constant | text to an address (false, and the address cleared, for anything but an address) and the one canonical form back; `kNetAddrText` (64) bytes hold any |
 | `net_addr_loopback(family, port)`, `net_addr_any(family, port)` | functions | `127.0.0.1` or `::1`, `0.0.0.0` or `::` |
-| `NetListener` | record | `open(port, scope, &err)` (port 0: the OS picks, see `port`; `NetScope::Loopback` or `Any`; `error` keeps why it failed), `close()`, `is_open()`, `accept()` (a `Handle`, or null), `accept(seconds)` (waits for one) |
-| `NetSocket` | record | `adopt(handle)`, `read(buf, cap)` (bytes, 0, or -1 closed), `read(buf, cap, seconds)` (waits for bytes or the end), `write(data, size)`, `write_str(s)`, `write_now(data, size, seconds)` (blocks till the kernel has it all; false: over, or with `seconds`, the time ran out and the rest is queued), `flush()`, `pending()`, `room()`, `close()`, `is_open()`, `link()`, `out_limit`, `closed`, `error`, `bytes_in`, `bytes_out`, `dropped` |
-| `net_connect_local(port, &sock)`, `net_connect_local_now(port, &sock, seconds, &err)` | functions | a connect to loopback, for tools and tests: non-blocking, or waiting for the answer (false: refused, or the time ran out) |
+| `NetListener` | record | `open(port, scope, &err)` (both families at one port; port 0: the OS picks, see `port`; `NetScope::Loopback` or `Any`; `error` keeps why it failed), `open(addr, &err)` (exactly that address), `close()`, `is_open()`, `accept()` (a `Handle`, or null), `accept(&peer)` (and who), `accept(seconds)` (waits for one), `fds[2]` (IPv4, IPv6), `families` (`kNetV4`, `kNetV6`), `skip` (families to leave out) |
+| `NetSocket` | record | `adopt(handle)`, `read(buf, cap)` (bytes, 0, or -1 closed), `read(buf, cap, seconds)` (waits for bytes or the end), `write(data, size)`, `write_str(s)`, `write_now(data, size, seconds)` (blocks till the kernel has it all; false: over, or with `seconds`, the time ran out and the rest is queued), `flush()`, `shut_write(seconds)` (half-close: what is queued, then no more; reads go on), `set_nodelay(on)`, `pending()`, `room()`, `close()`, `is_open()`, `link()`, `out_limit`, `closed`, `shut`, `error`, `peer`, `local`, `bytes_in`, `bytes_out`, `dropped` |
+| `net_connect(addr, &sock, &err)`, `net_connect_now(addr, &sock, seconds, &err)` | functions | a connect to an address of either family: non-blocking, or waiting for the answer (false: refused, or `Err::TimedOut`). A link-local IPv6 address with no scope is `Err::Invalid` |
+| `net_connect_local(port, &sock)`, `net_connect_local_now(port, &sock, seconds, &err)` | functions | the same to `127.0.0.1`, for tools and tests |
 | `net_connect_unix_now(name, NetUnixName::Path or Abstract, &sock, seconds, &err)`, `net_socket_pair(&a, &b, &err)` | functions | a Unix-domain socket by name (ENOENT, ECONNREFUSED, ENAMETOOLONG; Abstract is Linux's), or two connected ends (POSIX; EAFNOSUPPORT on Windows) |
 | `NetSocket::read_with(buf, cap, handles, cap, &got)`, `write_now_with(data, size, handles, count, seconds)`, `handles_dropped` | methods, field | descriptors across a Unix-domain socket: those received become handles (a socket, a pipe, else a file) the caller owns; at most `kNetMaxHandles` (16) a time |
 | `NetWaker` (`open`, `close`, `wake`, `is_open`), `net_wait(sock, want_write, &waker, seconds)`, `kNetReadable`, `kNetWritable`, `kNetWoken` | record, function, constants | a thread's exact wait on its socket, ended by another thread's `wake()`: what happened, or 0 when the time ran out |

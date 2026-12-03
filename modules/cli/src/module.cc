@@ -344,7 +344,11 @@ bool cli_startup(Engine& e, ModuleInstance& self) {
             KV_ERROR("cli", "cannot listen on port %u: %s", s->config.port, os_error_text(err));
             return false;
         }
-        KV_INFO("cli", "listening on %s:%u", s->config.local_only ? "127.0.0.1" : "0.0.0.0", s->listener.port);
+        // Both families where the machine has both, so `nc localhost N` works whichever
+        // address its localhost means (net slice 1, W2).
+        const bool v4 = (s->listener.families & kNetV4) != 0, v6 = (s->listener.families & kNetV6) != 0;
+        KV_INFO("cli", "listening on %s%s%s, port %u", !v4 ? "" : s->config.local_only ? "127.0.0.1" : "0.0.0.0", v4 && v6 ? " and " : "",
+                !v6 ? "" : s->config.local_only ? "::1" : "::", s->listener.port);
     }
     watch_sockets(e, *s);
     KV_INFO("cli", "%u commands, %u mounts; stdin %s%s", s->commands.len, s->mounts.len, use_stdin ? "on" : "off", s->config.ascii ? "; ASCII transports" : "");
@@ -374,7 +378,13 @@ void cli_pump(TickContext& ctx) {
         s.sock.out.alloc = cli.commands.alloc;
         s.sock.adopt(fd);
         s.ascii = cli.config.ascii;
+#if KV_DEV
+        char from[kNetAddrText];
+        net_addr_format(s.sock.peer, from, sizeof from);
+        KV_INFO("cli", "session %u connected from %s", cli.session_count - 1, from);
+#else
         KV_INFO("cli", "session %u connected", cli.session_count - 1);
+#endif
     }
     char buf[4096];
     for (u32 i = 0; i < cli.session_count; ++i) {

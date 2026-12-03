@@ -87,7 +87,8 @@ void test_wait(kv::TestCtx& c) {
             PlatformWatch pw(e);
             pw.add(l);
             pw.add(server);
-            KV_CHECK(c, pw.count == 2 && pw.due == 0.0); // both watched, and no time asked for
+            const u32 listening = l.families == (kNetV4 | kNetV6) ? 2u : 1u; // the listener's handle for each family
+            KV_CHECK(c, pw.count == listening + 1 && pw.due == 0.0); // both watched, and no time asked for
             platform_watch(e, &owner, pw);
         }
         KV_CHECK(c, platform_wait(e, 0.1) == PlatformWoken::Time); // nothing sent
@@ -131,7 +132,7 @@ void test_wait(kv::TestCtx& c) {
         KV_CHECK(c, io_lock_file(lock_path, "wait_test", &file));
         KV_CHECK(c, !os_handle_open(none) && os_handle_kind(none) == OsKind::None);
         KV_CHECK(c, os_handle_open(file) && os_handle_kind(file) == OsKind::File && file != server.fd);
-        KV_CHECK(c, os_handle_kind(server.fd) == OsKind::Socket && os_handle_kind(l.fd) == OsKind::Socket);
+        KV_CHECK(c, os_handle_kind(server.fd) == OsKind::Socket && os_handle_kind(l.fds[0]) == OsKind::Socket && os_handle_kind(l.fds[1]) == ((l.families & kNetV6) ? OsKind::Socket : OsKind::None));
         // No child where the OS starts none (iOS, process_supported): its parts are left out.
         const bool kids = process_supported();
         Process child;
@@ -192,10 +193,10 @@ void test_wait(kv::TestCtx& c) {
         {
             NetListener gone;
             KV_CHECK(c, gone.open(0));
-            Handle was = gone.fd;
+            Handle was = gone.fds[0];
             PlatformWatch pw(e);
             pw.add(gone);
-            KV_CHECK(c, pw.count == 1);
+            KV_CHECK(c, pw.count == (gone.families == (kNetV4 | kNetV6) ? 2u : 1u)); // a handle for each family it has
             platform_watch(e, &owner, pw);      // watched...
             gone.close();                       // ...and closed under the watch
             KV_CHECK(c, !os_handle_open(was));

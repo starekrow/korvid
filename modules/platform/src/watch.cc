@@ -34,7 +34,7 @@ void PlatformWatch::add(Handle h) {
     handles[count++] = h;
 }
 
-void PlatformWatch::add(const NetListener& l) { add(l.fd); }
+void PlatformWatch::add(const NetListener& l) { add(l.fds[0]); add(l.fds[1]); } // a socket for each family
 
 void PlatformWatch::add(const NetSocket& s) {
     if (!s.is_open()) return;
@@ -147,7 +147,7 @@ void platform_unwatch(Engine& e, const void* owner) {
 }
 
 void platform_watch_add(Engine& e, const void* owner, Handle h) { member_add(e, owner, h); }
-void platform_watch_add(Engine& e, const void* owner, const NetListener& l) { member_add(e, owner, l.fd); }
+void platform_watch_add(Engine& e, const void* owner, const NetListener& l) { member_add(e, owner, l.fds[0]); member_add(e, owner, l.fds[1]); }
 void platform_watch_add(Engine& e, const void* owner, const NetSocket& sock) { member_add(e, owner, sock.fd); }
 void platform_watch_add(Engine& e, const void* owner, const Process& p) {
     member_add(e, owner, p.out_fd);
@@ -156,7 +156,7 @@ void platform_watch_add(Engine& e, const void* owner, const Process& p) {
 }
 
 void platform_watch_remove(Engine& e, const void* owner, Handle h) { member_remove(e, owner, h); }
-void platform_watch_remove(Engine& e, const void* owner, const NetListener& l) { member_remove(e, owner, l.fd); }
+void platform_watch_remove(Engine& e, const void* owner, const NetListener& l) { member_remove(e, owner, l.fds[0]); member_remove(e, owner, l.fds[1]); }
 void platform_watch_remove(Engine& e, const void* owner, const NetSocket& sock) { member_remove(e, owner, sock.fd); }
 void platform_watch_remove(Engine& e, const void* owner, const Process& p) {
     member_remove(e, owner, p.out_fd);

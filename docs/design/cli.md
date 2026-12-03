@@ -90,9 +90,9 @@ answer as `\u{XXXX}` and a backslash as `\\`, and unescapes requests the same wa
 string field can be printed and patched from a terminal that only speaks ASCII.
 `char[N]` fields print as quoted strings and patch from the rest of the line, truncated
 at a character boundary.
-- **TCP** on loopback with `--cli-port N`. Non-blocking listener and sockets from the
-  platform module; up to 16 sessions, each with its own line buffer. `nc 127.0.0.1 N`
-  is a client.
+- **TCP** on loopback, `127.0.0.1` and `::1`, with `--cli-port N`. Non-blocking listener
+  and sockets from the platform module; up to 16 sessions, each with its own line buffer.
+  `nc localhost N` is a client, whichever address the machine's `localhost` means.
 
 Everything runs in `cli.pump`, phase Input, on the main thread: accept, read, run,
 flush. Reads see the last tick's state; a patch reaches the renderer before the next
