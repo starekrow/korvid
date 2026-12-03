@@ -54,6 +54,7 @@
 #include "korvid/platform/process.h"
 #include "korvid/script/script.h"
 #include "korvid/tool/tool.h"
+#include "model_cook.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <errno.h>
@@ -900,11 +901,54 @@ bool check_kim(const Proc& pr, const char*, const char* in, const char* asset, S
 //        ".kshape"; every refusal with its line, and warnings printed without failing
 i32 run_svg(Proc& pr, const Array<const char*>& argv);
 
-i32 run_builtin(Proc& pr, const Array<const char*>& argv) {
+// goldberg's Lua directory (find_lua_dir), for what lives beside it: the blend converter's
+// exporter, converters/blend_export.py.
+PathBuf g_lua_dir;
+
+// The model cook's built-ins (model_cook.h): gltf, ktex, blend. What they say goes where a
+// script's stderr goes; a file they read besides the source is a "goldberg:use-file" line,
+// which the session makes an input of the step (graph.lua, take_uses).
+i32 run_model_cook(Proc& pr, const Array<const char*>& argv, const Array<const char*>& env) {
+    CookOut o;
+    o.user = &pr;
+    o.say = [](void* u, const char* text) {
+        Proc& p = *(Proc*)u;
+        u32 n = (u32)strlen(text);
+        memcpy(p.err.push_n(n), text, n);
+        p.err.push('\n');
+    };
+    o.use = [](void* u, const char* asset_path) {
+        Proc& p = *(Proc*)u;
+        char line[700];
+        i32 n = format(line, sizeof line, "goldberg:use-file %s\n", asset_path);
+        if (n > 0) memcpy(p.err.push_n((u32)n), line, (usize)n);
+    };
+    auto meta = [&](const char* key) -> const char* {
+        usize kl = strlen(key);
+        for (const char* e : env)
+            if (!strncmp(e, key, kl) && e[kl] == '=') return e + kl + 1;
+        return nullptr;
+    };
+    const char* in = argv[1];
+    const char* asset = argv[2];
+    if (!strcmp(pr.builtin, "gltf")) return cook_gltf(in, asset, pr.run_dir.c_str(), o);
+    if (!strcmp(pr.builtin, "ktex")) {
+        const char* mips = meta("GOLDBERG_META_MIPS");
+        return cook_ktex(in, pr.run_dir.c_str(), meta("GOLDBERG_META_SLOT"), !(mips && !strcmp(mips, "false")), o);
+    }
+    // blend: Blender from BLENDER, else on PATH; the exporter beside goldberg's Lua.
+    const char* blender = getenv("BLENDER");
+    LocalPath script;
+    script.setf("%s/../converters/blend_export.py", g_lua_dir.c_str());
+    return cook_blend(in, asset, pr.run_dir.c_str(), blender && *blender ? blender : "blender", script.c_str(), o);
+}
+
+i32 run_builtin(Proc& pr, const Array<const char*>& argv, const Array<const char*>& env) {
     auto say = [&](const char* text) {
         u32 n = (u32)strlen(text);
         memcpy(pr.err.push_n(n), text, n);
     };
+    if (argv.len >= 3 && (!strcmp(pr.builtin, "gltf") || !strcmp(pr.builtin, "ktex") || !strcmp(pr.builtin, "blend"))) return run_model_cook(pr, argv, env);
     if (!strcmp(pr.builtin, "svg") && argv.len >= 3) return run_svg(pr, argv);
     if (strcmp(pr.builtin, "kim") || argv.len < 3) { say("no such built-in converter\n"); return 1; }
     const char* in = argv[1];
@@ -993,7 +1037,7 @@ i32 run_task(void* arg, const IoTaskCtl& ctl) {
     for (u32 i = 0; i < pr.argc; ++i, w += strlen(w) + 1) argv.push(w);
     for (u32 i = 0; i < pr.envc; ++i, w += strlen(w) + 1) env.push(w);
     if (pr.builtin[0]) {
-        pr.code = run_builtin(pr, argv);
+        pr.code = run_builtin(pr, argv, env);
         argv.free();
         env.free();
         if (pr.code == 0) commit_files(pr);
@@ -1699,12 +1743,13 @@ constexpr luaL_Reg k_host[] = {
 // otherwise. Read from the source tree at start, so an edit to the Lua needs no build.
 void find_lua_dir(GoldbergState& s) {
     const char* over = getenv("GOLDBERG_LUA");
-    if (over && over[0]) { s.lua_dir.set(over); return; }
+    if (over && over[0]) { s.lua_dir.set(over); g_lua_dir.set(over); return; }
     const char* file = __FILE__;
     const char* cut = strstr(file, "src/goldberg.cc");
     if (!cut) cut = strstr(file, "src\\goldberg.cc");
     usize n = cut ? (usize)(cut - file) : 0;
     s.lua_dir.setf("%.*slua", (int)n, file);
+    g_lua_dir.set(s.lua_dir.c_str());
 }
 
 bool load_app(GoldbergState& s, Engine& e) {
@@ -1748,6 +1793,12 @@ bool load_app(GoldbergState& s, Engine& e) {
     lua_setfield(L, -2, "kim");
     lua_pushfstring(L, "%d", (int)KV_SVG_VERSION);
     lua_setfield(L, -2, "svg");
+    lua_pushfstring(L, "%d", (int)KV_GLTF_COOK_VERSION);
+    lua_setfield(L, -2, "gltf");
+    lua_pushfstring(L, "%d", (int)KV_KTEX_COOK_VERSION);
+    lua_setfield(L, -2, "ktex");
+    lua_pushfstring(L, "%d.%d", (int)KV_BLEND_COOK_VERSION, (int)KV_GLTF_COOK_VERSION);
+    lua_setfield(L, -2, "blend");
     lua_setfield(L, -2, "builtins");
     lua_newtable(L);
     for (u32 i = 0; i < EvCount; ++i) { lua_pushstring(L, kEvNames[i]); lua_rawseti(L, -2, (lua_Integer)i); }

@@ -1,0 +1,11 @@
+{
+  "//": "The sample models cook to .mok and .ktex (goldberg's gltf converter); what they read beside them (a .gltf's .bin and images) and their licenses are inputs, not outputs.",
+  "rules": [
+    { "match": "*.png",  "meta": { "cook": false } },
+    { "match": "*.bin",  "meta": { "cook": false } },
+    { "match": "*.md",   "meta": { "cook": false } },
+    { "match": "*.json", "meta": { "cook": false } },
+    { "match": "*.sh",   "meta": { "cook": false } },
+    { "match": "*.sha256", "meta": { "cook": false } }
+  ]
+}

@@ -8,6 +8,12 @@ Korvid includes third-party software, each under its own license, kept with it:
   modules/asset/src/vendor     stb_truetype and stb_vorbis, public domain or MIT
   modules/dejavu/assets   DejaVu Sans, the Bitstream Vera and DejaVu license
   tools/kormake/vendor/lua     Lua 5.5, MIT
+  modules/cgltf/vendor         cgltf 1.14, MIT
+  modules/meshopt/vendor       meshoptimizer 0.22, MIT
+  modules/mikktspace/vendor    MikkTSpace (mmikk/MikkTSpace at 3e895b4), zlib
+  tools/goldberg/vendor        stb_image 2.34 (nothings/stb at 6b5799b), public domain or MIT
+  tools/viewer3/assets/samples glTF sample models from KhronosGroup/glTF-Sample-Assets (at e124e8d),
+                               each under its own LICENSE.md: CC-BY-4.0 or CC0-1.0
   modules/core/data            CaseFolding.txt of the Unicode Character Database 16.0.0, and the
                                table made from it (modules/core/src/casefold.inl), under the
                                Unicode License v3 (https://www.unicode.org/license.txt);

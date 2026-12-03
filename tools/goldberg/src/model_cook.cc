@@ -1,0 +1,597 @@
+// goldberg's model cook (model_cook.h).
+#include "model_cook.h"
+#include "korvid/cgltf/cgltf.h"
+#include "korvid/core/format.h"
+#include "korvid/core/memory.h"
+#include "korvid/core/path.h"
+#include "korvid/image/png.h"
+#include "korvid/math/math3.h"
+#include "korvid/meshopt/meshoptimizer.h"
+#include "korvid/mikktspace/mikktspace.h"
+#include "korvid/mok/ktex.h"
+#include "korvid/mok/mok.h"
+#include "korvid/platform/io.h"
+#include "korvid/platform/process.h"
+#include <stdarg.h>
+#include <string.h>
+
+namespace kv {
+
+namespace {
+
+void sayf(const CookOut& o, const char* fmt, ...) KV_PRINTF(2, 3);
+void sayf(const CookOut& o, const char* fmt, ...) {
+    char line[600];
+    va_list ap;
+    va_start(ap, fmt);
+    vformat(line, sizeof line, fmt, ap);
+    va_end(ap);
+    if (o.say) o.say(o.user, line);
+}
+
+// "dir/sub/name.ext" -> "dir/sub"; "" when there is no slash.
+void dir_of(const char* path, LocalPath& out) {
+    const char* slash = strrchr(path, '/');
+    out.clear();
+    if (slash) out.setf("%.*s", (int)(slash - path), path);
+}
+
+// "name.glb" -> "name" (up to the first dot of the last part).
+void stem_of(const char* path, LocalPath& out) {
+    const char* slash = strrchr(path, '/');
+    const char* name = slash ? slash + 1 : path;
+    const char* dot = strchr(name, '.');
+    out.setf("%.*s", (int)(dot ? dot - name : (i32)strlen(name)), name);
+}
+
+// A file name made safe: letters, digits, '-', '_' and '.', the rest '_'.
+void safe_name(const char* in, LocalPath& out) {
+    char buf[200];
+    u32 n = 0;
+    for (const char* p = in; *p && n + 1 < sizeof buf; ++p) {
+        char ch = *p;
+        bool ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '_' || ch == '.';
+        buf[n++] = ok ? ch : '_';
+    }
+    buf[n] = 0;
+    out.set(n ? buf : "image");
+}
+
+// What the cook made, read back as a program will read it: a writer's mistake fails the cook,
+// not the game. The bytes are copied to 16-aligned memory, as a loaded file is.
+bool check_back(const Array<u8>& bytes, bool model, const char** why) {
+    u8* p = (u8*)alloc_in(mem_general(), bytes.len ? bytes.len : 16, 16);
+    memcpy(p, bytes.data, bytes.len);
+    bool ok;
+    if (model) { MokView v; ok = mok_read(p, bytes.len, &v, why); }
+    else { KtexView v; ok = ktex_read(p, bytes.len, &v, why); }
+    free_in(mem_general(), p, bytes.len ? bytes.len : 16);
+    return ok;
+}
+
+bool write_bytes(const char* path, const Array<u8>& bytes) {
+    LocalPath dir;
+    dir_of(path, dir);
+    if (!dir.empty()) io_make_dirs(dir.c_str());
+    return io_write_file(path, bytes.data, bytes.len);
+}
+
+// ---- textures -------------------------------------------------------------------------------
+
+// An image as decoded RGBA8; false (and said) when it cannot be.
+bool decode_image(const u8* data, usize size, const char* what, PngImage& img, const CookOut& o) {
+    const char* why = nullptr;
+    if (size >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF) {
+        img = PngImage{};
+        if (cook_decode_jpeg(data, size, &img.rgba, &img.width, &img.height)) return true;
+        sayf(o, "%s: a JPEG that does not decode", what);
+        return false;
+    }
+    if (!png_decode(data, size, mem_general(), img, &why)) {
+        sayf(o, "%s: %s", what, why ? why : "not a PNG");
+        return false;
+    }
+    return true;
+}
+
+// ---- the glTF cook ----------------------------------------------------------------------------
+
+enum class Slot : u8 { Color, Data };
+
+struct TexKey { const cgltf_image* image; Slot slot; };
+
+struct GltfCook {
+    const CookOut& o;
+    const char*    in;
+    const char*    asset;
+    const char*    out_dir;
+    LocalPath        asset_dir, stem, in_dir;
+    cgltf_data*    data = nullptr;
+    MokWriter      w;
+    Array<TexKey>  textures;  // cooked, by image and slot
+    Array<u32>     texture_path; // its asset path's string offset
+    bool           failed = false;
+
+    explicit GltfCook(const CookOut& out) : o(out) {}
+};
+
+// The asset path of a file beside the source, from a glTF uri (percent-decoded).
+void use_uri(GltfCook& c, const char* uri) {
+    if (!uri || !strncmp(uri, "data:", 5) || strstr(uri, "://")) return;
+    char decoded[400];
+    format(decoded, sizeof decoded, "%s", uri);
+    cgltf_decode_uri(decoded);
+    char path[600];
+    if (c.asset_dir.empty()) format(path, sizeof path, "%s", decoded);
+    else format(path, sizeof path, "%s/%s", c.asset_dir.c_str(), decoded);
+    if (c.o.use) c.o.use(c.o.user, path);
+}
+
+// A texture view's image cooked for its slot (once per image and slot), its asset path's
+// string offset; kMokNone when it has none or it would not cook.
+u32 cook_texture(GltfCook& c, const cgltf_texture* t, Slot slot) {
+    if (!t || !t->image) return kMokNone;
+    const cgltf_image* image = t->image;
+    for (u32 i = 0; i < c.textures.len; ++i)
+        if (c.textures[i].image == image && c.textures[i].slot == slot) return c.texture_path[i];
+    u32 index = (u32)(image - c.data->images);
+    const u8* bytes = nullptr;
+    usize size = 0;
+    IoBytes file;
+    if (image->buffer_view) {
+        bytes = cgltf_buffer_view_data(image->buffer_view);
+        size = image->buffer_view->size;
+    } else if (image->uri && !strncmp(image->uri, "data:", 5)) {
+        sayf(c.o, "image %u: a data: uri, which the cook does not read; put it in a file or the .glb", index);
+        return kMokNone;
+    } else if (image->uri) {
+        char decoded[400];
+        format(decoded, sizeof decoded, "%s", image->uri);
+        cgltf_decode_uri(decoded);
+        char path[800];
+        format(path, sizeof path, "%s%s%s", c.in_dir.c_str(), c.in_dir.empty() ? "" : "/", decoded);
+        if (!io_read_file(path, &file)) { sayf(c.o, "image %u: cannot read '%s'", index, decoded); return kMokNone; }
+        bytes = file.data;
+        size = file.size;
+    }
+    if (!bytes) return kMokNone;
+    PngImage img;
+    char what[64];
+    format(what, sizeof what, "image %u", index);
+    bool ok = decode_image(bytes, size, what, img, c.o);
+    file.free();
+    if (!ok) { c.failed = true; return kMokNone; }
+    // Its name: the image's, its file's, or its index.
+    LocalPath base;
+    if (image->name && *image->name) safe_name(image->name, base);
+    else if (image->uri && strncmp(image->uri, "data:", 5)) { LocalPath st; stem_of(image->uri, st); safe_name(st.c_str(), base); }
+    else base.setf("image%u", index);
+    const char* suffix = slot == Slot::Color ? "color" : "data";
+    Array<u8> out;
+    out.alloc = mem_general();
+    ktex_make(img.rgba, img.width, img.height, slot == Slot::Color ? KtexFormat::RGBA8_SRGB : KtexFormat::RGBA8_UNORM, true, out);
+    free_in(mem_general(), img.rgba, (usize)img.width * img.height * 4);
+    char file_path[800], asset_path[800];
+    format(file_path, sizeof file_path, "%s/%s/%s.%s.ktex", c.out_dir, c.stem.c_str(), base.c_str(), suffix);
+    if (c.asset_dir.empty()) format(asset_path, sizeof asset_path, "%s/%s.%s.ktex", c.stem.c_str(), base.c_str(), suffix);
+    else format(asset_path, sizeof asset_path, "%s/%s/%s.%s.ktex", c.asset_dir.c_str(), c.stem.c_str(), base.c_str(), suffix);
+    // Two images of one name and slot: the second is told apart by its index.
+    for (u32 i = 0; i < c.texture_path.len; ++i)
+        if (!strcmp(c.w.strings.data + c.texture_path[i], asset_path)) {
+            format(file_path, sizeof file_path, "%s/%s/%s.%u.%s.ktex", c.out_dir, c.stem.c_str(), base.c_str(), index, suffix);
+            if (c.asset_dir.empty()) format(asset_path, sizeof asset_path, "%s/%s.%u.%s.ktex", c.stem.c_str(), base.c_str(), index, suffix);
+            else format(asset_path, sizeof asset_path, "%s/%s/%s.%u.%s.ktex", c.asset_dir.c_str(), c.stem.c_str(), base.c_str(), index, suffix);
+            break;
+        }
+    const char* why = nullptr;
+    if (!check_back(out, false, &why)) { sayf(c.o, "%s: the cook made a .ktex its reader refuses (%s)", file_path, why); out.free(); c.failed = true; return kMokNone; }
+    bool wrote = write_bytes(file_path, out);
+    out.free();
+    if (!wrote) { sayf(c.o, "cannot write '%s'", file_path); c.failed = true; return kMokNone; }
+    u32 at = c.w.add_string(asset_path);
+    c.textures.push(TexKey{image, slot});
+    c.texture_path.push(at);
+    return at;
+}
+
+MokTexture texture_ref(GltfCook& c, const cgltf_texture_view& v, Slot slot) {
+    MokTexture t{};
+    t.path = cook_texture(c, v.texture, slot);
+    t.uv_set = (u8)(v.has_transform && v.transform.has_texcoord ? v.transform.texcoord : v.texcoord);
+    if (t.uv_set > 1) { sayf(c.o, "a texture on uv set %u: only sets 0 and 1 are kept; drawn with set 0", t.uv_set); t.uv_set = 0; }
+    t.mag_linear = 1;
+    t.min_filter = 2;
+    t.scale[0] = t.scale[1] = 1.0f;
+    if (const cgltf_sampler* s = v.texture ? v.texture->sampler : nullptr) {
+        if (s->mag_filter == 9728) t.mag_linear = 0;
+        switch (s->min_filter) {
+        case 9728: case 9984: t.min_filter = 0; break; // NEAREST, NEAREST_MIPMAP_NEAREST
+        case 9729: case 9985: t.min_filter = 1; break; // LINEAR, LINEAR_MIPMAP_NEAREST
+        default: t.min_filter = 2; break;
+        }
+        auto wrap = [](cgltf_int w) -> u8 { return w == 33071 ? 1 : w == 33648 ? 2 : 0; };
+        t.wrap_s = wrap(s->wrap_s);
+        t.wrap_t = wrap(s->wrap_t);
+    }
+    if (v.has_transform) {
+        t.offset[0] = v.transform.offset[0]; t.offset[1] = v.transform.offset[1];
+        t.rotation = v.transform.rotation;
+        t.scale[0] = v.transform.scale[0]; t.scale[1] = v.transform.scale[1];
+    }
+    return t;
+}
+
+void cook_materials(GltfCook& c) {
+    for (cgltf_size i = 0; i < c.data->materials_count; ++i) {
+        const cgltf_material& m = c.data->materials[i];
+        MokMaterial r{};
+        r.name = m.name ? c.w.add_string(m.name) : kMokNone;
+        r.alpha_mode = m.alpha_mode == cgltf_alpha_mode_mask ? (u32)MokAlpha::Mask : m.alpha_mode == cgltf_alpha_mode_blend ? (u32)MokAlpha::Blend : (u32)MokAlpha::Opaque;
+        r.alpha_cutoff = m.alpha_cutoff;
+        r.flags = (m.double_sided ? kMokDoubleSided : 0u) | (m.unlit ? kMokUnlit : 0u);
+        r.base_color[0] = r.base_color[1] = r.base_color[2] = r.base_color[3] = 1.0f;
+        r.metallic = r.roughness = 1.0f;
+        r.normal_scale = r.occlusion_strength = 1.0f;
+        r.emissive_strength = 1.0f;
+        MokTexture none{};
+        none.path = kMokNone;
+        none.scale[0] = none.scale[1] = 1.0f;
+        r.base_color_tex = r.metal_rough_tex = r.normal_tex = r.occlusion_tex = r.emissive_tex = none;
+        if (m.has_pbr_metallic_roughness) {
+            const cgltf_pbr_metallic_roughness& p = m.pbr_metallic_roughness;
+            for (u32 k = 0; k < 4; ++k) r.base_color[k] = p.base_color_factor[k];
+            r.metallic = p.metallic_factor;
+            r.roughness = p.roughness_factor;
+            r.base_color_tex = texture_ref(c, p.base_color_texture, Slot::Color);
+            r.metal_rough_tex = texture_ref(c, p.metallic_roughness_texture, Slot::Data);
+        }
+        if (m.has_pbr_specular_glossiness) sayf(c.o, "material %u: specular-glossiness (KHR_materials_pbrSpecularGlossiness), drawn as metal/roughness from its defaults", (u32)i);
+        r.normal_tex = texture_ref(c, m.normal_texture, Slot::Data);
+        r.normal_scale = m.normal_texture.scale;
+        r.occlusion_tex = texture_ref(c, m.occlusion_texture, Slot::Data);
+        r.occlusion_strength = m.occlusion_texture.scale;
+        r.emissive_tex = texture_ref(c, m.emissive_texture, Slot::Color);
+        for (u32 k = 0; k < 3; ++k) r.emissive[k] = m.emissive_factor[k];
+        if (m.has_emissive_strength) r.emissive_strength = m.emissive_strength.emissive_strength;
+        if (r.normal_tex.path == kMokNone) r.normal_scale = 1.0f;
+        if (r.occlusion_tex.path == kMokNone) r.occlusion_strength = 1.0f;
+        c.w.materials.push(r);
+    }
+}
+
+// ---- meshes ---------------------------------------------------------------------------------
+
+// A triangle list's corners as floats, before quantizing.
+struct Corner {
+    f32 pos[3], nrm[3], tan[4], uv0[2], uv1[2], col[4];
+};
+
+struct MikkUser {
+    Array<Corner>* corners;
+};
+
+int mikk_faces(const SMikkTSpaceContext* ctx) { return (int)(((MikkUser*)ctx->m_pUserData)->corners->len / 3); }
+int mikk_verts(const SMikkTSpaceContext*, const int) { return 3; }
+void mikk_pos(const SMikkTSpaceContext* ctx, float out[], const int f, const int v) {
+    const Corner& k = (*((MikkUser*)ctx->m_pUserData)->corners)[(u32)(f * 3 + v)];
+    out[0] = k.pos[0]; out[1] = k.pos[1]; out[2] = k.pos[2];
+}
+void mikk_nrm(const SMikkTSpaceContext* ctx, float out[], const int f, const int v) {
+    const Corner& k = (*((MikkUser*)ctx->m_pUserData)->corners)[(u32)(f * 3 + v)];
+    out[0] = k.nrm[0]; out[1] = k.nrm[1]; out[2] = k.nrm[2];
+}
+void mikk_uv(const SMikkTSpaceContext* ctx, float out[], const int f, const int v) {
+    const Corner& k = (*((MikkUser*)ctx->m_pUserData)->corners)[(u32)(f * 3 + v)];
+    out[0] = k.uv0[0]; out[1] = k.uv0[1];
+}
+void mikk_set(const SMikkTSpaceContext* ctx, const float t[], const float sign, const int f, const int v) {
+    Corner& k = (*((MikkUser*)ctx->m_pUserData)->corners)[(u32)(f * 3 + v)];
+    k.tan[0] = t[0]; k.tan[1] = t[1]; k.tan[2] = t[2]; k.tan[3] = sign;
+}
+
+const cgltf_accessor* attr(const cgltf_primitive& p, cgltf_attribute_type type, int index) {
+    for (cgltf_size i = 0; i < p.attributes_count; ++i)
+        if (p.attributes[i].type == type && p.attributes[i].index == index) return p.attributes[i].data;
+    return nullptr;
+}
+
+// One primitive into the writer: read, expanded to a triangle list, normals and tangents made
+// where it has none and needs them, quantized, welded, put in meshoptimizer's orders.
+bool cook_primitive(GltfCook& c, const cgltf_primitive& p, u32 mesh_index, u32 prim_index) {
+    if (p.type != cgltf_primitive_type_triangles) {
+        sayf(c.o, "mesh %u primitive %u: not triangles (points, lines or strips), left out", mesh_index, prim_index);
+        return true;
+    }
+    if (p.targets_count) sayf(c.o, "mesh %u primitive %u: morph targets, left out (the base shape is kept)", mesh_index, prim_index);
+    const cgltf_accessor* pos = attr(p, cgltf_attribute_type_position, 0);
+    if (!pos || !pos->count) { sayf(c.o, "mesh %u primitive %u: no positions, left out", mesh_index, prim_index); return true; }
+    const cgltf_accessor* nrm = attr(p, cgltf_attribute_type_normal, 0);
+    const cgltf_accessor* tan = attr(p, cgltf_attribute_type_tangent, 0);
+    const cgltf_accessor* uv0 = attr(p, cgltf_attribute_type_texcoord, 0);
+    const cgltf_accessor* uv1 = attr(p, cgltf_attribute_type_texcoord, 1);
+    const cgltf_accessor* col = attr(p, cgltf_attribute_type_color, 0);
+    bool normal_mapped = p.material && p.material->normal_texture.texture;
+    usize n = p.indices ? p.indices->count : pos->count;
+    if (n % 3) { sayf(c.o, "mesh %u primitive %u: %u indices, not whole triangles", mesh_index, prim_index, (u32)n); c.failed = true; return false; }
+    Array<Corner> corners;
+    corners.alloc = mem_general();
+    corners.resize_fill((u32)n, Corner{});
+    for (usize i = 0; i < n; ++i) {
+        cgltf_size v = p.indices ? cgltf_accessor_read_index(p.indices, i) : i;
+        if (v >= pos->count) { sayf(c.o, "mesh %u primitive %u: an index past its vertices", mesh_index, prim_index); corners.free(); c.failed = true; return false; }
+        Corner& k = corners[(u32)i];
+        cgltf_accessor_read_float(pos, v, k.pos, 3);
+        if (nrm) cgltf_accessor_read_float(nrm, v, k.nrm, 3);
+        if (tan) cgltf_accessor_read_float(tan, v, k.tan, 4);
+        if (uv0) cgltf_accessor_read_float(uv0, v, k.uv0, 2);
+        if (uv1) cgltf_accessor_read_float(uv1, v, k.uv1, 2); else { k.uv1[0] = k.uv0[0]; k.uv1[1] = k.uv0[1]; }
+        k.col[0] = k.col[1] = k.col[2] = k.col[3] = 1.0f;
+        if (col) {
+            cgltf_size comps = cgltf_num_components(col->type);
+            cgltf_accessor_read_float(col, v, k.col, comps);
+            if (comps == 3) k.col[3] = 1.0f;
+        }
+    }
+    // No normals: each triangle's face normal (glTF says flat).
+    if (!nrm)
+        for (u32 t = 0; t < corners.len; t += 3) {
+            vec3 a{corners[t].pos[0], corners[t].pos[1], corners[t].pos[2]};
+            vec3 b{corners[t + 1].pos[0], corners[t + 1].pos[1], corners[t + 1].pos[2]};
+            vec3 d{corners[t + 2].pos[0], corners[t + 2].pos[1], corners[t + 2].pos[2]};
+            vec3 fn = normalize(cross(b - a, d - a));
+            for (u32 j = 0; j < 3; ++j) { corners[t + j].nrm[0] = fn.x; corners[t + j].nrm[1] = fn.y; corners[t + j].nrm[2] = fn.z; }
+        }
+    bool tangents = tan != nullptr;
+    if (!tangents && normal_mapped && uv0) {
+        MikkUser user{&corners};
+        SMikkTSpaceInterface iface{};
+        iface.m_getNumFaces = mikk_faces;
+        iface.m_getNumVerticesOfFace = mikk_verts;
+        iface.m_getPosition = mikk_pos;
+        iface.m_getNormal = mikk_nrm;
+        iface.m_getTexCoord = mikk_uv;
+        iface.m_setTSpaceBasic = mikk_set;
+        SMikkTSpaceContext ctx{};
+        ctx.m_pInterface = &iface;
+        ctx.m_pUserData = &user;
+        tangents = genTangSpaceDefault(&ctx) != 0;
+        if (!tangents) sayf(c.o, "mesh %u primitive %u: MikkTSpace made no tangents; its normal map is not drawn", mesh_index, prim_index);
+    }
+    // The box, and the corners quantized against it.
+    aabb3 box = aabb3_empty();
+    for (const Corner& k : corners) box = aabb3_grow(box, point3{k.pos[0], k.pos[1], k.pos[2]});
+    vec3 ext = box.max - box.min;
+    Array<MokVertex> verts;
+    verts.alloc = mem_general();
+    verts.resize_fill(corners.len, MokVertex{});
+    auto unorm = [](f32 v, f32 lo, f32 range) -> u16 {
+        if (!(range > 0.0f)) return 0;
+        f32 t = (v - lo) / range;
+        t = t < 0.0f ? 0.0f : t > 1.0f ? 1.0f : t;
+        return (u16)(i32)(t * 65535.0f + 0.5f);
+    };
+    for (u32 i = 0; i < corners.len; ++i) {
+        const Corner& k = corners[i];
+        MokVertex& v = verts[i];
+        v.pos[0] = unorm(k.pos[0], box.min.x, ext.x);
+        v.pos[1] = unorm(k.pos[1], box.min.y, ext.y);
+        v.pos[2] = unorm(k.pos[2], box.min.z, ext.z);
+        mok_oct_encode(normalize(vec3{k.nrm[0], k.nrm[1], k.nrm[2]}), v.normal);
+        if (tangents) {
+            mok_oct_encode(normalize(vec3{k.tan[0], k.tan[1], k.tan[2]}), v.tangent);
+            v.handedness = k.tan[3] < 0.0f ? (i16)-32767 : (i16)32767;
+        }
+        v.uv0[0] = mok_half(k.uv0[0]); v.uv0[1] = mok_half(k.uv0[1]);
+        v.uv1[0] = mok_half(k.uv1[0]); v.uv1[1] = mok_half(k.uv1[1]);
+        for (u32 q = 0; q < 4; ++q) {
+            f32 x = k.col[q] < 0.0f ? 0.0f : k.col[q] > 1.0f ? 1.0f : k.col[q];
+            v.color[q] = (u8)(i32)(x * 255.0f + 0.5f);
+        }
+    }
+    corners.free();
+    // Welded: corners whose quantized bytes are equal are one vertex.
+    Array<u32> remap;
+    remap.alloc = mem_general();
+    remap.resize_fill(verts.len, 0u);
+    usize unique = meshopt_generateVertexRemap(remap.data, nullptr, verts.len, verts.data, verts.len, sizeof(MokVertex));
+    Array<MokVertex> uv;
+    uv.alloc = mem_general();
+    uv.resize_fill((u32)unique, MokVertex{});
+    meshopt_remapVertexBuffer(uv.data, verts.data, verts.len, sizeof(MokVertex), remap.data);
+    Array<u32> idx;
+    idx.alloc = mem_general();
+    idx.resize_fill(verts.len, 0u);
+    meshopt_remapIndexBuffer(idx.data, nullptr, verts.len, remap.data);
+    verts.free();
+    remap.free();
+    // The orders: the vertex cache, then overdraw (on the decoded positions), then fetch.
+    meshopt_optimizeVertexCache(idx.data, idx.data, idx.len, uv.len);
+    Array<f32> fpos;
+    fpos.alloc = mem_general();
+    fpos.resize_fill(uv.len * 3, 0.0f);
+    for (u32 i = 0; i < uv.len; ++i) {
+        fpos[i * 3 + 0] = box.min.x + (f32)uv[i].pos[0] / 65535.0f * ext.x;
+        fpos[i * 3 + 1] = box.min.y + (f32)uv[i].pos[1] / 65535.0f * ext.y;
+        fpos[i * 3 + 2] = box.min.z + (f32)uv[i].pos[2] / 65535.0f * ext.z;
+    }
+    meshopt_optimizeOverdraw(idx.data, idx.data, idx.len, fpos.data, uv.len, sizeof(f32) * 3, 1.05f);
+    fpos.free();
+    meshopt_optimizeVertexFetch(uv.data, idx.data, idx.len, uv.data, uv.len, sizeof(MokVertex));
+    // Into the writer.
+    MokPrimitive pr{};
+    pr.material = p.material ? (u32)(p.material - c.data->materials) : kMokNone;
+    pr.vertex_count = uv.len;
+    pr.index_count = idx.len;
+    pr.index_width = uv.len <= 65535 ? 2 : 4;
+    pr.first_vertex = c.w.vertices.len;
+    while (c.w.indices.len % 4) c.w.indices.push(0);
+    pr.index_offset = c.w.indices.len;
+    pr.box_min[0] = box.min.x; pr.box_min[1] = box.min.y; pr.box_min[2] = box.min.z;
+    pr.box_max[0] = box.max.x; pr.box_max[1] = box.max.y; pr.box_max[2] = box.max.z;
+    sphere3 s = sphere3_of(box);
+    pr.sphere[0] = s.center.x; pr.sphere[1] = s.center.y; pr.sphere[2] = s.center.z; pr.sphere[3] = s.radius;
+    pr.flags = (tangents ? kMokHasTangents : 0u) | (col ? kMokHasColors : 0u) | (uv1 ? kMokHasUv1 : 0u);
+    for (const MokVertex& v : uv) c.w.vertices.push(v);
+    if (pr.index_width == 2) {
+        u8* dst = c.w.indices.push_n(idx.len * 2);
+        for (u32 i = 0; i < idx.len; ++i) { u16 x = (u16)idx[i]; memcpy(dst + i * 2, &x, 2); }
+    } else {
+        memcpy(c.w.indices.push_n(idx.len * 4), idx.data, (usize)idx.len * 4);
+    }
+    c.w.primitives.push(pr);
+    uv.free();
+    idx.free();
+    return true;
+}
+
+void cook_nodes(GltfCook& c) {
+    for (cgltf_size i = 0; i < c.data->nodes_count; ++i) {
+        const cgltf_node& nd = c.data->nodes[i];
+        MokNode r{};
+        r.name = nd.name ? c.w.add_string(nd.name) : kMokNone;
+        r.parent = nd.parent ? (u32)(nd.parent - c.data->nodes) : kMokNone;
+        r.mesh = nd.mesh ? (u32)(nd.mesh - c.data->meshes) : kMokNone;
+        r.extras = nd.extras.data ? c.w.add_string(nd.extras.data) : kMokNone;
+        Placement3 p;
+        if (nd.has_matrix) {
+            const f32* m = nd.matrix;
+            mat4 mm{vec4{m[0], m[1], m[2], m[3]}, vec4{m[4], m[5], m[6], m[7]}, vec4{m[8], m[9], m[10], m[11]}, vec4{m[12], m[13], m[14], m[15]}};
+            p = placement3_decompose(mm);
+        } else {
+            if (nd.has_translation) p.position = point3{nd.translation[0], nd.translation[1], nd.translation[2]};
+            if (nd.has_rotation) p.rotation = quat{nd.rotation[0], nd.rotation[1], nd.rotation[2], nd.rotation[3]};
+            if (nd.has_scale) p.scale = vec3{nd.scale[0], nd.scale[1], nd.scale[2]};
+        }
+        r.translation[0] = p.position.x; r.translation[1] = p.position.y; r.translation[2] = p.position.z;
+        r.rotation[0] = p.rotation.x; r.rotation[1] = p.rotation.y; r.rotation[2] = p.rotation.z; r.rotation[3] = p.rotation.w;
+        r.scale[0] = p.scale.x; r.scale[1] = p.scale.y; r.scale[2] = p.scale.z;
+        if (nd.skin) sayf(c.o, "node %u: a skin, left out until 3D slice 4 (its mesh is kept, unskinned)", (u32)i);
+        c.w.nodes.push(r);
+    }
+    const cgltf_scene* scene = c.data->scene ? c.data->scene : c.data->scenes_count ? &c.data->scenes[0] : nullptr;
+    if (scene) {
+        for (cgltf_size i = 0; i < scene->nodes_count; ++i) c.w.roots.push((u32)(scene->nodes[i] - c.data->nodes));
+    } else {
+        for (u32 i = 0; i < c.w.nodes.len; ++i) if (c.w.nodes[i].parent == kMokNone) c.w.roots.push(i);
+    }
+}
+
+} // namespace
+
+i32 cook_gltf(const char* in, const char* asset, const char* out_dir, const CookOut& o) {
+    GltfCook c(o);
+    c.in = in;
+    c.asset = asset;
+    c.out_dir = out_dir;
+    dir_of(asset, c.asset_dir);
+    dir_of(in, c.in_dir);
+    stem_of(in, c.stem);
+    c.w.init(mem_general());
+    c.textures.alloc = c.texture_path.alloc = mem_general();
+    cgltf_options opts{};
+    cgltf_result r = cgltf_parse_file(&opts, in, &c.data);
+    if (r != cgltf_result_success) { sayf(o, "not glTF that cgltf reads (cgltf result %d)", (int)r); return 1; }
+    // What it names beside it: its inputs, so a save of one cooks this again.
+    for (cgltf_size i = 0; i < c.data->buffers_count; ++i) use_uri(c, c.data->buffers[i].uri);
+    for (cgltf_size i = 0; i < c.data->images_count; ++i) use_uri(c, c.data->images[i].uri);
+    r = cgltf_load_buffers(&opts, c.data, in);
+    if (r == cgltf_result_success) r = cgltf_validate(c.data);
+    if (r != cgltf_result_success) { sayf(o, "its buffers would not load or it is not valid glTF (cgltf result %d)", (int)r); cgltf_free(c.data); c.w.free(); return 1; }
+    static const char* const known[] = {"KHR_materials_unlit", "KHR_materials_emissive_strength", "KHR_texture_transform", "KHR_lights_punctual", "KHR_mesh_quantization"};
+    for (cgltf_size i = 0; i < c.data->extensions_used_count; ++i) {
+        bool ok = false;
+        for (const char* k : known) ok |= !strcmp(c.data->extensions_used[i], k);
+        if (!ok) sayf(o, "extension %s is not read: drawn without it", c.data->extensions_used[i]);
+    }
+    cook_materials(c);
+    for (cgltf_size m = 0; m < c.data->meshes_count && !c.failed; ++m) {
+        const cgltf_mesh& mesh = c.data->meshes[m];
+        MokMesh mm{};
+        mm.name = mesh.name ? c.w.add_string(mesh.name) : kMokNone;
+        mm.first_primitive = c.w.primitives.len;
+        for (cgltf_size p = 0; p < mesh.primitives_count && !c.failed; ++p) cook_primitive(c, mesh.primitives[p], (u32)m, (u32)p);
+        mm.primitive_count = c.w.primitives.len - mm.first_primitive;
+        c.w.meshes.push(mm);
+    }
+    cook_nodes(c);
+    cgltf_free(c.data);
+    if (c.failed) { c.w.free(); c.textures.free(); c.texture_path.free(); return 1; }
+    Array<u8> out;
+    out.alloc = mem_general();
+    c.w.write(out);
+    const char* why = nullptr;
+    if (!check_back(out, true, &why)) { sayf(o, "the cook made a .mok its reader refuses (%s)", why); out.free(); c.w.free(); c.textures.free(); c.texture_path.free(); return 1; }
+    char path[800];
+    format(path, sizeof path, "%s/%s.mok", out_dir, c.stem.c_str());
+    bool wrote = write_bytes(path, out);
+    out.free();
+    c.w.free();
+    c.textures.free();
+    c.texture_path.free();
+    if (!wrote) { sayf(o, "cannot write '%s'", path); return 1; }
+    return 0;
+}
+
+i32 cook_ktex(const char* in, const char* out_dir, const char* slot, bool mips, const CookOut& o) {
+    bool data = slot && !strcmp(slot, "data");
+    if (slot && *slot && !data && strcmp(slot, "color")) { sayf(o, "slot \"%s\" is not color or data", slot); return 1; }
+    IoBytes file;
+    if (!io_read_file(in, &file)) { sayf(o, "cannot read the source"); return 1; }
+    PngImage img;
+    bool ok = decode_image(file.data, file.size, "the image", img, o);
+    file.free();
+    if (!ok) return 1;
+    Array<u8> out;
+    out.alloc = mem_general();
+    ktex_make(img.rgba, img.width, img.height, data ? KtexFormat::RGBA8_UNORM : KtexFormat::RGBA8_SRGB, mips, out);
+    free_in(mem_general(), img.rgba, (usize)img.width * img.height * 4);
+    LocalPath stem;
+    stem_of(in, stem);
+    char path[800];
+    format(path, sizeof path, "%s/%s.ktex", out_dir, stem.c_str());
+    bool wrote = write_bytes(path, out);
+    out.free();
+    if (!wrote) { sayf(o, "cannot write '%s'", path); return 1; }
+    return 0;
+}
+
+i32 cook_blend(const char* in, const char* asset, const char* out_dir, const char* blender, const char* script, const CookOut& o) {
+    LocalPath stem;
+    stem_of(in, stem);
+    char tmp_dir[800], glb[900];
+    format(tmp_dir, sizeof tmp_dir, "%s/.blend", out_dir);
+    io_make_dirs(tmp_dir);
+    format(glb, sizeof glb, "%s/%s.glb", tmp_dir, stem.c_str());
+    const char* argv[] = {blender, "-b", "--factory-startup", in, "--python", script, "--", glb};
+    Process p;
+    ProcessDesc d;
+    d.argv = Span<const char* const>(argv, 8);
+    if (!p.spawn(d)) { sayf(o, "Blender would not start (%s): set BLENDER to its program, or put blender on PATH", p.error); return 1; }
+    Array<char> err;
+    err.alloc = mem_general();
+    char buf[4096];
+    for (;;) {
+        bool live = p.running();
+        i32 a = p.read_out(buf, sizeof buf);
+        i32 b = p.read_err(buf, sizeof buf);
+        if (b > 0) { memcpy(err.push_n((u32)b), buf, (usize)b); if (err.len > 8000) { memmove(err.data, err.data + err.len - 4000, 4000); err.len = 4000; } }
+        if (!live && a < 0 && b < 0) break;
+        if (a <= 0 && b <= 0) p.wait(0.05);
+    }
+    i32 code = p.code;
+    p.close();
+    if (code != 0 || !io_is_file(glb)) {
+        err.push(0);
+        sayf(o, "Blender's export failed (exit %d)%s%s", code, err.len > 1 ? ": " : "", err.len > 1 ? err.data : "");
+        err.free();
+        io_remove_tree(tmp_dir);
+        return 1;
+    }
+    err.free();
+    // The .glb as if it were the source: its textures land beside the .mok, named by the .blend.
+    i32 r = cook_gltf(glb, asset, out_dir, o);
+    io_remove_tree(tmp_dir);
+    return r;
+}
+
+} // namespace kv

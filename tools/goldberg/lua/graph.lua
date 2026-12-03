@@ -134,8 +134,16 @@ end
 local function take_uses(s, text)
     local keys, rest = {}, {}
     for line in (text or ""):gmatch("[^\n]+") do
-        local use = line:match("^goldberg:use (.+)$")
-        if use then
+        local file = line:match("^goldberg:use%-file (.+)$")
+        local use = not file and line:match("^goldberg:use (.+)$")
+        if file then
+            -- A file a model's cook read besides its source (a .gltf's .bin, its images): its
+            -- asset path, the root's name first.
+            local root, path = file:match("^([^/]+)/(.+)$")
+            for i, r in ipairs(s.roots) do
+                if root and r.name == root then keys[#keys + 1] = s:key(i, path) break end
+            end
+        elseif use then
             local root, path = use:match("^([^/]+)/(.+)$")
             for i, r in ipairs(s.roots) do
                 if root and r.name == root then keys[#keys + 1] = s:key(i, path .. ".kim") break end
@@ -354,7 +362,9 @@ local function check_shell(g, step, f)
     local saved = g.ran[step.file]
     -- A kim step's preludes, as its last run found them: edges again (after a restart), and in
     -- its key. One being read is waited for, as a script is.
-    local kim = kind == "builtin" and conv.builtin == "kim"
+    -- Steps whose runs name the files they read besides their source: kim's preludes, and a
+    -- model's .bin and images (gltf, blend).
+    local kim = kind == "builtin" and (conv.builtin == "kim" or conv.builtin == "gltf" or conv.builtin == "blend")
     if kim and not step.uses and saved and saved.uses then link_uses(g, step, saved.uses) end
     if kim then
         for _, k in ipairs(step.uses or {}) do
@@ -391,12 +401,13 @@ local function finish_shell(g, step)
         outputs[m.name] = m.hash
         local declared = false
         for i, p in ipairs(patterns or {}) do
-            if host.glob_path(p, m.name) then declared, hit[i] = true, true end
+            if host.glob_path(p:gsub("^%?", ""), m.name) then declared, hit[i] = true, true end
         end
         if not declared then undeclared[#undeclared + 1] = m.name end
     end
     for i, p in ipairs(patterns or {}) do
-        if not hit[i] then
+        -- "?pattern": what it writes when it has some (a model's textures), and nothing when not.
+        if not hit[i] and p:sub(1, 1) ~= "?" then
             return fail(g, step, string.format('the converter "%s" did not write "%s", which it declares (%s). If it no longer writes that, `goldberg learn` on this file corrects the declaration', conv.name, p, conv.file))
         end
     end

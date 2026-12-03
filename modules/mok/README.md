@@ -1,0 +1,76 @@
+# mok
+
+The engine's cooked 3D formats as plain functions over bytes: the model format, `.mok`, and
+the texture format, `.ktex`. goldberg writes them (its `gltf`, `blend` and `ktex` converters);
+`model3` and `asset_render` read them (3D slice 2). No engine state and no I/O, as `kim` and
+`kimb` are for Krome's markup.
+
+## How it works
+
+**A `.mok`** is a header, a table of sections (strings, meshes, primitives, vertices, indices,
+materials, nodes, roots), each 16-aligned, little-endian, no pointers: a program reads it in
+place. `mok_read` checks the header, the version, every section's size and every reference
+(each index below its primitive's vertex count, each material, mesh, parent and string inside
+its table, the node tree acyclic) before anything trusts the file.
+
+**Vertices** are quantized, 28 bytes (`MokVertex`): position as three 16-bit fractions of the
+primitive's box; normal and tangent octahedral in two signed 16-bit numbers each, the tangent's
+handedness beside the position; two uv sets as half floats; a linear color in four bytes.
+Indices are 16-bit where a primitive's vertices allow. Materials are glTF's metal/roughness
+fields and their textures by asset path, each with its sampler, uv set and texture transform.
+Nodes keep their names, placements and glTF `extras` (JSON text).
+
+**A `.ktex`** is RGBA8, sRGB or linear, with its mip levels largest first. `ktex_make` makes
+them by a 2 x 2 box, a color image in linear light (decoded and encoded with kv's math), a
+data image byte by byte; the same bytes on every platform.
+
+## Using it
+
+```cpp
+MokView m;
+const char* why;
+if (!mok_read(bytes, size, &m, &why)) KV_ERROR("game", "bad model: %s", why);
+for (const MokPrimitive& p : m.primitives) { /* m.vertices[p.first_vertex ...], m.indices + p.index_offset */ }
+
+Array<u8> out;
+ktex_make(rgba, w, h, KtexFormat::RGBA8_SRGB, true, out);
+```
+
+## Quick reference
+
+Header `korvid/mok/mok.h`:
+
+| name | kind | what |
+|---|---|---|
+| `MokHeader`, `MokSectionEntry`, `MokSection` | records, enum | the file's frame |
+| `MokVertex`, `MokPrimitive`, `MokMesh`, `MokMaterial`, `MokTexture`, `MokNode`, `MokAlpha` | records, enum | the sections' items |
+| `MokPrimitiveFlags`, `MokMaterialFlags`, `kMokMagic`, `kMokVersion`, `kMokNone` | constants | |
+| `MokView`, `mok_read(data, size, &view, &why)` | record, function | a checked file in place; `data` 16-aligned |
+| `MokWriter` | record | the sections built up, `write` appends the file |
+| `mok_half`, `mok_half_to_float`, `mok_oct_encode`, `mok_oct_decode` | functions | the packing |
+
+Header `korvid/mok/ktex.h`:
+
+| name | kind | what |
+|---|---|---|
+| `KtexHeader`, `KtexLevel`, `KtexFormat`, `kKtexMagic`, `kKtexVersion`, `kKtexMaxLevels` | records, constants | the file's frame |
+| `KtexView`, `ktex_read` | record, function | a checked file in place |
+| `ktex_make(rgba, w, h, format, mips, out)` | function | a `.ktex`, with its levels if asked |
+
+## Behaviour worth knowing
+
+- **The formats are versioned**, and a reader refuses another version: a cook of the new
+  version makes them again (goldberg's converters carry their versions in their steps' keys).
+- **No compressed textures yet**: BCn and ASTC are 3D slice 2's P1 (TM5).
+
+## Not in this module
+
+Reading files (the asset modules), glTF (goldberg, through cgltf), drawing (`render3`).
+
+## Seen in
+
+goldberg's model cook (`tools/goldberg/src/model_cook.cc`); `mok`'s tests.
+
+## See also
+
+`docs/PRDs/3D-Slice-2-PRD.md`, `tools/goldberg/README.md` ("The model cook").

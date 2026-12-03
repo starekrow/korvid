@@ -229,7 +229,7 @@ script (`shell`), a program (`exec`) or one of goldberg's own (`builtin`), one o
 | `exec` | a program, run directly as `<exec> <args>` with no shell between: one process a run, which on Windows is half the cost of a `.bat` (a `cmd.exe` less). A path relative to the `.berg` file (`tools/cut`; on Windows `tools/cut.exe` is looked for first) is an input as a script is: a new build of it runs its steps again. It is kept out of the output tree by convention when it ends in `.exe`; give one without an extension a rule (`"cook": false`). A name with no slash is found on `PATH`, and an absolute path is run as it is; neither is hashed, so their steps run again only when the registration or the sources change |
 | `builtin` | a converter goldberg runs itself, in process on the run's worker, with no child process and nothing to find on the host: `kim` (`.kim` markup to `.kimb`, below). It takes no `args`; its version is in every step's key, so a new compiler cooks its files again |
 | `args` | the arguments, one string split at spaces. Default `{in} {work}` |
-| `outputs` | names or patterns of what it writes under `{work}`; or `"scan"`; or left out |
+| `outputs` | names or patterns of what it writes under `{work}`; or `"scan"`; or left out. A pattern that starts with `?` is one it may write none of (a model's textures) |
 | `settle` | seconds. With `"scan"`, how long a file must be quiet to be taken. Otherwise how long the step is held open after the script ends |
 
 In `args` and `outputs`: `{in}` the source's full path, `{work}` the directory to write
@@ -262,7 +262,27 @@ load. A use whose root is not in the cook is not checked against. Every use the 
 (whose root is in the cook) is an edge from the screen to that prelude's source, and the
 prelude's hash is in the screen's step key: a prelude saved checks again every screen that
 uses it (a screen it breaks fails with its line), and the edges are kept in the state, so a
-cook after a restart runs no step for them. Only `kim` reports edges so far.
+cook after a restart runs no step for them. `kim`, `gltf` and `blend` report edges.
+
+**The model cook** (3D slice 2, `src/model_cook.cc`; `docs/PRDs/3D-Slice-2-PRD.md`), registered
+in `conventions.berg`. Every one is deterministic: the same sources give the same bytes on
+every platform and thread count (`tools/model-cook-check.sh` holds the sample models to the
+hashes Linux made).
+
+- **`gltf`**: a `*.gltf` or `*.glb` (type `gltf`) to `<stem>.mok` (type `model`) and the
+  textures its materials bind to `<stem>/<image>.<color|data>.ktex` (type `ktex`), each with its
+  mip levels, its slot (sRGB or linear) from the material, never from its pixels. cgltf reads
+  it; MikkTSpace makes tangents where a normal-mapped mesh has none; meshoptimizer welds,
+  quantizes and orders. Images are PNG or JPEG (stb_image's, `vendor/`). The `.bin` and images
+  a `.gltf` names are edges: one saved cooks the model again. What it does not keep (morph
+  targets, skins until slice 4, an extension it does not read) it says, and cooks the rest.
+  Each model cooks its own textures: two models naming one image each have a copy.
+- **`blend`**: a `*.blend` (type `blend`) through Blender's glTF exporter
+  (`converters/blend_export.py`, fixed settings, custom properties as extras), then as `gltf`.
+  Blender is `BLENDER`, else `blender` on `PATH`; it is run, never linked. Its backups
+  (`*.blend1`, `*.blend@`) are not cooked.
+- **`ktex`**: an image a rule types `texture3` to `<stem>.ktex` with its mip levels: metadata
+  `slot` (`color`, the default, or `data`) and `mips` (`false` for none).
 
 `goldberg learn FILE` writes `outputs` for you. It turns the source's stem into
 `{stem}` and names that differ only in a number into one pattern. `--dry-run` shows the

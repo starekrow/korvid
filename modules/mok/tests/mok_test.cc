@@ -1,0 +1,159 @@
+// The formats: halves and octahedra exact where they must be, a written .mok read back, the
+// reader refusing what is wrong, and the mip levels as the filter says.
+#include "korvid/mok/ktex.h"
+#include "korvid/mok/mok.h"
+#include "korvid/core/memory.h"
+#include "korvid/core/test.h"
+#include <string.h>
+
+namespace {
+
+using namespace kv;
+
+// The bytes, copied to 16-aligned memory as a loaded file is.
+struct Aligned {
+    u8* p = nullptr;
+    usize n = 0;
+    Aligned(const Array<u8>& a) : n(a.len) { p = (u8*)alloc_in(mem_general(), n ? n : 16, 16); memcpy(p, a.data, n); }
+    ~Aligned() { free_in(mem_general(), p, n ? n : 16); }
+};
+
+void small_model(MokWriter& w) {
+    w.init(mem_general());
+    MokMaterial m{};
+    m.name = w.add_string("red");
+    m.base_color[0] = 1; m.base_color[3] = 1;
+    m.roughness = 0.5f;
+    m.base_color_tex.path = w.add_string("samples/red.ktex");
+    m.metal_rough_tex.path = m.normal_tex.path = m.occlusion_tex.path = m.emissive_tex.path = kMokNone;
+    w.materials.push(m);
+    for (u32 i = 0; i < 3; ++i) {
+        MokVertex v{};
+        v.pos[0] = (u16)(i * 30000);
+        v.color[0] = v.color[1] = v.color[2] = v.color[3] = 255;
+        w.vertices.push(v);
+    }
+    const u16 idx[3] = {0, 1, 2};
+    memcpy(w.indices.push_n(6), idx, 6);
+    MokPrimitive p{};
+    p.material = 0; p.vertex_count = 3; p.index_count = 3; p.index_width = 2;
+    w.primitives.push(p);
+    w.meshes.push(MokMesh{w.add_string("tri"), 0, 1, 0});
+    MokNode root{};
+    root.name = w.add_string("root"); root.parent = kMokNone; root.mesh = 0; root.extras = w.add_string("{\"spawn\":1}");
+    root.rotation[3] = 1; root.scale[0] = root.scale[1] = root.scale[2] = 1;
+    w.nodes.push(root);
+    MokNode child = root;
+    child.name = w.add_string("child"); child.parent = 0; child.mesh = kMokNone; child.extras = kMokNone;
+    w.nodes.push(child);
+    w.roots.push(0);
+}
+
+} // namespace
+
+void test_mok_packing(kv::TestCtx& c) {
+    using namespace kv;
+    c.begin("mok packing");
+    // Every finite half survives the trip through a float and back.
+    bool all = true;
+    for (u32 h = 0; h < 0x10000; ++h) {
+        if (((h >> 10) & 0x1F) == 0x1F) continue;
+        if (mok_half(mok_half_to_float((u16)h)) != h) { all = false; break; }
+    }
+    KV_CHECK(c, all);
+    KV_CHECK(c, mok_half(1.0f) == 0x3C00 && mok_half(-2.0f) == 0xC000 && mok_half(0.5f) == 0x3800);
+    KV_CHECK(c, mok_half(65520.0f) == 0x7C00 && mok_half(65504.0f) == 0x7BFF);
+    KV_CHECK(c, mok_half(5.96046448e-8f) == 0x0001 && mok_half(2.98023224e-8f) == 0x0000); // the smallest subnormal; half of it ties to even
+    KV_CHECK(c, mok_half(1.0f + 1.0f / 2048.0f) == 0x3C00 && mok_half(1.0f + 3.0f / 2048.0f) == 0x3C02); // ties to even
+    // Octahedral normals come back within 1e-4.
+    f32 worst = 0.0f;
+    for (i32 a = -10; a <= 10; ++a)
+        for (i32 b = -10; b <= 10; ++b) {
+            vec3 n = normalize(vec3{(f32)a, (f32)b, (f32)((a * b) % 7 - 3)});
+            if (length(n) == 0.0f) continue;
+            i16 e[2];
+            mok_oct_encode(n, e);
+            f32 d = length(mok_oct_decode(e) - n);
+            if (d > worst) worst = d;
+        }
+    KV_CHECK(c, worst < 1e-4f);
+}
+
+void test_mok_file(kv::TestCtx& c) {
+    using namespace kv;
+    c.begin("mok file");
+    MokWriter w;
+    small_model(w);
+    Array<u8> bytes;
+    bytes.alloc = mem_general();
+    w.write(bytes);
+    {
+        Aligned a(bytes);
+        MokView v;
+        const char* why = nullptr;
+        KV_CHECK(c, mok_read(a.p, a.n, &v, &why));
+        KV_CHECK(c, v.meshes.len == 1 && v.primitives.len == 1 && v.vertices.len == 3 && v.materials.len == 1 && v.nodes.len == 2 && v.roots.len == 1);
+        KV_CHECK(c, !strcmp(v.str(v.meshes[0].name), "tri") && !strcmp(v.str(v.materials[0].base_color_tex.path), "samples/red.ktex"));
+        KV_CHECK(c, !strcmp(v.str(v.nodes[0].extras), "{\"spawn\":1}") && v.nodes[1].parent == 0 && v.vertices[1].pos[0] == 30000);
+        // Wrong in each way the reader must catch.
+        KV_CHECK(c, !mok_read(a.p, a.n - 16, &v, &why));        // its size
+        a.p[0] ^= 1;
+        KV_CHECK(c, !mok_read(a.p, a.n, &v, &why));             // its magic
+        a.p[0] ^= 1;
+    }
+    w.free();
+    auto refused = [&](void (*spoil)(MokWriter&)) {
+        MokWriter bad;
+        small_model(bad);
+        spoil(bad);
+        Array<u8> b;
+        b.alloc = mem_general();
+        bad.write(b);
+        Aligned a(b);
+        MokView v;
+        const char* why = nullptr;
+        bool ok = mok_read(a.p, a.n, &v, &why);
+        b.free();
+        bad.free();
+        return !ok && why;
+    };
+    KV_CHECK(c, refused([](MokWriter& b) { u16 big = 7; memcpy(b.indices.data + 2, &big, 2); }));        // an index past the vertices
+    KV_CHECK(c, refused([](MokWriter& b) { b.nodes[0].parent = 1; }));                                    // a cycle
+    KV_CHECK(c, refused([](MokWriter& b) { b.primitives[0].material = 4; }));                             // a material past the end
+    KV_CHECK(c, refused([](MokWriter& b) { b.materials[0].normal_tex.path = 100000; }));                  // a string past the end
+    KV_CHECK(c, refused([](MokWriter& b) { b.primitives[0].vertex_count = 9; }));                         // vertices past the end
+    bytes.free();
+}
+
+void test_ktex(kv::TestCtx& c) {
+    using namespace kv;
+    c.begin("ktex");
+    // A 3 x 2 color image: black, white, black / white, black, white; full alpha.
+    const u8 px[6 * 4] = {0, 0, 0, 255, 255, 255, 255, 255, 0, 0, 0, 255, 255, 255, 255, 255, 0, 0, 0, 255, 255, 255, 255, 255};
+    Array<u8> out;
+    out.alloc = mem_general();
+    ktex_make(px, 3, 2, KtexFormat::RGBA8_SRGB, true, out);
+    Aligned a(out);
+    KtexView v;
+    const char* why = nullptr;
+    KV_CHECK(c, ktex_read(a.p, a.n, &v, &why));
+    KV_CHECK(c, v.levels == 2 && v.level_width[1] == 1 && v.level_height[1] == 1);
+    // The 1 x 1 level: two black and two white in linear light, half of white: sRGB 188.
+    KV_CHECK(c, v.pixels[1][0] == 188 && v.pixels[1][3] == 255);
+    // As data: the bytes' mean.
+    Array<u8> d;
+    d.alloc = mem_general();
+    ktex_make(px, 3, 2, KtexFormat::RGBA8_UNORM, true, d);
+    Aligned b(d);
+    KV_CHECK(c, ktex_read(b.p, b.n, &v, &why) && v.pixels[1][0] == 128);
+    // A 5 x 3 image: three levels, 5x3, 2x1, 1x1.
+    u8 big[5 * 3 * 4];
+    for (u32 i = 0; i < sizeof big; ++i) big[i] = (u8)(i * 37);
+    Array<u8> e;
+    e.alloc = mem_general();
+    ktex_make(big, 5, 3, KtexFormat::RGBA8_SRGB, true, e);
+    Aligned f(e);
+    KV_CHECK(c, ktex_read(f.p, f.n, &v, &why) && v.levels == 3 && v.level_width[1] == 2 && v.level_height[1] == 1);
+    KV_CHECK(c, !ktex_read(f.p, 20, &v, &why));
+    out.free(); d.free(); e.free();
+}

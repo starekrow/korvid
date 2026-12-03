@@ -117,8 +117,13 @@ end
 function M.command(conv, script, kind, vars, params)
     local argv
     if kind == "builtin" then
-        -- goldberg's own: its name, the source, and the asset path the result records.
-        return { script, vars["in"], vars.asset or vars.name }, {}
+        -- goldberg's own: its name, the source, and the asset path the result records; the
+        -- asset's metadata as a script would have it (the ktex converter's slot and mips).
+        local env, keys = {}, {}
+        for k, v in pairs(params or {}) do if type(v) ~= "table" then keys[#keys + 1] = k end end
+        table.sort(keys)
+        for _, k in ipairs(keys) do env[#env + 1] = "GOLDBERG_META_" .. k:upper():gsub("[^%w]", "_") .. "=" .. tostring(params[k]) end
+        return { script, vars["in"], vars.asset or vars.name }, env
     end
     if kind == "exe" then argv = { script } -- the program itself: no shell between
     elseif kind == "bat" then argv = { script, shell = true } -- a batch file is the shell's to run: host.run makes its line

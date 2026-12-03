@@ -14,12 +14,20 @@
     "kim":      { "runtime": false },
     "kimb":     { "runtime": true },
     "svg":      { "runtime": false },
-    "kshape":   { "runtime": true }
+    "kshape":   { "runtime": true },
+    "gltf":     { "runtime": false },
+    "blend":    { "runtime": false },
+    "texture3": { "runtime": false },
+    "model":    { "runtime": true },
+    "ktex":     { "runtime": true }
   },
 
   "converters": {
     "kim": { "from": "kim", "to": "kimb", "builtin": "kim", "outputs": ["*.kimb"] },
-    "svg": { "from": "svg", "to": "kshape", "builtin": "svg", "outputs": ["*.kshape"] }
+    "svg": { "from": "svg", "to": "kshape", "builtin": "svg", "outputs": ["*.kshape"] },
+    "gltf":  { "from": "gltf", "to": "model", "builtin": "gltf", "outputs": ["{stem}.mok", "?{stem}/*.ktex"] },
+    "blend": { "from": "blend", "to": "model", "builtin": "blend", "outputs": ["{stem}.mok", "?{stem}/*.ktex"] },
+    "ktex":  { "from": "texture3", "to": "ktex", "builtin": "ktex", "outputs": ["{stem}.ktex"] }
   },
 
   "rules": [
@@ -46,6 +54,13 @@
     { "match": "*.kimb",          "meta": { "type": "kimb" } },
     { "match": "*.svg",           "meta": { "type": "svg" } },
     { "match": "*.kshape",        "meta": { "type": "kshape" } },
+    { "match": "*.gltf",          "meta": { "type": "gltf" } },
+    { "match": "*.glb",           "meta": { "type": "gltf" } },
+    { "match": "*.blend",         "meta": { "type": "blend" } },
+    { "match": "*.blend1",        "meta": { "cook": false } },
+    { "match": "*.blend@",        "meta": { "cook": false } },
+    { "match": "*.mok",           "meta": { "type": "model" } },
+    { "match": "*.ktex",          "meta": { "type": "ktex" } },
 
     { "match": "*.berg",          "meta": { "cook": false } },
     { "match": "*.sh",            "meta": { "cook": false } },

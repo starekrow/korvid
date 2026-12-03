@@ -336,4 +336,33 @@ Choices the draft made that the slice can still turn:
 
 ## Status
 
-Not started. Slice 1's milestone 5 (D3D12 and Metal) comes first.
+Started ahead of slice 1's milestone 5 (D3D12 and Metal), by choice: the ports follow.
+
+Milestone 1 done on Linux:
+
+- `mok` (the formats and their checked readers), and the vendored cgltf 1.14, meshoptimizer
+  0.22 and MikkTSpace as modules of their own; MikkTSpace's `acos` and `cos` go through kv's
+  math, and meshoptimizer's float math is `sqrtf` and `fabsf`, so the cook gives the same bytes
+  everywhere.
+- goldberg's `gltf`, `blend` and `ktex` converters (built in), every output read back by its
+  own reader before it is written; the files a `.gltf` names are edges of its step (kim's
+  discovered edges, opened to the model cook); `?pattern` outputs, which a step may write none
+  of.
+- The sample models (`tools/viewer3/assets/samples`: the materials set, without DamagedHelmet,
+  whose license is partly non-commercial, and BoxTextured, whose texture is a trademark;
+  SciFiHelmet fetched by a pinned script, 29 MB) cook twice, on one thread and on every core,
+  to the same 37 files, held to Linux's hashes by `tools/model-cook-check.sh`. A `.blend` made
+  by script (`tools/viewer3/assets/blend`) cooks through Blender 5.3 to the same bytes twice,
+  its custom property in the node's extras.
+
+Found on the way:
+
+- **Textures are cooked by each model**, not once by path: goldberg's steps take one source,
+  and a texture's slot is known only from the model that binds it. Two models naming one image
+  each get a copy. Sharing needs a step whose inputs are the image and its slot, from whichever
+  models name it; left for when a project shares textures between models.
+- **JPEG**: glTF's images are often JPEG; stb_image's reader (no SIMD) decodes them in the cook.
+- **`blend` is a built-in**, not a shell converter: a shell converter's script must sit beside
+  a `.berg` under an asset root, and Blender's exporter belongs to goldberg.
+- **Uncompressed textures are large**: the samples cook to 240 MB, most of it SciFiHelmet's
+  four 2048 x 2048 maps with their levels. Compression (TM5) matters sooner than the P1 said.
