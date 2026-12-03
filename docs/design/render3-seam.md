@@ -115,6 +115,17 @@ Measured again (ship, gcc): `rocks` 1,277,835 bytes of text and `stones` 1,160,5
 than at milestone 1 each (the destroy call in each backend's core, the loader's entries),
 still with no `r3_`, `rw3_`, 3D math or `frame3` symbol in either.
 
+## Milestone 4: the CPU renderer
+
+The CPU's 3D half is `renderer-cpu/src/render3.cc` (renderer-cpu is not a unity build) and its
+triangle kernel `renderer-cpu-raster/src/raster3.cc` (nor is that one), which only render3.cc
+calls. The composite and the debug lines reach the 2D frame as quads whose pixels a function in
+render3.cc computes, through the game shaders' existing span path, so the 2D kernel
+(`raster.cc`, in every program) gained nothing. `cpu_quality` is a field of `RendererDesc` and
+an inline parser in `renderer.h`. Measured again (ship): `rocks` 1,278,283 bytes of text and
+`stones` 1,160,971, 448 more than at milestone 2 (the frame loop's `--cpu-quality` and the CPU
+renderer's `KV_CPU_QUALITY`), with no `r3_`, `rw3_` or `cpu3_` symbol in either.
+
 ## What the later milestones must keep
 
 - A backend's 3D half stays in sources named under `alone` (or in a module that is not a

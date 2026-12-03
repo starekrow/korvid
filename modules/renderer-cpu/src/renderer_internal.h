@@ -111,6 +111,7 @@ struct Renderer : RenderCore {
     // size; else the frame draws into `own` and the present scales it up into the window's
     // frame (window_*), nearest-neighbour, on the job threads. A window whose frames rotate
     // (iOS) also gets `own`, copied at the present: the tile cache needs last frame's pixels.
+    CpuQuality quality = CpuQuality::Good; // RendererDesc::cpu_quality or KV_CPU_QUALITY: render3's world at full or half size
     u32  scale_setting = 0;     // RendererDesc::cpu_scale or KV_CPU_SCALE; 0: the window's pixel_scale
     u32  scale = 1, logged_scale = 0, logged_width = 0; // this frame's, and what was last logged
     u32  logical_width = 0, logical_height = 0;

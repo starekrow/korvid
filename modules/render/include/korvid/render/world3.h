@@ -141,6 +141,13 @@ struct RenderWorld3 {
     u32            frames_in_flight = 2;
     Array<DebugLine3> debug_lines;     // drawn by the next frame with a view, then cleared (dev and debug builds)
     u64            rows_uploaded = 0;
+    // Moves with anything a picture of the world depends on but the view: an instance set or
+    // removed, a mesh or a material made, changed or destroyed, a tick that ends interpolation.
+    // A renderer that keeps last frame's picture (the CPU's) draws again only when it or the
+    // view moved; `sets_this_tick` says whether the alpha matters (rows set in the newest tick
+    // interpolate by it).
+    u64            version = 1;
+    u32            sets_this_tick = 0;
     u64            deltas_applied = 0;
 };
 

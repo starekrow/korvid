@@ -7,6 +7,7 @@
 #include "../src/renderer_internal.h"
 #include "korvid/renderer-cpu/module.h"
 #include "korvid/render/ui.h"
+#include "korvid/render/world3.h"
 #include "korvid/renderer-cpu/shader.h"
 #include "korvid/core/engine.h"
 #include "korvid/core/memory.h"
@@ -16,6 +17,8 @@
 #include "korvid/platform/module.h"
 #include <stdio.h>
 #include <string.h>
+
+namespace kv { namespace rb_cpu { RenderWorld3* r3_world(Renderer* r); } } // the 3D half's (src/render3.cc)
 
 namespace {
 
@@ -64,6 +67,53 @@ void test_headless(TestCtx& c) {
     KV_CHECK(c, rb_cpu::renderer_render(r, v) && r->target_width == 20 && r->target_height == 10);
     rb_cpu::renderer_destroy(r);
     KV_CHECK(c, rb_cpu::renderer_get(e) == nullptr);
+    engine_shutdown(e);
+}
+
+// The 3D world (render3): a box on the CPU. A frame like the last draws no tile and does not
+// draw the world again; a move draws the world again, and the tiles it changed.
+void test_tile_cache_3d(TestCtx& c) {
+    c.begin("renderer-cpu 3D and the tile hashes");
+    const ModuleDesc* const list[] = {&platform_module, &renderer_cpu_module};
+    Engine e;
+    KV_CHECK(c, engine_init(e, list));
+    RendererDesc d;
+    d.backend = RendererBackend::Cpu;
+    d.width = 200;
+    d.height = 130;
+    rb_cpu::Renderer* r = rb_cpu::renderer_create(e, d);
+    KV_CHECK(c, r != nullptr);
+    if (!r) { engine_shutdown(e); return; }
+    r->tile_cache = true;
+    RenderWorld3* w = rb_cpu::r3_world(r);
+    KV_CHECK(c, w != nullptr);
+    Vertex3 tri[3] = {{{-1, -1, 0}, {0, 0, 1}, {0, 0}, {1, 1, 1, 1}}, {{1, -1, 0}, {0, 0, 1}, {1, 0}, {1, 1, 1, 1}}, {{0, 1, 0}, {0, 0, 1}, {0, 1}, {1, 1, 1, 1}}};
+    MeshDesc md;
+    md.vertices = Span<const Vertex3>(tri, 3);
+    Handle mesh = rw3_mesh_create(*w, md);
+    Mesh3Delta ds[2] = {};
+    ds[0].kind = Mesh3DeltaKind::Tick;
+    ds[1].kind = Mesh3DeltaKind::Set;
+    ds[1].entity = Handle{7};
+    ds[1].state.mesh = mesh;
+    ds[1].state.placement = placement3_at(point3{0, 0, 0});
+    rw3_apply(*w, Span<const Mesh3Delta>(ds, 2));
+    w->has_view = true;
+    w->view = View3{};
+    w->view.position = point3{0, 0, 4};
+    RenderView v;
+    KV_CHECK(c, rb_cpu::renderer_render(r, v) && r->tiles_drawn == 12);
+    u8 corner = r->headless.data[(65 * 200 + 100) * 4]; // the triangle covers the centre
+    KV_CHECK(c, corner > 200);
+    KV_CHECK(c, rb_cpu::renderer_render(r, v) && r->tiles_drawn == 0 && r->tiles_skipped == 12);
+    // A move in a new tick: drawn again, at alpha 0 still where it was, so the tiles hash as before
+    // until the alpha moves.
+    ds[1].state.placement = placement3_at(point3{0.5f, 0, 0});
+    rw3_apply(*w, Span<const Mesh3Delta>(ds, 2));
+    v.alpha = 0.5f;
+    KV_CHECK(c, rb_cpu::renderer_render(r, v) && r->tiles_drawn == 12); // the composite covers every tile
+    KV_CHECK(c, rb_cpu::renderer_render(r, v) && r->tiles_drawn == 0);
+    rb_cpu::renderer_destroy(r);
     engine_shutdown(e);
 }
 
@@ -372,6 +422,7 @@ int main() {
     kv::TestCtx c;
     test_headless(c);
     test_tile_cache(c);
+    test_tile_cache_3d(c);
     test_region(c);
     test_image_edges(c);
     test_shader_registry(c);

@@ -12,6 +12,7 @@
 // lot. The defaults are a first guess, to be fixed by the first comparison of two backends
 // and not loosened after (docs/PRDs/Engine-Slice-7-PRD.md, R9).
 #include "korvid/kvimagetool/module.h"
+#include "flip.h"
 #include "korvid/core/format.h"
 #include "korvid/core/array.h"
 #include "korvid/core/cli.h"
@@ -49,6 +50,9 @@ struct PictureState {
     PathBuf    a, b, out; // out: --diff's directory, or png's; empty: none
     u32        threshold = 8, max_channel = 255;
     f32        max_fraction = 0.005f;
+    // --perceptual: FLIP's error (flip.h) instead, judged by its mean and percentiles.
+    bool       perceptual = false;
+    f32        ppd = 67.0f, max_mean = 0.005f, max_p99 = 0.08f, max_p999 = 0.15f;
     Array<Pic> pics;   // A's (count_a of them), then B's
     Array<i32> match;  // for each of A's: the index of its B in pics, or -1
     u32        count_a = 0;
@@ -155,13 +159,16 @@ bool gather(CliContext& ctx, PictureState& s, const char* path, bool* is_dir) {
 // ---- commands ----------------------------------------------------------------------------------
 
 // kvimagetool compare <a> <b> [--threshold N] [--max-fraction F] [--max-channel N] [--diff DIR]
+//                            [--perceptual [--ppd F] [--max-mean F] [--max-p99 F] [--max-p999 F]]
 void cmd_compare(CliContext& ctx, Span<const char* const> args) {
     PictureState* s = state(*ctx.engine);
     if (busy(ctx, s)) return;
-    const char* usage = "kvimagetool compare <a> <b> [--threshold N] [--max-fraction F] [--max-channel N] [--diff DIR]";
+    const char* usage = "kvimagetool compare <a> <b> [--threshold N] [--max-fraction F] [--max-channel N] [--diff DIR] "
+                        "[--perceptual [--ppd F] [--max-mean F] [--max-p99 F] [--max-p999 F]]";
     const char* pos[2] = {};
     u32 npos = 0;
     s->threshold = 8; s->max_fraction = 0.005f; s->max_channel = 255; s->out.clear();
+    s->perceptual = false; s->ppd = 67.0f; s->max_mean = 0.005f; s->max_p99 = 0.08f; s->max_p999 = 0.15f;
     for (u32 i = 0; i < args.len; ++i) {
         const char* a = args[i];
         bool has_value = i + 1 < args.len;
@@ -169,6 +176,11 @@ void cmd_compare(CliContext& ctx, Span<const char* const> args) {
         else if (!strcmp(a, "--max-channel") && has_value) { if (!cli_arg_u32(ctx, args[++i], "--max-channel", &s->max_channel)) return; }
         else if (!strcmp(a, "--max-fraction") && has_value) { if (!cli_arg_f32(ctx, args[++i], "--max-fraction", &s->max_fraction)) return; }
         else if (!strcmp(a, "--diff") && has_value) s->out.set(args[++i]);
+        else if (!strcmp(a, "--perceptual")) s->perceptual = true;
+        else if (!strcmp(a, "--ppd") && has_value) { if (!cli_arg_f32(ctx, args[++i], "--ppd", &s->ppd)) return; }
+        else if (!strcmp(a, "--max-mean") && has_value) { if (!cli_arg_f32(ctx, args[++i], "--max-mean", &s->max_mean)) return; }
+        else if (!strcmp(a, "--max-p99") && has_value) { if (!cli_arg_f32(ctx, args[++i], "--max-p99", &s->max_p99)) return; }
+        else if (!strcmp(a, "--max-p999") && has_value) { if (!cli_arg_f32(ctx, args[++i], "--max-p999", &s->max_p999)) return; }
         else if (a[0] == '-' && a[1] == '-') { ctx.fail("%s: unknown option '%s'", usage, a); return; }
         else if (npos < 2) pos[npos++] = a;
         else { ctx.fail("%s", usage); return; }
@@ -248,12 +260,36 @@ void write_png(Engine& e, PictureState& s, const char* name, const u8* rgb, u32 
     file.free(); // the write took a copy
 }
 
+// One pair by FLIP: its line, and its error map (grey, 0 to 255) when asked. B is the reference.
+bool compare_flip(Engine& e, PictureState& s, const Pic& a, const Pic& b) {
+    usize n = (usize)a.width * a.height;
+    f32* map = s.out.empty() ? nullptr : (f32*)alloc_in(s.general, n * 4);
+    FlipResult r;
+    flip_measure(s.general, b.rgb, a.rgb, a.width, a.height, s.ppd, &r, map);
+    bool ok = r.mean <= s.max_mean && r.p99 <= s.max_p99 && r.p999 <= s.max_p999;
+    say("%s %-28s FLIP mean %.4f, p99 %.4f, p99.9 %.4f, max %.4f (limits %.3f, %.3f, %.3f)", ok ? "ok  " : "FAIL", a.name.c_str(), r.mean, r.p99, r.p999,
+        r.max, s.max_mean, s.max_p99, s.max_p999);
+    if (map) {
+        u8* rgb = (u8*)alloc_in(s.general, n * 3);
+        if (rgb) {
+            for (usize i = 0; i < n; ++i) rgb[i * 3] = rgb[i * 3 + 1] = rgb[i * 3 + 2] = (u8)(map[i] * 255.0f + 0.5f);
+            LocalPath name;
+            name.setf("%s.flip.png", a.name.c_str());
+            write_png(e, s, name.c_str(), rgb, a.width, a.height);
+            free_in(s.general, rgb, n * 3);
+        }
+        free_in(s.general, map, n * 4);
+    }
+    return ok;
+}
+
 // One pair: its line, and its difference picture when asked and there is any. True if it passed.
 bool compare(Engine& e, PictureState& s, const Pic& a, const Pic& b) {
     if (a.width != b.width || a.height != b.height) {
         say("FAIL %-28s size %ux%u against %ux%u", a.name.c_str(), a.width, a.height, b.width, b.height);
         return false;
     }
+    if (s.perceptual) return compare_flip(e, s, a, b);
     usize n = (usize)a.width * a.height;
     u32 worst = 0;
     u64 over = 0;
@@ -394,7 +430,7 @@ void picture_shutdown(Engine&, ModuleInstance& self) {
 }
 
 constinit const CliCommandDesc k_commands[] = {
-    {.name = "kvimagetool compare", .help = "kvimagetool compare <a> <b> [--threshold N (8)] [--max-fraction F (0.005)] [--max-channel N (255)] [--diff DIR]: "
+    {.name = "kvimagetool compare", .help = "kvimagetool compare <a> <b> [--threshold N (8)] [--max-fraction F (0.005)] [--max-channel N (255)] [--diff DIR] [--perceptual [--ppd F (67)] [--max-mean F (0.005)] [--max-p99 F (0.08)] [--max-p999 F (0.15)]]: "
                                         "two pictures, or two directories by name, within a tolerance; exit 1 if any pair fails", .fn = cmd_compare},
     {.name = "kvimagetool png", .help = "kvimagetool png <file or dir> <out dir>: every picture as a PNG, to keep as a reference", .fn = cmd_png},
 };

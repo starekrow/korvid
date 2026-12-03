@@ -500,3 +500,41 @@ Beside Linux's AVX2 table above (1920 x 1080, every core; the same machine):
   | iPhone 15 Pro Max | 2796x1290 | 2796x1290 (scale 1) | 69 | 12 |
   | iPhone 15 Pro Max | 2796x1290 | 1398x645 (scale 2) | 20 | 47 |
   | iPhone 15 Pro Max | 2796x1290 | 932x430 (auto, 3) | 8.5 | 56 |
+
+## 3D slice 1: the world
+
+Dec 2, 2026 (docs/PRDs/3D-Slice-1-PRD.md, milestone 4). render3's 3D path on the CPU: the
+whole of it lives in `src/render3.cc`, compiled alone, and the triangle kernel in
+`renderer-cpu-raster`'s `src/raster3.cc`, which only that file calls, so a 2D program links
+neither (docs/design/render3-seam.md).
+
+- **The world image** is the target's size (`cpu_quality` Good) or half each way (Fast), RGBA
+  and depth in `f32`. The PRD said 16-bit linear light; floats hold the light past 1 that the
+  tonemap needs without choosing a range, and cost 16 bytes a pixel, which at 1280 x 720 is
+  15 MB. The tonemaps run per pixel in float, not through tables: Neutral is not a function
+  of each channel alone.
+- **The frame** (at the core's World point): each live row interpolated by alpha (lerp,
+  nlerp), its mesh's sphere culled against the frustum, the visible rows gathered by group in
+  the draw order, as the compute passes do; each triangle transformed, clipped in clip space
+  against the six planes (reverse-Z: near is depth = w, far depth = 0), projected into the
+  image, culled from behind unless two-sided, wound positive, binned into 64-pixel tiles; the
+  tiles a job each. The kernel: fixed-point edge functions in 1/256 pixel with the top-left
+  rule, depth tested greater, attributes over w and divided per pixel (perspective-correct),
+  nearest or bilinear repeat sampling of the decoded sRGB texels, mask by discard. One build
+  of it on every instruction set: the same bytes on every path.
+- **The composite and the debug lines** go into the pass's draws as quads whose pixels a
+  function computes (the game shaders' `CpuShaderFn` and its spans): the composite over the
+  whole target, alpha-blended, its color exposed and tonemapped with the world's alpha
+  (blending a straight color by its alpha is the premultiplied over); each debug line a quad
+  its width across, the line's depth carried in the quad's world coordinates and tested
+  against the world's depth. They are binned, hashed and drawn with the rest, in order.
+- **A still 3D frame draws no tile.** The world image is drawn again only when a key moves:
+  the world's version (every set, removal, mesh and material change, and a tick that ends
+  interpolation), the view, the target's size, the quality, the texture writes, and the alpha
+  while rows set in the newest tick interpolate by it. The composite's hash is the key, so
+  the tile cache does the rest. renderer-cpu's test checks it.
+- **Against Vulkan**, the gallery's 3D scenes at Good are within even the 2D tolerance
+  (8 levels, 0.5%): `depth3` and `tonemap3_none` are exact, the tonemaps within one level,
+  `cubes3`, `ortho3` and `debug3` a few pixels at texel edges under nearest sampling. By FLIP
+  the worst is a mean of 0.0014 and a 99.9th percentile of 0.061. Fast draws a different
+  picture by design (half the pixels, nearest), kept exact against `references/cpu-fast`.

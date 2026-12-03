@@ -76,6 +76,10 @@ Renderer* renderer_create(Engine& engine, const RendererDesc& desc) {
     r->shader_textures.alloc = ga;
     r->game_shaders = desc.cpu_shaders;
     r->scale_setting = desc.cpu_scale;
+    r->quality = desc.cpu_quality;
+    if (const char* q = getenv("KV_CPU_QUALITY")) {
+        if (!cpu_quality_parse(q, &r->quality)) KV_WARN(KV_RB_NAME, "KV_CPU_QUALITY=%s is not fast or good: ignored", q);
+    }
     if (const char* sc = getenv("KV_CPU_SCALE")) r->scale_setting = !strcmp(sc, "auto") ? 0u : (u32)atoi(sc);
     if (r->scale_setting > 8) r->scale_setting = 8;
     r->tile_hash.alloc = ga;

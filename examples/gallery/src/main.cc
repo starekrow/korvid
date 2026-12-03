@@ -10,7 +10,8 @@
 // every backend draws the same pixels. Textures are made here; the game shader and the post
 // shader are this module's own (shaders/). Neither reads the clock.
 //
-//   gallery [--out DIR] [--scene NAME]   (DIR: where the PPMs go, "." by default)
+//   gallery [--out DIR] [--scene NAME] [--headless] [--cpu-quality fast|good]
+//   (DIR: where the PPMs go, "." by default)
 #include "korvid/gallery/module.h"
 #include "korvid/platform/io.h"
 #include "korvid/core/format.h"
@@ -848,13 +849,15 @@ int run(int argc, char** argv) {
     Gallery g;
     RendererBackend backend = RendererBackend::Auto;
     bool headless = false, cpu_shaders = true;
+    CpuQuality quality = CpuQuality::Good;
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--out") == 0 && i + 1 < argc) g.out = argv[++i];
         else if (strcmp(argv[i], "--scene") == 0 && i + 1 < argc) only = argv[++i];
         else if (strcmp(argv[i], "--renderer") == 0 && i + 1 < argc && renderer_backend_parse(argv[i + 1], &backend)) ++i;
         else if (strcmp(argv[i], "--headless") == 0) { headless = true; backend = RendererBackend::Cpu; }
+        else if (strcmp(argv[i], "--cpu-quality") == 0 && i + 1 < argc && cpu_quality_parse(argv[i + 1], &quality)) ++i;
         else if (strcmp(argv[i], "--cpu-shaders") == 0 && i + 1 < argc && (!strcmp(argv[i + 1], "all") || !strcmp(argv[i + 1], "none"))) cpu_shaders = !strcmp(argv[++i], "all");
-        else { KV_ERROR("gallery", "unknown option '%s' (--out DIR, --scene NAME, --renderer auto|gpu|cpu, --cpu-shaders all|none, --headless)", argv[i]); return 2; }
+        else { KV_ERROR("gallery", "unknown option '%s' (--out DIR, --scene NAME, --renderer auto|gpu|cpu, --cpu-shaders all|none, --cpu-quality fast|good, --headless)", argv[i]); return 2; }
     }
     Engine e;
     if (!engine_init(e, kv_module_list())) return 1;
@@ -873,6 +876,7 @@ int run(int argc, char** argv) {
         rd.height = g.window ? g.window->height() : kHeight;
         rd.vsync  = false;
         rd.cpu_shaders = cpu_shaders;
+        rd.cpu_quality = quality;
         g.r = renderer_create(e, rd);
     }
     if (!g.r) rc = 1;

@@ -162,6 +162,7 @@ Handle rw3_mesh_create(RenderWorld3& w, const MeshDesc& desc) {
     Handle h = w.meshes.create(m);
     if (h.is_null()) { KV_ERROR("render3", "mesh '%s': the mesh table is full (%u)", name, kR3MaxMeshes); return h; }
     mark(w.mesh_dirty, h.index());
+    ++w.version;
     return h;
 }
 
@@ -180,6 +181,7 @@ void rw3_mesh_destroy(RenderWorld3& w, Handle mesh) {
     }
     w.meshes.destroy(mesh);
     mark(w.mesh_dirty, slot);
+    ++w.version;
 }
 
 // ---- materials ----------------------------------------------------------------------------
@@ -188,6 +190,7 @@ Handle rw3_material_create(RenderWorld3& w, const Material3Desc& desc) {
     Handle h = w.materials.create(record_of(desc));
     if (h.is_null()) { KV_ERROR("render3", "material '%s': the material table is full (%u)", desc.name ? desc.name : "", kR3MaxMaterials); return h; }
     mark(w.material_dirty, h.index());
+    ++w.version;
     return h;
 }
 
@@ -198,6 +201,7 @@ bool rw3_material_set(RenderWorld3& w, Handle material, const Material3Desc& des
     *m = record_of(desc);
     u32 row = material.index();
     mark(w.material_dirty, row);
+    ++w.version;
     u32 after = rw3_pipeline_of(m->desc);
     if (after != before) {
         for (Group3& g : w.groups) if (g.material == row) g.pipeline = after;
@@ -219,6 +223,7 @@ void rw3_material_destroy(RenderWorld3& w, Handle material) {
     }
     w.materials.destroy(material);
     mark(w.material_dirty, row);
+    ++w.version;
 }
 
 u32 rw3_material_row_of(const RenderWorld3& w, Handle material) {
@@ -239,6 +244,8 @@ void rw3_apply(RenderWorld3& w, Span<const Mesh3Delta> deltas) {
             // Rows keep their stamps: a row's current placement becomes its previous the
             // first time it is set in a later tick. Nothing is visited.
             ++w.tick;
+            if (w.sets_this_tick) ++w.version; // last tick's rows stop interpolating
+            w.sets_this_tick = 0;
             break;
         case Mesh3DeltaKind::Set: {
             const RenderMesh3State& st = d.state;
@@ -274,6 +281,8 @@ void rw3_apply(RenderWorld3& w, Span<const Mesh3Delta> deltas) {
             in->gpu.flags     = kR3Alive;
             in->gpu.view_mask = st.view_mask;
             mark(w.instance_dirty, slot);
+            ++w.sets_this_tick;
+            ++w.version;
             break;
         }
         case Mesh3DeltaKind::Remove: {
@@ -284,6 +293,7 @@ void rw3_apply(RenderWorld3& w, Span<const Mesh3Delta> deltas) {
             w.instances.destroy(w.instances.handle_at(slot));
             w.instance_of_entity.remove(d.entity);
             mark(w.instance_dirty, slot);
+            ++w.version;
             break;
         }
         }

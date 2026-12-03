@@ -417,7 +417,7 @@ Choices the draft made that the slice can still turn:
 
 ## Status
 
-Milestones 1, 2 and 3 done on Linux.
+Milestones 1 to 4 done on Linux.
 
 Milestone 1: the 3D math (`korvid/math/math3.h`, tested, the chain hash the same in debug,
 dev and ship), `Placement2` moved to `korvid/math/placement2.h`, `scene3`, and the seam: the
@@ -449,3 +449,14 @@ demo is in `tools/determinism-check.sh`: the same hashes on 1 and 16 threads, de
 Vulkan and the CPU renderer, and its tick-600 hash pinned to Linux's for the other platforms.
 Clean under Vulkan's validation. The free camera was written and its keys read, not flown by
 hand in this session.
+
+Milestone 4: the CPU renderer's 3D half (`renderer-cpu/src/render3.cc`, the triangle kernel
+`renderer-cpu-raster/src/raster3.cc`) at `cpu_quality` Good and Fast (`RendererDesc`,
+`--cpu-quality`, `KV_CPU_QUALITY`), with debug lines and the tile cache (a still 3D frame
+draws no tile); `kvimagetool compare --perceptual` (FLIP's LDR form, from the paper, not
+checked against NVIDIA's implementation); the CPU's references at both settings; the gallery's
+test exact on every kernel path at both; the render gate comparing the 3D scenes with Vulkan's
+by FLIP. Its limits come from Vulkan against the CPU at Good: the worst scene's mean 0.0014,
+99th percentile 0.040, 99.9th 0.061, set at 0.005, 0.08 and 0.15. One GPU only was at hand.
+The world image is `f32`, not the 16-bit the draft named, and the tonemaps run per pixel:
+`docs/design/renderer-cpu.md`, "3D slice 1", has why.

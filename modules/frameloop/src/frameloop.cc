@@ -262,6 +262,10 @@ bool parse_options(int argc, char** argv, FrameLoopConfig& cfg) {
             else if (n >= 1 && n <= 8) cfg.cpu_scale = (u32)n;
             else { KV_ERROR("frameloop", "--cpu-scale takes auto or 1 to 8, not '%s'", v); return false; }
         }
+        else if (strcmp(argv[i], "--cpu-quality") == 0 && i + 1 < argc) {
+            const char* v = argv[++i];
+            if (!cpu_quality_parse(v, &cfg.cpu_quality)) { KV_ERROR("frameloop", "--cpu-quality takes fast or good, not '%s'", v); return false; }
+        }
         else if (strcmp(argv[i], "--pacing") == 0 && i + 1 < argc) {
             const char* v = argv[++i];
             if (!strcmp(v, "demand")) cfg.pacing = Pacing::OnDemand;
@@ -365,7 +369,7 @@ bool parse_options(int argc, char** argv, FrameLoopConfig& cfg) {
         }
         else {
             KV_ERROR("frameloop", "usage: %s [--run-seconds N] [--quiet] [--validation|--no-validation] "
-                                  "[--no-vsync] [--renderer auto|gpu|cpu] [--cpu-shaders all|none] [--cpu-scale auto|N] [--borderless] [--transparent] [--hidden] [--hitch-ms N] [--hash] [--hash-systems] [--trace-events] [--threads N] [--size WxH] [--rate X] [--early-reads order|snapshot|ktable] "
+                                  "[--no-vsync] [--renderer auto|gpu|cpu] [--cpu-shaders all|none] [--cpu-scale auto|N] [--cpu-quality fast|good] [--borderless] [--transparent] [--hidden] [--hitch-ms N] [--hash] [--hash-systems] [--trace-events] [--threads N] [--size WxH] [--rate X] [--early-reads order|snapshot|ktable] "
                                   "[--profile FILE] [--prof-report] [--screenshot FILE] [--screenshot-frame N] [--screenshot-tick N] [--check-sort] [--cli-port N] [--cli-stdin] [--cli-ascii] [--pack FILE]... [--assets DIR] [--io sync|ring] [--idle-margin-ms N] [--no-idle] [--overlay] [--touchpad] [--capacity KTABLE=N]... [--sprite-rows N] [--spike-hunt] [--record FILE] [--replay FILE] [--goldberg PORT] [--no-goldberg]", argv[0]);
             return false;
         }
@@ -417,6 +421,7 @@ bool frameloop_startup(Engine& engine, ModuleInstance& self) {
     rd.backend       = s->config.renderer;
     rd.cpu_shaders   = s->config.cpu_shaders;
     rd.cpu_scale     = s->config.cpu_scale;
+    rd.cpu_quality   = s->config.cpu_quality;
     rd.native_window = s->window->native_handle();
     rd.width         = s->window->width();
     rd.height        = s->window->height();

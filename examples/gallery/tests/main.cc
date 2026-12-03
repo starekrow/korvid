@@ -95,7 +95,11 @@ int main() {
     KV_CHECK(c, run(4, argv) == 0);
     // Every scene the CPU draws, exactly as before, and within the tolerance of the GPU's.
     const char* const all[] = {"blends", "transform", "filter", "sort", "interpolate_0", "interpolate_50", "interpolate_90", "camera", "shaders", "ui"};
+    // The 3D scenes (3D slice 1): exact against the CPU's own; against Vulkan's by the
+    // perceptual measure, in the render gate (tools/render-gate.sh).
+    const char* const three[] = {"cubes3", "ortho3", "depth3", "tonemap3_none", "tonemap3_neutral", "tonemap3_filmic", "debug3"};
     for (const char* s : all) KV_CHECK(c, compare(dir.c_str(), "cpu", s, 0, 0.0));
+    for (const char* s : three) KV_CHECK(c, compare(dir.c_str(), "cpu", s, 0, 0.0));
     for (const char* s : all) KV_CHECK(c, compare(dir.c_str(), "vulkan", s, 8, 0.005));
     io_remove_tree(dir.c_str());
     // Every other set of kernels this build has and this CPU runs: the same bytes.
@@ -109,9 +113,17 @@ int main() {
         KV_CHECK(c, io_make_temp_dir("kv-gallery-cpu-path", dir));
         KV_CHECK(c, run(4, argv) == 0);
         for (const char* s : all) KV_CHECK(c, compare(dir.c_str(), "cpu", s, 0, 0.0));
+        for (const char* s : three) KV_CHECK(c, compare(dir.c_str(), "cpu", s, 0, 0.0));
         io_remove_tree(dir.c_str());
     }
     rb_cpu::cpu_raster_use(first);
+    // The 3D scenes at the fast setting: the world at half size, nearest.
+    KV_CHECK(c, io_make_temp_dir("kv-gallery-cpu-fast", dir));
+    char q0[] = "--cpu-quality", q1[] = "fast";
+    char* argv_fast[] = {a0, a1, q0, q1, a2, dir.data(), nullptr};
+    KV_CHECK(c, run(6, argv_fast) == 0);
+    for (const char* s : three) KV_CHECK(c, compare(dir.c_str(), "cpu-fast", s, 0, 0.0));
+    io_remove_tree(dir.c_str());
     // The fast path: no game shader runs.
     KV_CHECK(c, io_make_temp_dir("kv-gallery-cpu-none", dir));
     char* argv_none[] = {a0, a1, a3, a4, a2, dir.data(), nullptr};

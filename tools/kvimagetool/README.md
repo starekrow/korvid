@@ -14,6 +14,8 @@ built for the host (`platforms = { "host" }`) and links no system library: its c
 kvimagetool compare A B                     # two pictures, or two directories by name
 kvimagetool compare A B --diff DIR          # and each pair that differs at all, amplified x8, as DIR/<name>.diff.png
 kvimagetool compare A B --threshold 8 --max-fraction 0.005 --max-channel 255
+kvimagetool compare A B --perceptual        # by FLIP's perceptual error instead (B the reference)
+kvimagetool compare A B --perceptual --diff DIR   # and each pair's error map as DIR/<name>.flip.png
 kvimagetool png A DIR                       # every picture of A as DIR/<name>.png
 kvimagetool help
 ```
@@ -39,6 +41,24 @@ differently and an edge may land a pixel over, so a few pixels off by a little a
 expected; a wrong blend, a missing layer, a sort out of order or a picture upside down
 changes many pixels by a lot. The defaults are a first guess, to be fixed by the first
 comparison of two backends and not loosened after (`docs/PRDs/Engine-Slice-7-PRD.md`, R9).
+
+**The perceptual measure** (`--perceptual`, 3D slice 1) is the LDR form of NVIDIA's FLIP
+(Andersson et al., HPG 2020), written here from the paper in `src/flip.cc` with the engine's
+math, so it gives the same numbers everywhere. Each pixel's error is in [0, 1]: a color
+difference seen through the eye's contrast sensitivity at `--ppd` pixels per degree (67, a 4K
+monitor 0.7 m wide at 0.7 m), raised where an edge or a point differs. The line gives its
+mean, its 99th and 99.9th percentiles and its largest:
+
+```
+ok   gallery_cubes3               FLIP mean 0.0004, p99 0.0113, p99.9 0.0320, max 0.2507 (limits 0.005, 0.080, 0.150)
+```
+
+A pair passes when the mean, the 99th and the 99.9th percentile are each at most
+`--max-mean` (0.005), `--max-p99` (0.08) and `--max-p999` (0.15). The defaults are what
+Vulkan against the CPU renderer showed on the gallery's 3D scenes at its good setting (the
+worst: mean 0.0014, 99th 0.040, 99.9th 0.061), with room; the render gate compares the 3D
+scenes this way and the 2D ones as before. It has not been checked against NVIDIA's own
+implementation.
 
 Engine flags go first: `kvimagetool --verbose compare ...`. The exit status is 0 when every
 pair passes and everything was written, 1 when a pair failed or a file would not read,

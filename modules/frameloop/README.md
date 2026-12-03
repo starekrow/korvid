@@ -135,6 +135,7 @@ renders once.
 | `--renderer auto\|gpu\|cpu` | which bound backend draws (`FrameLoopConfig::renderer`) |
 | `--cpu-shaders all\|none` | whether the CPU renderer runs game shaders |
 | `--cpu-scale auto\|N` | the CPU renderer's window pixels per drawn pixel, 1 to 8 |
+| `--cpu-quality fast\|good` | the CPU renderer's 3D detail: `good` (the default) draws the world at the target's size with each material's filter, `fast` at half that each way, nearest (`KV_CPU_QUALITY` too) |
 | `--borderless` | no title bar; sidesteps the GNOME Wayland resize stall |
 | `--transparent` | an alpha channel and no frame: what is clear shows the desktop, where it composites (`FrameLoopConfig::transparent`) |
 | `--hidden` | the main window opened hidden, shown only when something shows it (`FrameLoopConfig::hidden`) |

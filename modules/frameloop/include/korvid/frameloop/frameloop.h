@@ -64,6 +64,7 @@ struct FrameLoopConfig {
     // game's choice: its frames redraw most of the window. 1: every pixel, a tool's: sharp
     // text, and its frames cost only what changed.
     u32         cpu_scale   = 0;
+    CpuQuality  cpu_quality = CpuQuality::Good; // --cpu-quality fast|good: the CPU renderer's 3D detail (RendererDesc::cpu_quality)
     bool        exit_on_close  = true;  // the main window's CloseRequested -> ExitRequested
     bool        exit_on_escape = true;  // Escape held    -> ExitRequested
     f64         run_seconds    = -1.0;  // >= 0: ExitRequested after this long (smoke tests)

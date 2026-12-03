@@ -99,9 +99,24 @@ step "gallery (headless): exact against references/cpu, within tolerance of refe
 if "$dev/kvimagetool$exe" compare "$out" "$refs" --threshold 0 --max-fraction 0 --max-channel 0 >"$out/compare.log" 2>&1; then
     pass "$(tail -1 "$out/compare.log")"
 else fail "gallery differs from references/cpu"; cat "$out/compare.log"; fi
+# The 3D scenes (3D slice 1) against Vulkan's by the perceptual measure; the rest as before.
+mkdir -p "$out/3d"
+for f in "$out"/gallery_*3.ppm "$out"/gallery_*3_*.ppm; do [ -f "$f" ] && mv "$f" "$out/3d/"; done
 if "$dev/kvimagetool$exe" compare "$out" examples/gallery/references/vulkan >"$out/compare-vulkan.log" 2>&1; then
     pass "against Vulkan's: $(tail -1 "$out/compare-vulkan.log")"
 else fail "gallery outside the tolerance of Vulkan's"; cat "$out/compare-vulkan.log"; fi
+if "$dev/kvimagetool$exe" compare "$out/3d" examples/gallery/references/vulkan --perceptual >"$out/compare-vulkan-3d.log" 2>&1; then
+    pass "3D against Vulkan's, perceptual: $(tail -1 "$out/compare-vulkan-3d.log")"
+else fail "3D scenes outside the perceptual limits of Vulkan's"; cat "$out/compare-vulkan-3d.log"; fi
+step "gallery (headless, --cpu-quality fast): the 3D scenes exact against references/cpu-fast"
+mkdir -p "$out/fast"
+fast_out=$native_out/fast
+(cd "$dev" && ./gallery$exe --headless --cpu-quality fast --out "$fast_out" >"$OLDPWD/$out/gallery-fast.log" 2>&1) || fail "gallery did not run (see $out/gallery-fast.log)"
+mkdir -p "$out/fast3d"
+for f in "$out"/fast/gallery_*3.ppm "$out"/fast/gallery_*3_*.ppm; do [ -f "$f" ] && mv "$f" "$out/fast3d/"; done
+if "$dev/kvimagetool$exe" compare "$out/fast3d" examples/gallery/references/cpu-fast --threshold 0 --max-fraction 0 --max-channel 0 >"$out/compare-fast.log" 2>&1; then
+    pass "$(tail -1 "$out/compare-fast.log")"
+else fail "the fast setting's 3D scenes differ from references/cpu-fast"; cat "$out/compare-fast.log"; fi
 else
 step "gallery: exact against references/$backend"
 (cd "$dev" && ./gallery$exe --out "$native_out" >"$OLDPWD/$out/gallery.log" 2>&1) || fail "gallery did not run (see $out/gallery.log)"

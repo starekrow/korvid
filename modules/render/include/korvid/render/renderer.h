@@ -21,6 +21,17 @@ struct Renderer; // opaque; owned by the backend module, which destroys it at it
 // binds that can draw here, else the CPU renderer. Gpu and Cpu insist on that kind.
 enum class RendererBackend : u8 { Auto, Gpu, Cpu };
 
+enum class CpuQuality : u8 { Good, Fast };
+// "fast" or "good" (a --cpu-quality flag's word, KV_CPU_QUALITY's) into `out`; false for anything else.
+inline bool cpu_quality_parse(const char* word, CpuQuality* out) {
+    auto is = [](const char* a, const char* b) { while (*a && *a == *b) { ++a; ++b; } return *a == *b; };
+    if (!word) return false;
+    if (is(word, "good")) *out = CpuQuality::Good;
+    else if (is(word, "fast")) *out = CpuQuality::Fast;
+    else return false;
+    return true;
+}
+
 struct RendererDesc {
     RendererBackend backend = RendererBackend::Auto; // as renderer_choose takes it, when nothing has chosen yet
     void* native_window = nullptr; // HostWindow::native_handle(); null for the CPU renderer is headless
@@ -38,6 +49,9 @@ struct RendererDesc {
     u32   sprite_rows   = 0;       // the sprite tables' first size, a hint (0: the backend's default); they grow past it
     bool  cpu_shaders   = true;    // the CPU renderer: game shaders run (false: their materials draw with their blend's pipeline, and no post pass)
     u32   cpu_scale     = 0;       // the CPU renderer: draws 1 pixel for N x N of the window's, scaled up to it (0: auto, the window's pixel_scale rounded down)
+    // The CPU renderer's 3D detail (render3): Good draws the world at the target's size with
+    // each material's filter; Fast at half that each way, nearest, scaled up in the composite.
+    CpuQuality cpu_quality = CpuQuality::Good;
 };
 
 // Pixel formats the outer engine may hand over. Cooked assets arrive in one of these;
