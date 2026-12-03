@@ -101,4 +101,4 @@ the [module catalog](README.md#modules) has everything.
 
 ## Not built yet
 
-- **3D, physics, more animation types:** on the roadmap in [the project README](../README.md)
+- **3D, physics, more animation types:** on the roadmap in [the project README](../README.md); 3D is planned in [the 3D roadmap](PRDs/3D-Roadmap.md)
