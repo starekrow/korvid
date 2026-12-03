@@ -3,4 +3,5 @@
 -- wants names beyond ASCII names idna_small or idna_full beside it (net slice 1, N11).
 module "idna" {
   deps = { "core" },
+  test_files = { "modules/idna_full/data/IdnaTestV2.txt" }, -- Punycode there and back over every label of Unicode's test file
 }
