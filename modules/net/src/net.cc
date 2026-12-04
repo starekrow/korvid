@@ -50,9 +50,27 @@ void net_give_work(NetState& s, bool from_main) {
     }
 }
 
-namespace {
+void net_lookup_answered(void* user) { net_give_work(*(NetState*)user, false); }
 
-void lookup_answered(void* user) { net_give_work(*(NetState*)user, false); }
+bool net_name_ascii(const char* host, PathBuf& ascii, i32* err) {
+    NetAddr literal;
+    if (net_addr_parse(host, &literal, 0)) { ascii.set(host); return true; } // an address: the platform answers it, or refuses one with a port
+    const char* why = nullptr;
+    i32 e = 0;
+    if (idna_to_ascii(host, ascii, &why, &e)) return true;
+    KV_WARN("net", "'%s': %s", host, why ? why : os_error_text(e));
+    if (err) *err = e ? e : (i32)Err::Invalid;
+    return false;
+}
+
+bool net_is_localhost(const char* name) {
+    usize n = strlen(name);
+    if (n && name[n - 1] == '.') --n;
+    if (n < 9 || strncmp(name + n - 9, "localhost", 9) != 0) return false;
+    return n == 9 || name[n - 10] == '.';
+}
+
+namespace {
 
 // The answer as a completion's bytes, from the request's allocator.
 IoBytes answer_bytes(Allocator* alloc, const NetAddrs& a) {
@@ -83,18 +101,8 @@ void done_lookup(NetState& s, Array<NetDone>& out, NetLookup& l, i32 err, const 
 
 // A lookup taken from the inbox: its name made ASCII, then waiting its turn.
 void lookup_begin(NetState& s, Array<NetDone>& out, NetLookup& l) {
-    NetAddr literal;
-    if (net_addr_parse(l.host.c_str(), &literal, 0)) {
-        l.ascii.set(l.host.c_str()); // an address: the platform answers it, or refuses one with a port
-    } else {
-        const char* why = nullptr;
-        i32 err = 0;
-        if (!idna_to_ascii(l.host.c_str(), l.ascii, &why, &err)) {
-            KV_WARN("net", "lookup of '%s': %s", l.host.c_str(), why ? why : os_error_text(err));
-            done_lookup(s, out, l, err ? err : (i32)Err::Invalid, nullptr);
-            return;
-        }
-    }
+    i32 err = 0;
+    if (!net_name_ascii(l.host.c_str(), l.ascii, &err)) { done_lookup(s, out, l, err, nullptr); return; }
     s.waiting.push(l);
 }
 
@@ -109,18 +117,9 @@ u32 next_waiting(const NetState& s) {
     return best;
 }
 
-// localhost, or a name under it: answered by the platform, never by a resolver or a seam.
-bool is_localhost(const char* name) {
-    usize n = strlen(name);
-    if (n && name[n - 1] == '.') --n;
-    const char* tail = "localhost";
-    if (n < 9 || strncmp(name + n - 9, tail, 9) != 0) return false;
-    return n == 9 || name[n - 10] == '.';
-}
-
 void lookup_start(NetState& s, Array<NetDone>& out, NetLookup& l, const NetSeams& seams) {
     NetAddr literal;
-    bool platform_answers = net_addr_parse(l.ascii.c_str(), &literal, 0) || is_localhost(l.ascii.c_str());
+    bool platform_answers = net_addr_parse(l.ascii.c_str(), &literal, 0) || net_is_localhost(l.ascii.c_str());
     if (seams.answer && !platform_answers) {
         f64 after = 0.0;
         l.seam = true;
@@ -130,7 +129,7 @@ void lookup_start(NetState& s, Array<NetDone>& out, NetLookup& l, const NetSeams
         return;
     }
     i32 err = 0;
-    l.job = net_lookup_start(l.ascii.c_str(), l.port, l.only, lookup_answered, &s, &err);
+    l.job = net_lookup_start(l.ascii.c_str(), l.port, l.only, net_lookup_answered, &s, &err);
     if (!l.job) { done_lookup(s, out, l, err ? err : (i32)Err::Io, nullptr); return; }
     s.running.push(l);
 }
@@ -183,17 +182,16 @@ void pass(NetState& s, f64* wait_until) {
     seams = s.seams;
     os_mutex_unlock(&s.lock);
     // What the last wait found, onto the connections it was about (built in their order).
-    if (s.items.len == s.conns.len)
-        for (u32 i = 0; i < s.items.len; ++i) { s.conns[i]->ready |= s.items[i].got; s.items[i].got = 0; }
+    for (u32 i = 0; i < s.items.len; ++i) { s.item_conns[i]->ready |= s.items[i].got; s.items[i].got = 0; }
     for (NetCmd& c : cmds) {
         if (c.kind == NetCmdKind::Lookup) lookup_begin(s, out, c.lookup);
-        else if (c.kind == NetCmdKind::Connect) net_conn_begin(s, out, c.h, c.connect, c.owner);
+        else if (c.kind == NetCmdKind::Connect) net_conn_begin(s, out, c.h, c.connect, c.owner, seams);
         else if (c.kind == NetCmdKind::Nodelay) net_conn_nodelay(s, c.conn, c.on);
         else if (c.kind == NetCmdKind::Cancel) { if (!net_conn_cancel(s, out, c.h)) lookup_cancel(s, out, c.h); }
     }
     cmds.clear();
     f64 t = now();
-    net_conns_serve(s, out, t, !s.threaded);
+    net_conns_serve(s, out, t, !s.threaded, seams);
     for (u32 i = 0; i < s.running.len;) {
         if (lookup_poll(s, out, s.running[i], t)) { unlist(s.running, i); continue; }
         ++i;
@@ -372,6 +370,7 @@ bool net_attach(IoQueue& q, Allocator* storage, u32 max_conns, NetBackend b) {
     s->waiting.alloc = s->running.alloc = storage;
     s->conns.alloc = storage;
     s->items.alloc = storage;
+    s->item_conns.alloc = storage;
     os_mutex_init(&s->lock);
     IoProvider p;
     p.name = "net";
@@ -442,14 +441,15 @@ Handle net_connect(IoQueue& q, const NetConnectRequest& req) {
         k.to = req.to;
         if (!k.to.port) k.to.port = req.port;
         net_addr_format(k.to, k.host, sizeof k.host, false);
-    } else if (req.host && net_addr_parse(req.host, &k.to, req.port)) {
-        format(k.host, sizeof k.host, "%s", req.host);
+    } else if (req.host && *req.host) {
+        format(k.host, sizeof k.host, "%s", req.host); // a name, or a literal: the thread's to read
+        k.port = req.port;
+        if (!net_addr_parse(req.host, &k.to, req.port)) k.to = NetAddr{};
     } else {
-        KV_ERROR("net", "net_connect: %s%s%s: an address, for now (a name comes with net slice 2's milestone 4)",
-                 req.host ? "'" : "", req.host ? req.host : "no host", req.host ? "'" : "");
+        KV_ERROR("net", "net_connect: no host and no address");
         return Handle{};
     }
-    if (!k.to.port) { KV_ERROR("net", "net_connect to %s: no port", k.host); return Handle{}; }
+    if (!k.to.port && !k.port) { KV_ERROR("net", "net_connect to %s: no port", k.host); return Handle{}; }
     char what[320];
     format(what, sizeof what, "connect %s", k.host);
     Handle h = io_provider_begin(q, s->provider, what, req.priority, req.user, req.owner);

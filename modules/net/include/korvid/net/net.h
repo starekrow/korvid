@@ -71,7 +71,7 @@ bool   net_lookup_result(const IoCompletion& c, NetAddrs* out);
 // socket and TCP's window tells the peer; at `out_limit` write says false. A close hands
 // what is queued to the thread, which sends it for 5 seconds at most.
 struct NetConnectRequest {
-    const char* host     = nullptr;   // a literal address (a name comes with the race, M4); copied
+    const char* host     = nullptr;   // a name or a literal address; copied
     u16         port     = 0;
     NetAddr     to;                   // or an address, when its family is set
     f64         seconds  = 30.0;      // the whole connect: then Err::TimedOut
@@ -81,7 +81,15 @@ struct NetConnectRequest {
     u64         user     = 0;
     const void* owner    = nullptr;   // the request's, and its stream's: drain closes it
 };
-// The request's handle; null with a log line for no address, or a provider at its count.
+// The request's handle; null with a log line for no host, no port, or a provider at its count.
+//
+// By name: `idna` and the lookup on the thread, then RFC 8305's race: the addresses
+// interleaved by family, IPv6 first; the first attempt at once, another every 250 ms
+// while the earlier ones are silent; one that fails outright starts the next at once; the
+// first to connect wins and the rest are closed. At most 8 addresses. One deadline for
+// all of it: the OS's own never ends a connect. A failure is one log line naming each
+// address and what it said; the completion's error is the last attempt's, Err::TimedOut
+// at the deadline, or the lookup's. A cancel closes every attempt.
 Handle net_connect(IoQueue& q, const NetConnectRequest& req);
 
 // What only a socket can say (stream_info has the rest): where it went and from where,
@@ -110,13 +118,42 @@ struct NetStats {
 };
 bool net_stats(const IoQueue& q, NetStats* out);
 
+// ---- Connect by name, for code that waits (N16, Decided 4) ------------------------------------
+// The same idna, lookup and race on the caller's thread, with no queue and no net thread:
+// for straight-line code and tools. A NetStream means what NetSocket's blocking calls
+// mean, `ended` included; it is its own type so that slice 3 puts TLS behind it with no
+// caller's code changed. Not a queue's stream: no queue, no thread, read by the thread
+// that waits on it. Blocking: a dev or debug build warns when a paced loop's system
+// makes the call.
+struct NetStream {
+    NetSocket sock; // plain TCP in this slice
+    bool    is_open() const { return sock.is_open(); }
+    bool    ended() const { return sock.ended; }
+    i32     error() const { return sock.error; }
+    // Bytes; 0 when the time ran out; -1 when no more will come (seconds < 0: as long as it takes).
+    i32     read(void* buf, u32 cap, f64 seconds = -1.0) { return sock.read(buf, cap, seconds); }
+    bool    write_now(const void* data, u32 size, f64 seconds = -1.0) { return sock.write_now(data, size, seconds); }
+    bool    shut_write(f64 seconds = -1.0) { return sock.shut_write(seconds); }
+    void    close() { sock.close(); sock.out.free(); }
+    NetAddr peer() const { return sock.peer; }
+    NetAddr local() const { return sock.local; }
+};
+// False with *err (Err::NoName, Refused, TimedOut, Invalid, idna's NotSupported) and one
+// log line naming what was tried.
+bool net_connect_now(const char* host, u16 port, NetStream* out, f64 seconds, i32* err = nullptr);
+
 // ---- For tests (N20) -------------------------------------------------------------------------
 // A lookup's answer given by the test, in place of the platform's helper: `answer` is
 // called on the net thread with the ASCII name and returns 0 with *out filled, or an
 // error; *after (0 by default) holds the answer back that many seconds, as a slow
 // resolver would. Null: the platform's again.
+//
+// `attempt` is asked before each connect of a race: 0 connects for real; Err::TimedOut
+// makes the address silent (never answers: loopback cannot drop packets); another error
+// fails the attempt with it after *after seconds.
 struct NetSeams {
     i32  (*answer)(void* user, const char* host, u16 port, NetFamily only, NetAddrs* out, f64* after) = nullptr;
+    i32  (*attempt)(void* user, const NetAddr& to, f64* after) = nullptr;
     void* user = nullptr;
 };
 void net_set_seams(IoQueue& q, const NetSeams& seams);

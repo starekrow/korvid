@@ -1,6 +1,6 @@
 # Net Slice 2 — The net thread, on the I/O queue
 
-Dec 3, 2026 · reviewed Dec 3 (see Decided) · milestones 1 to 3 built on Linux
+Dec 3, 2026 · reviewed Dec 3 (see Decided) · milestones 1 to 4 built on Linux
 
 ## Goal and exit criteria
 
@@ -674,3 +674,34 @@ Dec 3, 2026, at review. The first three in the first pass, the rest in the secon
 - Clean under `--sanitize thread` and `--sanitize address,undefined` (UBSan found a
   `memcpy` of an empty script from null, fixed). Every suite on linux-debug, linux-dev
   and linux-ship; `--no-unity` in all three.
+
+**Milestone 4, connect by name (N16): built on Linux, Dec 3.**
+
+- **`net_connect` by name**: `idna` on the thread (a literal skips it), the lookup on the
+  platform's helper or the test's seam, then the race (`race.cc`, a `NetRace` the thread
+  and the blocking twin share): interleaved by family, IPv6 first, the first attempt at
+  once, another every 250 ms while the earlier ones are silent, the next at once after an
+  outright failure, the first up wins and the rest are closed; 8 addresses at most. One
+  deadline for all of it. A failure is one log line naming each address and what it said,
+  and the completion's error is the last attempt's, `Err::TimedOut`, or the lookup's.
+  A cancel closes every attempt. A connect's lookup does not take one of `net_lookup`'s
+  4 slots.
+- **`NetStream` and `net_connect_now(host, port, ...)`** (Decided 4), in `net` since `idna`
+  is: the same name conversion, `net_lookup_now` and the race on the caller's thread,
+  waiting in `net_wait_many`. `NetStream` holds a `NetSocket` and forwards its blocking
+  calls.
+- **The seam for attempts** (N20): `NetSeams::attempt`, asked before each connect of a
+  race: silent, or failing after a time.
+- **Tests** (`name_test.cc`, thread and Inline): `localhost` with both families listening
+  reaches `::1`; with only `127.0.0.1` listening it reaches it in 1 to 2 ms (the refusal
+  at `::1` starts the next at once); `::1` silent, `127.0.0.1` wins after 0.252 s; both
+  silent, `Err::TimedOut` at 0.60 s with the line
+  `connect to both.test:9: timed out ([::1]:9 no answer, 127.0.0.1:9 no answer; after 0.60 s)`;
+  a cancel during the race; refused at both (`Err::Refused`), no such name, a name `idna`
+  refuses. The blocking twin: an echo over `localhost`, the end, refusals.
+- **By hand**: `KV_NET_LIVE=1 net_tests` connects to `example.com:80` by name on the queue:
+  `[2606:4700:10::ac42:93f3]:80`, the lookup 1 ms, the connect 24 ms. The case of IPv6
+  routed to nowhere, to see the quarter second on a real network, is not done: it needs a
+  blackhole route, which this machine's user cannot add; the seam's case stands for it.
+- Clean under both sanitizers; every suite on linux-debug, linux-dev and linux-ship;
+  `--no-unity` in all three.
