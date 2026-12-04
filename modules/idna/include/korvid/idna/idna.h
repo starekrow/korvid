@@ -37,15 +37,15 @@ namespace kv {
 //                           what would be needed; the first such refusal is also logged
 // *why is static text or the calling thread's buffer, good until its next call here, as
 // os_error_text's is. A name past kIdnaMaxName bytes is refused before any work.
-bool idna_to_ascii(const char* name, PathBuf& out, const char** why = nullptr, i32* err = nullptr);
+bool idna_from_utf8(const char* name, PathBuf& out, const char** why = nullptr, i32* err = nullptr);
 // The other way, for showing a person: each `xn--` label that decodes and passes the checks
 // becomes what it stands for, and every other label stays as it is (lower-cased, where the
 // label is ASCII; a label beyond ASCII is not mapped). The bidi rule is the whole name's:
 // beside a right-to-left label, one that breaks it stays `xn--`. Never fails: a name it can
 // do nothing with comes back as it came.
-void idna_to_unicode(const char* name, PathBuf& out);
+void idna_to_utf8(const char* name, PathBuf& out);
 
-// The longest name, in bytes of UTF-8, idna_to_ascii will look at.
+// The longest name, in bytes of UTF-8, idna_from_utf8 will look at.
 constexpr u32 kIdnaMaxName = 1024;
 
 // ---- Punycode (RFC 3492) -----------------------------------------------------------------

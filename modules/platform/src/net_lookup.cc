@@ -106,7 +106,7 @@ Checked check(const char* host, u16 port, NetFamily only, NetAddrs* out, i32* er
     }
     if (!is_dns_ascii(host, n)) {
         KV_WARN("net", "lookup of '%s': a name here is ASCII letters, digits, hyphens and dots, as DNS holds it; "
-                "idna_to_ascii (module idna) turns a name as people write it into that", host);
+                "idna_from_utf8 (module idna) turns a name as people write it into that", host);
         os_fail(err, Err::Invalid);
         return Checked::Refused;
     }

@@ -97,7 +97,7 @@ net thread's.
 - asking how a connect went (`link()`), and the retry of one that failed;
 - restating a watch every pump (`watch_sockets`), which goes altogether;
 - a listener's `socket`, `bind` and `listen`: `net_listen` is a request;
-- **`idna_to_ascii`**: the name is converted on the net thread, and a refusal is a
+- **`idna_from_utf8`**: the name is converted on the net thread, and a refusal is a
   completion. It is table lookups and a normalization, microseconds, but it does not
   need the tick;
 - every allocation for a connection: both queues are made by the thread before the
@@ -770,3 +770,8 @@ Dec 3, 2026, at review. The first three in the first pass, the rest in the secon
   `asset` links `platform`, whose queue this slice changed, so it is noted here.
 - Clean under both sanitizers; every other suite on linux-debug, linux-dev and
   linux-ship; `--no-unity` in all three.
+
+**Renamed, Dec 3, at the owner's word**: `idna_to_ascii` is `idna_from_utf8` and
+`idna_to_unicode` is `idna_to_utf8`, in the code and every living document. The function
+takes a name as UTF-8 and gives its IDNA form; the old name said only what the common
+case gives back. [Net Slice 1](Net-Slice-1-PRD.md) keeps the names it was built with.

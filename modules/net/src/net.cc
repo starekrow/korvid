@@ -58,7 +58,7 @@ bool net_name_ascii(const char* host, PathBuf& ascii, i32* err) {
     if (net_addr_parse(host, &literal, 0)) { ascii.set(host); return true; } // an address: the platform answers it, or refuses one with a port
     const char* why = nullptr;
     i32 e = 0;
-    if (idna_to_ascii(host, ascii, &why, &e)) return true;
+    if (idna_from_utf8(host, ascii, &why, &e)) return true;
     KV_WARN("net", "'%s': %s", host, why ? why : os_error_text(e));
     if (err) *err = e ? e : (i32)Err::Invalid;
     return false;

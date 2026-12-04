@@ -419,7 +419,7 @@ void idna_use(const IdnaTables* tables) {
 
 const char* idna_tables() { return g_tables->name; }
 
-bool idna_to_ascii(const char* name, PathBuf& out, const char** why, i32* err) {
+bool idna_from_utf8(const char* name, PathBuf& out, const char** why, i32* err) {
     out.clear();
     if (why) *why = "";
     if (!name || !*name) return fail(out, why, err, Err::Invalid, "an empty name");
@@ -448,7 +448,7 @@ bool idna_to_ascii(const char* name, PathBuf& out, const char** why, i32* err) {
     return small_to_ascii(name, (u32)n, out, why, err);
 }
 
-void idna_to_unicode(const char* name, PathBuf& out) {
+void idna_to_utf8(const char* name, PathBuf& out) {
     out.clear();
     if (!name) return;
     usize n = strnlen(name, (usize)kIdnaMaxName + 1);
