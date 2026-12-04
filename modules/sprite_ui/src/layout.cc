@@ -10,6 +10,7 @@
 #include "korvid/core/utf8.h"
 #include "korvid/render/renderer.h"
 #include "korvid/math/scalar.h"
+#include <stdlib.h>
 #include <string.h>
 
 namespace kv {

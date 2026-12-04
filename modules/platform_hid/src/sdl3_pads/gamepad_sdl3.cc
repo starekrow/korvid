@@ -3,6 +3,7 @@
 // triggers in [0, 1].
 #include "korvid/platform_hid/events.h"
 #include "sdl_pads.h"
+#include "korvid/core/event.h"
 #include "korvid/core/log.h"
 #include <SDL3/SDL.h>
 

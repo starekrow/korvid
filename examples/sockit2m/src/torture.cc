@@ -8,6 +8,7 @@
 #include "korvid/core/engine.h"
 #include "korvid/core/log.h"
 #include "korvid/core/time.h"
+#include "korvid/platform/paths.h"
 #include <errno.h>
 #include "korvid/math/scalar.h"
 #include <stdio.h>

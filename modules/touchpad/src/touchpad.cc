@@ -1,6 +1,7 @@
 // The touchpad's layout and logic: plain arithmetic over the touches, testable without a
 // screen. module.cc feeds it each frame and draws what it says.
 #include "korvid/touchpad/touchpad.h"
+#include "korvid/core/arena.h"
 #include "korvid/core/json.h"
 #include "korvid/core/memory.h"
 #include "korvid/math/scalar.h"
