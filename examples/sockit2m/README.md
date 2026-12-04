@@ -137,12 +137,21 @@ bulk in engine mode make no socket call on the main thread at all: its system ca
 130 eventfd writes, the net thread's wakes, and the files and log lines of the run's
 setup. The polled run's main thread made 10,488 `recvfrom` and 1,904 `sendto`.
 
-What bounds `stream bulk` is sockit2m itself: the pattern made and checked a byte at a
-time on the main thread, which is busy the whole run. With those turned off for a run, the
-same echo moves 2.7 GB/s each way on one connection, 90% of what one thread making every
-socket call for both ends gets from raw loopback TCP on this laptop (3.1 GB/s); on 8
-connections 1.3 GB/s with 1 MB queues and 2.3 GB/s with 256 KB ones, whose rings fit the
-cache (net slice 2's PRD has the table).
+The pattern, 2026-12-04. Until then sockit2m made and checked its pattern a byte at a
+time, and in direct mode that, not the network, was the bound: `stream bulk` at 744 MB/s
+had the main thread busy the whole run and 0.002 ms a pump in the queue's calls. The
+pattern is now a 2 MB table (its byte depends on the offset's low 21 bits), and filling or
+checking a chunk is a copy or compare 16 bytes at a time: 30 GB/s where the arithmetic did
+2.7. Direct mode, dev, 8 connections: stream bulk 2,967 MB/s each way, polled sockets
+2,388, splice 1,927, every byte checked; raw loopback TCP in C with one thread making every
+socket call of the echo gets 2.5 to 3.1 GB/s on this laptop, so `net` carries what one
+thread can. The stream queues are 256 KB (`--queue`): at 1 MB, 16 streams' rings are 32 MB
+that every byte passes twice, past the 16 MB L3, and direct bulk is 1,940. Engine mode is
+120 MB/s for both stream bulk and splice, the same as the polled sockets: the client's
+256 KB flow mark times eight connections times the tick rate. The 331 and 510 above were
+the slow pattern's doing: filling a chunk took long enough that the net thread sent some
+of `unsent` while the client was still writing in the same tick, so it wrote past the
+mark. Now it reaches the mark in microseconds and the tick moves what the mark allows.
 
 The leak check once compared the whole process against a baseline taken after startup,
 and failed every engine-mode scenario by the same 5 allocations (84 KB): the platform's
@@ -163,6 +172,7 @@ where 8 MB costs 5. `docs/design/idle.md` has the design that came of it.
 | `--files N`, `--size KB` | 256, 1024 | the working set |
 | `--inflight N` | 64 | reads out at once (the queue's byte budget still applies) |
 | `--conns N`, `--chunk KB` | 8, 64 | the socket torture |
+| `--queue KB` | 256 | each busy stream's queue limits, both ways (the `stream` rows); at 1024 the 16 streams' queues outgrow the cache |
 | `--seconds S` | 3 | per socket run |
 | `--tick-hz N` | 60 | the engine's tick clock |
 | `--budget KB` | the queue's (8192) | bytes per pump; 0 is unlimited |

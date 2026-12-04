@@ -20,6 +20,11 @@ namespace kv {
 Options g_opt;
 char    g_work_dir[512];
 u32     g_errors = 0;
+u8      g_pattern[kPatternPeriod];
+
+void pattern_init() {
+    for (u32 y = 0; y < kPatternPeriod; ++y) g_pattern[y] = (u8)(y ^ (y >> 7) ^ (y >> 13));
+}
 
 // ---- the pump clock -----------------------------------------------------------------------------
 
@@ -65,7 +70,7 @@ bool write_working_set(f64* mb_per_s) {
     u8* buf = (u8*)mem_alloc(size);
     f64 t0 = time_now();
     for (u32 i = 0; i < g_opt.files; ++i) {
-        for (usize off = 0; off < size; ++off) buf[off] = pattern(i, off);
+        pattern_fill(buf, i, 0, (u32)size);
         char path[600];
         file_path(path, sizeof path, i);
         FILE* f = fopen(path, "wb");
@@ -196,7 +201,7 @@ void SockJob::client_send(Client& c, u32 id) {
     }
     u32 size = g_opt.chunk_kb * 1024;
     while (c.sock.out.len < kFlowMark) {
-        for (u32 i = 0; i < size; ++i) chunk[i] = pattern(id, c.sent + i);
+        pattern_fill(chunk, id, c.sent, size);
         if (!KV_SOCK_TIMED(c.sock.write(chunk, size))) break;
         c.sent += size; tx += size;
     }
@@ -217,8 +222,7 @@ void SockJob::client_receive(Client& c, u32 id, const u8* data, u32 len) {
         }
         return;
     }
-    for (u32 i = 0; i < len; ++i)
-        if (data[i] != pattern(id, c.acked + i)) { ++g_errors; failed = true; break; }
+    if (!pattern_check(data, id, c.acked, len)) { ++g_errors; failed = true; }
     c.acked += len; verified += len;
 }
 
@@ -288,7 +292,7 @@ namespace {
 void dgram_fill(u8* d, u32 client, u64 seq) {
     memcpy(d, &client, 4);
     memcpy(d + 4, &seq, 8);
-    for (u32 i = kDgramHead; i < kDgramSize; ++i) d[i] = pattern(client, seq * kDgramSize + i);
+    pattern_fill(d + kDgramHead, client, seq * kDgramSize + kDgramHead, kDgramSize - kDgramHead);
 }
 
 } // namespace
@@ -329,7 +333,7 @@ void DgramJob::step() {
             u64 seq = 0;
             bool ok = size == kDgramSize;
             if (ok) { memcpy(&who, buf, 4); memcpy(&seq, buf + 4, 8); ok = who == i && seq < c.sent; }
-            for (u32 k = kDgramHead; ok && k < kDgramSize; ++k) ok = buf[k] == pattern(i, seq * kDgramSize + k);
+            ok = ok && pattern_check(buf + kDgramHead, i, seq * kDgramSize + kDgramHead, kDgramSize - kDgramHead);
             if (!ok) { ++g_errors; failed = true; continue; }
             f64 rtt = now - c.sent_at[seq & 1023];
             rtt_sum += rtt; if (rtt > rtt_max) rtt_max = rtt;

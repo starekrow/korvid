@@ -16,7 +16,6 @@ namespace kv {
 
 namespace {
 
-constexpr u32 kStreamLimit = 1024 * 1024; // each echo stream's queues, as the polled sockets' out_limit
 constexpr u32 kIdleLimit   = 4 * 1024;    // an idle connection's, in `stream conns`
 constexpr u32 kStreamFlowMark    = 256 * 1024;  // a client stops writing above this much unsent
 constexpr u32 kStreamReadBuf     = 64 * 1024;
@@ -58,7 +57,7 @@ bool StreamJob::begin(StreamMode m, u32 conns, f64 seconds, IoQueue* queue) {
     lr.owner = &servers;
     lr.waiting = 64;
     lr.backlog = 1024;
-    lr.in_limit = lr.out_limit = m == StreamMode::Conns || m == StreamMode::Connect ? kIdleLimit : kStreamLimit;
+    lr.in_limit = lr.out_limit = m == StreamMode::Conns || m == StreamMode::Connect ? kIdleLimit : g_opt.queue_kb * 1024;
     Handle lreq = net_listen(*q, lr);
     f64 deadline = time_now() + 5.0;
     while (listener.is_null() && time_now() < deadline) {
@@ -76,7 +75,7 @@ bool StreamJob::begin(StreamMode m, u32 conns, f64 seconds, IoQueue* queue) {
         r.owner = &clients;
         r.user = i;
         bool busy = m != StreamMode::Conns || i == 0;
-        r.in_limit = r.out_limit = busy ? kStreamLimit : kIdleLimit;
+        r.in_limit = r.out_limit = busy ? g_opt.queue_kb * 1024 : kIdleLimit;
         clients[i].req = net_connect(*q, r);
     }
     // Every connection made, and taken by the server, before the clock starts.
@@ -140,7 +139,7 @@ void StreamJob::step() {
         if (sending) send(c, i);
         // At most a queue's worth a step: with a peer that answers at once (a splice), reading
         // until nothing is left would never end the step.
-        for (u32 taken = 0; taken < kStreamLimit;) {
+        for (u32 taken = 0; taken < g_opt.queue_kb * 1024;) {
             i32 got = KV_TIMED(q->read(c.s, buf, sizeof buf));
             if (got <= 0) break;
             receive(c, i, buf, (u32)got);
@@ -164,7 +163,7 @@ void StreamJob::send(Client& c, u32 id) {
     }
     u32 size = g_opt.chunk_kb * 1024;
     while (q->unsent(c.s) < kStreamFlowMark && KV_TIMED(q->room(c.s)) >= size) {
-        for (u32 i = 0; i < size; ++i) chunk[i] = pattern(id, c.sent + i);
+        pattern_fill(chunk, id, c.sent, size);
         if (!KV_TIMED(q->write(c.s, chunk, size))) break;
         c.sent += size;
         tx += size;
@@ -188,8 +187,7 @@ void StreamJob::receive(Client& c, u32 id, const u8* data, u32 len) {
         }
         return;
     }
-    for (u32 i = 0; i < len; ++i)
-        if (data[i] != pattern(id, c.acked + i)) { ++g_errors; failed = true; break; }
+    if (!pattern_check(data, id, c.acked, len)) { ++g_errors; failed = true; }
     c.acked += len;
     verified += len;
 }

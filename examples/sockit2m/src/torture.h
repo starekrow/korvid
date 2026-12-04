@@ -17,6 +17,7 @@ struct Options {
     u32  inflight = 64;
     u32  conns    = 8;
     u32  chunk_kb = 64;
+    u32  queue_kb = 256;     // --queue: each busy stream's queue limits, both ways; 16 at 1 MB outgrow the cache
     f64  seconds  = 3.0;
     f64  tick_hz  = 60.0;
     i64  budget_kb = -1;     // the queue's bytes per pump; -1: the queue's default, 0: unlimited
@@ -34,7 +35,39 @@ extern char    g_work_dir[512];
 extern u32     g_errors; // data that came back wrong, drops, failures: anything that must be zero
 
 // The data pattern: a byte for any (stream, offset), cheap enough to verify at line rate.
-inline u8 pattern(u32 stream, u64 off) { return (u8)((off ^ (off >> 7) ^ (off >> 13)) + stream * 29u + 11u); }
+// The byte needs only the offset's low 21 bits, so it repeats every 2 MB: g_pattern holds
+// one period (pattern_init, at startup), and filling or checking is a copy or a compare
+// with a constant added, which the compiler does 16 bytes at a time.
+constexpr u32 kPatternPeriod = 1u << 21;
+extern u8 g_pattern[kPatternPeriod];
+void pattern_init();
+inline u8 pattern(u32 stream, u64 off) { return (u8)(g_pattern[(u32)off & (kPatternPeriod - 1)] + stream * 29u + 11u); }
+// `n` bytes of the pattern from `off`.
+inline void pattern_fill(u8* __restrict d, u32 stream, u64 off, u32 n) {
+    const u8* __restrict t = g_pattern;
+    u8 add = (u8)(stream * 29u + 11u);
+    while (n) {
+        u32 at = (u32)off & (kPatternPeriod - 1);
+        u32 k = kPatternPeriod - at < n ? kPatternPeriod - at : n;
+        for (u32 i = 0; i < k; ++i) d[i] = (u8)(t[at + i] + add);
+        d += k; off += k; n -= k;
+    }
+}
+// Whether `n` bytes from `off` are the pattern. The differences are or'd with no exit in
+// the loop, so it vectorizes as the fill does.
+inline bool pattern_check(const u8* d, u32 stream, u64 off, u32 n) {
+    const u8* t = g_pattern;
+    u8 add = (u8)(stream * 29u + 11u);
+    while (n) {
+        u32 at = (u32)off & (kPatternPeriod - 1);
+        u32 k = kPatternPeriod - at < n ? kPatternPeriod - at : n;
+        u8 diff = 0;
+        for (u32 i = 0; i < k; ++i) diff |= (u8)(d[i] ^ (u8)(t[at + i] + add));
+        if (diff) return false;
+        d += k; off += k; n -= k;
+    }
+    return true;
+}
 
 // How long one step of a loop took, as a log2 histogram of microseconds.
 struct PumpClock {

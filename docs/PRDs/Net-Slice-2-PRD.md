@@ -930,6 +930,16 @@ The numbers send milestone 7 back to review.**
   sockets' `out_limit`, kept so the rows compare, and a program sets its own limits.
 - So `net` moves what one thread can, within a few percent, when its queues fit the cache.
   Past one thread's ceiling the answer is more threads, which the design leaves for later.
+- **sockit2m fixed to match** (decided Dec 4 by the owner): the pattern is a 2 MB table
+  (one period of it: the byte depends on the offset's low 21 bits), filled and checked 16
+  bytes at a time, and the stream queues are 256 KB by default (`--queue KB`). Direct
+  mode, dev, 8 connections: stream bulk 2,967 MB/s each way (ship 2,829 to 3,563 across
+  runs; 1,940 with 1 MB queues), polled sockets 2,388,
+  splice 1,927, every byte checked. Engine mode: stream bulk and splice 120 MB/s, the same
+  as the polled sockets. The 331 and 510 of milestone 6 were the slow pattern's: filling
+  a chunk took long enough that the net thread drained some of `unsent` while the client
+  still wrote in the same tick, so the client wrote past its 256 KB flow mark. Now it
+  reaches the mark in microseconds, and a tick moves the mark times eight times 60.
 - Verified with the peer moved: every suite on linux-debug and linux-ship, `--no-unity` in
   all three, `net_tests` and `platform_tests` under both sanitizers, sockit2m in all three
   and its debug `--quick` clean. On linux-dev `platform_hid_tests` failed 2 of 337 checks
