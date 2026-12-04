@@ -1,6 +1,6 @@
 # Net Slice 2 — The net thread, on the I/O queue
 
-Dec 3, 2026 · reviewed Dec 3 (see Decided) · milestone 1 built on Linux
+Dec 3, 2026 · reviewed Dec 3 (see Decided) · milestones 1 and 2 built on Linux
 
 ## Goal and exit criteria
 
@@ -591,3 +591,45 @@ Dec 3, 2026, at review. The first three in the first pass, the rest in the secon
   configuration, arcfire's recordings); `tools/render-gate.sh linux`: the gallery within
   tolerance, sort checks and arcfire's demo clean. Its one failed line is the missing
   baseline (`--baseline` at main was not run before the slice); no shader changed.
+
+**Milestone 2, the thread and lookups (N13, N15, M1's counters): built on Linux, Dec 3.**
+
+- **`modules/net`**, `deps = { "core", "platform", "idna" }`, header `korvid/net/net.h`:
+  the engine module attaches to the platform's queue at startup and does nothing else;
+  `net_attach`, `net_detach`, `net_attached` for a tool's queue. No thread until the first
+  request (`NetStats::thread` says so, and the test checks it before and after).
+- **The thread** sleeps in `net_wait_many` on its `NetWaker` and the nearest deadline. The
+  main thread pushes onto an inbox under a lock; the thread posts onto an outbox under
+  the same lock; the pump reads an atomic count first and takes no lock when it is 0. The
+  thread says it is going to sleep, then looks at a `work` counter once more; the main
+  thread and a lookup's helper add to `work` and wake it only if it said so. In the test,
+  19 wakes from the main thread over 24 sleeps: never more than one a sleep.
+- **A blocking call on the thread warns**: `io_warn_blocking_on_thread(name)` and
+  `io_blocking_meant(on)`, new in `platform` (io.h), mark a thread as one that must not
+  block, paced loop or not; the thread's own sleep is meant. Tested by a seam that makes a
+  blocking call on it.
+- **Lookups** (`net_lookup`, `net_lookup_result`): `idna` on the thread (a literal skips it,
+  since an IPv6 literal is not a name), a refusal Failed with `idna`'s error and its words
+  in the log; a literal and `localhost` answered by the platform without a resolver or the
+  test's seam; at most 4 at once, the rest started highest priority first; cancel,
+  deadline (`Err::TimedOut`), drain. The answer is a `NetAddrs` in the completion's bytes,
+  allocated by the thread from the request's allocator.
+- **`net_lookup_start`, `net_lookup_take`, `net_lookup_cancel`** in `platform` (Decided 5):
+  the helper calls `done(user)` under its lock, so a cancel that returned has seen to it
+  that `done` is never called. `net_lookup_now` is a call of it, its checks and log lines
+  as they were; every existing lookup test passes unchanged, and one more tests the three
+  directly. Windows: `GetAddrInfoExW` with its event waited on by the thread pool
+  (`RegisterWaitForSingleObject`), written and not built.
+- **The seam for tests** (N20's first part): `net_set_seams` with an `answer` called on the
+  net thread with the ASCII name, which may hold its answer back.
+- **Counters** (`net_stats`): passes, sleeps, time busy, the main thread's wakes, lookups
+  by outcome, waiting and running. `/net/stats` shows them in milestone 6.
+- **Measured** by the test, on this machine: a lookup answered after 0.3 s completes at
+  0.302 s while the longest pump meanwhile is 3 µs on the thread (8 µs Inline).
+  `example.com` through the OS's resolver: 4 addresses, the first IPv6.
+- **Docs**: `modules/net/README.md`; platform's page for the lookup and the blocking
+  warning; `docs/tasks.md`; `docs/design/net.md` brought in line with Decided 1 to 3 and 5
+  (no `NetQueue`; a connection is the queue's stream).
+- Verified: every suite on linux-debug, linux-dev and linux-ship; `--no-unity` in all
+  three; `net_tests` and `platform_tests` clean under `--sanitize thread` and
+  `--sanitize address,undefined`; `net_tests` eight times in a row.

@@ -362,6 +362,24 @@ constexpr u32 kNetLookupsLeft = 8;
 bool net_lookup_now(const char* host, u16 port, NetAddrs* out, f64 seconds,
                     NetFamily only = NetFamily::None, i32* err = nullptr);
 
+// The same lookup without waiting (net slice 2, N15): what the net module's thread runs,
+// and what net_lookup_now is a call of. The name is checked as above (a refusal is null,
+// with *err and the log line); a literal and localhost are answered before it returns. The
+// rest runs on the helper (POSIX) or the OS's own (Windows), which calls `done(user)` once
+// the answer is there, from its own thread, unless the job was cancelled first: never
+// after net_lookup_cancel returns. Null with *err also for Err::Busy (kNetLookupsLeft
+// left behind) and when no helper starts.
+//   net_lookup_take: true once answered, with *out or *err as net_lookup_now gives them,
+//   and the job gone; false while it is still out (the job stays the caller's).
+//   net_lookup_cancel: the caller gives up. The job is gone for the caller at once; a
+//   helper still waiting on the resolver is left to finish, and counted, as at
+//   net_lookup_now's deadline.
+// Neither waits, and none of the three is a blocking call.
+struct NetLookupJob;
+NetLookupJob* net_lookup_start(const char* host, u16 port, NetFamily only, void (*done)(void* user), void* user, i32* err = nullptr);
+bool          net_lookup_take(NetLookupJob* job, NetAddrs* out, i32* err);
+void          net_lookup_cancel(NetLookupJob* job);
+
 // ---- This machine's addresses (net slice 1, N8) ------------------------------------------
 // One of an interface's addresses: an interface with three has three of these, with one
 // name and index.

@@ -165,14 +165,15 @@ u32  io_blocking_warnings() { return atomic_load(&g_blocking_warnings, MO_RELAXE
 #if KV_DEV
 namespace {
 thread_local u32 t_blocking_depth = 0;
-struct BlockingSeen { const ScheduledSystem* unit; const char* call; };
+thread_local const char* t_blocking_thread = nullptr; // io_warn_blocking_on_thread's name for this thread
+struct BlockingSeen { const void* unit; const char* call; }; // a system, or a thread's name
 BlockingSeen g_blocking_seen[64];
 u32 g_blocking_count = 0;
 u32 g_blocking_lock = 0; // a spin lock: taken once per call from a system, held for a scan
 
 // True the first time this system makes this call (and for every one past the table's end:
 // said again rather than not at all).
-bool blocking_first(const ScheduledSystem* unit, const char* call) {
+bool blocking_first(const void* unit, const char* call) {
     u32 free = 0;
     while (!atomic_compare_exchange(&g_blocking_lock, &free, 1u, false, MO_ACQ_REL, MO_ACQUIRE)) free = 0;
     bool first = true;
@@ -185,7 +186,15 @@ bool blocking_first(const ScheduledSystem* unit, const char* call) {
 } // namespace
 
 BlockingCall::BlockingCall(const char* call, const char* what) {
-    if (t_blocking_depth++ || !atomic_load(&g_warn_blocking, MO_RELAXED)) return;
+    if (t_blocking_depth++) return;
+    if (const char* thread = t_blocking_thread) { // a thread that must never block, paced loop or not
+        if (!blocking_first(thread, call)) return;
+        atomic_fetch_add(&g_blocking_warnings, 1u, MO_RELAXED);
+        KV_WARN("io", "%s%s%s%s blocks, on the %s thread, which every connection waits on while it does",
+                call, what ? "('" : "", what ? what : "", what ? "')" : "", thread);
+        return;
+    }
+    if (!atomic_load(&g_warn_blocking, MO_RELAXED)) return;
     const ScheduledSystem* unit = ctx_running();
     if (!unit || !blocking_first(unit, call)) return;
     atomic_fetch_add(&g_blocking_warnings, 1u, MO_RELAXED);
@@ -195,6 +204,11 @@ BlockingCall::BlockingCall(const char* call, const char* what) {
 BlockingCall::~BlockingCall() { --t_blocking_depth; }
 BlockingMeant::BlockingMeant() { ++t_blocking_depth; }
 BlockingMeant::~BlockingMeant() { --t_blocking_depth; }
+void io_warn_blocking_on_thread(const char* name) { t_blocking_thread = name; }
+void io_blocking_meant(bool on) { if (on) ++t_blocking_depth; else --t_blocking_depth; }
+#else
+void io_warn_blocking_on_thread(const char*) {}
+void io_blocking_meant(bool) {}
 #endif
 
 } // namespace kv

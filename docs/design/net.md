@@ -27,7 +27,7 @@ network gets the same two faces, the same words, and the same types where they f
 
 | files | network |
 |---|---|
-| `IoQueue`, pumped once a frame | `NetQueue`, pumped once a frame by the same `platform_pump` |
+| `IoQueue`, pumped once a frame | the same `IoQueue`: `net` is a provider on it ([Net Slice 2](../PRDs/Net-Slice-2-PRD.md)) |
 | the ring does the reads | the net thread does the lookups, connects, handshakes and transfers |
 | `read_file` → completion with `IoBytes` | `http` → completion with `IoBytes`, a file, or bytes sent on |
 | `IoBackend::Sync` for a test that wants order | `NetBackend::Inline`: the pump does the net thread's pass itself |
@@ -35,18 +35,18 @@ network gets the same two faces, the same words, and the same types where they f
 | `io_read_file(path, &bytes, alloc, &err)` | `http_get_now(url, &bytes, seconds, alloc, &err)` |
 | `io_copy_file` hashes as it streams | a download hashes as it streams, and can be held to a hash |
 | a file written whole: temporary name, then rename | a download to a file: the same, so a reader never sees half of one |
-| `os.file#3:1 C:/game/save.kbor, opened by save` | `net.conn#4:2 tls1.3 example.com:443 [2606:4700::1], opened by updater` |
+| `os.file#3:1 C:/game/save.kbor, opened by save` | `platform.stream#4:2 net tls1.3 example.com:443 [2606:4700::1], opened by updater` |
 
 What does not carry over: a file read has one answer, and a connection is a conversation.
-So a connection is a handle with two bounded byte queues, read and written without
-waiting from a tick, as `NetSocket` is today. Requests and completions are for the things
+So a connection is a stream: a handle of the queue's with two bounded byte queues, read
+and written without waiting from a tick, as `NetSocket` is today. Requests and completions are for the things
 that do have one answer: a lookup, a connect, an HTTP exchange.
 
 ## Three layers, three modules
 
 ```
 http        requests, sinks, redirects, the connection pool      deps: net, inflate
-net         NetQueue, the net thread, connections, TLS           deps: platform, idna
+net         the net thread on the I/O queue, connections, TLS    deps: platform, idna
 idna        a name as people write it, to the name DNS has       deps: core
 platform    addresses, sockets (TCP, UDP), lookup, waits         deps: core (as now)
 ```
@@ -154,8 +154,9 @@ ASCII is percent-encoded as UTF-8 by the client; one already percent-encoded is 
 
 ## Connections (net)
 
-`NetQueue` owns one thread ([Decided](#decided)). That thread sleeps in an exact wait on every socket it has
-(the wait `net_wait` and `NetWaker` already give a thread of its own), and does
+There is no queue of the network's own: `net` adds a provider to the I/O queue
+([Decided](#decided)), and one thread. That thread sleeps in an exact wait on every socket it has
+(`net_wait_many` and a `NetWaker`), and does
 everything that takes time or CPU: connects, TLS handshakes and records, HTTP parsing,
 writing a download to its file. The tick sees none of it. This is the I/O queue's
 finding applied again: a pump's cost must not grow with the bytes moved, and sockit2m
@@ -172,7 +173,7 @@ struct NetConnectRequest {
     u64         user     = 0;
     const void* owner    = nullptr;
 };
-Handle NetQueue::connect(const NetConnectRequest& req);   // a request; its completion has the connection
+Handle net_connect(IoQueue& q, const NetConnectRequest& req); // a request; its completion's `made` is the stream
 ```
 
 **Connect by name is one request with one deadline.** The OS gives the pieces (a lookup,
@@ -183,14 +184,15 @@ still silent, the first to connect wins and the rest are closed. A machine with 
 IPv6 route connects in a quarter second instead of a minute. A failure's log line names
 every address tried and what each said.
 
-**A connection is a handle** (`net.conn`) with two bounded queues between the tick and
-the net thread:
+**A connection is a stream** (`platform.stream`), the queue's own handle with two bounded
+queues between the tick and the net thread. The holder does not care what is at the far
+end: a socket, a TLS session, one day a pipe.
 
 ```cpp
-i32  NetQueue::read(Handle conn, void* buf, u32 cap);         // what has arrived; 0 none; -1 over
-bool NetQueue::write(Handle conn, const void* data, u32 size); // queued, or false: no room, or over
-u32  NetQueue::room(Handle conn);    void NetQueue::shut_write(Handle conn);
-void NetQueue::close(Handle conn);   bool NetQueue::info(Handle conn, NetConnInfo* out);
+i32  IoQueue::read(Handle stream, void* buf, u32 cap);          // what has arrived; 0 none; -1 no more
+bool IoQueue::write(Handle stream, const void* data, u32 size); // queued whole, or false: no room, or over
+u32  IoQueue::room(Handle stream);    void IoQueue::shut_write(Handle stream);
+void IoQueue::close(Handle stream);   bool IoQueue::stream_info(Handle stream, IoStreamInfo* out);
 ```
 
 The same contract as `NetSocket`, so code moves from one to the other by changing a
@@ -198,7 +200,7 @@ type. Backpressure is real in both directions: when the inbound queue is at `in_
 the net thread stops reading that socket, and TCP's window tells the peer. Nothing is
 buffered without bound, and nothing is dropped in silence.
 
-Also here: `listen` (connections arrive as completions on the owner's list), `splice(from,
+Also here: `net_listen` (connections arrive as completions on the owner's list), `splice(from,
 to)` which moves bytes from one connection to another on the net thread until the first
 ends (a proxy, a relay, and what "stream a response to another socket" is made of), and
 a connection as an `Alertable` source, so an entity is told when its connection has
@@ -208,8 +210,9 @@ something to read.
 lookup, the connect and the handshake each took, bytes each way, and for TLS the
 version, the cipher, the protocol agreed and the SHA-256 of the peer's certificate.
 
-Blocking twins, for straight-line code: `net_connect_now(host, port, tls, &sock, seconds,
-&err)` gives a stream with `read(buf, cap, seconds)` and `write_now`, as `NetSocket` has.
+Blocking twins, for straight-line code: `net_connect_now(host, port, &stream, seconds,
+&err)` gives a `NetStream`, a blocking stream with `read(buf, cap, seconds)` and
+`write_now`, as `NetSocket` has; TLS goes behind it with no caller's code changed.
 
 ## TLS
 
@@ -422,9 +425,10 @@ reason it must go through events rather than reading a connection from a sim sys
 1. **Addresses and names** (platform, idna): `NetAddr`, IPv6, two-family listeners,
    connect to any address, `net_lookup_now`, UDP, interfaces; `idna` with its tables and
    Unicode's test file. All five OSes; no new dependency.
-2. **The queue** (net): the net thread, `Inline` for tests, connect by name with the
-   race, connections with bounded queues, listeners, splice, the scripted peer, `/net`.
-   The CLI's TCP transport moves onto it, then `asset_live` and goldberg.
+2. **The net thread on the I/O queue** (platform, net): a provider seam and streams on
+   `IoQueue`, the net thread, `Inline` for tests, connect by name with the race,
+   listeners, splice, the scripted peer, `/net`. The CLI's TCP transport moves onto it
+   within agreed numbers, then `asset_live` and goldberg.
 3. **TLS** on Linux and Windows, client and server, trust options, pins, mutual TLS.
 4. **HTTP**: the client, sinks, the pool, redirects, encodings, resume, proxies.
 5. **TLS on Apple and Android**, as a catch-up slice of its own; each is a different
@@ -438,13 +442,15 @@ Dec 2, 2026, by the owner, on the first read.
 - **OpenSSL by `dlopen` on Linux**, for now. If a Linux target turns up without OpenSSL 3
   (an older Steam runtime has 1.1), loading 1.1 as well is the next step, since the calls
   used are nearly the same.
-- **A thread per queue.** The alternative was doing the net work in the pump under a byte
+- **A net thread on the queue.** The alternative was doing the net work in the pump under a byte
   budget, as the synchronous I/O backend does: no thread, and handshakes (a few
   milliseconds of CPU each) and download writes in the frame. `Inline` stays, for tests.
+  (First written "a thread per queue", of a `NetQueue`; there is no `NetQueue` since
+  Net Slice 2's review, below.)
 - **International names from the start**, the engine's own
   ([International names](#international-names-idna)). The first draft refused anything
   but ASCII.
-- **The CLI's transport moves onto `NetQueue`**, almost certainly, in the slice that
+- **The CLI's transport moves onto the queue**, almost certainly, in the slice that
   builds the queue. `cli.pump` keeps its shape (accept, read, run, flush, in phase
   Input); the listener and its sessions become the queue's, and a session's dropped
   lines are the outbound queue's refusals, as now. What it buys: the CLI over IPv6, a
@@ -460,6 +466,16 @@ Dec 2, 2026, by the owner, on the first read.
   [Net Slice 1](../PRDs/Net-Slice-1-PRD.md)): none, a small exact list, or the full
   tables. Where this record says `idna`'s tables above, read "whichever the program
   linked". The slices are `Net-Slice-N-PRD.md`, a series of their own.
+
+Dec 3, 2026, at the review of [Net Slice 2](../PRDs/Net-Slice-2-PRD.md#decided):
+
+- **One queue.** No `NetQueue`: `IoQueue` is the abstraction, and the network is a
+  provider under it, with streams of the queue's own.
+- **A stream is the queue's, not `net`'s**: its holder does not care what is behind it.
+- **Nothing on the main thread that does not have to be there**: the slice's PRD lists
+  what stays and what each costs.
+- **A queued lookup's `getaddrinfo` runs on a helper of the platform's**
+  (`net_lookup_start`), not on the task workers.
 
 ## Open questions
 

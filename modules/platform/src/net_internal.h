@@ -69,10 +69,16 @@ inline void net_mark_queued(const NetSocket& s) { os_handle_set_flag(s.fd, kOsQu
 u32 net_scope_index(const char* name);
 
 // ---- The lookup (net_lookup.cc), over each OS's resolver.
-// `host` is an ASCII name already checked, not a literal and not localhost. Fills *out with
-// the OS's answer in its order (every address given `port`, duplicates dropped, `more` set
-// past the room), waiting no longer than `seconds`. False with *err, one of Err's names.
-bool net_os_lookup(const char* host, u16 port, NetFamily only, NetAddrs* out, f64 seconds, i32* err);
+// `host` is an ASCII name already checked, not a literal and not localhost. The OS's answer
+// in its order (every address given `port`, duplicates dropped, `more` set past the room),
+// on a thread that is not the caller's: done(user) when it is there, unless cancelled
+// first (net_lookup_start's contract). Null with *err when it cannot start.
+struct NetOsLookup;
+NetOsLookup* net_os_lookup_start(const char* host, u16 port, NetFamily only, void (*done)(void* user), void* user, i32* err);
+// True once answered: *out, or *err (one of Err's names), and the lookup freed.
+bool net_os_lookup_take(NetOsLookup* l, NetAddrs* out, i32* err);
+// The caller gives up: freed now if answered, else by the OS's side when the answer comes.
+void net_os_lookup_cancel(NetOsLookup* l);
 // Adds an address unless it is there already; sets `more` when there is no room.
 void net_addrs_add(NetAddrs* out, const NetAddr& a);
 // A test's own resolver in place of the OS's (POSIX: it runs on the helper thread, and may

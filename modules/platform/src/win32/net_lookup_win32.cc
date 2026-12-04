@@ -1,18 +1,22 @@
 // Korvid platform, Windows: the resolver under a deadline, and the machine's interfaces
 // (net.h, net slice 1 N5, N8). Windows' lookup is overlapped and can be cancelled
-// (GetAddrInfoExW, GetAddrInfoExCancel), so no helper thread is left behind: at the
-// deadline the lookup is ended and its memory comes back here. The interfaces are
+// (GetAddrInfoExW, GetAddrInfoExCancel), so no helper thread is left behind: a caller that
+// gives up ends the lookup. Its event is waited on by the thread pool
+// (RegisterWaitForSingleObject), whose callback takes the answer and calls the caller's
+// done() (net slice 2, N15); whoever of the callback and the caller is last frees it. The interfaces are
 // GetAdaptersAddresses', which brings iphlpapi: a system DLL, delay-loaded as ws2_32 is.
 //
-// Written, not built (net slice 1): the first Windows build is where it is first compiled.
+// Written, not built (net slices 1 and 2): the first Windows build is where it is first compiled.
 #include "../net_internal.h"
 #include "korvid/core/log.h"
 #include "korvid/core/os_error.h"
+#include "korvid/core/os_thread.h"
 #include "wide.h"
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <iphlpapi.h>
 #include <errno.h>
+#include <new>
 #include <stdlib.h>
 #include <string.h>
 #include "../net_sockaddr.h" // after the socket headers: it is written in their types
@@ -52,48 +56,129 @@ i32 err_from_lookup(int code) {
 void net_lookup_seam(NetResolveFn) {} // POSIX's helper thread is what a test's resolver stands behind
 u32  net_lookups_left() { return 0; } // none is ever left: the lookup is cancelled
 
-bool net_os_lookup(const char* host, u16 port, NetFamily only, NetAddrs* out, f64 seconds, i32* err) {
-    if (!winsock_up_for_lookup()) { *err = ENETDOWN; return false; }
-    wchar_t wide[260];
-    if (!widen(host, wide, 260)) { *err = Err::Invalid; return false; }
-    ADDRINFOEXW hints{};
-    hints.ai_family   = only == NetFamily::V4 ? AF_INET : only == NetFamily::V6 ? AF_INET6 : AF_UNSPEC;
-    hints.ai_socktype = SOCK_STREAM;
-    hints.ai_flags    = AI_ADDRCONFIG;
-    OVERLAPPED ov{};
-    ov.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    if (!ov.hEvent) { *err = Err::NoMemory; return false; }
+struct NetOsLookup {
+    OsMutex      lock;
+    bool         done = false;      // the answer is in `out`, `err` (under `lock`)
+    bool         abandoned = false; // the caller has gone (under `lock`)
+    void       (*told)(void* user) = nullptr;
+    void*        user = nullptr;
+    u16          port = 0;
+    NetFamily    only = NetFamily::None;
+    OVERLAPPED   ov{};
+    HANDLE       wait = nullptr;    // the thread pool's wait on ov.hEvent
+    HANDLE       cancel = nullptr;  // GetAddrInfoExCancel's
     PADDRINFOEXW found = nullptr;
-    HANDLE cancel = nullptr;
-    bool timed_out = false;
-    int r = GetAddrInfoExW(wide, nullptr, NS_DNS, nullptr, &hints, &found, nullptr, &ov, nullptr, &cancel);
-    if (r == WSA_IO_PENDING) {
-        DWORD ms = seconds < 0.0 ? INFINITE : (DWORD)(seconds * 1000.0 + 0.999);
-        if (WaitForSingleObject(ov.hEvent, ms) == WAIT_TIMEOUT) {
-            timed_out = true;
-            GetAddrInfoExCancel(&cancel);
-            WaitForSingleObject(ov.hEvent, INFINITE); // the cancel completes it: `found` and `ov` are ours again
-        }
-        r = GetAddrInfoExOverlappedResult(&ov);
-    }
-    CloseHandle(ov.hEvent);
-    if (r == 0 && !timed_out) {
-        for (PADDRINFOEXW p = found; p; p = p->ai_next) {
+    NetAddrs     out;
+    i32          err = 0;
+};
+
+namespace {
+
+// The answer out of Winsock's list, which is freed.
+void collect(NetOsLookup* l, int r) {
+    if (r == 0) {
+        for (PADDRINFOEXW p = l->found; p; p = p->ai_next) {
             if (!p->ai_addr || p->ai_addrlen > sizeof(sockaddr_storage)) continue;
             sockaddr_storage ss{};
             memcpy(&ss, p->ai_addr, p->ai_addrlen);
             NetAddr a;
             if (!net_from_sockaddr(ss, &a)) continue;
-            if (only != NetFamily::None && a.family != only) continue;
-            a.port = port;
-            net_addrs_add(out, a);
+            if (l->only != NetFamily::None && a.family != l->only) continue;
+            a.port = l->port;
+            net_addrs_add(&l->out, a);
         }
     }
-    if (found) FreeAddrInfoExW(found);
-    if (timed_out) { *err = Err::TimedOut; return false; }
-    if (r != 0) { *err = err_from_lookup(r); return false; }
-    if (!out->count) { *err = Err::NoName; return false; }
-    return true;
+    if (l->found) FreeAddrInfoExW(l->found);
+    l->found = nullptr;
+    l->err = r != 0 ? err_from_lookup(r) : l->out.count ? 0 : (i32)Err::NoName;
+}
+
+void lookup_free(NetOsLookup* l) {
+    if (l->ov.hEvent) CloseHandle(l->ov.hEvent);
+    os_mutex_destroy(&l->lock);
+    l->~NetOsLookup();
+    free(l);
+}
+
+// The thread pool's, once the lookup's event is set: the answer taken, the caller told, or,
+// when the caller has gone, everything freed (the wait unregistered without waiting on
+// itself, which a callback may do).
+void CALLBACK answered(void* arg, BOOLEAN) {
+    NetOsLookup* l = (NetOsLookup*)arg;
+    collect(l, GetAddrInfoExOverlappedResult(&l->ov));
+    os_mutex_lock(&l->lock);
+    l->done = true;
+    bool alone = l->abandoned;
+    if (!alone && l->told) l->told(l->user);
+    os_mutex_unlock(&l->lock);
+    if (alone) {
+        UnregisterWait(l->wait);
+        lookup_free(l);
+    }
+}
+
+// The caller's, once done: the pool's wait over (waited for, so the callback has returned).
+void finish(NetOsLookup* l) {
+    if (l->wait) UnregisterWaitEx(l->wait, INVALID_HANDLE_VALUE);
+    l->wait = nullptr;
+    lookup_free(l);
+}
+
+} // namespace
+
+NetOsLookup* net_os_lookup_start(const char* host, u16 port, NetFamily only, void (*done)(void* user), void* user, i32* err) {
+    if (!winsock_up_for_lookup()) { *err = ENETDOWN; return nullptr; }
+    wchar_t wide[260];
+    if (!widen(host, wide, 260)) { *err = Err::Invalid; return nullptr; }
+    NetOsLookup* l = (NetOsLookup*)malloc(sizeof(NetOsLookup));
+    if (!l) { *err = Err::NoMemory; return nullptr; }
+    new (l) NetOsLookup{};
+    os_mutex_init(&l->lock);
+    l->told = done;
+    l->user = user;
+    l->port = port;
+    l->only = only;
+    l->ov.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!l->ov.hEvent) { lookup_free(l); *err = Err::NoMemory; return nullptr; }
+    ADDRINFOEXW hints{};
+    hints.ai_family   = only == NetFamily::V4 ? AF_INET : only == NetFamily::V6 ? AF_INET6 : AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_flags    = AI_ADDRCONFIG;
+    int r = GetAddrInfoExW(wide, nullptr, NS_DNS, nullptr, &hints, &l->found, nullptr, &l->ov, nullptr, &l->cancel);
+    if (r != WSA_IO_PENDING) { // answered at once, or refused: there for the first take
+        collect(l, r);
+        l->done = true;
+        return l;
+    }
+    if (!RegisterWaitForSingleObject(&l->wait, l->ov.hEvent, answered, l, INFINITE, WT_EXECUTEONLYONCE)) {
+        // No wait: the lookup is ended and waited out here, so nothing is left running.
+        GetAddrInfoExCancel(&l->cancel);
+        WaitForSingleObject(l->ov.hEvent, INFINITE);
+        if (l->found) FreeAddrInfoExW(l->found);
+        l->wait = nullptr;
+        lookup_free(l);
+        *err = Err::NoMemory;
+        return nullptr;
+    }
+    return l;
+}
+
+bool net_os_lookup_take(NetOsLookup* l, NetAddrs* out, i32* err) {
+    os_mutex_lock(&l->lock);
+    bool done = l->done;
+    if (done) { *out = l->out; *err = l->err; }
+    os_mutex_unlock(&l->lock);
+    if (done) finish(l);
+    return done;
+}
+
+void net_os_lookup_cancel(NetOsLookup* l) {
+    os_mutex_lock(&l->lock);
+    if (l->done) { os_mutex_unlock(&l->lock); finish(l); return; }
+    l->abandoned = true;
+    HANDLE cancel = l->cancel; // `l` is the callback's to free from the unlock on
+    os_mutex_unlock(&l->lock);
+    GetAddrInfoExCancel(&cancel); // the event is set soon: the callback frees it
 }
 
 i32 net_interfaces(bool (*fn)(void* user, const NetInterface& i), void* user, i32* err) {
