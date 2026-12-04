@@ -315,7 +315,8 @@ void watch_sockets(Engine& e, CliState& cli) {
     for (u32 i = 0; i < cli.session_count; ++i) {
         const Session& s = cli.sessions[i];
         if (s.is_stdin) { if (!s.stdin_eof) w.add(io_stdin_handle()); }
-        else w.add(s.sock.fd); // what it reads; what it writes is flushed by the tick, not waited for
+        else if (!s.sock.ended) w.add(s.sock.fd); // what it reads; what it writes is flushed by the tick, not waited for
+        else w.soon(); // the peer has said its last and is owed the rest of its answer: nothing readable would say when
     }
     platform_watch(e, &cli, w);
 }
@@ -407,11 +408,12 @@ void cli_pump(TickContext& ctx) {
         }
         s.sock.flush();
     }
-    // Drop closed sessions, keeping order.
+    // Drop closed sessions, keeping order. One whose peer has said its last (a half-close:
+    // `echo pwd | nc -N`) stays until what it was answered has gone.
     u32 kept = 0;
     for (u32 i = 0; i < cli.session_count; ++i) {
         Session& s = cli.sessions[i];
-        if (!s.is_stdin && s.sock.closed) { s.sock.close(); s.sock.out.free(); s.cwd.free(); s.line.free(); s = Session{}; s.sock.out.alloc = cli.commands.alloc; continue; }
+        if (!s.is_stdin && (s.sock.closed || (s.sock.ended && !s.sock.pending()))) { s.sock.close(); s.sock.out.free(); s.cwd.free(); s.line.free(); s = Session{}; s.sock.out.alloc = cli.commands.alloc; continue; }
         if (kept != i) { cli.sessions[kept] = s; cli.sessions[i] = Session{}; cli.sessions[i].sock.out.alloc = cli.commands.alloc; }
         ++kept;
     }

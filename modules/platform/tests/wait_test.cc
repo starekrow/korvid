@@ -181,6 +181,28 @@ void test_wait(kv::TestCtx& c) {
             KV_CHECK(c, pw.count == 1 && pw.due > 0.0);
         }
         server.flush();
+        // The peer's end read: nothing more will arrive, and the end itself stays readable
+        // for good, so the socket is not watched; what it still has to say is asked about soon.
+        {
+            NetSocket asker, answerer;
+            KV_CHECK(c, net_connect_local(l.port, &asker));
+            for (u32 i = 0; i < 200 && !os_handle_open(answerer.fd); ++i) {
+                Handle fd = l.accept();
+                if (os_handle_open(fd)) answerer.adopt(fd); else time_sleep(0.005);
+            }
+            KV_CHECK(c, asker.shut_write(2.0) && answerer.read(buf, sizeof buf, 2.0) == -1 && answerer.ended && answerer.is_open());
+            PlatformWatch pw(e);
+            pw.add(answerer);
+            KV_CHECK(c, pw.count == 0 && pw.due == 0.0);
+            platform_watch(e, &owner, pw);
+            KV_CHECK(c, platform_wait(e, 0.1) == PlatformWoken::Time);
+            answerer.write_str("answer");
+            PlatformWatch again(e);
+            again.add(answerer);
+            KV_CHECK(c, again.count == 0 && again.due > 0.0);
+            asker.close();
+            answerer.close();
+        }
         platform_unwatch(e, &owner);
 
         // A closed handle is stale, everywhere at once: every copy stops naming anything,

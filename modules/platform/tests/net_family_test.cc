@@ -104,6 +104,20 @@ void one_family(TestCtx& c, NetFamily f) {
     KV_CHECK(c, got == 21 && !memcmp(buf, "heard after the shut\n", 21));
     // A write after it is refused, as after close(); a dev or debug build says so once.
     KV_CHECK(c, !client.write_str("more") && !client.write_now("more", 4, 0.1) && client.pending() == 0 && client.warned == (KV_DEV != 0));
+    // The answer: the end has been read, and the socket that read it still sends, queued
+    // or now. It is open, and every read says the end again.
+    KV_CHECK(c, server.ended && !server.closed && server.is_open() && !server.warned);
+    KV_CHECK(c, server.read(buf, sizeof buf) == -1 && server.read(buf, sizeof buf, 0.01) == -1 && server.error == 0);
+    KV_CHECK(c, server.write_str("the ") && server.pending() == 4 && server.write_now("answer\n", 7, 2.0) && server.pending() == 0);
+    got = 0;
+    for (i32 k; got < 11 && (k = client.read(buf + got, 11 - got, 2.0)) > 0;) got += (u32)k;
+    KV_CHECK(c, got == 11 && !memcmp(buf, "the answer\n", 11) && client.is_open());
+    // Then its own end. Both have said it: each is over, in order, whichever it heard second.
+    KV_CHECK(c, server.write_str("bye") && server.shut_write(2.0) && server.shut && server.closed && !server.is_open() && server.error == 0);
+    got = 0;
+    for (i32 k; got < 3 && (k = client.read(buf + got, 3 - got, 2.0)) > 0;) got += (u32)k;
+    KV_CHECK(c, got == 3 && client.read(buf, sizeof buf, 2.0) == -1 && client.ended && client.closed && !client.is_open() && client.error == 0);
+    KV_CHECK(c, !server.write_str("late") && !server.shut_write(0.0) && server.warned == (KV_DEV != 0));
     client.close();
     server.close();
     NetSocket never;

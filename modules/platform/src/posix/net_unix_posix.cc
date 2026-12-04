@@ -146,7 +146,8 @@ bool net_socket_pair(NetSocket* a, NetSocket* b, i32* err) {
 i32 NetSocket::read_with(void* buf, u32 cap, Handle* handles, u32 handle_cap, u32* got) {
     *got = 0;
     if (!os_handle_open(fd) && !closed) { misuse_socket(*this, "read_with"); return 0; }
-    if (closed || cap == 0) return closed ? -1 : 0;
+    if (closed || ended) return -1;
+    if (cap == 0) return 0;
     alignas(struct cmsghdr) char control[CMSG_SPACE(sizeof(int) * kNetMaxHandles)];
     struct iovec iov = {buf, cap};
     struct msghdr m{};
@@ -180,7 +181,7 @@ i32 NetSocket::read_with(void* buf, u32 cap, Handle* handles, u32 handle_cap, u3
         }
     }
     if (m.msg_flags & MSG_CTRUNC) ++handles_dropped; // more than kNetMaxHandles came: the kernel closed the rest
-    if (n == 0) { closed = true; return -1; }
+    if (n == 0) { ended = true; closed = shut; return -1; } // the peer's end: over only if this end has said its own
     bytes_in += (u64)n;
     os_handle_count(fd, (u64)n, 0);
     return (i32)n;
@@ -273,10 +274,12 @@ void NetWaker::wake() {
 u8 net_wait(NetSocket& s, bool want_write, NetWaker* waker, f64 seconds) {
     BlockingCall blocking("net_wait", nullptr);
     i64 v = os_handle_value(s.fd, OsKind::Socket);
-    if (v >= 0 && s.closed) return kNetReadable; // over already: the next read says so
+    if (v >= 0 && (s.closed || (s.ended && !want_write))) return kNetReadable; // no more to come: the next read says so
     struct pollfd p[2];
     nfds_t n = 0;
-    if (v >= 0) p[n++] = {(int)v, (short)(POLLIN | (want_write ? POLLOUT : 0)), 0};
+    // After the peer's end only room is waited for: the end stays readable for good, and
+    // would end every wait at once.
+    if (v >= 0) p[n++] = {(int)v, (short)((s.ended ? 0 : POLLIN) | (want_write ? POLLOUT : 0)), 0};
     else if (v < 0) misuse_socket(s, "net_wait");
     int wi = -1;
     if (waker && waker->read_end >= 0) { wi = (int)n; p[n++] = {(int)waker->read_end, POLLIN, 0}; }

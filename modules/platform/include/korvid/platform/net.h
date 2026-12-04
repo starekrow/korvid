@@ -127,7 +127,8 @@ struct NetSocket {
     Handle   fd;       // OsKind::Socket
     Array<u8> out;        // queued for sending; flush() drains what the kernel takes. Set out.alloc before the first write to say where it lives
     u32       out_limit = 64 * 1024; // past this, writes are dropped and counted, never blocked on
-    bool      closed = false;        // over: the peer went away (read saw the end, or a send failed), or the connect failed
+    bool      closed = false;        // over, both ways: a send or a read failed, the connect failed, or the peer's end was read and shut_write said this one's
+    bool      ended = false;         // read has seen the peer's end, in order: no more will come. Writes go on (the answer to a half-close) until close() or shut_write()
     NetLink   link_state = NetLink::None; // what link() last found
     i32       error = 0;             // why it is closed, as an errno: ECONNREFUSED, ECONNRESET; 0 for a peer that closed in order
     u64       bytes_in = 0, bytes_out = 0, dropped = 0; // read; taken by the kernel (flush, write_now); refused by write past out_limit
@@ -144,8 +145,12 @@ struct NetSocket {
     // itself, so a caller that only reads sees a refused connection as -1 with the error
     // set, never as an empty stream.
     NetLink link();
-    // Bytes read into buf, 0 when nothing has arrived, -1 when it is over: `error` 0 if the
-    // peer closed in order, else why. After close() (or on a socket never adopted) it is 0,
+    // Bytes read into buf, 0 when nothing has arrived, -1 when no more will come: the peer's
+    // end, in order (`ended`, `error` 0), or the connection lost (`closed`, `error` saying
+    // why). After the peer's end the socket still sends: a peer that only half-closed is
+    // waiting for the answer, and write, flush, write_now and shut_write work as before, so
+    // is_open() stays true. Code with nothing to answer calls close() at -1; code that keeps
+    // a connection by a flag keeps it while `is_open() && !ended`. After close() (or on a socket never adopted) it is 0,
     // as if nothing had arrived yet, and a dev or debug build warns.
     i32  read(void* buf, u32 cap);
     // The same, waiting up to `seconds` (less than 0: as long as it takes) for bytes or the
@@ -188,8 +193,10 @@ struct NetSocket {
     // queued: then nothing was said to the peer, and the call may be made again. It waits
     // only when something is queued or a connect is still under way.
     //
-    // The peer reads the end as any end, -1 with no error. A NetSocket that has read it is
-    // over and takes no more writes, so a peer that is one answers before it reads that far.
+    // The peer reads the end as any end, -1 with no error, and may go on sending: its
+    // answer, then its own shut_write or close(). Once both ends have said it (this call
+    // after read saw the peer's end, or the other way round) the connection is over:
+    // `closed`, with `error` 0.
     bool shut_write(f64 seconds = -1.0);
     // TCP_NODELAY, which adopt turns on: the engine queues and flushes whole writes, and
     // the OS's own delay on top only adds 40 ms to a line protocol. False turns the OS's

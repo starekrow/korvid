@@ -148,6 +148,7 @@ bool NetSocket::shut_write(f64 seconds) {
     i32 why = 0;
     if (!net_os_shut_write(fd, &why)) { error = why; closed = true; return false; }
     shut = true;
+    if (ended) closed = true; // both ends have said it: over, in order
     return true;
 }
 
