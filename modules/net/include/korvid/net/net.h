@@ -66,8 +66,11 @@ bool   net_lookup_result(const IoCompletion& c, NetAddrs* out);
 // ---- Connections (N16, N17) ---------------------------------------------------------------
 // A connection is a stream of the queue's (io.h: read, write, room, unsent, shut_write,
 // close, stream_info): the completion's `made`. Both its queues are made by the net thread
-// before the connect completes, and freed by it after the close; every send and receive
-// is the thread's. Backpressure both ways: at `in_limit` the thread stops reading the
+// before the connect completes, at 4 KiB each to grow to their limits as they fill (an idle
+// connection holds 8 KiB), and freed by it after the close; every send and receive is the
+// thread's. A write past what the stream holds now and has on offer is refused, and asks
+// for more, which the thread offers a moment later; room() says what fits now, and asks for
+// the whole limit when short of it, so a caller that waits for room sees it grow. Backpressure both ways: at `in_limit` the thread stops reading the
 // socket and TCP's window tells the peer; at `out_limit` write says false. A close hands
 // what is queued to the thread, which sends it for 5 seconds at most.
 struct NetConnectRequest {

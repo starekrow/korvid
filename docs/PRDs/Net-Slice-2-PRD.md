@@ -856,3 +856,47 @@ The numbers send milestone 7 back to review.**
   could miss; that is a guess, not a finding. Three one-off failures in full runs, none
   reproduced: worth a run of `asset_tests` and `goldberg_tests` for hours before the
   slice is merged.
+
+**After milestone 6: the queues grow (Decided 6, decided Dec 3 by the owner).**
+
+- A stream's queues start at 4 KiB (or their limit, if less) and double as they fill, up
+  to their limits, both ways. The inbound one is grown by its writer, the backend: what is
+  queued is copied into the bigger buffer at the same positions and the buffer swapped in;
+  the holder's read counts itself in and out of a buffer, and one swapped out is freed by
+  the backend once no read can be in it. The outbound one's writer is the holder, which may
+  not allocate (M1): the backend puts a bigger buffer on offer while the holder writes
+  (`io_stream_tend`, which the backend calls as it serves the stream), and a write that
+  does not fit takes the offer, copies what is queued, and leaves the old buffer for the
+  backend to free. A refused write says what it needed, and the next offer holds it.
+  `IoStreamInfo` gains `in_cap` and `out_cap`.
+- **What changes for a holder**: a write past `room()` that the limit would have taken is
+  refused while the queue grows, and asks for what it needed; it goes once the backend has
+  offered it, a moment later. `room()` is still what fits now, so a write within it is
+  never refused; short of the limit it asks for the whole limit, once. Two first tries
+  were wrong, and sockit2m showed it: with `room()` counting only what was held and on
+  offer, `stream bulk` (which waits for a 64 KiB chunk's room) never wrote, never asked,
+  and moved nothing; with `room()` counting up to the limit, the echo that reads what
+  `room()` says fits and writes it back had writes refused, and dropped bytes (sockit2m's
+  data errors). Shrinking an idle queue back is not built.
+- **Found while testing it**, under `--sanitize thread`: the backend could read the
+  outbound queue's size just as the holder took the last offer, and offer one no bigger
+  than what the queue had become. That offer stood in the way of any other and was
+  refused by every write: the queue stopped growing at 32 KiB with writes refused for ever.
+  An offer no bigger than the queue, or short of what was asked, is now taken back.
+- **Found while measuring it**: with the buffers separate blocks, their bytes started 8
+  bytes past a 16-byte boundary, and sockit2m's `stream splice` fell from 490 MB/s to
+  170 (stream bulk from 320 to 250): the copies in and out of a queue ran at a third of
+  their speed. A buffer's bytes now start on a cache line (a 64-byte header, allocated
+  64-aligned), and the rows are back: engine mode bulk 297 to 312 MB/s, splice 491 to
+  503, lines 166,571 a second; direct mode as at milestone 6. Found by an A/B of the two
+  binaries run in turn, after experiments ruled out the growth itself (every queue
+  started at its limit), the read's count and `room()`.
+- **The memory line again**, `hello` dev on the `cli-on-net` branch with this applied:
+  15 idle sessions add 280 KB resident (288 KB once a buffer's bytes start on a cache
+  line, below), against 2,800 KB with whole queues and 8 KB for the polled CLI. The other rows held: a line's round trip 16.49 ms median, 17.43 p90; the
+  main thread at 0.8% with 15 quiet sessions and 1.8% with one streaming (1,086 answers a
+  second); 30 threads with `--cli-port` and a session.
+- Tested: the 64 MB each way stream test again with 1 MiB limits and a holder that often
+  stops reading, both queues growing as the two threads use them (to 1 MiB in, 256 KiB to
+  1 MiB out across runs), every byte checked; a 1 MB write into a fresh connection refused
+  once and taken a moment later. Clean under both sanitizers.

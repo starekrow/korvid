@@ -202,9 +202,23 @@ void io_providers_free(IoQueue& q) {
 // ---- Streams --------------------------------------------------------------------------------
 
 // One of a stream's two queues.
-struct IoByteRing {
-    u8* data;
+// A queue's bytes: `cap` of them, a power of nothing in particular. A queue starts small
+// and is given a bigger one as it fills, up to its limit (Decided 6): the old one stays
+// until its reader cannot be in it.
+// The bytes start a cache line in, on a cache line: copies into and out of a queue that
+// starts 8 bytes off one ran at a third of the speed (sockit2m's `stream splice`, 170 MB/s
+// against 490).
+struct IoBuf {
     u32 cap;
+    u8  pad[60];
+    u8  data[1];
+};
+static_assert(__builtin_offsetof(IoBuf, data) == 64, "a queue's bytes start on a cache line");
+
+struct IoByteRing {
+    IoBuf* buf;   // the bytes now (atomic): swapped by its writer as it grows
+    u32 cap;      // buf's cap (atomic), for whoever may not look in buf
+    u32 limit;    // the most it grows to
     u32 high;     // the most it has held: written by its writer, read by anyone (atomic)
     u64 head;     // read so far: its reader's (atomic)
     u64 tail;     // written so far: its writer's (atomic)
@@ -237,19 +251,43 @@ u32 bits_and(u32* p, u32 v, MemOrder o) {
 }
 
 
-// Copies `n` bytes into the ring at position `at`, wrapping.
-void ring_put(IoByteRing& r, u64 at, const u8* src, u32 n) {
-    u32 i = (u32)(at % r.cap);
-    u32 first = r.cap - i < n ? r.cap - i : n;
-    memcpy(r.data + i, src, first);
-    if (n > first) memcpy(r.data, src + first, n - first);
+constexpr u32 kStartCap = 4096; // what a queue starts with: an idle stream holds this much each way
+
+IoBuf* buf_new(u32 cap) {
+    IoBuf* b = (IoBuf*)mem_alloc_aligned(64 + cap, 64);
+    if (b) { b->cap = cap; }
+    return b;
+}
+void buf_free(IoBuf* b) { if (b) mem_free(b); }
+
+// Copies `n` bytes into a buffer at the ring's position `at`, wrapping.
+void ring_put(IoBuf* b, u64 at, const u8* src, u32 n) {
+    u32 i = (u32)(at % b->cap);
+    u32 first = b->cap - i < n ? b->cap - i : n;
+    memcpy(b->data + i, src, first);
+    if (n > first) memcpy(b->data, src + first, n - first);
 }
 
-void ring_get(const IoByteRing& r, u64 at, u8* dst, u32 n) {
-    u32 i = (u32)(at % r.cap);
-    u32 first = r.cap - i < n ? r.cap - i : n;
-    memcpy(dst, r.data + i, first);
-    if (n > first) memcpy(dst + first, r.data, n - first);
+void ring_get(const IoBuf* b, u64 at, u8* dst, u32 n) {
+    u32 i = (u32)(at % b->cap);
+    u32 first = b->cap - i < n ? b->cap - i : n;
+    memcpy(dst, b->data + i, first);
+    if (n > first) memcpy(dst + first, b->data, n - first);
+}
+
+// A bigger buffer with what is queued in [head, tail) at the same positions: what a reader
+// that is still in the old one, from `head` on, would find in either.
+IoBuf* buf_grown(const IoBuf* old, u64 head, u64 tail, u32 cap) {
+    IoBuf* b = buf_new(cap);
+    if (!b) return nullptr;
+    u8 chunk[4096];
+    for (u64 p = head; p < tail;) {
+        u32 k = tail - p < sizeof chunk ? (u32)(tail - p) : (u32)sizeof chunk;
+        ring_get(old, p, chunk, k);
+        ring_put(b, p, chunk, k);
+        p += k;
+    }
+    return b;
 }
 
 } // namespace
@@ -265,6 +303,17 @@ struct IoStream {
     u32    want;     // kWantOut, kWantRoom (atomic)
     i32    error;    // set before kFailed (atomic)
     u32    refs;     // the backend's and the holder's (atomic)
+    // Growing (Decided 6). `in`: the backend's to grow; the holder's reads count `read_gen`
+    // (odd while one is in the buffer), so a buffer swapped out is freed once none can be.
+    // `out`: the holder's to grow, from a buffer the backend offers, never allocating; the
+    // one it leaves is the backend's to free.
+    u32    read_gen;     // atomic
+    IoBuf* in_old;       // the backend's: swapped out, waiting for the holder's read to leave it
+    u32    in_old_gen;
+    IoBuf* out_offer;    // atomic: the backend's offer of a bigger `out`
+    IoBuf* out_old;      // atomic: what the holder swapped out, for the backend to free
+    u64    out_seen;     // the backend's: `out`'s tail when it last looked, to see it is written
+    u32    grow_asked;   // atomic: the holder was refused for want of room: what it needed held, to offer
     // The holder's alone.
     u32    spliced;  // kSplicedFrom, kSplicedTo (atomic): the holder's read or write is the backend's
     u64    refused;
@@ -280,7 +329,47 @@ struct IoStreamSlot {
 namespace {
 
 void stream_unref(IoStream* s) {
-    if (atomic_sub_fetch(&s->refs, 1u, MO_ACQ_REL) == 0) mem_free(s);
+    if (atomic_sub_fetch(&s->refs, 1u, MO_ACQ_REL) != 0) return;
+    buf_free(s->in.buf);
+    buf_free(s->out.buf);
+    buf_free(s->in_old);
+    buf_free(s->out_offer);
+    buf_free(s->out_old);
+    mem_free(s);
+}
+
+// The backend's, as `in`'s writer: a buffer swapped out is freed once the holder's read
+// cannot be in it. True when none waits.
+bool in_old_free(IoStream* s) {
+    if (!s->in_old) return true;
+    if (atomic_load(&s->read_gen, MO_SEQ_CST) == s->in_old_gen) return false; // the read that was in it has not left
+    buf_free(s->in_old);
+    s->in_old = nullptr;
+    return true;
+}
+
+// The backend's, as `in`'s writer: a bigger `in`, when it is short of `want` free and
+// below its limit. False when it cannot grow now (at the limit, no memory, or the last
+// buffer swapped out still has a reader).
+bool in_grow(IoStream* s, u32 want) {
+    IoByteRing& r = s->in;
+    u32 cap = atomic_load(&r.cap, MO_RELAXED);
+    if (cap >= r.limit || !in_old_free(s)) return false;
+    u64 head = atomic_load(&r.head, MO_ACQUIRE);
+    u32 used = (u32)(r.tail - head);
+    u32 grown = cap;
+    while (grown - used < want && grown < r.limit) grown = grown * 2 > r.limit ? r.limit : grown * 2;
+    if (grown == cap) return false;
+    IoBuf* old = atomic_load(&r.buf, MO_RELAXED);
+    IoBuf* b = buf_grown(old, head, r.tail, grown);
+    if (!b) return false;
+    atomic_store(&r.buf, b, MO_SEQ_CST);
+    atomic_store(&r.cap, grown, MO_RELEASE);
+    // Either the holder's next read sees the new buffer, or this sees its read under way.
+    u32 gen = atomic_load(&s->read_gen, MO_SEQ_CST);
+    if (gen & 1) { s->in_old = old; s->in_old_gen = gen; }
+    else buf_free(old);
+    return true;
 }
 
 // The holder tells the backend, unless the backend is gone.
@@ -315,19 +404,49 @@ bool over(const IoStream* s, u32 backend, u32 holder) {
 
 IoStream* io_stream_make(u32 in_limit, u32 out_limit, const IoStreamOps* ops, void* ops_user, void* user) {
     if (!in_limit || !out_limit) return nullptr;
-    usize bytes = sizeof(IoStream) + (usize)in_limit + (usize)out_limit;
-    IoStream* s = (IoStream*)mem_alloc(bytes);
+    IoStream* s = (IoStream*)mem_alloc(sizeof(IoStream));
     if (!s) return nullptr;
     memset((void*)s, 0, sizeof(IoStream));
+    u32 in_cap = in_limit < kStartCap ? in_limit : kStartCap;
+    u32 out_cap = out_limit < kStartCap ? out_limit : kStartCap;
+    s->in.buf = buf_new(in_cap);
+    s->out.buf = buf_new(out_cap);
+    if (!s->in.buf || !s->out.buf) { buf_free(s->in.buf); buf_free(s->out.buf); mem_free(s); return nullptr; }
+    s->in.cap = in_cap;
+    s->in.limit = in_limit;
+    s->out.cap = out_cap;
+    s->out.limit = out_limit;
     s->ops = ops;
     s->ops_user = ops_user;
     s->user = user;
-    s->in.data = (u8*)(s + 1);
-    s->in.cap = in_limit;
-    s->out.data = s->in.data + in_limit;
-    s->out.cap = out_limit;
     s->refs = 1;
     return s;
+}
+
+void io_stream_tend(IoStream* s) {
+    // What the holder swapped out of `out`, and what it left of `in`, freed.
+    if (IoBuf* old = atomic_exchange(&s->out_old, (IoBuf*)nullptr, MO_ACQ_REL)) buf_free(old);
+    in_old_free(s);
+    // An offer for `out`, while it is below its limit and in use: written since the last look,
+    // or the holder was refused for want of room.
+    IoByteRing& r = s->out;
+    u32 cap = atomic_load(&r.cap, MO_ACQUIRE);
+    u64 tail = atomic_load(&r.tail, MO_ACQUIRE);
+    u32 need = atomic_exchange(&s->grow_asked, 0u, MO_ACQ_REL);
+    bool asked = need != 0;
+    bool written = tail != s->out_seen;
+    s->out_seen = tail;
+    // An offer no bigger than what `out` has now (made from a cap read as the holder adopted
+    // the last one), or short of what was asked, is taken back: it would stand in the way.
+    IoBuf* offer = atomic_load(&s->out_offer, MO_ACQUIRE);
+    if (offer && (offer->cap <= cap || offer->cap < need)) {
+        if (IoBuf* back = atomic_exchange(&s->out_offer, (IoBuf*)nullptr, MO_ACQ_REL)) buf_free(back);
+        offer = nullptr;
+    }
+    if (cap >= r.limit || offer || (!asked && !written)) return;
+    u32 grown = cap * 2 > r.limit ? r.limit : cap * 2;
+    while (grown < need && grown < r.limit) grown = grown * 2 > r.limit ? r.limit : grown * 2; // refused: enough for what was asked
+    if (IoBuf* b = buf_new(grown)) atomic_store(&s->out_offer, b, MO_RELEASE);
 }
 
 void* io_stream_user(const IoStream* s) { return s->user; }
@@ -335,18 +454,20 @@ void* io_stream_user(const IoStream* s) { return s->user; }
 bool io_stream_is(const IoStream* s, const IoStreamOps* ops) { return s && s->ops == ops; }
 
 u32 io_stream_in_room(const IoStream* s) {
+    // What it will take, growing as it goes: the limit, less what is unread.
     u64 head = atomic_load(&s->in.head, MO_ACQUIRE);
-    return s->in.cap - (u32)(s->in.tail - head);
+    return s->in.limit - (u32)(s->in.tail - head);
 }
 
 u32 io_stream_fill(IoStream* s, const void* data, u32 size, bool* was_empty) {
     u64 head = atomic_load(&s->in.head, MO_ACQUIRE);
     u32 used = (u32)(s->in.tail - head);
-    u32 room = s->in.cap - used;
+    if (size > atomic_load(&s->in.cap, MO_RELAXED) - used) in_grow(s, size);
+    u32 room = atomic_load(&s->in.cap, MO_RELAXED) - used;
     u32 n = size < room ? size : room;
     if (was_empty) *was_empty = used == 0 && n > 0;
     if (!n) return 0;
-    ring_put(s->in, s->in.tail, (const u8*)data, n);
+    ring_put(atomic_load(&s->in.buf, MO_RELAXED), s->in.tail, (const u8*)data, n);
     atomic_store(&s->in.tail, s->in.tail + n, MO_RELEASE);
     if (used + n > atomic_load(&s->in.high, MO_RELAXED)) atomic_store(&s->in.high, used + n, MO_RELAXED);
     return n;
@@ -354,10 +475,13 @@ u32 io_stream_fill(IoStream* s, const void* data, u32 size, bool* was_empty) {
 
 u32 io_stream_in_span(IoStream* s, u8** data) {
     u64 head = atomic_load(&s->in.head, MO_ACQUIRE);
-    u32 room = s->in.cap - (u32)(s->in.tail - head);
-    u32 i = (u32)(s->in.tail % s->in.cap);
-    u32 run = s->in.cap - i < room ? s->in.cap - i : room;
-    *data = s->in.data + i;
+    u32 used = (u32)(s->in.tail - head);
+    if (used == atomic_load(&s->in.cap, MO_RELAXED)) in_grow(s, 1); // full: bigger, if it may be
+    IoBuf* b = atomic_load(&s->in.buf, MO_RELAXED);
+    u32 room = b->cap - used;
+    u32 i = (u32)(s->in.tail % b->cap);
+    u32 run = b->cap - i < room ? b->cap - i : room;
+    *data = b->data + i;
     return run;
 }
 
@@ -372,7 +496,8 @@ void io_stream_in_commit(IoStream* s, u32 n, bool* was_empty) {
 
 bool io_stream_in_full(IoStream* s) {
     bits_or(&s->want, kWantRoom, MO_SEQ_CST);
-    if (io_stream_in_room(s) == 0) return true;
+    u64 head = atomic_load(&s->in.head, MO_SEQ_CST);
+    if ((u32)(s->in.tail - head) == atomic_load(&s->in.cap, MO_RELAXED) && !in_grow(s, 1)) return true;
     bits_and(&s->want, ~kWantRoom, MO_SEQ_CST);
     return false;
 }
@@ -389,10 +514,11 @@ bool io_stream_out_idle(IoStream* s) {
 }
 
 u32 io_stream_out_peek(const IoStream* s, const u8** data) {
-    u32 queued = io_stream_out_queued(s);
-    u32 i = (u32)(s->out.head % s->out.cap);
-    u32 run = s->out.cap - i < queued ? s->out.cap - i : queued;
-    *data = s->out.data + i;
+    u32 queued = io_stream_out_queued(s); // the tail first, then the buffer it was written in
+    const IoBuf* b = atomic_load(&s->out.buf, MO_ACQUIRE);
+    u32 i = (u32)(s->out.head % b->cap);
+    u32 run = b->cap - i < queued ? b->cap - i : queued;
+    *data = b->data + i;
     return run;
 }
 
@@ -483,6 +609,32 @@ void io_streams_free(IoQueue& q) {
 
 // ---- The holder ------------------------------------------------------------------------------
 
+// The holder's, as `out`'s writer: the backend's offer taken, when it holds `need` and the
+// buffer it replaces has been freed. What is queued is copied over at its positions, so the
+// backend reading the old buffer finds the same bytes in either; the old one is the backend's
+// to free (io_stream_tend). Nothing is allocated here.
+namespace {
+bool out_adopt(IoStream* s, u64 head, u32 need) {
+    if (need > s->out.limit || atomic_load(&s->out_old, MO_ACQUIRE)) return false;
+    IoBuf* offer = atomic_exchange(&s->out_offer, (IoBuf*)nullptr, MO_ACQ_REL);
+    if (!offer) return false;
+    if (offer->cap < need) { atomic_store(&s->out_offer, offer, MO_RELEASE); return false; }
+    IoBuf* old = atomic_load(&s->out.buf, MO_RELAXED);
+    u8 chunk[4096];
+    for (u64 p = head; p < s->out.tail;) {
+        u32 k = s->out.tail - p < sizeof chunk ? (u32)(s->out.tail - p) : (u32)sizeof chunk;
+        ring_get(old, p, chunk, k);
+        ring_put(offer, p, chunk, k);
+        p += k;
+    }
+    atomic_store(&s->out.buf, offer, MO_RELEASE); // before any tail past this point
+    atomic_store(&s->out.cap, offer->cap, MO_RELEASE);
+    atomic_store(&s->out_old, old, MO_RELEASE);
+    return true;
+}
+
+} // namespace
+
 i32 IoQueue::read(Handle stream, void* buf, u32 cap) {
     IoStream* s = stream_at(*this, stream);
     if (!s) return -1;
@@ -498,8 +650,12 @@ i32 IoQueue::read(Handle stream, void* buf, u32 cap) {
     }
     if (!cap) return 0;
     u32 n = avail < cap ? avail : cap;
-    ring_get(s->in, head, (u8*)buf, n);
+    // In the buffer for as long as the copy: odd, so a buffer the backend swaps out meanwhile
+    // waits for this read to leave it (in_grow).
+    atomic_add_fetch(&s->read_gen, 1u, MO_SEQ_CST);
+    ring_get(atomic_load(&s->in.buf, MO_SEQ_CST), head, (u8*)buf, n);
     atomic_store(&s->in.head, head + n, MO_SEQ_CST);
+    atomic_add_fetch(&s->read_gen, 1u, MO_RELEASE);
     if (atomic_load(&s->want, MO_SEQ_CST) & kWantRoom) {
         bits_and(&s->want, ~kWantRoom, MO_SEQ_CST);
         poke(s);
@@ -518,8 +674,12 @@ bool IoQueue::write(Handle stream, const void* data, u32 size) {
     u64 head = atomic_load(&s->out.head, MO_ACQUIRE);
     u64 tail = s->out.tail;
     u32 used = (u32)(tail - head);
-    if (size > s->out.cap - used) { ++s->refused; return false; }
-    ring_put(s->out, tail, (const u8*)data, size);
+    if (size > atomic_load(&s->out.cap, MO_RELAXED) - used && !out_adopt(s, head, used + size)) {
+        ++s->refused;
+        if (used + size <= s->out.limit) { atomic_store(&s->grow_asked, used + size, MO_RELEASE); poke(s); } // offer enough next time
+        return false;
+    }
+    ring_put(atomic_load(&s->out.buf, MO_RELAXED), tail, (const u8*)data, size);
     atomic_store(&s->out.tail, tail + size, MO_SEQ_CST);
     if (used + size > s->out.high) s->out.high = used + size;
     if (atomic_load(&s->want, MO_SEQ_CST) & kWantOut) {
@@ -534,7 +694,19 @@ u32 IoQueue::room(Handle stream) const {
     if (!s) return 0;
     if ((atomic_load(&s->backend, MO_ACQUIRE) & kFailed) || (atomic_load(&s->holder, MO_RELAXED) & kIoStreamShut)) return 0;
     if (atomic_load(&s->spliced, MO_ACQUIRE) & kSplicedTo) return 0;
-    return s->out.cap - (u32)(atomic_load(&s->out.tail, MO_RELAXED) - atomic_load(&s->out.head, MO_ACQUIRE));
+    // What fits now, in the buffer it has or the one on offer: a write of it is never
+    // refused. Short of the limit, it asks the backend to offer the whole limit, once (a
+    // caller that waits for room it has not grown to would otherwise never write, and so
+    // never ask), and the next call says more.
+    u32 used = (u32)(atomic_load(&s->out.tail, MO_RELAXED) - atomic_load(&s->out.head, MO_ACQUIRE));
+    u32 cap = atomic_load(&s->out.cap, MO_RELAXED);
+    IoBuf* offer = atomic_load(&s->out_old, MO_ACQUIRE) ? nullptr : atomic_load(&s->out_offer, MO_ACQUIRE);
+    u32 can = offer && offer->cap > cap ? offer->cap : cap;
+    if (can < s->out.limit && (!offer || offer->cap < s->out.limit) && !atomic_load(&s->grow_asked, MO_ACQUIRE)) {
+        atomic_store(&s->grow_asked, s->out.limit, MO_RELEASE);
+        poke(s);
+    }
+    return can - used;
 }
 
 u32 IoQueue::unsent(Handle stream) const {
@@ -581,17 +753,32 @@ Handle IoQueue::splice(const IoSpliceRequest& req) {
 
 u32 io_stream_splice_move(IoStream* from, IoStream* to) {
     // `from`'s reader and `to`'s writer are this thread's while the splice runs.
+    // Both rings are this thread's alone now (the holder is refused both), so `to`'s grows
+    // here, in place, with no offer and no wait.
     u64 in_head = atomic_load(&from->in.head, MO_RELAXED);
     u32 avail = (u32)(atomic_load(&from->in.tail, MO_ACQUIRE) - in_head);
     u64 out_tail = atomic_load(&to->out.tail, MO_RELAXED);
-    u32 room = to->out.cap - (u32)(out_tail - atomic_load(&to->out.head, MO_ACQUIRE));
+    u64 out_head = atomic_load(&to->out.head, MO_ACQUIRE);
+    u32 used = (u32)(out_tail - out_head);
+    if (avail > to->out.cap - used && to->out.cap < to->out.limit) {
+        u32 grown = to->out.cap;
+        while (grown - used < avail && grown < to->out.limit) grown = grown * 2 > to->out.limit ? to->out.limit : grown * 2;
+        if (IoBuf* b = buf_grown(to->out.buf, out_head, out_tail, grown)) {
+            if (IoBuf* old = atomic_exchange(&to->out_old, (IoBuf*)nullptr, MO_ACQ_REL)) buf_free(old);
+            buf_free(to->out.buf);
+            atomic_store(&to->out.buf, b, MO_RELEASE);
+            atomic_store(&to->out.cap, grown, MO_RELEASE);
+        }
+    }
+    u32 room = to->out.cap - used;
     u32 n = avail < room ? avail : room;
     u32 moved = 0;
     u8 buf[4096];
+    IoBuf* src = atomic_load(&from->in.buf, MO_ACQUIRE);
     while (moved < n) {
         u32 k = n - moved < sizeof buf ? n - moved : (u32)sizeof buf;
-        ring_get(from->in, in_head + moved, buf, k);
-        ring_put(to->out, out_tail + moved, buf, k);
+        ring_get(src, in_head + moved, buf, k);
+        ring_put(to->out.buf, out_tail + moved, buf, k);
         moved += k;
     }
     if (moved) {
@@ -626,8 +813,10 @@ bool IoQueue::stream_info(Handle stream, IoStreamInfo* out) const {
     out->error = (b & kFailed) ? atomic_load(&s->error, MO_RELAXED) : 0;
     out->bytes_in = atomic_load(&s->in.head, MO_ACQUIRE);
     out->bytes_out = atomic_load(&s->out.head, MO_ACQUIRE);
-    out->in_limit = s->in.cap;
-    out->out_limit = s->out.cap;
+    out->in_limit = s->in.limit;
+    out->out_limit = s->out.limit;
+    out->in_cap = atomic_load(&s->in.cap, MO_ACQUIRE);
+    out->out_cap = atomic_load(&s->out.cap, MO_ACQUIRE);
     out->in_queued = (u32)(atomic_load(&s->in.tail, MO_ACQUIRE) - out->bytes_in);
     out->out_queued = (u32)(atomic_load(&s->out.tail, MO_ACQUIRE) - out->bytes_out);
     out->in_high = atomic_load(&s->in.high, MO_RELAXED);

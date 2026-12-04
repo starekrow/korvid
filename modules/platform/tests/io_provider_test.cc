@@ -95,6 +95,7 @@ void post(Backend& b, const Finished& f) {
 // One pass over a stream: what fits of the pattern in, what came out checked. True if
 // anything moved. Sets what it waits for: room in `in` (or nothing more to send), bytes in `out`.
 bool serve(Run& r) {
+    io_stream_tend(r.s);
     bool moved = false;
     r.waiting_room = r.waiting_out = false;
     u8 buf[1500];
@@ -378,13 +379,17 @@ void test_io_provider(TestCtx& c) {
 void test_io_stream(TestCtx& c) {
     c.begin("io stream");
     // 64 MB each way through queues of 4 KiB and 16 KiB, every byte checked, writes in
-    // random pieces, the backend on its own thread. Then the end both ways.
-    {
+    // random pieces, the backend on its own thread. Then the end both ways. And again with
+    // limits of 1 MiB, the holder sometimes not reading for a while and writing pieces of up
+    // to 60 KiB: both queues grow from 4 KiB as the two threads use them (Decided 6).
+    struct Limits { u32 in, out, piece; bool lazy; };
+    const Limits runs[] = {{4096, 16384, 6000, false}, {1u << 20, 1u << 20, 60000, true}};
+    for (const Limits& lim : runs) {
         IoQueue q;
         KV_CHECK(c, q.init(mem_general(), 8, IoBackend::Sync));
         Backend b;
-        b.in_limit = 4096;
-        b.out_limit = 16384;
+        b.in_limit = lim.in;
+        b.out_limit = lim.out;
         KV_CHECK(c, open(b, q));
         const u64 total = 64ull << 20;
         Handle req = ask(b, q, Ask::Stream, 1, nullptr, total);
@@ -395,12 +400,14 @@ void test_io_stream(TestCtx& c) {
         Rng rng = Rng::seeded(7);
         u64 wrote = 0, read = 0;
         bool bad = false, end = false;
-        u8 buf[8192];
+        static u8 buf[65536];
         u32 refusals = 0;
+        IoStreamInfo info;
+        KV_CHECK(c, q.stream_info(s, &info) && info.in_cap >= (lim.in < 4096 ? lim.in : 4096) && info.out_cap == 4096); // `in` may have grown already: the backend fills at once
         f64 until = time_now() + 120.0;
         while ((!end || wrote < total) && time_now() < until) {
             if (wrote < total) {
-                u32 n = 1 + rng.next() % 6000;
+                u32 n = 1 + rng.next() % lim.piece;
                 if (n > total - wrote) n = (u32)(total - wrote);
                 u32 room = q.room(s);
                 if (n > room && rng.next() % 4) n = room; // mostly what fits; sometimes too much, to be refused
@@ -409,8 +416,9 @@ void test_io_stream(TestCtx& c) {
                     if (q.write(s, buf, n)) wrote += n; else ++refusals;
                 }
             }
+            if (lim.lazy && rng.next() % 4) { time_sleep(0.00005); continue; } // not reading, for a while: `in` fills
             for (;;) {
-                i32 k = q.read(s, buf, 1 + rng.next() % sizeof buf);
+                i32 k = q.read(s, buf, 1 + rng.next() % 8192);
                 if (k < 0) { end = true; break; }
                 if (k == 0) break;
                 for (i32 i = 0; i < k; ++i) if (buf[i] != pattern_in(read + i)) bad = true;
@@ -418,10 +426,15 @@ void test_io_stream(TestCtx& c) {
             }
         }
         KV_CHECK(c, !bad && read == total && wrote == total && end);
-        IoStreamInfo info;
         KV_CHECK(c, q.stream_info(s, &info));
         KV_CHECK(c, info.ended && !info.closed && info.open && info.bytes_in == total);
-        KV_CHECK(c, info.in_high <= 4096 && info.out_high <= 16384 && info.in_high > 0 && info.out_high > 0);
+        KV_CHECK(c, info.in_high <= lim.in && info.out_high <= lim.out && info.in_high > 0 && info.out_high > 0);
+        KV_CHECK(c, info.in_cap <= lim.in && info.out_cap <= lim.out);
+        if (lim.lazy) {
+            KV_CHECK(c, info.in_cap > 4096 && info.out_cap > 4096); // both grew
+            KV_INFO("test", "io stream: grown to in %u, out %u (high %u, %u) of %u; %u writes refused on the way", info.in_cap, info.out_cap,
+                    info.in_high, info.out_high, lim.in, refusals);
+        }
         KV_CHECK(c, info.refused == refusals);
         // Still takes writes after the far end's end; over once this end says its own.
         KV_CHECK(c, q.write(s, buf, 0));

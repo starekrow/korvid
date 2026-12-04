@@ -197,6 +197,14 @@ struct IoOwned {
 // far end's end, and the stream still takes writes (the answer to a half-close); it is
 // over once both ends have said theirs, or on a failure. A backend's side is in
 // io_provider.h.
+//
+// A queue starts at 4 KiB (or its limit, if less) and doubles as it fills, up to its limit
+// (net slice 2, Decided 6): an idle stream holds little. The inbound one is grown by its
+// backend; the outbound one by the holder's write, from a buffer the backend has put on
+// offer, so a write never allocates. room() is what fits now, and a write within it is
+// never refused; short of the limit it also asks the backend for the whole limit, so a
+// caller that waits for room sees it a moment later. A write past room() is refused and
+// asks for what it needed, as one past the limit is refused.
 struct IoStreamInfo {
     bool open   = false; // the handle is live and the stream not over
     bool ended  = false; // read has seen the far end's end: no more will come
@@ -205,6 +213,7 @@ struct IoStreamInfo {
     i32  error  = 0;     // why it failed, by name (Err::Reset); 0 for an end in order
     u64  bytes_in = 0, bytes_out = 0; // read by the holder; taken by the backend
     u32  in_limit = 0, out_limit = 0;
+    u32  in_cap = 0, out_cap = 0;         // what each holds now: it starts small and grows to its limit as it fills
     u32  in_queued = 0, out_queued = 0;   // waiting to be read; written and not yet taken
     u32  in_high = 0, out_high = 0;       // the most either queue has held
     u64  refused = 0;                     // writes refused for want of room
