@@ -2,7 +2,7 @@
 // and a thread that takes each connection in turn and runs the script on it with the
 // platform's blocking calls, in short waits so finish() can stop it. Everything here is the
 // peer's thread's until finish() has joined it.
-#include "korvid/net/peer.h"
+#include "korvid/net_peer/peer.h"
 #include "korvid/core/atomic.h"
 #include "korvid/core/format.h"
 #include "korvid/core/log.h"

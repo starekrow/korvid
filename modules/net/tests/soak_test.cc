@@ -6,7 +6,7 @@
 // passes its limit; every request completes exactly once (nothing is pending once its owner
 // drains, and no completion is seen twice); nothing is left open.
 #include "korvid/net/net.h"
-#include "korvid/net/peer.h"
+#include "korvid/net_peer/peer.h"
 #include "korvid/core/atomic.h"
 #include "korvid/core/log.h"
 #include "korvid/core/os_error.h"

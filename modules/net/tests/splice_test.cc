@@ -3,7 +3,7 @@
 // holder's read of a says 0 and its write to b false; a cancel ends it and gives both back.
 // No tick is involved in moving a byte. Each on the thread and Inline.
 #include "korvid/net/net.h"
-#include "korvid/net/peer.h"
+#include "korvid/net_peer/peer.h"
 #include "korvid/core/atomic.h"
 #include "korvid/core/log.h"
 #include "korvid/core/os_error.h"

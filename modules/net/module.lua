@@ -5,4 +5,5 @@
 module "net" {
   deps          = { "core", "platform", "idna" },
   engine_module = true,
+  test_deps     = { "net_peer" }, -- the scripted peer the tests talk to
 }

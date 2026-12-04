@@ -5,7 +5,7 @@
 // deadline, cancel and drain; a reply read whole in every split of its bytes. Each on the
 // thread and Inline.
 #include "korvid/net/net.h"
-#include "korvid/net/peer.h"
+#include "korvid/net_peer/peer.h"
 #include "korvid/core/atomic.h"
 #include "korvid/core/format.h"
 #include "korvid/core/kv_handle.h"

@@ -185,15 +185,8 @@ Header `korvid/net/net.h`:
 | `NetStats`, `net_stats(q, &stats)` | record, function | `thread`, `passes`, `sleeps`, `busy_seconds`, `main_wakes`, `lookups`, `lookups_failed`, `lookups_cancelled`, `lookups_waiting`, `lookups_running`, `connects`, `connects_failed`, `conns_open`, `listeners`, `accepted`, `bytes_in`, `bytes_out`, `requests`, `completed` |
 | `NetSeams` (`answer`, `attempt`, `user`), `net_set_seams(q, seams)` | record, function | tests: a lookup's answer given by the test, on the net thread, held back `*after` seconds; an address made silent, or failing after a time |
 
-Header `korvid/net/peer.h`, for tests only (Decided 9 of the slice):
-
-| name | kind | what |
-|---|---|---|
-| `NetPeer` | record | `start(steps, count, faults, connections)`, `finish(seconds)` (true when the script ran to its end), `port()`, `at(family)`, `why`, `received`, `sent`, `taken`, `done` |
-| `NetPeerStep`, `NetPeerOp` | record, enum | `Expect`, `Send` (in pieces, or cut at `split`), `Source` and `Sink` (`net_peer_pattern`), `Echo`, `Wait`, `Shut`, `Close`, `Reset`, `ExpectEnd` |
-| `peer_expect`, `peer_send`, `peer_source`, `peer_sink`, `peer_echo`, `peer_wait`, `peer_shut`, `peer_close`, `peer_reset`, `peer_expect_end` | functions | the steps |
-| `NetPeerFaults` | record | `accept_after`, `cut_after` (bytes either way), `reset` (in place of a close), `never_reads` |
-| `net_peer_every_split(steps, count, at, bytes, run, user)`, `net_peer_pattern(at)` | functions | a script run once for each place `bytes` can be cut in two and once a byte at a time; the pattern's byte |
+The scripted peer the tests talk to is a module of its own, [net_peer](../net_peer/README.md),
+so no program links it.
 
 ## Behaviour worth knowing
 

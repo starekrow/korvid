@@ -5,7 +5,7 @@
 // closes every attempt. The blocking twin, net_connect_now, on the caller's thread. Silence
 // is the test's seam: loopback cannot drop packets.
 #include "korvid/net/net.h"
-#include "korvid/net/peer.h"
+#include "korvid/net_peer/peer.h"
 #include "korvid/core/atomic.h"
 #include "korvid/core/format.h"
 #include "korvid/core/log.h"
