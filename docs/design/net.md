@@ -186,7 +186,7 @@ every address tried and what each said.
 
 **A connection is a stream** (`platform.stream`), the queue's own handle with two bounded
 queues between the tick and the net thread. The holder does not care what is at the far
-end: a socket, a TLS session, one day a pipe.
+end: a socket, a TLS session, a local socket or a pipe ([Local sockets](#local-sockets-net)).
 
 ```cpp
 i32  IoQueue::read(Handle stream, void* buf, u32 cap);          // what has arrived; 0 none; -1 no more
@@ -213,6 +213,105 @@ version, the cipher, the protocol agreed and the SHA-256 of the peer's certifica
 Blocking twins, for straight-line code: `net_connect_now(host, port, &stream, seconds,
 &err)` gives a `NetStream`, a blocking stream with `read(buf, cap, seconds)` and
 `write_now`, as `NetSocket` has; TLS goes behind it with no caller's code changed.
+
+## Local sockets (net)
+
+A connection to another program on this machine, by a name instead of an address. It is
+what the CLI, goldberg and an editor talking to a running game should use where they can:
+loopback TCP is open to every local process and every user, and a local socket is the
+user's own. It is also how a program reaches a service that is already there (Discord's
+IPC and an SSH agent are both a Unix-domain socket on POSIX and a named pipe on Windows).
+
+Because a connection is the queue's stream, this is one more way to say where, on the two
+requests that exist, and nothing else in the interface changes:
+
+```cpp
+enum class NetLocalName : u8 { Name, Native };
+struct NetConnectRequest { ...; const char* local = nullptr; NetLocalName local_kind = NetLocalName::Name; };
+struct NetListenRequest  { ...; const char* local = nullptr; NetLocalName local_kind = NetLocalName::Name; };
+```
+
+The completion's `made` is the same stream, or the same listener; `read`, `write`,
+`room`, `shut_write`, `close`, `splice`, an `Alertable`, `drain(owner)` and `/net` are as
+they are for TCP. There is no lookup and no race, and `seconds` is still the whole
+connect. `NetConnInfo` has the name, and the peer's process id where the OS says it.
+
+**It is an `AF_UNIX` stream socket on every OS**, Windows included (Windows 10 1803 and
+later has them, by path). On the net thread it is a socket like the rest: the same wait,
+the same half-close, the same code. This is what makes the two ends behave identically,
+and it is why a named pipe is not the Windows half of this.
+
+**`Name`** is a short name the platform places where only this user reaches it, so two
+Korvid programs agree on it by saying the same word:
+
+| OS | `Name` "korvid-cli" is |
+|---|---|
+| Linux | `$XDG_RUNTIME_DIR/korvid-cli`; without one, `/tmp/korvid-<uid>/korvid-cli`, the directory `0700` and checked to be this user's |
+| macOS, iOS | `$TMPDIR/korvid-cli` (the user's own already) |
+| Windows | the user's temporary directory, `korvid-cli` |
+| Android | the app's cache directory |
+
+A name too long for the OS once placed (107 bytes on Linux, 103 on macOS, 107 on
+Windows) is the request's error, `ENAMETOOLONG`, with the full path in the log line.
+
+**`Native`** is the OS's own name, for a peer somebody else made: a path, or on Windows
+a path or a pipe's name (`\\.\pipe\...`, below). Linux's abstract namespace is not
+offered on the queue: a name there has no permissions at all. `net_connect_unix_now`
+keeps it, for D-Bus.
+
+**The rules, the same everywhere:**
+
+- **Who may connect: this user, on this machine.** The socket is made `0600` in a
+  directory that is the user's; a listener also asks the OS who the peer is where it can
+  (`SO_PEERCRED`, `LOCAL_PEERCRED`) and closes one that is another user's, with a log
+  line. `Native` listens where it is told, with the same mode.
+- **A name is in use only while somebody answers there.** A socket's file outlives the
+  program that made it, and the OS then refuses the bind though nobody listens. So a
+  listener takes a lock file beside the name first (`<name>.lock`, held while it
+  listens): with the lock, a file left at the name is stale and is removed; without it,
+  the completion's error is `EADDRINUSE`. The file is removed again at close. A crash
+  leaves a file and no lock, which the next listener clears.
+- **Nobody there** is `ECONNREFUSED`, whether there is no file or a stale one.
+- **Backlog, backpressure, the end, a failure**: as TCP, since it is a socket.
+
+**Descriptors do not go across** on the queue. `SCM_RIGHTS` is POSIX's, Windows has
+nothing like it for a socket, and the nearest thing (duplicating a handle into the
+peer's process) is a protocol between two programs, not a transport. `NetSocket`'s
+`read_with` and `write_now_with` stay as they are, POSIX only, for D-Bus.
+
+**The blocking twin** is `net_connect_local_now(name, kind, &stream, seconds, &err)`,
+giving the same `NetStream`. (`net_connect_local` in `platform` already means "a port on
+loopback"; one of the two gets another word when this is built.)
+
+### Windows named pipes
+
+A named pipe is only for a peer that is one: `Native` with a name under `\\.\pipe\`,
+on Windows, built when something needs it. Behind the stream it is made to look as much
+like the socket as it can:
+
+| | Unix-domain socket | named pipe | behind the stream |
+|---|---|---|---|
+| who may connect | the file's mode and its directory | the default ACL lets other users in, and a pipe is reachable from other machines over SMB | a listener sets an ACL of this user alone and `PIPE_REJECT_REMOTE_CLIENTS` |
+| name in use | the lock, above | `FILE_FLAG_FIRST_PIPE_INSTANCE` fails only while a server lives | `EADDRINUSE` in both |
+| waiting connections | the kernel's backlog | one instance per connection; with none free a client is told `ERROR_PIPE_BUSY` | the listener keeps instances waiting; a connect told busy tries again until its deadline |
+| the peer ends | a read of 0 | `ERROR_BROKEN_PIPE` once what was sent is read | `ended` |
+| backpressure | the socket's buffer | an overlapped write that does not complete | `in_limit`, `out_limit`, as ever |
+| the peer's process | `SO_PEERCRED`, `LOCAL_PEERPID` | `GetNamedPipeClientProcessId` | `NetConnInfo` |
+
+What cannot be made the same:
+
+- **Half-close.** A pipe has one close, for both directions. `shut_write` on a stream
+  over a pipe does nothing but log a warning, once; a protocol that ends a request by
+  shutting its side does not work over a pipe, on any engine.
+- **It is not a socket**, so it is not in `WSAPoll`. The net thread on Windows needs a
+  wait that takes sockets, pipes and a wake together, which is an I/O completion port
+  (the wake is a posted completion). `NetWaker` does not open on Windows today, so the
+  Windows catch-up has to choose that wait anyway; choosing the completion port there is
+  what leaves the door open for pipes.
+
+The Windows half of this section is from the documentation and from memory. None of it
+has been built, and each row of the table is to be tested on Windows before it is relied
+on.
 
 ## TLS
 
@@ -366,6 +465,7 @@ What the request did not list, and I would put in:
 | what | why | where |
 |---|---|---|
 | UDP, multicast, the machine's interfaces | a game's own netcode and finding a LAN game are the first things a game wants | platform |
+| Local sockets by name | the CLI and the tools talking to a running game without a port any local process can reach; services that are only there | net |
 | Connect by name, raced across families, one deadline | the largest single gap in the OS's interface | net |
 | Deadlines and cancel on every request | the OS's defaults are minutes, and differ | all |
 | Server-side TLS and listeners on the queue | tests need a peer; goldberg to a devkit | net |
@@ -418,7 +518,9 @@ reason it must go through events rather than reading a connection from a sim sys
   on demand.
 - **macOS**: a sandboxed app needs the `network.client` entitlement (and `network.server`
   to listen).
-- **Windows**: a listener open to `Any` raises the firewall's prompt. Loopback does not.
+- **Windows**: a listener open to `Any` raises the firewall's prompt. Loopback does not,
+  and neither does a local socket. The net thread's wait there is chosen in the Windows
+  catch-up ([Windows named pipes](#windows-named-pipes)).
 
 ## Slices
 
@@ -434,6 +536,13 @@ reason it must go through events rather than reading a connection from a sim sys
 5. **TLS on Apple and Android**, as a catch-up slice of its own; each is a different
    backend shape (Network.framework's ownership, JNI).
 6. **Reachability**, then WebSocket.
+7. **Local sockets** (platform, net): `local` on `net_connect` and `net_listen`, `Name`
+   and `Native`, the lock and the stale file, the peer's user checked, the blocking twin,
+   the scripted peer over one; a sockit2m scenario against loopback TCP. Then the CLI and
+   goldberg offered over it. `AF_UNIX` on all five OSes. Numbered as written, not as
+   built: it needs only slice 2, so it can go before TLS, and its Windows half goes with
+   or after the Windows catch-up. Named pipes are not in it; they are a piece of their
+   own on Windows when a peer needs one.
 
 ## Decided
 
@@ -477,6 +586,18 @@ Dec 3, 2026, at the review of [Net Slice 2](../PRDs/Net-Slice-2-PRD.md#decided):
 - **A queued lookup's `getaddrinfo` runs on a helper of the platform's**
   (`net_lookup_start`), not on the task workers.
 
+Dec 3, 2026, by the owner, on local sockets:
+
+- **A local socket is `AF_UNIX` on every OS, Windows too**, behind the queue's stream:
+  both ends ours behave identically because both are the same thing.
+- **A named pipe is `Native` on Windows only**, for a peer that is one, built when
+  something needs it, with no half-close.
+- **Descriptors stay off the queue**, on `NetSocket` for D-Bus.
+- **A slice of its own** ([Slices](#slices), 7).
+
 ## Open questions
 
 None of the first draft's are left. What the slices will raise goes here.
+
+- **Does the CLI's default become a local socket**, with `--cli-port` for another
+  machine? Slice 7 offers it; the default is a question for that slice's review.
