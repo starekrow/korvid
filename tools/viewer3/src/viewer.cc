@@ -101,6 +101,8 @@ struct Viewer {
     // The model's clips (3D slice 4): which plays, paused or not; the keys' last states.
     u32       clip = kAnim3None;
     bool      paused = false;
+    const char* clip_name = nullptr; // --clip: the clip shown first, by name
+    f32       clip_time = -1.0f;      // --clip-time: held at this time, paused (for --shot)
     bool      key_was[6] = {};
     char      sent_clip[160] = {};
     // --shot
@@ -681,8 +683,20 @@ void viewer_tick(TickContext& ctx) {
         // Its clips: the first playing, or the one that played before it was built again.
         if (Animator3* an = v.root.is_null() ? nullptr : rows.get<Animator3>(v.root)) {
             *an = animator3_of(v.model);
+            if (v.clip_name) {
+                u32 c = model3_clip_find(a->model, name_intern(v.clip_name));
+                if (c == kAnim3None) KV_WARN("viewer3", "--clip: the model has no clip '%s'", v.clip_name);
+                else v.clip = c;
+                v.clip_name = nullptr;
+            }
             if (v.clip >= a->model.clips.len) v.clip = a->model.clips.len ? 0 : kAnim3None;
             anim3_play(*an, v.clip, 0.0f);
+            if (v.clip_time >= 0.0f && v.clip != kAnim3None) {
+                an->time = clampf(v.clip_time, 0.0f, a->model.clips[v.clip].duration);
+                an->rate = 0.0f;
+                v.paused = true;
+                v.clip_time = -1.0f;
+            }
         }
         KV_INFO("viewer3", "%s %s (%u nodes, %u primitives)", a->generation ? "built again:" : "shown:", v.asset.c_str(), a->model.nodes.len, a->model.primitives.len);
         if (!v.framed) { frame_model(v, a->model); v.framed = true; }
@@ -691,6 +705,7 @@ void viewer_tick(TickContext& ctx) {
     if (a && a->state == Model3State::Ready && flag(e, v.screen, "colliders")) draw_colliders(ctx, a->model);
     Animator3* an = a && a->state == Model3State::Ready && !v.root.is_null() ? rows.get<Animator3>(v.root) : nullptr;
     if (an && flag(e, v.screen, "skeleton")) draw_skeleton(ctx, a->model, *an, v.radius);
+    if (an && v.shot) clip_keys(e, v, InputState{}, a->model, *an); // the panel's clip line, for a shot
 
     // The camera: drag to turn, the wheel to come nearer, F to frame again; not over the panel.
     const Input* in = ctx.resource<const Input>("input.state");
@@ -774,6 +789,8 @@ bool viewer_startup(Engine& engine, ModuleInstance& self) {
     v->out_tail.alloc = mem_general();
     v->shot = frameloop_option(engine, "--shot");
     v->tileset = frameloop_flag(engine, "--tileset");
+    v->clip_name = frameloop_option(engine, "--clip");
+    if (const char* t = frameloop_option(engine, "--clip-time")) v->clip_time = (f32)strtod(t, nullptr);
     if (const char* cell = frameloop_option(engine, "--cell")) v->cell = (f32)strtod(cell, nullptr);
     if (!(v->cell > 0.0f)) { KV_ERROR("viewer3", "--cell is a tile's size in meters, more than 0"); return false; }
     if (!v->tileset) v->screen = krome_open(engine, "viewer3/ui/viewer.kimb", "viewer"); // no panel over a tileset's picture

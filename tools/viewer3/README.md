@@ -5,7 +5,7 @@ The model viewer (3D slice 2): a model made elsewhere, shown lit, live as its so
 ## Synopsis
 
 ```
-viewer3 FILE.blend | FILE.gltf | FILE.glb [--no-watch] [--shot OUT.ppm] [frameloop's options]
+viewer3 FILE.blend | FILE.gltf | FILE.glb [--no-watch] [--shot OUT.ppm] [--clip NAME [--clip-time SECONDS]] [frameloop's options]
 viewer3 FILE.mok [--shot OUT.ppm]
 viewer3 --asset PATH.mok
 viewer3 KIT.glb --tileset [--cell METERS]
@@ -49,7 +49,9 @@ again when it is built again; the panel says which, where it is and whether a fa
 plays the next at once, C fades to the next over 0.3 s, B goes back to the bind pose, Space
 pauses, and paused, the left and right arrows step back and on 1/30 s. The panel's Skeleton
 draws a line from each joint to its parent joint and a cross at each, over the model, posed
-as the tick has it (the drawn mesh is a part of a tick on).
+as the tick has it (the drawn mesh is a part of a tick on). `--clip NAME` shows that clip first,
+and `--clip-time SECONDS` holds it paused at that time: with `--shot`, a picture of one
+moment of one clip (`--renderer cpu` for the CPU renderer's).
 
 **`--shot OUT.ppm`** renders the model under the panel's first settings, once it is built and
 the panel settled, and exits: for the notes and a gate.

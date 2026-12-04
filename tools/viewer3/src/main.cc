@@ -8,14 +8,14 @@ namespace kv { extern const char* g_viewer3_source; }
 
 namespace {
 const char* const k_flags[]   = {"--no-watch", "--tileset"};
-const char* const k_options[] = {"--shot", "--asset", "--cell"};
+const char* const k_options[] = {"--shot", "--asset", "--cell", "--clip", "--clip-time"};
 constinit const kv::FrameLoopConfig k_config = {
     .title          = "korvid viewer3",
     .width          = 1440,
     .height         = 900,
     .exit_on_escape = false, // Escape closes the panel's menus
     .flags          = kv::Span<const char* const>(k_flags, 2),
-    .options        = kv::Span<const char* const>(k_options, 3),
+    .options        = kv::Span<const char* const>(k_options, KV_COUNTOF(k_options)),
 };
 }
 
