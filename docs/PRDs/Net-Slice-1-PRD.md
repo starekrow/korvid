@@ -444,6 +444,8 @@ are not started.
   run (`ninja -k 0`, since `kormake test` stops at the first failure). All pass but two
   `fs_watch shares` checks in `platform_tests`, which fail on `main` too on this machine: its
   document portal directory has nothing mounted on it.
+  (Since fixed, in the test: it took the directory's existing for a mount. It now asks
+  whether anything is mounted there, and tries gvfs's mount as well.)
 - platform, cli and the three idna modules under `--sanitize address,undefined`; platform
   under `--sanitize thread` after milestone 3.
 - The fuzz loops, a minute each under address,undefined: addresses, 51.6 million rounds;
