@@ -19,7 +19,7 @@
 //
 //   sockit2m [--dir PATH] [--files N] [--size KB] [--inflight N] [--conns N]
 //                    [--chunk KB] [--seconds S] [--tick-hz N] [--budget KB] [--frame-ms N]
-//                    [--quick] [--keep] [--v6] [--direct | --compare]
+//                    [--quick] [--keep] [--v6] [--direct | --compare] [--only NAME]
 //
 // The working set goes next to the executable unless --dir says otherwise (/tmp is often
 // a tmpfs, which would measure memory, not a disk). Files are left behind with --keep.
@@ -53,9 +53,12 @@ namespace {
 
 // ---- the report ---------------------------------------------------------------------------------
 struct Row { char mode[8]; char name[24]; char what[96]; char numbers[64]; char note[400]; };
-Row g_rows[24];
+Row g_rows[64];
 u32 g_row_count = 0;
 const char* g_mode = "engine";
+
+// Whether a scenario runs: all of them, or those --only names.
+bool wanted(const char* name) { return !g_opt.only || strncmp(name, g_opt.only, strlen(g_opt.only)) == 0; }
 
 void report(const char* name, const char* what, const char* numbers, const char* note) {
     if (g_row_count >= KV_COUNTOF(g_rows)) return;
@@ -191,7 +194,15 @@ void clock_note(char* out, usize cap, const Driver& d, const PumpClock& clock) {
                  (unsigned long long)clock.total, clock.avg_ms() * 1e3, clock.percentile_ms(0.99), clock.worst_ms);
 }
 
+// The main thread's time in a job's network calls, in ms: a tick's in engine mode (the job
+// steps once a tick, and an unpaced loop runs frames with no tick between), a pump's direct.
+f64 calls_per(const Driver& d, const PumpClock& clock, f64 seconds) {
+    u64 n = d.e ? d.ticks() : clock.total;
+    return n ? seconds * 1e3 / (f64)n : 0.0;
+}
+
 void scenario_fs_read(Driver& d, IoBackend backend, const char* name, bool cold) {
+    if (!wanted(name)) return;
     // The engine's queue chose its backend at startup (--io); only the direct mode adds the sync row.
     FsJob fs;
     PumpClock clock;
@@ -212,6 +223,7 @@ void scenario_fs_read(Driver& d, IoBackend backend, const char* name, bool cold)
 }
 
 void scenario_sockets(Driver& d, bool lines, const char* name) {
+    if (!wanted(name)) return;
     SockJob sj;
     PumpClock clock;
     f64 seconds = g_opt.quick ? 1.0 : g_opt.seconds;
@@ -227,13 +239,14 @@ void scenario_sockets(Driver& d, bool lines, const char* name) {
     if (lines) {
         format(what, sizeof what, "%u conns%s, \"N\\n\" lines echoed, %.0f s", conns, g_opt.v6 ? " over ::1" : "", seconds);
         format(numbers, sizeof numbers, "%8.0f lines/s %7.1f MB/s", (f64)sj.round_trips / s, (f64)(sj.tx + sj.rx) / 1048576.0 / s);
-        format(note, sizeof note, "%llu round trips, rtt avg %.3f ms, max %.2f ms; %s%s",
+        format(note, sizeof note, "%llu round trips, rtt avg %.3f ms, max %.2f ms; main thread %.3f ms/%s in the sockets' calls; %s%s",
                  (unsigned long long)sj.round_trips, sj.round_trips ? sj.rtt_sum / (f64)sj.round_trips * 1e3 : 0.0, sj.rtt_max * 1e3,
-                 cn, sj.failed ? "; DATA ERRORS" : "");
+                 calls_per(d, clock, sj.calls_seconds), d.e ? "tick" : "pump", cn, sj.failed ? "; DATA ERRORS" : "");
     } else {
         format(what, sizeof what, "%u conns%s x %u KB chunks echoed, %.0f s", conns, g_opt.v6 ? " over ::1" : "", g_opt.chunk_kb, seconds);
         format(numbers, sizeof numbers, "%8.1f MB/s out %7.1f MB/s back", (f64)sj.tx / 1048576.0 / s, (f64)sj.rx / 1048576.0 / s);
-        format(note, sizeof note, "%llu MB verified byte for byte; %s%s", (unsigned long long)(sj.verified / 1048576), cn, sj.failed ? "; DATA ERRORS" : "");
+        format(note, sizeof note, "%llu MB verified byte for byte; main thread %.3f ms/%s in the sockets' calls; %s%s", (unsigned long long)(sj.verified / 1048576),
+               calls_per(d, clock, sj.calls_seconds), d.e ? "tick" : "pump", cn, sj.failed ? "; DATA ERRORS" : "");
         g_sock_solo_mbs = (f64)sj.rx / 1048576.0 / s;
     }
     report(name, what, numbers, note);
@@ -241,8 +254,59 @@ void scenario_sockets(Driver& d, bool lines, const char* name) {
     mem_settled(name);
 }
 
+// The socket scenarios on the I/O queue's streams (net slice 2, W5): the net thread moves the
+// bytes; the numbers to read against the polled rows are the frame's and the main thread's
+// time in the network's calls.
+void scenario_streams(Driver& d, StreamMode mode, u32 conns, const char* name) {
+    if (!wanted(name)) return;
+    StreamJob sj;
+    PumpClock clock;
+    f64 seconds = g_opt.quick ? 1.0 : g_opt.seconds;
+    if (!sj.begin(mode, conns, seconds, d.queue())) { report(name, "could not start", "", "FAILED"); ++g_errors; sj.end(); return; }
+    if (d.e) sockit2m_set_stream(*d.e, &sj);
+    d.begin(nullptr, nullptr);
+    while (!sj.done()) {
+        if (d.e) clock.add(d.step(nullptr, nullptr));
+        else { f64 t = time_now(); sj.step(); clock.add((time_now() - t) * 1e3); }
+    }
+    if (d.e) sockit2m_set_stream(*d.e, nullptr);
+    d.finish(nullptr, nullptr);
+    sj.drain();
+    sj.end();
+    char what[96], numbers[64], note[400], cn[160];
+    f64 s = sj.seconds();
+    clock_note(cn, sizeof cn, d, clock);
+    const NetStats& a = sj.stats0;
+    const NetStats& b = sj.stats1;
+    u64 passes = b.passes - a.passes, wakes = b.main_wakes - a.main_wakes, sleeps = b.sleeps - a.sleeps;
+    f64 busy = b.busy_seconds - a.busy_seconds;
+    char main[200];
+    format(main, sizeof main, "main thread %.3f ms/%s in the queue's calls; %.0f wakes/s of the net thread (%llu sleeps); thread %.1f us/pass, %llu passes",
+           calls_per(d, clock, sj.calls_seconds), d.e ? "tick" : "pump", (f64)wakes / s, (unsigned long long)sleeps,
+           passes ? busy * 1e6 / (f64)passes : 0.0, (unsigned long long)passes);
+    if (mode == StreamMode::Lines) {
+        format(what, sizeof what, "%u streams%s, \"N\\n\" lines echoed, %.0f s", conns, g_opt.v6 ? " over ::1" : "", seconds);
+        format(numbers, sizeof numbers, "%8.0f lines/s %7.1f MB/s", (f64)sj.round_trips / s, (f64)(sj.tx + sj.rx) / 1048576.0 / s);
+        format(note, sizeof note, "rtt avg %.3f ms, max %.2f ms; %s; %s%s", sj.round_trips ? sj.rtt_sum / (f64)sj.round_trips * 1e3 : 0.0, sj.rtt_max * 1e3,
+               main, cn, sj.failed ? "; DATA ERRORS" : "");
+    } else if (mode == StreamMode::Connect) {
+        format(what, sizeof what, "connects and closes, 16 at a time%s, %.0f s", g_opt.v6 ? " over ::1" : "", seconds);
+        format(numbers, sizeof numbers, "%8.0f connects/s", (f64)sj.connects / s);
+        format(note, sizeof note, "%llu connects; %s; %s%s", (unsigned long long)sj.connects, main, cn, sj.failed ? "; ERRORS" : "");
+    } else {
+        format(what, sizeof what, "%u streams%s%s x %u KB chunks echoed%s, %.0f s", conns, mode == StreamMode::Conns ? " (one busy)" : "",
+               g_opt.v6 ? " over ::1" : "", g_opt.chunk_kb, mode == StreamMode::Splice ? " by splice" : "", seconds);
+        format(numbers, sizeof numbers, "%8.1f MB/s out %7.1f MB/s back", (f64)sj.tx / 1048576.0 / s, (f64)sj.rx / 1048576.0 / s);
+        format(note, sizeof note, "%llu MB verified; %llu writes refused; %s; %s%s", (unsigned long long)(sj.verified / 1048576),
+               (unsigned long long)sj.refused, main, cn, sj.failed ? "; DATA ERRORS" : "");
+    }
+    report(name, what, numbers, note);
+    mem_settled(name);
+}
+
 // An echo over UDP at the size that crosses the internet whole: what a game's netcode sends.
 void scenario_datagrams(Driver& d, const char* name) {
+    if (!wanted(name)) return;
     static DgramJob dj; // its clients' rings of send times are large for a stack
     dj = DgramJob{};
     PumpClock clock;
@@ -273,6 +337,7 @@ void scenario_datagrams(Driver& d, const char* name) {
 
 // Files and sockets together, for as long as the file pass takes.
 void scenario_both(Driver& d, u32 inflight, const char* name) {
+    if (!wanted(name)) return;
     FsJob fs;
     SockJob sj;
     PumpClock clock;
@@ -304,6 +369,7 @@ void scenario_both(Driver& d, u32 inflight, const char* name) {
 
 // Every read at idle priority, frames paced: the disk is served only from the slack.
 void scenario_idle(Driver& d, bool cold, const char* name) {
+    if (!wanted(name)) return;
     if (!d.e) return;
     FsJob fs;
     PumpClock clock;
@@ -335,6 +401,13 @@ void run_all(Driver& d) {
     if (!d.e && g_opt.io != IoBackend::Sync) scenario_fs_read(d, IoBackend::Sync, "fs read sync", false);
     scenario_sockets(d, false, "sockets bulk");
     scenario_sockets(d, true, "sockets lines");
+    scenario_streams(d, StreamMode::Bulk, g_opt.conns, "stream bulk");
+    scenario_streams(d, StreamMode::Lines, g_opt.conns < 4 ? g_opt.conns : 4, "stream lines");
+    scenario_streams(d, StreamMode::Splice, g_opt.conns, "stream splice");
+    scenario_streams(d, StreamMode::Conns, 16, "stream conns 16");
+    scenario_streams(d, StreamMode::Conns, 256, "stream conns 256");
+    if (!g_opt.quick) scenario_streams(d, StreamMode::Conns, 1024, "stream conns 1024");
+    scenario_streams(d, StreamMode::Connect, 0, "stream connect");
     scenario_datagrams(d, "datagrams");
     scenario_both(d, g_opt.inflight, "both");
     if (g_opt.budget_kb != 0) { // the same with the byte budget lifted: what the budget buys
@@ -397,9 +470,10 @@ int main(int argc, char** argv) {
         else if (strcmp(argv[i], "--v6") == 0) o.v6 = true;
         else if (strcmp(argv[i], "--direct") == 0) o.direct = true;
         else if (strcmp(argv[i], "--compare") == 0) o.compare = true;
+        else if (strcmp(argv[i], "--only") == 0 && i + 1 < argc) o.only = argv[++i];
         else if (strcmp(argv[i], "--io") == 0 && i + 1 < argc && !strcmp(argv[i + 1], "sync")) { o.io = IoBackend::Sync; ++i; }
         else if (strcmp(argv[i], "--io") == 0 && i + 1 < argc && (!strcmp(argv[i + 1], "ring") || !strcmp(argv[i + 1], "uring"))) { o.io = IoBackend::Ring; ++i; }
-        else { print_err("usage: %s [--dir PATH] [--files N] [--size KB] [--inflight N] [--conns N] [--chunk KB] [--seconds S] [--tick-hz N] [--budget KB] [--frame-ms N] [--io sync|ring] [--quick] [--keep] [--v6] [--direct | --compare]\n", argv[0]); return 2; }
+        else { print_err("usage: %s [--dir PATH] [--files N] [--size KB] [--inflight N] [--conns N] [--chunk KB] [--seconds S] [--tick-hz N] [--budget KB] [--frame-ms N] [--io sync|ring] [--quick] [--keep] [--v6] [--direct | --compare] [--only NAME]\n", argv[0]); return 2; }
     }
     if (o.quick) { o.files = o.files > 32 ? 32 : o.files; o.size_kb = o.size_kb > 256 ? 256 : o.size_kb; }
     if (o.files < 1) o.files = 1;

@@ -57,6 +57,10 @@ primitives can do. `--compare` prints both in one table with a mode column.
 | fs read sync | the synchronous backend, hot (direct mode only; the platform's queue chose its backend) |
 | sockets bulk | `--conns` connections each streaming `--chunk` KB chunks, echoed and verified byte for byte |
 | sockets lines | four connections sending `N\n` lines, timed round trip: the CLI's shape |
+| stream bulk, stream lines | the two above on the I/O queue's streams (net slice 2): `net`'s thread does every send and receive, the tick only copies bytes in and out. The rows to read against the polled ones; each says the main thread's time in the network's calls (a tick's, or a pump's direct) and its wakes of the net thread |
+| stream splice | stream bulk with the echo done by `splice(s, s)` on the net thread: no tick touches the echo |
+| stream conns 16, 256, 1024 | that many connections open, one busy: the net thread's time a pass as its wait grows (1024 is left out of `--quick`) |
+| stream connect | connections opened and closed as fast as they complete, 16 at a time |
 | datagrams | `--conns` UDP sockets each sending 1,200-byte datagrams (`kNetDatagramSafe`) to one that echoes them, every byte verified: a netcode's shape. At most 64 are out at once, which is what one socket's receive buffer holds at the OS's default. Lost datagrams are counted and are not errors; wrong ones are |
 | both | file reads and the echo together, with the queue's byte budget |
 | both, no budget | the same with the budget lifted: what the budget buys |
@@ -115,6 +119,24 @@ first round lost 7,332 of them every time, in both modes: the echo socket's buff
 and nothing queues. A netcode on `NetDatagram` paces what it sends by what comes back, or
 loses it.
 
+Streams (net slice 2, 2026-12-03, the same laptop, dev build, `--compare`, 3 s runs).
+Engine mode at 60 Hz: stream bulk 331 MB/s each way against the polled sockets' 120, since
+a tick is no longer bound to what the kernel holds: the thread keeps the socket's buffers
+moving between ticks and each queue holds 1 MB. The main thread's time in the network's
+calls is 1.6 ms a tick for 5.5 MB moved, against 1.2 ms for 2 MB polled: a third of the
+cost a byte. A line's round trip is two ticks (32.3 ms) where the polled one is one: the
+client and the echo are in the same tick, and the echo's bytes reach the client's stream
+through the thread a moment after the tick has read it. A peer outside the program (a
+person at `nc`) sees no such second tick. The splice echo runs at 510 MB/s with the tick
+touching only the clients. Open idle connections cost the thread's pass: 12, 46 and 94 us
+at 16, 256 and 1,024 (`net_wait_many` is `poll` over all of them). Connects and closes:
+24,000 a second direct, 960 in engine mode (16 at a time, reaped once a tick). Direct mode:
+744 MB/s each way, 6.0 M lines a second at a 1.0 ms round trip, the main thread 0.12 ms a
+pump in the queue's calls against 0.93 polled. Under `strace -f`, two seconds of stream
+bulk in engine mode make no socket call on the main thread at all: its system calls are
+130 eventfd writes, the net thread's wakes, and the files and log lines of the run's
+setup. The polled run's main thread made 10,488 `recvfrom` and 1,904 `sendto`.
+
 The leak check once compared the whole process against a baseline taken after startup,
 and failed every engine-mode scenario by the same 5 allocations (84 KB): the platform's
 D-Bus connection growing its buffers on its own thread after the baseline. Memory the
@@ -143,11 +165,13 @@ where 8 MB costs 5. `docs/design/idle.md` has the design that came of it.
 | `--v6` | | the socket and datagram scenarios over `::1` instead of `127.0.0.1` |
 | `--io sync`, `--io ring` | the platform's choice | the queue's backend in both modes: `ring` is io_uring, Windows I/O rings, or the dispatch ring on the Apple family |
 | `--direct`, `--compare` | | the tight loop instead; both |
+| `--only NAME` | | the scenarios whose names begin with NAME, alone: for `strace` and the like |
 
 ## Where things are
 
 | file | what |
 |---|---|
 | `src/torture.h`, `src/torture.cc` | `Options`, the pattern, `PumpClock`, the working set, `FsJob`, `SockJob`, `DgramJob`, and the module with its two systems |
+| `src/stream.cc` | `StreamJob`: the socket scenarios on the I/O queue's streams, `net` attached |
 | `src/main.cc` | the driver (engine or direct), the scenarios, the report, `main` |
-| `include/korvid/sockit2m/module.h` | the record, `sockit2m_set_jobs`, `sockit2m_set_datagrams`, `sockit2m_allocator` |
+| `include/korvid/sockit2m/module.h` | the record, `sockit2m_set_jobs`, `sockit2m_set_datagrams`, `sockit2m_set_stream`, `sockit2m_allocator` |

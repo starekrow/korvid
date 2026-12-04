@@ -7,6 +7,8 @@
 #include "korvid/platform/alert.h"
 #include "korvid/platform/module.h"
 #include "korvid/core/atomic.h"
+#include "korvid/core/cli.h"
+#include "korvid/core/format.h"
 #include "korvid/core/engine.h"
 #include "korvid/core/test.h"
 #include "korvid/core/time.h"
@@ -15,6 +17,17 @@
 namespace {
 
 using namespace kv;
+
+struct Lines { char text[4096]; usize len = 0; };
+void take_line(void* user, const char* line) {
+    Lines& l = *(Lines*)user;
+    l.len += (usize)format(l.text + l.len, sizeof l.text - l.len, "%s\n", line);
+}
+bool list_line(void* user, const char* name, const char* summary) {
+    Lines& l = *(Lines*)user;
+    l.len += (usize)format(l.text + l.len, sizeof l.text - l.len, "%s  %s\n", name, summary);
+    return true;
+}
 
 struct Seen { u32 alerts = 0; Handle entity, source; };
 Seen g_seen;
@@ -51,6 +64,57 @@ void test_engine(TestCtx& c) {
     for (u32 i = 0; i < 2000 && q.is_pending(req); ++i) { frame(); time_sleep(0.001); }
     KV_CHECK(c, q.take(req, &done) && done.status == IoStatus::Done && net_stats(q, &st) && st.thread);
     Handle stream = done.made;
+
+    // /net in the CLI's tree (N21): the connection, a listener, a request out, the stats.
+    {
+        const CliMountDesc* m = nullptr;
+        for (const CliMountDesc& d : net_module.mounts) if (!strcmp(d.path, "/net")) m = &d;
+        KV_CHECK(c, m && m->list && m->describe && !m->patch);
+        NetListenRequest lr;
+        Handle lreq = net_listen(q, lr);
+        NetLookupRequest kr;
+        kr.host = "example.test";
+        NetSeams seams;
+        seams.answer = [](void*, const char*, u16, NetFamily, NetAddrs*, f64* after) { *after = 60.0; return 0; };
+        net_set_seams(q, seams);
+        Handle look = net_lookup(q, kr);
+        for (u32 i = 0; i < 2000 && q.is_pending(lreq); ++i) { frame(); time_sleep(0.001); }
+        IoCompletion lc;
+        KV_CHECK(c, q.take(lreq, &lc) && lc.status == IoStatus::Done);
+        Lines out;
+        CliContext cx;
+        cx.engine = &e;
+        cx.sink = take_line;
+        cx.user = &out;
+        m->list(cx, "", list_line, &out);
+        KV_CHECK(c, strstr(out.text, "conns/") && strstr(out.text, "listeners/") && strstr(out.text, "requests/") && strstr(out.text, "stats  the net thread running"));
+        out = Lines{};
+        m->list(cx, "conns/", list_line, &out);
+        char where[kNetAddrText];
+        net_addr_format(peer.at(NetFamily::V4), where, sizeof where);
+        KV_CHECK(c, strstr(out.text, where) && strstr(out.text, "opened by nt"));
+        KV_INFO("test", "ls /net/conns: %s", out.text);
+        out = Lines{};
+        m->list(cx, "listeners/", list_line, &out);
+        KV_CHECK(c, strstr(out.text, "0 accepted, 0 waiting"));
+        out = Lines{};
+        m->list(cx, "requests/", list_line, &out);
+        KV_CHECK(c, strstr(out.text, "lookup example.test") && strstr(out.text, "of 10"));
+        KV_INFO("test", "ls /net/requests: %s", out.text);
+        out = Lines{};
+        KV_CHECK(c, m->describe(cx, "stats") && strstr(out.text, "lookups") && strstr(out.text, "pumps"));
+        KV_INFO("test", "print /net/stats:\n%s", out.text);
+        char node[48];
+        format(node, sizeof node, "conns/%u", stream.index());
+        out = Lines{};
+        KV_CHECK(c, m->describe(cx, node) && strstr(out.text, "platform.stream#") && strstr(out.text, "queues"));
+        KV_CHECK(c, !m->describe(cx, "conns/9999") && !m->describe(cx, "nothing"));
+        q.cancel(look);
+        net_close_listener(q, lc.made);
+        for (u32 i = 0; i < 2000 && q.is_pending(look); ++i) { frame(); time_sleep(0.001); }
+        KV_CHECK(c, q.take(look, nullptr));
+        net_set_seams(q, NetSeams{});
+    }
 
     KTable* peers = engine_ktable(e, "nt.peer");
     Handle ent = peers->spawn(Alertable{stream});

@@ -376,6 +376,7 @@ Handle net_splice_op(void* user, IoQueue& q, const IoSpliceRequest& req, IoStrea
     NetState& s = *(NetState*)user;
     Handle h = io_provider_begin(q, s.provider, "splice", req.priority, req.user, req.owner);
     if (h.is_null()) return h;
+    net_record_request(s, h, "splice", 0.0);
     NetCmd c{};
     c.kind = NetCmdKind::Splice;
     c.h = h;

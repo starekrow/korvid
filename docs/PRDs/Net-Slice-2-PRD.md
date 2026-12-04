@@ -1,6 +1,6 @@
 # Net Slice 2 — The net thread, on the I/O queue
 
-Dec 3, 2026 · reviewed Dec 3 (see Decided) · milestones 1 to 5 built on Linux
+Dec 3, 2026 · reviewed Dec 3 (see Decided) · milestones 1 to 6 built on Linux; milestone 7 back to review (Decided 8's numbers)
 
 ## Goal and exit criteria
 
@@ -775,3 +775,84 @@ Dec 3, 2026, at review. The first three in the first pass, the rest in the secon
 `idna_to_unicode` is `idna_to_utf8`, in the code and every living document. The function
 takes a name as UTF-8 and gives its IDNA form; the old name said only what the common
 case gives back. [Net Slice 1](Net-Slice-1-PRD.md) keeps the names it was built with.
+
+**Milestone 6, visible and measured (N21, W5, M1, N12, W3's table): built on Linux, Dec 3.
+The numbers send milestone 7 back to review.**
+
+- **`/net`** (N21), the `net` module's mount: `conns/`, `listeners/`, `requests/`, `stats`, as
+  drafted, nothing writable. The main thread keeps records of what it asked and was
+  handed (with `mem_owner()` for "opened by"), the rest are the thread's atomics. `stats`
+  has M1's counters: the thread's passes, sleeps and time, the main thread's wakes of it,
+  its pumps and how many of them took the lock. Tested in `engine_test.cc`.
+- **The engine module** has `korvid/net/module.h` (an engine module's generated list wants
+  it) and attaches with 1,024 requests out at once, since 64 refused 256 connects.
+- **sockit2m** (W5): `StreamJob` in `src/stream.cc`; `stream bulk`, `stream lines`, `stream
+  splice`, `stream conns 16/256/1024`, `stream connect`; `--compare` prints them beside the
+  polled rows; `--only NAME` runs one scenario. Both jobs time only the network's own calls
+  on the main thread (the pattern's making and checking left out), per tick in engine mode.
+  Its README has the numbers; the ones that matter here, engine mode at 60 Hz:
+
+  | | polled sockets | streams |
+  |---|---|---|
+  | bulk, each way | 120 MB/s | 331 MB/s |
+  | main thread in the network's calls | 1.2 ms a tick for 2 MB | 1.6 ms a tick for 5.5 MB |
+  | a line's round trip, client and echo in one tick | 16.6 ms (one tick) | 32.3 ms (two ticks) |
+  | main thread's socket calls, 2 s of bulk (`strace -f`) | 10,488 `recvfrom`, 1,904 `sendto` | none: 130 eventfd writes (wakes), else files and logs |
+
+- **N12**: the net thread's time a pass with one connection busy: 12, 46 and 94 µs at 16,
+  256 and 1,024 open (engine mode). 256 idle connections do show in it: by the PRD's own
+  rule `epoll` (and `kqueue`) is the answer, and is not built here.
+- **Decided 6** (how a stream's queues are allocated) has its measurement: whole at their
+  limits, 15 idle CLI sessions hold 2.8 MB, all of it resident, against 8 KB polled. The
+  inbound queue in steps, as it fills, is the better choice for sessions that mostly
+  wait. Not changed yet: it is the review's to decide. Also seen: 1 MB queues each way
+  for `stream connect`'s accepted streams cost a `munmap` of 110 µs a connection.
+- **W3, measured on a branch** (`cli-on-net`, not merged, as the PRD says): `cli` on `net`,
+  sessions on streams, the listener a request whose port is logged at its completion, a
+  `cat` frame past the stream's room held in the session and sent as room comes. Every
+  `cli_tests` check passes on it (the tests now list `net_module` and pump the queue).
+  The table, `hello` dev and ship on this laptop, the parent commit against the branch:
+
+  | what | cli as it is | cli on net | Decided 8 |
+  |---|---|---|---|
+  | `hello` ship, text and data | 1,469,589 and 27,992 | 1,548,687 and 28,384 | **+79,490 bytes: missed (40 KB)** |
+  | threads, no `--cli-port` | 28 | 28, and a kernel io_uring worker (`iou-wrk`) the parent run did not show; no net thread | held |
+  | threads, `--cli-port` and a session | 28 | 30: the net thread, and `iou-wrk` | |
+  | wakeups, one quiet session (whole process, context switches/s) | 123 | 123 | held, but `hello` draws every frame: it is not asleep, so this says little; a tool that sleeps would |
+  | a line's round trip, a client outside the program (`pwd`, median and p90) | 16.66, 16.76 ms | 16.74, 17.27 ms | held |
+  | a line's round trip, sockit2m (client and echo in one tick) | one tick | two ticks | missed by this measure: the second tick is the echo's hop through the thread when both ends are ticked |
+  | memory, 15 idle sessions (16 with stdin) | +8 KB | +2,800 KB resident | (no number agreed) |
+  | main thread CPU, 15 quiet sessions | 1.2% | 1.2% | |
+  | main thread CPU, one session streaming `help` | 76.2% for 602 answers/s | 2.2% for 1,114 answers/s | held: far less |
+  | main thread's socket calls, 4 s of one session streaming | 1,082 `accept4`, 483 `recvfrom`, 257 `sendto` | no `accept4` or `recvfrom`; 16 `sendto`, the platform's own (also in the other column) | |
+
+  Of the 79 KB, about 65 KB is whole new symbols: the thread's pass, pump and provider
+  about 22 KB, connections 12.5 KB, `idna` 9 KB, listeners 7 KB, the scripted test peer
+  about 5 KB (in the library, so linked though no program uses it), the race 3 KB, `/net`
+  2.6 KB, lookups 2.4 KB, splice 1.9 KB. The parent itself is 15 KB larger than the PRD's
+  1,454,109: what milestones 1 and 2 added to `platform` (the provider seam, streams,
+  `net_lookup_start`), which every program links.
+- **So milestone 7 does not go ahead**: the ship build grows by about twice what was
+  agreed, and the sockit2m round trip is two ticks. What could change the first: the peer
+  out of the library (a module of its own, or test sources), the CLI's `net` without
+  lookups, connect, race and splice (it only listens), or a dead-code pass in ship builds:
+  kormake does none today (no `-ffunction-sections` or `--gc-sections` in linux-ship's
+  `build.ninja`), and with a module built as one unity object, whatever is linked of it
+  is all of it. Back to review with
+  this table.
+- Verified: every suite on linux-debug, linux-dev and linux-ship; `--no-unity` in all three;
+  `net_tests` and `platform_tests` clean under both sanitizers; sockit2m builds in all
+  three and its debug `--quick` run is clean.
+- **Not explained**: in the first run of this milestone's verification, `goldberg_tests`
+  crashed once on linux-dev (exit 139), with the branch's build running on the same
+  machine. Thirteen runs after, three of them under load, passed, and so did
+  `kormake test` of goldberg under `--sanitize thread` and `address,undefined`. With the
+  `asset_tests` failure in milestone 5's run, that is two one-off failures in programs
+  that use the platform's queue, in full runs under load. And in this milestone's second
+  run, `asset_tests` failed one check once more, on linux-ship (the line was filtered out
+  of the run's log). Three full ship runs after, every suite rerun together, passed, as
+  did 40 runs alone, 48 eight at a time and 8 beside 20 busy loops. `asset`'s reload
+  and font tests wait about two seconds for an asset to settle, a bound a loaded machine
+  could miss; that is a guess, not a finding. Three one-off failures in full runs, none
+  reproduced: worth a run of `asset_tests` and `goldberg_tests` for hours before the
+  slice is merged.

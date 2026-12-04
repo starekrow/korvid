@@ -51,6 +51,23 @@ void net_give_work(NetState& s, bool from_main) {
     }
 }
 
+void net_record_request(NetState& s, Handle h, const char* what, f64 seconds) {
+    NetRecord r{};
+    r.h = h;
+    r.began = time_now();
+    r.seconds = seconds;
+    r.by = mem_owner();
+    format(r.what, sizeof r.what, "%s", what);
+    s.open_requests.push(r);
+}
+
+const char* net_module_name(u16 by) {
+    const char* const* names = mem_module_names();
+    u32 count = mem_module_name_count();
+    u32 i = by ? (u32)(by - 1) : count ? count - 1 : ~0u; // outside any module: the program's own
+    return names && i < count && names[i] ? names[i] : "the program";
+}
+
 void net_lookup_answered(void* user) { net_give_work(*(NetState*)user, false); }
 
 bool net_name_ascii(const char* host, PathBuf& ascii, i32* err) {
@@ -306,7 +323,7 @@ int listen_describe(kv_handle h, void* ctx, char* out, size_t cap) {
 }
 
 // The handle for a listener the thread bound: the completion's `made`.
-Handle listen_slot(NetState& s, IoQueue&, NetListen* l) {
+Handle listen_slot(NetState& s, IoQueue&, NetListen* l, u16 by) {
     if (!s.listen_pool) {
         s.listen_pool = new (mem_alloc(sizeof(Pool<NetListenSlot>))) Pool<NetListenSlot>{};
         kv_handle_kind_desc desc{};
@@ -320,7 +337,7 @@ Handle listen_slot(NetState& s, IoQueue&, NetListen* l) {
         if (s.listen_kind) s.listen_pool->use_kind(s.listen_kind);
         s.listen_pool->init(4096);
     }
-    l->slot = s.listen_pool->create(NetListenSlot{l, l->owner});
+    l->slot = s.listen_pool->create(NetListenSlot{l, l->owner, by});
     return l->slot;
 }
 
@@ -340,10 +357,24 @@ void close_listener(NetState& s, Handle h) {
 
 // ---- The provider --------------------------------------------------------------------------
 
+// A request's record off the open list, into *out if given.
+bool take_record(NetState& s, Handle h, NetRecord* out) {
+    for (u32 i = 0; i < s.open_requests.len; ++i) {
+        if (s.open_requests[i].h != h) continue;
+        if (out) *out = s.open_requests[i];
+        s.open_requests[i] = s.open_requests.last();
+        s.open_requests.pop();
+        return true;
+    }
+    return false;
+}
+
 void provider_pump(void* user, IoQueue& q) {
     NetState& s = *(NetState*)user;
+    ++s.pumps;
     if (!s.threaded) { f64 until; pass(s, &until); }
     if (!atomic_load(&s.outbox_count, MO_ACQUIRE)) return; // nothing finished: one atomic read
+    ++s.pumps_collected;
     Array<NetDone>& got = s.collected;
     os_mutex_lock(&s.lock);
     swap_lists(got, s.outbox);
@@ -358,6 +389,16 @@ void provider_pump(void* user, IoQueue& q) {
         c.bytes = d.bytes;
         c.written = (usize)d.written;
         if (d.made) c.made = io_stream_adopt(q, d.made, d.owner);
+        NetRecord rec{};
+        bool had = !d.arrival && take_record(s, d.h, &rec);
+        if (!c.made.is_null() && d.made) {
+            NetRecord st{};
+            st.h = c.made;
+            st.began = time_now();
+            st.by = had ? rec.by : (d.listener && d.listener->slot.bits && s.listen_pool && s.listen_pool->get(d.listener->slot) ? s.listen_pool->get(d.listener->slot)->by : 0);
+            format(st.what, sizeof st.what, "%s", rec.what);
+            s.open_streams.push(st);
+        }
         if (d.arrival) {
             // A connection a listener took: a request of its own, the listener's owner's.
             NetListen* l = d.listener;
@@ -376,7 +417,7 @@ void provider_pump(void* user, IoQueue& q) {
             if (io_provider_complete(q, c)) { ++s.completed; s.arrivals.push(NetState::Arrival{c.request, l->slot}); }
             continue;
         }
-        if (d.listener) c.made = listen_slot(s, q, d.listener);
+        if (d.listener) c.made = listen_slot(s, q, d.listener, had ? rec.by : 0);
         if (io_provider_complete(q, c)) ++s.completed;
         else { // no longer out: io_provider_remove completed it
             if (c.bytes.data) c.bytes.free();
@@ -448,6 +489,8 @@ void provider_stop(void* user) {
     for (NetDone& d : s->outbox) if (d.gone) net_listen_free(d.listener);
     for (NetDone& d : s->finished) if (d.gone) net_listen_free(d.listener);
     s->arrivals.free();
+    s->open_requests.free();
+    s->open_streams.free();
     if (s->listen_pool) {
         if (s->listen_kind) kv_handle_kind_unregister(s->listen_kind);
         s->listen_pool->free();
@@ -495,6 +538,7 @@ bool net_attach(IoQueue& q, Allocator* storage, u32 max_conns, NetBackend b) {
     s->item_conns.alloc = storage;
     s->item_listens.alloc = s->listens.alloc = storage;
     s->arrivals.alloc = storage;
+    s->open_requests.alloc = s->open_streams.alloc = storage;
     os_mutex_init(&s->lock);
     IoProvider p;
     p.name = "net";
@@ -533,6 +577,7 @@ Handle net_lookup(IoQueue& q, const NetLookupRequest& req) {
     format(what, sizeof what, "lookup %s", req.host);
     Handle h = io_provider_begin(q, s->provider, what, req.priority, req.user, req.owner);
     if (h.is_null()) return h;
+    net_record_request(*s, h, what, req.seconds);
     start_thread(*s);
     NetCmd c{};
     c.kind = NetCmdKind::Lookup;
@@ -579,6 +624,7 @@ Handle net_connect(IoQueue& q, const NetConnectRequest& req) {
     format(what, sizeof what, "connect %s", k.host);
     Handle h = io_provider_begin(q, s->provider, what, req.priority, req.user, req.owner);
     if (h.is_null()) return h;
+    net_record_request(*s, h, what, req.seconds);
     start_thread(*s);
     c.h = h;
     k.deadline = now() + (req.seconds > 0.0 ? req.seconds : 0.0);
@@ -601,6 +647,7 @@ Handle net_listen(IoQueue& q, const NetListenRequest& req) {
     else format(what, sizeof what, "listen port %u%s", req.port, req.scope == NetScope::Any ? ", any interface" : "");
     Handle h = io_provider_begin(q, s->provider, what, IoPriority::Normal, req.user, req.owner);
     if (h.is_null()) return h;
+    net_record_request(*s, h, what, 0.0);
     start_thread(*s);
     NetCmd c{};
     c.kind = NetCmdKind::Listen;

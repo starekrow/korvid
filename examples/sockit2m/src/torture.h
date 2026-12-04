@@ -6,6 +6,7 @@
 #include "korvid/core/array.h"
 #include "korvid/platform/io.h"
 #include "korvid/platform/net.h"
+#include "korvid/net/net.h"
 
 namespace kv {
 
@@ -25,6 +26,7 @@ struct Options {
     bool direct   = false;  // the tight loop instead of the engine
     bool compare  = false;  // both
     bool v6       = false;  // the socket and datagram scenarios over ::1 instead of 127.0.0.1
+    const char* only = nullptr; // --only NAME: the scenarios whose names begin so, alone (for strace and the like)
     IoBackend io  = IoBackend::Auto; // --io: the queue's backend in both modes (the platform's, in engine mode)
 };
 extern Options g_opt;
@@ -107,6 +109,7 @@ struct SockJob {
     u32 steps = 0;
     bool failed = false;
 
+    f64 calls_seconds = 0.0; // the main thread's time in this job's step: its sockets' calls
     bool begin(u32 conns, bool line_mode, f64 seconds, Allocator* a);
     bool done() const;
     void step();
@@ -118,6 +121,53 @@ struct SockJob {
 private:
     void client_send(Client& c, u32 id);
     void client_receive(Client& c, u32 id, const u8* data, u32 len);
+};
+
+// The same scenarios on the I/O queue's streams, the net thread moving the bytes (net slice
+// 2, W5). Bulk and Lines are SockJob's; Splice is Bulk with the echo the net thread's own
+// (splice(s, s)); Conns holds `n` connections open with one busy; Connect opens and closes
+// connections as fast as they complete, 16 at a time. A null queue makes one of its own with
+// net attached (the direct loop); otherwise the platform's, net's engine module attached.
+enum class StreamMode : u8 { Bulk, Lines, Splice, Conns, Connect };
+struct StreamJob {
+    struct Client {
+        Handle s, req;
+        u64 sent = 0, acked = 0, line = 0;
+        bool parsing = false;
+        f64* sent_at = nullptr; // Lines: by sequence & 4095
+    };
+    struct Server { Handle s, splice; };
+    StreamMode mode = StreamMode::Bulk;
+    IoQueue*   q = nullptr;
+    IoQueue    own;
+    bool       owns = false;
+    Handle     listener;
+    u16        port = 0;
+    Array<Client> clients;
+    Array<Server> servers;
+    u32 n = 0, in_flight = 0;
+    u8* chunk = nullptr;
+    u64 tx = 0, rx = 0, echoed = 0, verified = 0, round_trips = 0, connects = 0, refused = 0;
+    f64 rtt_sum = 0.0, rtt_max = 0.0;
+    f64 t0 = 0.0, t1 = 0.0, until = 0.0;
+    f64 calls_seconds = 0.0; // the main thread's time in this job's step: the queue's calls
+    u32 steps = 0;
+    bool failed = false;
+    NetStats stats0, stats1; // the net thread's, at the start and the end
+
+    bool begin(StreamMode m, u32 conns, f64 seconds, IoQueue* queue);
+    bool done() const;
+    void step();
+    void drain();
+    f64  seconds() const { return t1 - t0; }
+    void end();
+
+private:
+    void step_queue();
+    void pump_now();
+    void step_connects();
+    void send(Client& c, u32 id);
+    void receive(Client& c, u32 id, const u8* data, u32 len);
 };
 
 // Datagrams: each client sends datagrams of kNetDatagramSafe bytes, numbered and filled with
