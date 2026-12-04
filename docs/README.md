@@ -84,6 +84,7 @@ most.
 | [collision3](../modules/collision3/README.md) | Colliders in 3D: overlaps delivered as events, and rays, casts and overlap queries against them. |
 | [level3](../modules/level3/README.md) | Levels in 3D: a cooked level loaded by `level`, its pieces drawn, its colliders in the way, its entities handed to the game. |
 | [nav3](../modules/nav3/README.md) | Navigation: a level's navmesh as an asset, and paths on it. |
+| [audio3](../modules/audio3/README.md) | Sounds at a place: a listener, and sounds heard by distance and side. |
 | [lok](../modules/lok/README.md) | The engine's cooked level formats, as plain functions over bytes. |
 
 **Words, UI and pictures**

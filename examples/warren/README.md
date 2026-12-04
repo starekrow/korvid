@@ -7,8 +7,9 @@ a capsule with a character controller (`collision3`'s `Character3`). A click on 
 walks it there by the level's navmesh (`nav3`), round the pillars and up the stairs; a
 click on a crate picks it. The arrows, W A S D or a stick walk it directly and drop the
 path. It slides along the walls, climbs the stairs a step at a time, walks the ramp, and
-follows the ground down again. The camera follows from a fixed angle, and the light is the
-level's own torches.
+follows the ground down again. The camera follows from a fixed angle, the light is the
+level's own torches, and each torch crackles from where it hangs (`audio3`), louder and to
+one side as the player nears it.
 
     build/linux-dev/bin/warren              # click to walk; arrows or W A S D walk
     build/linux-dev/bin/warren --demo       # the player walks a round by paths: up the stairs, along the dais, down the ramp
@@ -67,10 +68,10 @@ running game a moment later, the player where it stood:
 `level` and `level3` (the level), `collision3` (the character, the static world, the ray a
 click is), `nav3` (the paths), `lok` (the level file), `model3` and `mesh3` (the kit's
 pieces and the player's shapes), `light3` (the torches), `camera3` (the view and the
-pointer), `platform_hid` (the `move` and `click` actions), `asset_live` (the reload).
+pointer), `audio3` (the torches' sound; `assets/sounds/make_sounds.py` makes the file), `platform_hid` (the `move` and `click` actions), `asset_live` (the reload).
 
 ## Not yet
 
 The rest of 3D slice 3's example waits for its milestones: a second map and a door between
-them, a lift, a map from a glTF scene, the picked prop named on screen, sounds on the
-torches, and a recording in the determinism check.
+them, a lift and its hum, a map from a glTF scene, the picked prop named on screen, and a
+recording in the determinism check.

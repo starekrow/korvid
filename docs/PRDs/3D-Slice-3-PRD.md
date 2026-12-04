@@ -483,6 +483,20 @@ Turned while it was built (milestone 5):
 - A click in warren is an action bound to `mouse left` (a new binding in `platform_hid`),
   so it is recorded with the others.
 
+Turned while it was built (milestone 6):
+
+- `audio3.update` is in Sim, after every writer of a `Transform3`, not in PostSim: its
+  sets are appends to `audio.commands`, applied at the boundary before `audio.extract`,
+  so they reach the mixer in the same tick. From PostSim they would be a tick late.
+- A sound is a row in audio3's own table, reached by audio3's own handle, not a ktable
+  row: a play from a system is a request applied at the boundary, as audio's are.
+- audio makes one start of a sound asked for twice in a tick, and gains nothing here, so
+  audio3 starts loops of one asset a tick apart and plays the loudest of its one-shots.
+- A stereo sound is not played as its mix: audio pans its two channels as they are.
+  Positional sounds are mono files.
+- The listener's position can follow an entity; its rotation is always the one set.
+- warren has no lift yet, so only its torches sound.
+
 
 - [x] What the sim casts a pick from: a ray in world space, made at the frame and recorded
       as input (Dec 3; "Queries", above).

@@ -131,5 +131,5 @@ the [module catalog](README.md#modules) has everything.
 - **See a saved map in the running game:** [level3](../modules/level3/README.md#how-it-works), `goldberg watch`, `LevelBuild::entry == "reload"`
 - **Find a way round the walls in 3D:** [nav3](../modules/nav3/README.md#using-it), `nav3_load`, `nav3_path`, `nav3_follow`
 - **Walk to where the player clicked:** [nav3](../modules/nav3/README.md#using-it); [camera3](../modules/camera3/README.md), `camera3.pointer`; [collision3](../modules/collision3/README.md), `collision3_ray`; an action bound to `mouse left`
-- **Sounds placed in the world:** not built; planned in [3D slice 3](PRDs/3D-Slice-3-PRD.md)
+- **Play a sound at a place in the world, or on an entity:** [audio3](../modules/audio3/README.md#using-it), `audio3_play`, the `audio3.listener` resource
 - **Skins, particles, shadows:** planned in [the 3D roadmap](PRDs/3D-Roadmap.md); physics and more animation types are on the roadmap in [the project README](../README.md)

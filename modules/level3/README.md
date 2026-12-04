@@ -138,8 +138,8 @@ from a glTF scene or a Tiled map and a kit ([goldberg](../../tools/goldberg/READ
 the kit's tileset ([viewer3](../../tools/viewer3/README.md) `--tileset`); the transition,
 the scope and the catalog ([level](../level/README.md)); 2D maps
 ([tilemap](../tilemap/README.md)); the navmesh baked with the level, which a game loads
-itself beside it ([nav3](../nav3/README.md)). Sounds placed in a level are planned in
-[3D slice 3](../../docs/PRDs/3D-Slice-3-PRD.md), not built.
+itself beside it ([nav3](../nav3/README.md)). Sounds placed in a level file are not built: a game plays them at the level's entities
+([audio3](../audio3/README.md)).
 Streaming levels are not planned.
 
 ## Seen in

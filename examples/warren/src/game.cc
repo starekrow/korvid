@@ -19,6 +19,8 @@
 // --demo walks a round of the hall by itself, by paths: up the stairs, along the dais, down
 // the ramp. --bench N adds N more capsules, each walking from place to place by paths.
 #include "korvid/warren/module.h"
+#include "korvid/asset/sound.h"
+#include "korvid/audio3/audio3.h"
 #include "korvid/camera3/camera3.h"
 #include "korvid/collision3/module.h"
 #include "korvid/core/engine.h"
@@ -55,7 +57,7 @@ namespace {
 constexpr f32 kSpeed   = 3.5f;  // meters a second
 constexpr f32 kGravity = 18.0f; // heavier than the world's: a game's fall, not a stone's
 constexpr u32 L_WORLD = 1, L_BODY = 2, L_PROP = 4, L_PLAYER = 8;
-constexpr u32 kBenchMax = 2048, kCorners = 24, kProps = 32;
+constexpr u32 kBenchMax = 2048, kCorners = 24, kProps = 32, kTorches = 16;
 constexpr color kDark{0.02f, 0.02f, 0.03f, 1.0f};
 
 // A way to walk: corners from the navmesh, and which is next.
@@ -86,6 +88,9 @@ struct Game {
     u32    prop_count = 0;
     i32    picked = -1;                // the crate last clicked
     Array<Mob> mobs;
+    Handle crackle;                    // the torches' sound, the level's
+    Handle torches[kTorches];          // each torch's, playing
+    u32    torch_count = 0;
 };
 
 constinit const InputActionDesc k_actions[] = {
@@ -203,7 +208,10 @@ void warren_walk(TickContext& ctx) {
 // The level's files are being read: its navmesh with them, into the level's scope.
 void on_loading(TickContext& ctx, Span<const LevelLoading> loads) {
     Game& g = ctx.state_as<Game>();
-    for (const LevelLoading& l : loads) g.nav = nav3_load(*ctx.engine, "warren/maps/hall.nok", l.scope);
+    for (const LevelLoading& l : loads) {
+        g.nav = nav3_load(*ctx.engine, "warren/maps/hall.nok", l.scope);
+        g.crackle = asset_load_sound(*ctx.engine, "warren/sounds/torch.wav", l.scope);
+    }
 }
 
 // The level is in: its pieces, static world and lights by level3; its crates made solid;
@@ -231,6 +239,20 @@ void on_build(TickContext& ctx, Span<const LevelBuild> builds) {
             g.props[g.prop_count] = props.spawn(Transform3{at}, collider3_body(collider3_box(size * 0.5f, L_PROP, L_BODY | L_PLAYER), Body3::Solid), mesh3_of(g.box, g.wood));
             format(g.prop_names[g.prop_count], sizeof g.prop_names[0], "%s", level3_entity_name(e, ent));
             ++g.prop_count;
+        }
+
+        // The torches crackle from where they hang: a sound at each of the level's lights,
+        // heard by distance and side. The level again is its torches again.
+        for (u32 i = 0; i < g.torch_count; ++i) audio3_stop(ctx, g.torches[i]);
+        g.torch_count = 0;
+        KTable& lights = *ctx.write_ktable("level3.light");
+        for (u32 i = 0; i < lights.rows() && g.torch_count < kTorches; ++i) {
+            if (!lights.is_alive(i)) continue;
+            Sound3Play crackle;
+            crackle.sound = g.crackle; crackle.at = lights.get<Transform3>(lights.handle_at(i))->position;
+            crackle.volume = 0.7f; crackle.min = 1.5f; crackle.max = 14.0f; crackle.loop = true;
+            crackle.pitch = 0.92f + 0.04f * (f32)(g.torch_count % 5); // no two quite alike
+            g.torches[g.torch_count++] = audio3_play(ctx, crackle);
         }
 
         KTable& players = *ctx.write_ktable("warren.player");
@@ -276,6 +298,8 @@ void on_build(TickContext& ctx, Span<const LevelBuild> builds) {
         if (Camera3* cam = ctx.resource<Camera3>("camera3.camera")) {
             cam->follow = g.player;
             cam->offset = camera3_orbit(point3{0, 0.4f, 0}, 0.0f, 0.95f, 13.0f);
+            // Heard from where the player stands, turned as the camera looks.
+            if (Listener3* ear = ctx.resource<Listener3>("audio3.listener")) { ear->follow = g.player; ear->rotation = cam->offset.rotation; }
             cam->offset_in_world = true;
             cam->fov_y = 0.8f;
             cam->clear = true;
@@ -361,7 +385,8 @@ constinit const HandlerDesc k_handlers[] = {
     {.name = ".exit", KV_ON(ExitRequested, on_exit), .phase = Phase::PreSim},
     {.name = ".loading", KV_ON(LevelLoading, on_loading), .phase = Phase::Sim},
     {.name = ".build", KV_ON(LevelBuild, on_build), .phase = Phase::Sim,
-     .writes = ".player, .part, .prop, .mob, level3.root, level3.piece, level3.light, camera3.camera"},
+     .writes = ".player, .part, .prop, .mob, level3.root, level3.piece, level3.light, camera3.camera, audio3.listener",
+     .appends = "audio3.sounds"},
 };
 
 } // namespace
