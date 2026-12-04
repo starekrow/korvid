@@ -217,6 +217,9 @@ namespace {
 constexpr u32 kEnded  = 1;
 constexpr u32 kFailed = 2;
 constexpr u32 kGoneB  = 4; // released by the backend
+// A splice's (`spliced`).
+constexpr u32 kSplicedFrom = 1;
+constexpr u32 kSplicedTo   = 2;
 // What a side waits for (`want`).
 constexpr u32 kWantOut  = 1; // the backend: bytes in `out`
 constexpr u32 kWantRoom = 2; // the backend: room in `in`
@@ -263,6 +266,7 @@ struct IoStream {
     i32    error;    // set before kFailed (atomic)
     u32    refs;     // the backend's and the holder's (atomic)
     // The holder's alone.
+    u32    spliced;  // kSplicedFrom, kSplicedTo (atomic): the holder's read or write is the backend's
     u64    refused;
     bool   read_end;
     bool   read_failed; // read has said -1 for the failure
@@ -454,7 +458,7 @@ bool io_stream_unread(const IoQueue& q, Handle h) {
     if (!s) return false;
     u32 b = atomic_load(&s->backend, MO_ACQUIRE);
     if ((b & kFailed) && !s->read_failed) return true;
-    if (atomic_load(&s->in.tail, MO_ACQUIRE) != s->in.head) return true;
+    if (atomic_load(&s->in.tail, MO_ACQUIRE) != atomic_load(&s->in.head, MO_RELAXED)) return true;
     return (b & kEnded) && !s->read_end;
 }
 
@@ -482,6 +486,7 @@ void io_streams_free(IoQueue& q) {
 i32 IoQueue::read(Handle stream, void* buf, u32 cap) {
     IoStream* s = stream_at(*this, stream);
     if (!s) return -1;
+    if (atomic_load(&s->spliced, MO_ACQUIRE) & kSplicedFrom) return 0; // the splice reads it
     u32 b = atomic_load(&s->backend, MO_ACQUIRE);
     if (b & kFailed) { s->read_failed = true; return -1; }
     u64 tail = atomic_load(&s->in.tail, MO_ACQUIRE);
@@ -505,6 +510,7 @@ i32 IoQueue::read(Handle stream, void* buf, u32 cap) {
 bool IoQueue::write(Handle stream, const void* data, u32 size) {
     IoStream* s = stream_at(*this, stream);
     if (!s) return false;
+    if (atomic_load(&s->spliced, MO_ACQUIRE) & kSplicedTo) return false; // the splice writes it
     u32 b = atomic_load(&s->backend, MO_ACQUIRE);
     u32 h = atomic_load(&s->holder, MO_RELAXED);
     if ((b & kFailed) || (h & kIoStreamShut)) return false;
@@ -527,12 +533,13 @@ u32 IoQueue::room(Handle stream) const {
     IoStream* s = stream_at(*this, stream);
     if (!s) return 0;
     if ((atomic_load(&s->backend, MO_ACQUIRE) & kFailed) || (atomic_load(&s->holder, MO_RELAXED) & kIoStreamShut)) return 0;
-    return s->out.cap - (u32)(s->out.tail - atomic_load(&s->out.head, MO_ACQUIRE));
+    if (atomic_load(&s->spliced, MO_ACQUIRE) & kSplicedTo) return 0;
+    return s->out.cap - (u32)(atomic_load(&s->out.tail, MO_RELAXED) - atomic_load(&s->out.head, MO_ACQUIRE));
 }
 
 u32 IoQueue::unsent(Handle stream) const {
     IoStream* s = stream_at(*this, stream);
-    return s ? (u32)(s->out.tail - atomic_load(&s->out.head, MO_ACQUIRE)) : 0;
+    return s ? (u32)(atomic_load(&s->out.tail, MO_ACQUIRE) - atomic_load(&s->out.head, MO_ACQUIRE)) : 0;
 }
 
 void IoQueue::shut_write(Handle stream) {
@@ -553,6 +560,59 @@ void IoQueue::close(Handle stream) {
     stream_unref(s);
 }
 
+Handle IoQueue::splice(const IoSpliceRequest& req) {
+    IoStream* from = stream_at(*this, req.from);
+    IoStream* to = stream_at(*this, req.to);
+    if (!from || !to) { KV_ERROR("io", "splice: %s is not a live stream", from ? "`to`" : "`from`"); return Handle{}; }
+    if (from->ops != to->ops || !from->ops || !from->ops->splice || from->ops_user != to->ops_user) {
+        KV_ERROR("io", "splice: the two streams are not one backend's, or it does not splice");
+        return Handle{};
+    }
+    if ((atomic_load(&from->spliced, MO_ACQUIRE) & kSplicedFrom) || (atomic_load(&to->spliced, MO_ACQUIRE) & kSplicedTo)) {
+        KV_ERROR("io", "splice: a stream in a splice already");
+        return Handle{};
+    }
+    bits_or(&from->spliced, kSplicedFrom, MO_SEQ_CST);
+    bits_or(&to->spliced, kSplicedTo, MO_SEQ_CST);
+    Handle h = from->ops->splice(from->ops_user, *this, req, from, to);
+    if (h.is_null()) { bits_and(&from->spliced, ~kSplicedFrom, MO_SEQ_CST); bits_and(&to->spliced, ~kSplicedTo, MO_SEQ_CST); }
+    return h;
+}
+
+u32 io_stream_splice_move(IoStream* from, IoStream* to) {
+    // `from`'s reader and `to`'s writer are this thread's while the splice runs.
+    u64 in_head = atomic_load(&from->in.head, MO_RELAXED);
+    u32 avail = (u32)(atomic_load(&from->in.tail, MO_ACQUIRE) - in_head);
+    u64 out_tail = atomic_load(&to->out.tail, MO_RELAXED);
+    u32 room = to->out.cap - (u32)(out_tail - atomic_load(&to->out.head, MO_ACQUIRE));
+    u32 n = avail < room ? avail : room;
+    u32 moved = 0;
+    u8 buf[4096];
+    while (moved < n) {
+        u32 k = n - moved < sizeof buf ? n - moved : (u32)sizeof buf;
+        ring_get(from->in, in_head + moved, buf, k);
+        ring_put(to->out, out_tail + moved, buf, k);
+        moved += k;
+    }
+    if (moved) {
+        atomic_store(&from->in.head, in_head + moved, MO_SEQ_CST);
+        atomic_store(&to->out.tail, out_tail + moved, MO_SEQ_CST);
+    }
+    bits_and(&from->want, ~kWantRoom, MO_SEQ_CST); // the holder's read that would have poked never comes
+    return moved;
+}
+
+u32 io_stream_in_queued(const IoStream* s) {
+    return (u32)(atomic_load(&s->in.tail, MO_ACQUIRE) - atomic_load(&s->in.head, MO_ACQUIRE));
+}
+
+void io_stream_splice_end(IoStream* from, IoStream* to) {
+    bits_and(&from->spliced, ~kSplicedFrom, MO_SEQ_CST);
+    bits_and(&to->spliced, ~kSplicedTo, MO_SEQ_CST);
+}
+
+void io_stream_backend_shut(IoStream* s) { bits_or(&s->holder, kIoStreamShut, MO_SEQ_CST); }
+
 bool IoQueue::stream_info(Handle stream, IoStreamInfo* out) const {
     *out = IoStreamInfo{};
     IoStream* s = stream_at(*this, stream);
@@ -564,12 +624,12 @@ bool IoQueue::stream_info(Handle stream, IoStreamInfo* out) const {
     out->closed = over(s, b, h);
     out->open = !out->closed;
     out->error = (b & kFailed) ? atomic_load(&s->error, MO_RELAXED) : 0;
-    out->bytes_in = s->in.head;
+    out->bytes_in = atomic_load(&s->in.head, MO_ACQUIRE);
     out->bytes_out = atomic_load(&s->out.head, MO_ACQUIRE);
     out->in_limit = s->in.cap;
     out->out_limit = s->out.cap;
-    out->in_queued = (u32)(atomic_load(&s->in.tail, MO_ACQUIRE) - s->in.head);
-    out->out_queued = (u32)(s->out.tail - out->bytes_out);
+    out->in_queued = (u32)(atomic_load(&s->in.tail, MO_ACQUIRE) - out->bytes_in);
+    out->out_queued = (u32)(atomic_load(&s->out.tail, MO_ACQUIRE) - out->bytes_out);
     out->in_high = atomic_load(&s->in.high, MO_RELAXED);
     out->out_high = s->out.high;
     out->refused = s->refused;

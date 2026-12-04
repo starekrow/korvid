@@ -46,6 +46,7 @@ Coverage-guided fuzzing would find what a mutation loop's few seeds never reach.
 | Blackwing's skin corpus through BMP and the zip mount | every `.wsz` decoded and mounted, against the reference hashes | KR51, KR58 | the corpus is Blackwing's, and large; run from Blackwing's checkout |
 | A libFuzzer target per decoder | `-fsanitize=fuzzer` builds of the same entry points | engine slice 16, Decided 4 | needs a clang toolchain on Linux |
 | XML and D-Bus fuzzers for hours | as BMP | engine slices before 16 | time |
+| The net soak | `KV_FUZZ_SECONDS=600 net_tests` under `thread` and `address,undefined` after net slice 2's milestones 5 and 7 (milestone 5's: Dec 3, 2026, clean under both, recorded in the slice's PRD); for hours before the TLS slice | net slice 2, N20 | random by design, and minutes long |
 
 ## See also
 
