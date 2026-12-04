@@ -92,8 +92,18 @@ u8 buf[kNetDatagramSafe]; u32 n; NetAddr from;
 while (d.recv_from(buf, sizeof buf, &n, &from)) d.send_to(from, reply, reply_size);
 ```
 
-Not here: a port shared by two programs on one machine (the second to open it gets
-`Err::AddrInUse`, as a listener does), connected UDP, and path-MTU discovery. `kNetDatagramSafe` (1,200) is a payload that crosses the internet whole.
+A port is one socket's: the second to open it gets `Err::AddrInUse`, as a listener does.
+For discovery, where two copies of a game on one machine must both hear the port, each
+sets `shared` before its `open`:
+
+```cpp
+NetDatagram d;
+d.shared = true;                 // every holder says so, or the port is taken
+d.open(7000, NetScope::Any);
+d.join(group, interface_index);  // what is sent to the group reaches each holder
+```
+
+Not here: connected UDP, and path-MTU discovery. `kNetDatagramSafe` (1,200) is a payload that crosses the internet whole.
 
 **Names** (`net.h`, net slice 1). `net_lookup_now` gives a host name's addresses under a
 deadline that is kept: the OS's lookup cannot be stopped, so on POSIX it runs on a helper
@@ -504,7 +514,7 @@ Header `korvid/platform/net.h`:
 | `NetSocket` | record | `adopt(handle)`, `read(buf, cap)` (bytes, 0, or -1: the peer's end, or the connection lost), `read(buf, cap, seconds)` (waits for bytes or the end), `write(data, size)`, `write_str(s)`, `write_now(data, size, seconds)` (blocks till the kernel has it all; false: over, or with `seconds`, the time ran out and the rest is queued), `flush()`, `shut_write(seconds)` (half-close: what is queued, then no more; reads go on), `set_nodelay(on)`, `pending()`, `room()`, `close()`, `is_open()`, `link()`, `out_limit`, `closed` (over, both ways), `ended` (the peer's end read; writes go on), `shut`, `error`, `peer`, `local`, `bytes_in`, `bytes_out`, `dropped` |
 | `net_connect(addr, &sock, &err)`, `net_connect_now(addr, &sock, seconds, &err)` | functions | a connect to an address of either family: non-blocking, or waiting for the answer (false: refused, or `Err::TimedOut`). A link-local IPv6 address with no scope is `Err::Invalid` |
 | `net_connect_local(port, &sock)`, `net_connect_local_now(port, &sock, seconds, &err)` | functions | the same to `127.0.0.1`, for tools and tests |
-| `NetDatagram` | record | `open(port, scope, &err)`, `open(addr, &err)`, `close()`, `is_open()`, `send_to(addr, data, size)`, `recv_from(buf, cap, &size, &from)` (false: none waiting), `recv_from(..., seconds)`, `set_broadcast(on)`, `join(group, interface)`, `leave(group, interface)`, `set_multicast(hops, loop_back, interface)`, `fds[2]`, `port`, `families`, `skip`, `error`, `sent`, `received`, `dropped`, `truncated`, `refused` |
+| `NetDatagram` | record | `open(port, scope, &err)`, `open(addr, &err)`, `close()`, `is_open()`, `send_to(addr, data, size)`, `recv_from(buf, cap, &size, &from)` (false: none waiting), `recv_from(..., seconds)`, `set_broadcast(on)`, `join(group, interface)`, `leave(group, interface)`, `set_multicast(hops, loop_back, interface)`, `fds[2]`, `port`, `families`, `skip`, `shared` (set before `open`: the port may be held by others that say so too), `error`, `sent`, `received`, `dropped`, `truncated`, `refused` |
 | `kNetDatagramSafe` | constant | 1,200: a datagram's payload that is not fragmented on the way |
 | `net_lookup_now(host, port, &addrs, seconds, only, &err)`, `NetAddrs` (`at[16]`, `count`, `more`), `kNetLookupsLeft` | function, record, constant | a name's addresses in the OS's order, each at `port`, waiting no longer than `seconds`; false with `Err::NoName`, `Again`, `TimedOut`, `Busy` or `Invalid`. Literals and `localhost` need no resolver |
 | `net_interfaces(fn, user, &err)`, `NetInterface` | function, record | `fn` once for each address of this machine (`name`, `index`, `addr`, `prefix`, `broadcast`, `up`, `loopback`, `multicast`, `point_to_point`); the count, or -1 |
@@ -584,6 +594,13 @@ What the module registers with the engine:
   (a child streamed at 100 MB/s on Windows, against 28 for a pump paced by the loop). A
   loop of `write` and `flush` that retries until the bytes are taken never ends once the
   peer has gone: `write` refuses a closed socket for good.
+- **A shared port is for hearing, not for being answered at.** A datagram sent to a
+  group the holders joined, or broadcast, reaches each of them. One sent to the port by
+  address reaches one, and which is the OS's choice (by the sender on Linux, the last
+  to open elsewhere). So answer a discovery at the asker's address, and ask from a
+  socket with a port of its own (`open(0)`). A socket that did not set `shared` shares
+  with nobody, and any program on the machine that sets it may join, another user's
+  too: nothing sent to a shared port is private.
 - **A peer's end is not the connection's.** `read` says -1 and sets `ended`; the socket
   is still open and still sends, because a peer that only half-closed is waiting for its
   answer. Code with nothing more to say calls `close()` at -1. Code that keeps its

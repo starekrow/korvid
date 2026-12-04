@@ -94,7 +94,7 @@ SOCKET new_socket(NetFamily family, bool datagram = false) {
 
 } // namespace
 
-i64 net_os_bound(const NetAddr& at, bool datagram, u16* port, i32* err) {
+i64 net_os_bound(const NetAddr& at, bool datagram, bool shared, u16* port, i32* err) {
     if (!winsock_up()) { *err = ENETDOWN; return -1; }
     sockaddr_storage addr;
     int len = net_to_sockaddr(at, &addr);
@@ -102,7 +102,10 @@ i64 net_os_bound(const NetAddr& at, bool datagram, u16* port, i32* err) {
     SOCKET s = new_socket(at.family, datagram);
     if (s == INVALID_SOCKET) { *err = errno_from_wsa(WSAGetLastError()); return -1; }
     BOOL one = TRUE;
-    setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char*)&one, sizeof one);
+    // Held alone, unless a datagram socket asked to share: then SO_REUSEADDR, which is
+    // Windows' word for it (it has no SO_REUSEPORT), and which a socket holding its port
+    // with SO_EXCLUSIVEADDRUSE still refuses.
+    setsockopt(s, SOL_SOCKET, datagram && shared ? SO_REUSEADDR : SO_EXCLUSIVEADDRUSE, (const char*)&one, sizeof one);
     if (datagram) {
         // Windows reports a send that found nobody (an ICMP refusal) as WSAECONNRESET on a
         // later receive of the same socket, as if a datagram socket had a connection to

@@ -1,13 +1,24 @@
 // Datagrams (net.h, net slice 1 N7): two sockets exchanging over 127.0.0.1 and ::1, one cut
 // to its buffer and counted, an empty one, a send to a port nobody holds, a family the
-// socket has not, a broadcast, a multicast group on loopback, and the watch.
+// socket has not, a broadcast, a multicast group on loopback, a port shared (with another
+// process too: this test's own binary, run with --datagram-child), and the watch.
 #include "korvid/platform/net.h"
 #include "korvid/platform/module.h"
+#include "korvid/platform/paths.h"
+#include "korvid/platform/process.h"
 #include "korvid/core/engine.h"
+#include "korvid/core/format.h"
 #include "korvid/core/os_error.h"
 #include "korvid/core/test.h"
 #include "korvid/core/time.h"
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#if defined(__APPLE__)
+#include <mach-o/dyld.h> // _NSGetExecutablePath: Apple has no /proc
+#elif !defined(_WIN32)
+#include <unistd.h>
+#endif
 
 namespace {
 
@@ -131,7 +142,135 @@ void multicast(TestCtx& c, NetFamily f, u32 lo) {
     KV_CHECK(c, !hears.leave(group, lo)); // not a member: the OS says so
 }
 
+const char* const kChildGroup = "239.255.77.78";
+
+// Runs this binary as a child that opens `port` (`how`: "shared" or "alone"), joins the
+// group and answers the first datagram it hears there (datagram_child, below).
+bool start_child(Process& p, u16 port, const char* how) {
+    static char self[1024];
+#if defined(_WIN32)
+    if (!platform_exe_dir(self, sizeof self - 32)) return false;
+    format(self + strlen(self), 32, "platform_tests.exe");
+#elif defined(__APPLE__)
+    uint32_t cap = sizeof self;
+    if (_NSGetExecutablePath(self, &cap) != 0) return false;
+#else
+    ssize_t n = readlink("/proc/self/exe", self, sizeof self - 1);
+    if (n <= 0) return false;
+    self[n] = 0;
+#endif
+    char port_text[8];
+    format(port_text, sizeof port_text, "%u", port);
+    const char* argv[] = {self, "--datagram-child", port_text, how};
+    ProcessDesc d;
+    d.argv = Span<const char* const>(argv, 4);
+    return p.spawn(d);
+}
+
+// True once the child's output has `word` in it.
+bool child_says(Process& p, const char* word, f64 seconds) {
+    char text[256] = {};
+    u32 len = 0;
+    for (f64 end = time_now() + seconds; time_now() < end; time_sleep(0.005)) {
+        i32 n = p.read_out(text + len, (u32)(sizeof text - 1 - len));
+        if (n > 0) len += (u32)n;
+        text[len] = 0;
+        if (strstr(text, word)) return true;
+        if (!p.running()) return false;
+    }
+    return false;
+}
+
+// How many of `socks` have `want` waiting, each asked for up to `seconds`.
+u32 heard_by(NetDatagram* const* socks, u32 count, const char* want, f64 seconds) {
+    u32 heard = 0;
+    for (u32 i = 0; i < count; ++i) {
+        char buf[32];
+        u32 n = 0;
+        NetAddr from;
+        if (socks[i]->recv_from(buf, sizeof buf, &n, &from, heard || i ? 0.05 : seconds) && n == strlen(want) && !memcmp(buf, want, n)) ++heard;
+    }
+    return heard;
+}
+
+void shared_port(TestCtx& c, u32 lo) {
+    // A port is one socket's unless each that wants it said `shared` before its open.
+    NetDatagram one, two, three, alone, says;
+    i32 err = 0;
+    one.shared = two.shared = true;
+    KV_CHECK(c, one.open(0, NetScope::Any, &err) && one.port != 0);
+    KV_CHECK(c, two.open(one.port, NetScope::Any, &err) && two.port == one.port && two.families == one.families);
+    KV_CHECK(c, !three.open(one.port, NetScope::Any, &err) && err == Err::AddrInUse); // it did not ask
+    KV_CHECK(c, !three.open(net_addr_any(NetFamily::V4, one.port), &err) && err == Err::AddrInUse);
+    // And a socket that did not ask is shared with by nobody, asking or not.
+    KV_CHECK(c, alone.open(0, NetScope::Any));
+    three.shared = true;
+    KV_CHECK(c, !three.open(alone.port, NetScope::Any, &err) && err == Err::AddrInUse && !three.is_open());
+    KV_CHECK(c, three.open(net_addr_any(NetFamily::V4, one.port), &err) && three.port == one.port); // one address, shared too
+    three.close();
+    KV_CHECK(c, three.shared); // the opener's word, as `skip` is: close() keeps it
+
+    // Sent to a group both joined: each hears it. This is what the sharing is for.
+    NetDatagram* const both[] = {&one, &two};
+    NetAddr group;
+    net_addr_parse(kChildGroup, &group, one.port);
+    KV_CHECK(c, says.open(net_addr_any(NetFamily::V4, 0)) && says.set_multicast(1, true, lo));
+    KV_CHECK(c, one.join(group, lo) && two.join(group, lo));
+    KV_CHECK(c, says.send_to(group, "anyone?", 7) && heard_by(both, 2, "anyone?", 2.0) == 2);
+    KV_CHECK(c, heard_by(both, 2, "anyone?", 0.05) == 0); // once each
+#if defined(__linux__)
+    // A broadcast too (loopback's own, so nothing leaves the machine).
+    NetAddr all;
+    net_addr_parse("127.255.255.255", &all, one.port);
+    KV_CHECK(c, says.set_broadcast(true) && says.send_to(all, "all of you", 10) && heard_by(both, 2, "all of you", 2.0) == 2);
+#endif
+    // Sent to the port by address: one of them has it, and only one.
+    for (u32 i = 0; i < 8; ++i) KV_CHECK(c, says.send_to(net_addr_loopback(NetFamily::V4, one.port), "you", 3) && heard_by(both, 2, "you", 0.25) == 1); // loopback has delivered it by now: the wait is only for a loaded machine
+    // One gone, the other holds the port still.
+    one.close();
+    KV_CHECK(c, says.send_to(net_addr_loopback(NetFamily::V4, two.port), "left", 4) && heard_by(both + 1, 1, "left", 2.0) == 1);
+    KV_CHECK(c, says.send_to(group, "still?", 6) && heard_by(both + 1, 1, "still?", 2.0) == 1);
+
+    // Another program: it opens the port this one holds, hears the group beside it, and
+    // answers the asker at the asker's own port. One that does not ask is refused.
+    Process child;
+    KV_CHECK(c, start_child(child, two.port, "shared") && child_says(child, "ready", 10.0));
+    char buf[48];
+    u32 n = 0;
+    NetAddr from;
+    KV_CHECK(c, says.send_to(group, "who?", 4) && heard_by(both + 1, 1, "who?", 2.0) == 1);
+    KV_CHECK(c, says.recv_from(buf, sizeof buf, &n, &from, 5.0) && n == 16 && !memcmp(buf, "child heard who?", 16) && from.port == two.port);
+    for (u32 i = 0; i < 1000 && child.running(); ++i) time_sleep(0.005);
+    KV_CHECK(c, !child.running() && child.code == 0);
+    child.close();
+    KV_CHECK(c, start_child(child, two.port, "alone"));
+    for (u32 i = 0; i < 1000 && child.running(); ++i) time_sleep(0.005);
+    KV_CHECK(c, !child.running() && child.code == 3); // Err::AddrInUse, as in this process
+    child.close();
+}
+
 } // namespace
+
+// The other program of the shared port's test: 0 once it has answered, 3 if the port was
+// taken, else which step failed.
+int datagram_child(int argc, char** argv) {
+    if (argc < 4) return 2;
+    NetDatagram d;
+    d.shared = !strcmp(argv[3], "shared");
+    i32 err = 0;
+    if (!d.open((u16)atoi(argv[2]), NetScope::Any, &err)) return err == Err::AddrInUse ? 3 : 4;
+    NetAddr group;
+    net_addr_parse(kChildGroup, &group, d.port);
+    if (!d.join(group, loopback_interface().index)) return 5;
+    fputs("ready\n", stdout);
+    fflush(stdout);
+    char buf[32], out[48];
+    u32 n = 0;
+    NetAddr from;
+    if (!d.recv_from(buf, sizeof buf, &n, &from, 10.0)) return 6;
+    format(out, sizeof out, "child heard %.*s", (int)n, buf);
+    return d.send_to(from, out, (u32)strlen(out)) ? 0 : 7;
+}
 
 void test_net_datagram(kv::TestCtx& c) {
     const bool v6 = v6_here();
@@ -195,6 +334,9 @@ void test_net_datagram(kv::TestCtx& c) {
         if (v6 && lo.multicast) multicast(c, NetFamily::V6, lo.index);
         else if (v6) KV_INFO("test", "IPv6 multicast is left out: %s is not a multicast interface here", lo.name);
     }
+
+    c.begin("datagrams, a shared port");
+    if (lo.index) shared_port(c, lo.index);
 
     // Watched like a socket: a datagram arriving ends a wait, and its handle is the source.
     c.begin("datagrams, watched");

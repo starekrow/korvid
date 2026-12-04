@@ -54,11 +54,14 @@ void test_session_bus(kv::TestCtx&);
 void test_keep_awake(kv::TestCtx&);
 void test_sleep(kv::TestCtx&);
 int  settings_child(int argc, char** argv);
+int  datagram_child(int argc, char** argv);
 #include <string.h>
 
 int main(int argc, char** argv) {
     // A child the settings test runs: this binary, setting a value and leaving.
     if (argc > 1 && !strcmp(argv[1], "--settings-child")) return settings_child(argc, argv);
+    // And one the datagram test runs: another program at a shared port.
+    if (argc > 1 && !strcmp(argv[1], "--datagram-child")) return datagram_child(argc, argv);
     kv::TestCtx c;
     test_io(c);
     test_io_write(c);

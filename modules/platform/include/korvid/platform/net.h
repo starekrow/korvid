@@ -261,6 +261,7 @@ struct NetDatagram {
     u16    port = 0;     // the bound port, one for both
     u8     families = 0; // what is open: kNetV4, kNetV6, or both
     u8     skip = 0;     // families open(port, scope) leaves out, as a listener's
+    bool   shared = false; // set before open: other sockets that say so too may hold the same port (below)
     u8     turn = 0;     // which socket recv_from asks first next time
     bool   warned = false; // the log has said, once, that a send had no socket of its family
     i32    error = 0;    // why the last open or send failed, as an errno; 0 once one succeeds
@@ -275,6 +276,19 @@ struct NetDatagram {
     bool open(const NetAddr& at, i32* err = nullptr);
     void close();
     bool is_open() const { return os_handle_open(fds[0]) || os_handle_open(fds[1]); }
+    // A port held by one socket is taken (Err::AddrInUse), unless every socket at it set
+    // `shared` before its open: then each opens, in this program or another. It is for
+    // discovery, where two copies of a game on one machine must both hear the port:
+    //     NetDatagram d; d.shared = true; d.open(7000, NetScope::Any); d.join(group, index);
+    // - A datagram sent to a group the sockets joined, or broadcast, reaches each of them.
+    // - A datagram sent to the port by address reaches one of them, and which is the OS's
+    //   choice (by the sender on Linux, the last to open elsewhere). So an answer goes to
+    //   the asker's address and a port of its own (a second socket, open(0)), never to the
+    //   shared port.
+    // - A socket that did not ask shares with nobody: its port stays its own, and one that
+    //   asks for it is refused as any other is.
+    // - Any program on the machine that asks may share, another user's too: nothing sent
+    //   to a shared port is private, which a discovery port is not anyway.
 
     // Sends one datagram, from the socket of `to`'s family. False when it was not sent:
     // the kernel would take none now (`dropped` counts it), the socket has no such family
