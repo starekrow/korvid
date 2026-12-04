@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <string.h>
 #if !defined(_WIN32)
+#include <sys/stat.h> // a mount point: its device is not its parent's
 #include <unistd.h> // getuid, symlink
 #endif
 
@@ -180,24 +181,34 @@ void run_shares(TestCtx& c) {
     KV_CHECK(c, io_make_temp_dir("kv-fswatch-share", dir) && io_make_temp_dir("kv-fswatch-local", other));
     KV_CHECK(c, !io_path_is_remote(dir.c_str()) && !io_path_is_remote("") && !io_path_is_remote("/no/such/place/at/all"));
 #if defined(__linux__)
-    // The desktop's document portal, where there is one, is a FUSE mount: remote, and
-    // polled by an Auto watcher without being told.
-    char portal[64];
-    snprintf(portal, sizeof portal, "/run/user/%u/doc", (unsigned)getuid());
-    if (io_is_dir(portal)) {
-        KV_CHECK(c, io_path_is_remote(portal));
+    // The desktop's FUSE mounts, where it has them (the document portal's, gvfs's): remote,
+    // and polled by an Auto watcher without being told. Each only where something is
+    // mounted: the directory is made at login and stays, an ordinary one, when its
+    // service is not running, and an ordinary directory is not a share.
+    const char* const fuse[] = {"doc", "gvfs"};
+    u32 mounts = 0;
+    for (const char* name : fuse) {
+        char at[128], up[64];
+        snprintf(up, sizeof up, "/run/user/%u", (unsigned)getuid());
+        snprintf(at, sizeof at, "%s/%s", up, name);
+        struct stat here, above;
+        if (stat(at, &here) != 0 || stat(up, &above) != 0 || !S_ISDIR(here.st_mode)) continue;
+        if (here.st_dev == above.st_dev) { KV_CHECK(c, !io_path_is_remote(at)); continue; } // nothing mounted there
+        ++mounts;
+        KV_CHECK(c, io_path_is_remote(at));
         FsWatcher w;
         KV_CHECK(c, w.open(FsWatchBackend::Auto, 0.25, 60.0));
-        u32 id = w.add_root(portal);
+        u32 id = w.add_root(at);
         if (id != ~0u) KV_CHECK(c, w.root_backend(id) == FsWatchBackend::Poll);
         FsWatcher p; // a watcher made with Native insists: no polling by itself
         if (fs_watch_has_native() && p.open(FsWatchBackend::Native)) {
-            u32 pid = p.add_root(portal);
+            u32 pid = p.add_root(at);
             if (pid != ~0u) KV_CHECK(c, p.root_backend(pid) == FsWatchBackend::Native);
         }
         p.close();
         w.close();
     }
+    if (!mounts) KV_INFO("test", "no FUSE mount of the desktop's here: a share is not tested on this machine");
 #endif
     // A root polled by name beside one watched natively: both report, each by its own means.
     FsWatcher w;
