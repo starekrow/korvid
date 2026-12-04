@@ -152,4 +152,17 @@ bool NetSocket::shut_write(f64 seconds) {
     return true;
 }
 
+i32 NetSocket::send_some(const void* data, u32 size) {
+    if (!os_handle_open(fd) || closed || shut) { misuse_socket(*this, "send_some"); return -1; }
+    if (link_state == NetLink::Connecting) {
+        NetLink l = link();
+        if (l == NetLink::Failed) return -1;
+        if (l != NetLink::Up) return 0;
+    }
+    if (!size) return 0;
+    u32 sent = 0;
+    NetSend r = net_send_some(*this, (const u8*)data, size, &sent);
+    return r == NetSend::Some ? (i32)sent : r == NetSend::Again ? 0 : -1;
+}
+
 } // namespace kv

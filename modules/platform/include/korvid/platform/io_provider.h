@@ -72,10 +72,16 @@ constexpr u32 kIoStreamClosed = 2; // close: send what is queued (the backend's 
 // `user` is the backend's for this stream (io_stream_user).
 IoStream* io_stream_make(u32 in_limit, u32 out_limit, const IoStreamOps* ops, void* ops_user, void* user);
 void*     io_stream_user(const IoStream* s);
+// Whether a stream is one a backend made with these ops: its own, for a call about it.
+bool      io_stream_is(const IoStream* s, const IoStreamOps* ops);
 // The backend's thread. Its `in`: how much more it takes; bytes copied in (no more than
 // room), *was_empty set when the holder had nothing waiting before them (wake it).
 u32       io_stream_in_room(const IoStream* s);
 u32       io_stream_fill(IoStream* s, const void* data, u32 size, bool* was_empty = nullptr);
+// The backend's thread: room in `in` as one run (a receive straight into the ring: call
+// again after committing, for the run past the wrap), and the bytes put there committed.
+u32       io_stream_in_span(IoStream* s, u8** data);
+void      io_stream_in_commit(IoStream* s, u32 n, bool* was_empty = nullptr);
 // The backend's thread: `in` is full and the backend stops filling it. True while it is
 // still full: the holder's next read that makes room pokes. False: room came meanwhile.
 bool      io_stream_in_full(IoStream* s);

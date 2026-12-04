@@ -295,6 +295,14 @@ void NetSocket::close() {
     local = NetAddr{};
 }
 
+void NetSocket::close_reset() {
+    if (os_handle_open(fd)) {
+        struct linger l = {1, 0};
+        setsockopt((int)os_handle_value(fd), SOL_SOCKET, SO_LINGER, &l, sizeof l);
+    }
+    close();
+}
+
 void net_close(Handle fd) { close_socket(fd); }
 
 i32 net_os_send_to(Handle fd, const NetAddr& to, const void* data, u32 size) {

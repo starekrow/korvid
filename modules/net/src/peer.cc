@@ -1,0 +1,284 @@
+// Korvid net: the scripted peer (peer.h), for tests. A listener on both loopback addresses
+// and a thread that takes each connection in turn and runs the script on it with the
+// platform's blocking calls, in short waits so finish() can stop it. Everything here is the
+// peer's thread's until finish() has joined it.
+#include "korvid/net/peer.h"
+#include "korvid/core/atomic.h"
+#include "korvid/core/format.h"
+#include "korvid/core/log.h"
+#include "korvid/core/memory.h"
+#include "korvid/core/os_error.h"
+#include "korvid/core/time.h"
+#include <stdarg.h>
+#include <string.h>
+
+namespace kv {
+
+namespace {
+
+constexpr f64 kSlice = 0.02; // the longest a blocking call waits before looking at `stop`
+
+struct Run {
+    NetPeer&   p;
+    NetSocket  s;
+    u64        moved = 0;   // either way, for cut_after
+    bool       cut = false; // cut_after reached: the connection was ended on purpose
+
+    bool stopping() const { return atomic_load(&p.stop, MO_RELAXED) != 0; }
+
+    bool fail(const char* fmt, ...) KV_PRINTF(2, 3) {
+        if (!p.why[0]) {
+            char text[160];
+            va_list args;
+            va_start(args, fmt);
+            vformat(text, sizeof text, fmt, args);
+            va_end(args);
+            format(p.why, sizeof p.why, "connection %u: %s", p.taken, text);
+        }
+        return false;
+    }
+
+    // The fault: past cut_after bytes moved, the connection ends here.
+    bool past_cut() {
+        if (!p.faults.cut_after || moved < p.faults.cut_after) return false;
+        if (p.faults.reset) s.close_reset(); else s.close();
+        cut = true;
+        return true;
+    }
+
+    // Reads up to `cap`: bytes, 0 for none yet, -1 for the end (or a failure, in s.error).
+    i32 read(u8* buf, u32 cap) {
+        if (p.faults.cut_after && cap > p.faults.cut_after - moved) cap = (u32)(p.faults.cut_after - moved);
+        i32 n = s.read(buf, cap, kSlice);
+        if (n > 0) { moved += (u64)n; atomic_add_fetch(&p.received, (u64)n, MO_RELAXED); }
+        return n;
+    }
+
+    bool send(const u8* data, u32 size) {
+        while (size) {
+            if (stopping()) return fail("stopped while sending");
+            u32 n = size;
+            if (p.faults.cut_after && n > p.faults.cut_after - moved) n = (u32)(p.faults.cut_after - moved);
+            if (!s.write_now(data, n, kSlice)) {
+                if (!s.is_open()) return fail("the far end went away while it sent (%s)", os_error_text(s.error));
+                // The time ran out: what the kernel did not take is queued in s.out.
+                u32 queued = s.pending();
+                u32 took = n - (queued < n ? queued : n);
+                while (s.pending()) {
+                    if (stopping()) return fail("stopped while sending");
+                    s.write_now(nullptr, 0, kSlice);
+                    if (!s.is_open()) return fail("the far end went away while sending");
+                }
+                (void)took;
+            }
+            moved += n; atomic_add_fetch(&p.sent, (u64)n, MO_RELAXED); data += n; size -= n;
+            if (past_cut()) return true;
+        }
+        return true;
+    }
+
+    bool step(const NetPeerStep& st) {
+        u8 buf[16384];
+        switch (st.op) {
+        case NetPeerOp::Expect: {
+            u32 got = 0;
+            while (got < st.size) {
+                if (stopping()) return fail("stopped at byte %u of an expect", got);
+                u32 want = st.size - got < sizeof buf ? st.size - got : (u32)sizeof buf;
+                i32 n = read(buf, want);
+                if (n < 0) return fail("the end came at byte %u of %u expected", got, st.size);
+                if (n == 0) { if (past_cut()) return true; continue; }
+                if (memcmp(buf, (const u8*)st.data + got, (u32)n) != 0) return fail("bytes %u to %u are not what was expected", got, got + (u32)n);
+                got += (u32)n;
+                if (past_cut()) return true;
+            }
+            return true;
+        }
+        case NetPeerOp::Send: {
+            const u8* d = (const u8*)st.data;
+            if (st.split && st.split < st.size) {
+                if (!send(d, st.split) || cut) return !cut ? false : true;
+                time_sleep(st.seconds > 0.0 ? st.seconds : 0.002); // apart, so the far end reads two pieces
+                return send(d + st.split, st.size - st.split);
+            }
+            u32 piece = st.piece ? st.piece : st.size;
+            for (u32 at = 0; at < st.size && !cut; at += piece) {
+                u32 n = st.size - at < piece ? st.size - at : piece;
+                if (!send(d + at, n)) return false;
+                if (st.seconds > 0.0 && at + n < st.size) time_sleep(st.seconds);
+            }
+            return true;
+        }
+        case NetPeerOp::Source: {
+            u32 piece = st.piece ? st.piece : (u32)sizeof buf;
+            if (piece > sizeof buf) piece = sizeof buf;
+            for (u64 at = 0; at < st.size && !cut;) {
+                u32 n = st.size - at < piece ? (u32)(st.size - at) : piece;
+                for (u32 i = 0; i < n; ++i) buf[i] = net_peer_pattern(st.offset + at + i);
+                if (!send(buf, n)) return false;
+                at += n;
+            }
+            return true;
+        }
+        case NetPeerOp::Sink: {
+            u64 got = 0;
+            for (;;) {
+                if (stopping()) return fail("stopped in a sink after %llu bytes", (unsigned long long)got);
+                i32 n = read(buf, sizeof buf);
+                if (n < 0) break;
+                if (n == 0) { if (past_cut()) return true; continue; }
+                for (i32 i = 0; i < n; ++i)
+                    if (buf[i] != net_peer_pattern(st.offset + got + (u64)i)) return fail("byte %llu of the pattern is wrong", (unsigned long long)(got + (u64)i));
+                got += (u64)n;
+                if (past_cut()) return true;
+            }
+            if (s.error) return fail("the sink ended with %s after %llu bytes", os_error_text(s.error), (unsigned long long)got);
+            if (st.size && got != st.size) return fail("the sink had %llu bytes, %u expected", (unsigned long long)got, st.size);
+            return true;
+        }
+        case NetPeerOp::Echo: {
+            u64 got = 0;
+            for (;;) {
+                if (stopping()) return fail("stopped in an echo after %llu bytes", (unsigned long long)got);
+                if (st.size && got >= st.size) return true;
+                u32 cap = sizeof buf;
+                if (st.size && st.size - got < cap) cap = (u32)(st.size - got);
+                i32 n = read(buf, cap);
+                if (n < 0) return true;
+                if (n == 0) { if (past_cut()) return true; continue; }
+                got += (u64)n;
+                if (!send(buf, (u32)n)) return false;
+                if (cut) return true;
+            }
+        }
+        case NetPeerOp::Wait: {
+            f64 end = time_now() + st.seconds;
+            while (time_now() < end && !stopping()) time_sleep(kSlice);
+            return true;
+        }
+        case NetPeerOp::Shut:
+            if (!s.shut_write(5.0)) return fail("shut_write failed (%s)", os_error_text(s.error));
+            return true;
+        case NetPeerOp::Close:
+            s.close();
+            return true;
+        case NetPeerOp::Reset:
+            s.close_reset();
+            return true;
+        case NetPeerOp::ExpectEnd: {
+            for (;;) {
+                if (stopping()) return fail("stopped waiting for the end");
+                i32 n = read(buf, sizeof buf);
+                if (n < 0) return s.error ? fail("the end came as %s", os_error_text(s.error)) : true;
+                if (n > 0) return fail("%d bytes came where the end was expected", n);
+            }
+        }
+        }
+        return fail("no such step");
+    }
+};
+
+void peer_main(void* arg) {
+    NetPeer& p = *(NetPeer*)arg;
+    bool ok = true;
+    if (p.faults.accept_after > 0.0) {
+        f64 end = time_now() + p.faults.accept_after;
+        while (time_now() < end && !atomic_load(&p.stop, MO_RELAXED)) time_sleep(0.005);
+    }
+    for (u32 k = 0; k < p.connections && ok; ++k) {
+        Handle fd;
+        while (!atomic_load(&p.stop, MO_RELAXED) && !os_handle_open(fd = p.listener.accept(kSlice))) {}
+        if (!os_handle_open(fd)) { ok = false; if (!p.why[0]) format(p.why, sizeof p.why, "stopped before connection %u came", k + 1); break; }
+        Run r{p, NetSocket{}};
+        r.s.adopt(fd);
+        ++p.taken;
+        if (p.faults.never_reads) {
+            while (!atomic_load(&p.stop, MO_RELAXED)) time_sleep(kSlice);
+            r.s.close();
+            break;
+        }
+        for (u32 i = 0; i < p.count && ok && !r.cut; ++i) ok = r.step(p.steps[i]);
+        if (r.s.is_open() || os_handle_open(r.s.fd)) r.s.close();
+        r.s.out.free();
+    }
+    p.ok = ok;
+    atomic_store(&p.done, 1u, MO_RELEASE);
+}
+
+NetPeerStep make(NetPeerOp op, const void* data = nullptr, u32 size = 0) {
+    NetPeerStep st;
+    st.op = op;
+    st.data = data;
+    st.size = size;
+    return st;
+}
+
+} // namespace
+
+NetPeerStep peer_expect(const char* text) { return make(NetPeerOp::Expect, text, (u32)strlen(text)); }
+NetPeerStep peer_send(const char* text, u32 piece, f64 apart) {
+    NetPeerStep st = make(NetPeerOp::Send, text, (u32)strlen(text));
+    st.piece = piece;
+    st.seconds = apart;
+    return st;
+}
+NetPeerStep peer_source(u32 size, u64 offset, u32 piece) {
+    NetPeerStep st = make(NetPeerOp::Source, nullptr, size);
+    st.offset = offset;
+    st.piece = piece;
+    return st;
+}
+NetPeerStep peer_sink(u32 expected) { return make(NetPeerOp::Sink, nullptr, expected); }
+NetPeerStep peer_echo(u32 most) { return make(NetPeerOp::Echo, nullptr, most); }
+NetPeerStep peer_wait(f64 seconds) { NetPeerStep st = make(NetPeerOp::Wait); st.seconds = seconds; return st; }
+NetPeerStep peer_shut() { return make(NetPeerOp::Shut); }
+NetPeerStep peer_close() { return make(NetPeerOp::Close); }
+NetPeerStep peer_reset() { return make(NetPeerOp::Reset); }
+NetPeerStep peer_expect_end() { return make(NetPeerOp::ExpectEnd); }
+
+bool NetPeer::start(const NetPeerStep* script, u32 n, const NetPeerFaults& f, u32 conns) {
+    if (n > KV_COUNTOF(steps) || running) return false;
+    if (n) memcpy(steps, script, sizeof(NetPeerStep) * n);
+    count = n;
+    faults = f;
+    connections = conns ? conns : 1;
+    ok = false;
+    why[0] = 0;
+    received = sent = 0;
+    taken = 0;
+    atomic_store(&stop, 0u, MO_RELAXED);
+    atomic_store(&done, 0u, MO_RELAXED);
+    if (!listener.is_open() && !listener.open(0)) { format(why, sizeof why, "no listener"); return false; }
+    running = os_thread_start(&thread, peer_main, this);
+    return running;
+}
+
+bool NetPeer::finish(f64 seconds) {
+    if (!running) return false;
+    f64 end = time_now() + seconds;
+    while (!atomic_load(&done, MO_ACQUIRE) && time_now() < end) time_sleep(0.002);
+    bool late = !atomic_load(&done, MO_ACQUIRE);
+    atomic_store(&stop, 1u, MO_RELAXED);
+    os_thread_join(&thread);
+    running = false;
+    listener.close();
+    if (late && !why[0]) format(why, sizeof why, "the script had not ended after %.1f s", seconds);
+    return ok && !late;
+}
+
+bool net_peer_every_split(NetPeerStep* steps, u32 count, u32 at, const char* bytes,
+                          bool (*run)(void* user, const NetPeerStep* steps, u32 count), void* user) {
+    u32 n = (u32)strlen(bytes);
+    NetPeerStep kept = steps[at];
+    bool ok = true;
+    for (u32 cut = 1; cut < n && ok; ++cut) {
+        steps[at] = peer_send(bytes);
+        steps[at].split = cut;
+        ok = run(user, steps, count);
+    }
+    if (ok) { steps[at] = peer_send(bytes, 1, 0.001); ok = run(user, steps, count); }
+    steps[at] = kept;
+    return ok;
+}
+
+} // namespace kv

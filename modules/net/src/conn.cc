@@ -1,0 +1,299 @@
+// Korvid net: connections on the thread (net.h, net slice 2 M3). A connection is a socket
+// polled by the thread and a stream the holder reads and writes: the thread receives
+// straight into the stream's inbound ring and sends straight from its outbound one. It is
+// served when the last wait found its socket ready or the holder poked it (bytes into an
+// empty `out`, room in a full `in`, shut_write, close), so an idle connection costs
+// nothing a pass but its place in the wait.
+#include "net_internal.h"
+#include "korvid/core/atomic.h"
+#include "korvid/core/format.h"
+#include "korvid/core/log.h"
+#include "korvid/core/memory.h"
+#include "korvid/core/os_error.h"
+#include "korvid/core/time.h"
+#include <new>
+#include <string.h>
+
+namespace kv {
+
+namespace {
+
+constexpr f64 kCloseFlush = 5.0; // what is queued at a close is sent for this long at most
+
+void conn_poke(void* user, IoStream* s) {
+    NetConn* c = (NetConn*)io_stream_user(s);
+    atomic_store(&c->poked, 1u, MO_RELAXED);
+    net_give_work(*(NetState*)user, true);
+}
+
+int conn_describe(void*, const IoStream* s, char* out, u32 cap) {
+    const NetConn* c = (const NetConn*)io_stream_user(s);
+    char addr[kNetAddrText], bare[kNetAddrText];
+    net_addr_format(c->info.peer, addr, sizeof addr);
+    net_addr_format(c->info.peer, bare, sizeof bare, false);
+    if (!strcmp(c->info.host, addr) || !strcmp(c->info.host, bare)) return format(out, cap, "net %s", addr); // an address, not a name
+    return format(out, cap, "net %s [%s]", c->info.host, addr);
+}
+
+void conn_free(NetConn* c) {
+    c->sock.close();
+    c->sock.out.free();
+    c->~NetConn();
+    mem_free(c);
+}
+
+void count(u64* n, u64 by) { atomic_add_fetch(n, by, MO_RELAXED); }
+
+void post(Array<NetDone>& out, Handle h, IoStatus status, i32 err, IoStream* made = nullptr, const void* owner = nullptr) {
+    NetDone d{};
+    d.h = h;
+    d.status = status;
+    d.error = err;
+    d.made = made;
+    d.owner = owner;
+    out.push(d);
+}
+
+struct AddrText {
+    char text[kNetAddrText];
+    explicit AddrText(const NetAddr& a) { net_addr_format(a, text, sizeof text); }
+};
+
+// The connect went one way or the other, or ran out of time. True when the connection is gone.
+bool settle(NetState& s, Array<NetDone>& out, NetConn& c, f64 t) {
+    NetLink l = c.sock.link();
+    if (l == NetLink::Connecting) {
+        if (t < c.deadline) return false;
+        KV_INFO("net", "connect to %s: no answer in %.1f s", AddrText(c.info.peer).text, t - c.started);
+        post(out, c.req, IoStatus::Failed, Err::TimedOut);
+        count(&s.stats.connects_failed, 1);
+        return true;
+    }
+    if (l != NetLink::Up) {
+        i32 err = c.sock.error ? c.sock.error : (i32)Err::Io;
+        KV_INFO("net", "connect to %s: %s", AddrText(c.info.peer).text, os_error_text(err));
+        post(out, c.req, IoStatus::Failed, err);
+        count(&s.stats.connects_failed, 1);
+        return true;
+    }
+    c.stream = io_stream_make(c.in_limit, c.out_limit, &kNetStreamOps, &s, &c);
+    if (!c.stream) {
+        post(out, c.req, IoStatus::Failed, Err::NoMemory);
+        count(&s.stats.connects_failed, 1);
+        return true;
+    }
+    if (!c.nodelay) c.sock.set_nodelay(false);
+    c.info.peer = c.sock.peer;
+    c.info.local = c.sock.local;
+    c.info.connect_seconds = t - c.started;
+    c.state = NetConnState::Up;
+    count(&s.stats.conns_open, 1);
+    KV_TRACE("net", "connected to %s in %.3f s", AddrText(c.info.peer).text, c.info.connect_seconds);
+    // The stream goes to the holder with the completion; everything it reads of `c` is written above.
+    post(out, c.req, IoStatus::Done, 0, c.stream, c.owner);
+    c.req = Handle{};
+    s.wake_loop = true;
+    return false;
+}
+
+// The socket is done with: closed, the connection Over until the holder closes its handle.
+void socket_over(NetState& s, NetConn& c) {
+    c.sock.close();
+    c.state = NetConnState::Over;
+    count(&s.stats.conns_open, (u64)-1);
+}
+
+void fail(NetState& s, NetConn& c, i32 err) {
+    KV_INFO("net", "connection to %s: %s", AddrText(c.info.peer).text, os_error_text(err));
+    io_stream_fail(c.stream, err);
+    s.wake_loop = true;
+    socket_over(s, c);
+}
+
+// What has arrived, into the holder's queue until it is full. False if the connection failed.
+bool receive(NetState& s, NetConn& c) {
+    c.paused = false;
+    while (!c.in_end) {
+        u8* p;
+        u32 room = io_stream_in_span(c.stream, &p);
+        if (!room) {
+            if (io_stream_in_full(c.stream)) { c.paused = true; return true; } // the holder's read pokes
+            continue;
+        }
+        i32 n = c.sock.read(p, room);
+        if (n > 0) {
+            bool first = false;
+            io_stream_in_commit(c.stream, (u32)n, &first);
+            count(&s.stats.bytes_in, (u64)n);
+            if (first) s.wake_loop = true; // a holder that had nothing is told once, not a segment
+            continue;
+        }
+        if (n == 0) return true;
+        if (c.sock.error) { fail(s, c, c.sock.error); return false; }
+        c.in_end = true; // the far end's end, in order: the holder reads -1 once it has the rest
+        io_stream_end(c.stream);
+        s.wake_loop = true;
+    }
+    return true;
+}
+
+// What the holder wrote, to the kernel until it takes no more; then this end's end if the
+// holder said it. False if the connection failed.
+bool send(NetState& s, NetConn& c, bool closing) {
+    c.want_write = false;
+    for (;;) {
+        const u8* p;
+        u32 n = io_stream_out_peek(c.stream, &p);
+        if (!n) {
+            if (closing) return true;
+            u32 said = io_stream_holder(c.stream);
+            if ((said & kIoStreamShut) && !c.shut_sent) {
+                if (!c.sock.shut_write(0.0)) { fail(s, c, c.sock.error ? c.sock.error : (i32)Err::Io); return false; }
+                c.shut_sent = true;
+                return true;
+            }
+            if (c.shut_sent || io_stream_out_idle(c.stream)) return true; // the holder's next write pokes
+            continue;
+        }
+        i32 sent = c.sock.send_some(p, n);
+        if (sent > 0) {
+            io_stream_out_consume(c.stream, (u32)sent);
+            count(&s.stats.bytes_out, (u64)sent);
+            continue;
+        }
+        if (sent == 0) { c.want_write = true; return true; } // the kernel's buffer is full: the wait says when
+        fail(s, c, c.sock.error ? c.sock.error : (i32)Err::Reset);
+        return false;
+    }
+}
+
+// One connection served. True when it is gone (and freed by the caller).
+bool serve(NetState& s, Array<NetDone>& out, NetConn& c, f64 t) {
+    if (c.state == NetConnState::Connecting) {
+        if (!settle(s, out, c, t)) {
+            if (c.state == NetConnState::Connecting) return false;
+        } else return true;
+    }
+    u32 said = io_stream_holder(c.stream);
+    bool closing = (said & kIoStreamClosed) != 0;
+    if (c.state == NetConnState::Over) {
+        if (!closing) return false;
+        io_stream_release(c.stream);
+        return true;
+    }
+    if (closing && c.close_by == 0.0) c.close_by = t + kCloseFlush;
+    if (!closing && !receive(s, c)) return false;
+    if (c.state == NetConnState::Up && !send(s, c, closing)) return false;
+    if (closing) {
+        // What was queued goes first, for kCloseFlush at most; then the socket and the stream.
+        if (io_stream_out_queued(c.stream) && t < c.close_by) return false;
+        if (io_stream_out_queued(c.stream))
+            KV_INFO("net", "connection to %s: closed with %u bytes unsent after %.0f s", AddrText(c.info.peer).text, io_stream_out_queued(c.stream), kCloseFlush);
+        KV_TRACE("net", "connection to %s closed", AddrText(c.info.peer).text);
+        socket_over(s, c);
+        io_stream_release(c.stream);
+        return true;
+    }
+    // Both ends have said theirs: the socket is over, the stream stays the holder's.
+    if (c.in_end && c.shut_sent) socket_over(s, c);
+    return false;
+}
+
+void unlist(Array<NetConn*>& a, u32 i) { a[i] = a.last(); a.pop(); }
+
+} // namespace
+
+const IoStreamOps kNetStreamOps = {conn_poke, conn_describe};
+
+void net_conn_begin(NetState& s, Array<NetDone>& out, Handle h, const NetConnectCmd& cmd, const void* owner) {
+    count(&s.stats.connects, 1);
+    NetConn* c = new (mem_alloc(sizeof(NetConn))) NetConn{};
+    c->net = &s;
+    c->req = h;
+    c->owner = owner;
+    c->started = time_now();
+    c->deadline = cmd.deadline;
+    c->in_limit = cmd.in_limit;
+    c->out_limit = cmd.out_limit;
+    c->nodelay = cmd.nodelay;
+    c->info.peer = cmd.to;
+    format(c->info.host, sizeof c->info.host, "%s", cmd.host);
+    i32 err = 0;
+    if (!net_connect(cmd.to, &c->sock, &err)) {
+        KV_INFO("net", "connect to %s: %s", AddrText(cmd.to).text, os_error_text(err ? err : (i32)Err::Io));
+        post(out, h, IoStatus::Failed, err ? err : (i32)Err::Io);
+        count(&s.stats.connects_failed, 1);
+        conn_free(c);
+        return;
+    }
+    c->state = NetConnState::Connecting;
+    c->ready = kNetWritable; // looked at in this pass: a loopback connect may be up already
+    s.conns.push(c);
+}
+
+bool net_conn_cancel(NetState& s, Array<NetDone>& out, Handle h) {
+    for (u32 i = 0; i < s.conns.len; ++i) {
+        NetConn* c = s.conns[i];
+        if (c->state != NetConnState::Connecting || c->req != h) continue;
+        post(out, h, IoStatus::Cancelled, Err::Cancelled);
+        unlist(s.conns, i);
+        conn_free(c);
+        return true;
+    }
+    return false;
+}
+
+void net_conns_serve(NetState& s, Array<NetDone>& out, f64 t, bool all) {
+    for (u32 i = 0; i < s.conns.len;) {
+        NetConn* c = s.conns[i];
+        bool poked = atomic_exchange(&c->poked, 0u, MO_RELAXED) != 0;
+        bool due = all || poked || c->ready || (c->state == NetConnState::Connecting && t >= c->deadline) ||
+                   (c->close_by > 0.0 && t >= c->close_by);
+        c->ready = 0;
+        if (due && serve(s, out, *c, t)) {
+            unlist(s.conns, i);
+            conn_free(c);
+            continue;
+        }
+        ++i;
+    }
+}
+
+void net_conns_items(NetState& s) {
+    s.items.clear();
+    for (NetConn* c : s.conns) {
+        NetWaitItem it;
+        if (c->state == NetConnState::Connecting) { it.fd = c->sock.fd; it.want_read = false; it.want_write = true; }
+        else if (c->state == NetConnState::Up) {
+            it.fd = c->sock.fd;
+            it.want_read = !c->in_end && !c->paused && c->close_by == 0.0;
+            it.want_write = c->want_write;
+        }
+        s.items.push(it);
+    }
+}
+
+f64 net_conns_deadline(const NetState& s) {
+    f64 until = -1.0;
+    for (const NetConn* c : s.conns) {
+        f64 d = c->state == NetConnState::Connecting ? c->deadline : c->close_by > 0.0 ? c->close_by : -1.0;
+        if (d >= 0.0 && (until < 0.0 || d < until)) until = d;
+    }
+    return until;
+}
+
+void net_conn_nodelay(NetState& s, NetConn* c, bool on) {
+    for (NetConn* k : s.conns) if (k == c && k->state == NetConnState::Up) { k->sock.set_nodelay(on); return; }
+}
+
+void net_conns_stop(NetState& s) {
+    for (NetConn* c : s.conns) {
+        if (c->stream) io_stream_release(c->stream);
+        if (c->state != NetConnState::Over && c->state != NetConnState::Connecting) count(&s.stats.conns_open, (u64)-1);
+        conn_free(c);
+    }
+    s.conns.free();
+    s.items.free();
+}
+
+} // namespace kv

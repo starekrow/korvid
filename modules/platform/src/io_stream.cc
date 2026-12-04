@@ -324,6 +324,8 @@ IoStream* io_stream_make(u32 in_limit, u32 out_limit, const IoStreamOps* ops, vo
 
 void* io_stream_user(const IoStream* s) { return s->user; }
 
+bool io_stream_is(const IoStream* s, const IoStreamOps* ops) { return s && s->ops == ops; }
+
 u32 io_stream_in_room(const IoStream* s) {
     u64 head = atomic_load(&s->in.head, MO_ACQUIRE);
     return s->in.cap - (u32)(s->in.tail - head);
@@ -340,6 +342,24 @@ u32 io_stream_fill(IoStream* s, const void* data, u32 size, bool* was_empty) {
     atomic_store(&s->in.tail, s->in.tail + n, MO_RELEASE);
     if (used + n > atomic_load(&s->in.high, MO_RELAXED)) atomic_store(&s->in.high, used + n, MO_RELAXED);
     return n;
+}
+
+u32 io_stream_in_span(IoStream* s, u8** data) {
+    u64 head = atomic_load(&s->in.head, MO_ACQUIRE);
+    u32 room = s->in.cap - (u32)(s->in.tail - head);
+    u32 i = (u32)(s->in.tail % s->in.cap);
+    u32 run = s->in.cap - i < room ? s->in.cap - i : room;
+    *data = s->in.data + i;
+    return run;
+}
+
+void io_stream_in_commit(IoStream* s, u32 n, bool* was_empty) {
+    u64 head = atomic_load(&s->in.head, MO_ACQUIRE);
+    u32 used = (u32)(s->in.tail - head);
+    if (was_empty) *was_empty = used == 0 && n > 0;
+    if (!n) return;
+    atomic_store(&s->in.tail, s->in.tail + n, MO_RELEASE);
+    if (used + n > atomic_load(&s->in.high, MO_RELAXED)) atomic_store(&s->in.high, used + n, MO_RELAXED);
 }
 
 bool io_stream_in_full(IoStream* s) {

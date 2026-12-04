@@ -205,6 +205,14 @@ struct NetSocket {
     // Closes the socket and gives the queue's memory back: nothing else to free. What was
     // still pending() is not sent: flush until it is 0 first, to send everything.
     void close();
+    // The same, with a reset (SO_LINGER 0): the peer reads ECONNRESET, not an end in order.
+    // For a test's peer, and for what must stop a connection now.
+    void close_reset();
+    // One send of what the kernel takes now, past anything queued in `out` (which it does
+    // not touch), without waiting: the bytes taken, 0 when it will take none now (or a
+    // connect is still under way), -1 when the connection is over (`closed`, `error`). For
+    // a thread that keeps its own queue and waits on many sockets (net slice 2).
+    i32  send_some(const void* data, u32 size);
 
     // A Unix-domain socket's (KR49, below): read() that also takes the descriptors sent
     // with the bytes, each made a handle of this process's (a socket, a pipe, or anything

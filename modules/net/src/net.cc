@@ -39,8 +39,10 @@ template <class T> void unlist(Array<T>& a, u32 i) { a[i] = a.last(); a.pop(); }
 
 void post(NetState& s, Array<NetDone>& out, const NetDone& d) { (void)s; out.push(d); }
 
+} // namespace
+
 // The main thread, or a helper: something for the thread to do.
-void give_work(NetState& s, bool from_main) {
+void net_give_work(NetState& s, bool from_main) {
     atomic_add_fetch(&s.work, 1u, MO_SEQ_CST);
     if (atomic_exchange(&s.sleeping, 0u, MO_SEQ_CST)) {
         if (from_main) atomic_add_fetch(&s.stats.main_wakes, (u64)1, MO_RELAXED);
@@ -48,7 +50,9 @@ void give_work(NetState& s, bool from_main) {
     }
 }
 
-void lookup_answered(void* user) { give_work(*(NetState*)user, false); }
+namespace {
+
+void lookup_answered(void* user) { net_give_work(*(NetState*)user, false); }
 
 // The answer as a completion's bytes, from the request's allocator.
 IoBytes answer_bytes(Allocator* alloc, const NetAddrs& a) {
@@ -178,12 +182,18 @@ void pass(NetState& s, f64* wait_until) {
     swap_lists(cmds, s.inbox);
     seams = s.seams;
     os_mutex_unlock(&s.lock);
+    // What the last wait found, onto the connections it was about (built in their order).
+    if (s.items.len == s.conns.len)
+        for (u32 i = 0; i < s.items.len; ++i) { s.conns[i]->ready |= s.items[i].got; s.items[i].got = 0; }
     for (NetCmd& c : cmds) {
         if (c.kind == NetCmdKind::Lookup) lookup_begin(s, out, c.lookup);
-        else if (c.kind == NetCmdKind::Cancel) lookup_cancel(s, out, c.h);
+        else if (c.kind == NetCmdKind::Connect) net_conn_begin(s, out, c.h, c.connect, c.owner);
+        else if (c.kind == NetCmdKind::Nodelay) net_conn_nodelay(s, c.conn, c.on);
+        else if (c.kind == NetCmdKind::Cancel) { if (!net_conn_cancel(s, out, c.h)) lookup_cancel(s, out, c.h); }
     }
     cmds.clear();
     f64 t = now();
+    net_conns_serve(s, out, t, !s.threaded);
     for (u32 i = 0; i < s.running.len;) {
         if (lookup_poll(s, out, s.running[i], t)) { unlist(s.running, i); continue; }
         ++i;
@@ -205,15 +215,20 @@ void pass(NetState& s, f64* wait_until) {
         if (until < 0.0 || d < until) until = d;
     }
     for (const NetLookup& l : s.waiting) if (until < 0.0 || l.deadline < until) until = l.deadline;
+    f64 conns_until = net_conns_deadline(s);
+    if (conns_until >= 0.0 && (until < 0.0 || conns_until < until)) until = conns_until;
     *wait_until = until;
+    net_conns_items(s);
+    bool wake = s.wake_loop || out.len;
+    s.wake_loop = false;
     if (out.len) {
         os_mutex_lock(&s.lock);
         for (const NetDone& d : out) s.outbox.push(d);
         atomic_store(&s.outbox_count, s.outbox.len, MO_RELEASE);
         os_mutex_unlock(&s.lock);
         out.clear();
-        if (s.threaded) io_provider_wake(*s.q);
     }
+    if (wake && s.threaded) io_provider_wake(*s.q); // once a pass, however much it moved
 }
 
 void thread_main(void* arg) {
@@ -236,7 +251,7 @@ void thread_main(void* arg) {
         f64 seconds = until < 0.0 ? -1.0 : until - now();
         if (until >= 0.0 && seconds < 0.0) seconds = 0.0;
         io_blocking_meant(true);
-        net_wait_many(nullptr, 0, &s.waker, seconds);
+        net_wait_many(s.items.data, s.items.len, &s.waker, seconds);
         io_blocking_meant(false);
         atomic_store(&s.sleeping, 0u, MO_SEQ_CST);
     }
@@ -273,8 +288,12 @@ void provider_pump(void* user, IoQueue& q) {
         c.status = d.status;
         c.error = d.error;
         c.bytes = d.bytes;
+        if (d.made) c.made = io_stream_adopt(q, d.made, d.owner);
         if (io_provider_complete(q, c)) ++s.completed;
-        else if (c.bytes.data) c.bytes.free(); // no longer out: io_provider_remove completed it
+        else { // no longer out: io_provider_remove completed it
+            if (c.bytes.data) c.bytes.free();
+            if (!c.made.is_null()) q.close(c.made);
+        }
     }
     got.clear();
 }
@@ -287,7 +306,7 @@ bool provider_cancel(void* user, Handle request) {
     os_mutex_lock(&s.lock);
     s.inbox.push(c);
     os_mutex_unlock(&s.lock);
-    give_work(s, true);
+    net_give_work(s, true);
     return true;
 }
 
@@ -312,6 +331,9 @@ void provider_stop(void* user) {
         s->waker.close();
     }
     for (NetCmd& c : s->inbox) if (c.kind == NetCmdKind::Lookup) free_lookup(c.lookup);
+    // Every connection's socket closed and its stream released (a stream in the outbox,
+    // never adopted, is a connection's too: it goes with it).
+    net_conns_stop(*s);
     for (NetLookup& l : s->waiting) free_lookup(l);
     for (NetLookup& l : s->running) free_lookup(l);
     for (NetDone& d : s->outbox) if (d.bytes.data) d.bytes.free();
@@ -348,6 +370,8 @@ bool net_attach(IoQueue& q, Allocator* storage, u32 max_conns, NetBackend b) {
     s->threaded = b != NetBackend::Inline;
     s->inbox.alloc = s->taken.alloc = s->outbox.alloc = s->finished.alloc = s->collected.alloc = storage;
     s->waiting.alloc = s->running.alloc = storage;
+    s->conns.alloc = storage;
+    s->items.alloc = storage;
     os_mutex_init(&s->lock);
     IoProvider p;
     p.name = "net";
@@ -403,8 +427,67 @@ Handle net_lookup(IoQueue& q, const NetLookupRequest& req) {
     os_mutex_unlock(&s->lock);
     atomic_add_fetch(&s->stats.lookups, (u64)1, MO_RELAXED);
     ++s->requests;
-    give_work(*s, true);
+    net_give_work(*s, true);
     return h;
+}
+
+Handle net_connect(IoQueue& q, const NetConnectRequest& req) {
+    NetState* s = state_of(q);
+    if (!s) { KV_ERROR("net", "net_connect: net is not attached to this queue"); return Handle{}; }
+    NetCmd c{};
+    c.kind = NetCmdKind::Connect;
+    c.owner = req.owner;
+    NetConnectCmd& k = c.connect;
+    if (req.to.family != NetFamily::None) {
+        k.to = req.to;
+        if (!k.to.port) k.to.port = req.port;
+        net_addr_format(k.to, k.host, sizeof k.host, false);
+    } else if (req.host && net_addr_parse(req.host, &k.to, req.port)) {
+        format(k.host, sizeof k.host, "%s", req.host);
+    } else {
+        KV_ERROR("net", "net_connect: %s%s%s: an address, for now (a name comes with net slice 2's milestone 4)",
+                 req.host ? "'" : "", req.host ? req.host : "no host", req.host ? "'" : "");
+        return Handle{};
+    }
+    if (!k.to.port) { KV_ERROR("net", "net_connect to %s: no port", k.host); return Handle{}; }
+    char what[320];
+    format(what, sizeof what, "connect %s", k.host);
+    Handle h = io_provider_begin(q, s->provider, what, req.priority, req.user, req.owner);
+    if (h.is_null()) return h;
+    start_thread(*s);
+    c.h = h;
+    k.deadline = now() + (req.seconds > 0.0 ? req.seconds : 0.0);
+    k.in_limit = req.in_limit ? req.in_limit : 256 * 1024;
+    k.out_limit = req.out_limit ? req.out_limit : 256 * 1024;
+    k.nodelay = req.nodelay;
+    os_mutex_lock(&s->lock);
+    s->inbox.push(c);
+    os_mutex_unlock(&s->lock);
+    ++s->requests;
+    net_give_work(*s, true);
+    return h;
+}
+
+bool net_conn_info(IoQueue& q, Handle stream, NetConnInfo* out) {
+    *out = NetConnInfo{};
+    IoStream* st = io_stream_of(q, stream);
+    if (!st || !io_stream_is(st, &kNetStreamOps)) return false;
+    *out = ((const NetConn*)io_stream_user(st))->info;
+    return true;
+}
+
+void net_set_nodelay(IoQueue& q, Handle stream, bool on) {
+    NetState* s = state_of(q);
+    IoStream* st = io_stream_of(q, stream);
+    if (!s || !st || !io_stream_is(st, &kNetStreamOps)) return;
+    NetCmd c{};
+    c.kind = NetCmdKind::Nodelay;
+    c.conn = (NetConn*)io_stream_user(st);
+    c.on = on;
+    os_mutex_lock(&s->lock);
+    s->inbox.push(c);
+    os_mutex_unlock(&s->lock);
+    net_give_work(*s, true);
 }
 
 bool net_lookup_result(const IoCompletion& c, NetAddrs* out) {
@@ -428,6 +511,11 @@ bool net_stats(const IoQueue& q, NetStats* out) {
     out->lookups_cancelled = atomic_load(&s->stats.lookups_cancelled, MO_RELAXED);
     out->lookups_waiting = atomic_load(&s->stats.lookups_waiting, MO_RELAXED);
     out->lookups_running = atomic_load(&s->stats.lookups_running, MO_RELAXED);
+    out->connects = atomic_load(&s->stats.connects, MO_RELAXED);
+    out->connects_failed = atomic_load(&s->stats.connects_failed, MO_RELAXED);
+    out->conns_open = atomic_load(&s->stats.conns_open, MO_RELAXED);
+    out->bytes_in = atomic_load(&s->stats.bytes_in, MO_RELAXED);
+    out->bytes_out = atomic_load(&s->stats.bytes_out, MO_RELAXED);
     out->requests = s->requests;
     out->completed = s->completed;
     return true;
