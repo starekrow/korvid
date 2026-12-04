@@ -36,6 +36,7 @@
 // budget while the disk is kept busy.
 #include "torture.h"
 #include "korvid/sockit2m/module.h"
+#include "korvid/core/atomic.h"
 #include "korvid/core/format.h"
 #include "korvid/core/engine.h"
 #include "korvid/core/log.h"
@@ -66,16 +67,63 @@ void report(const char* name, const char* what, const char* numbers, const char*
     format(r.note, sizeof r.note, "%s", note);
 }
 
+// The jobs' memory, counted: every block a job asks for (file data the queue reads into, a
+// socket's queue, the chunk) goes through this to the allocator behind it (the module's in
+// engine mode, the general one in a direct loop), so a scenario can say whether it gave
+// back all it took. Counting the whole process instead would also count whatever the
+// engine's own threads take meanwhile (the platform's D-Bus connection grows its buffers
+// on its thread, some time after startup), which is theirs and is given back at shutdown:
+// the count at exit, below, is the one that covers everything.
+struct JobMemory {
+    Allocator view;            // first: the allocator the jobs are handed
+    Allocator* behind = nullptr;
+    i64 allocs = 0, bytes = 0; // live; changed from whichever thread allocates (a queue's worker reads into its own block)
+};
+JobMemory g_jobs;
+
+void* jobs_alloc(Allocator* a, usize size, u32 align) {
+    JobMemory* j = (JobMemory*)a;
+    void* p = j->behind->alloc(j->behind, size, align);
+    if (p) { atomic_add_fetch(&j->allocs, 1, MO_RELAXED); atomic_add_fetch(&j->bytes, (i64)size, MO_RELAXED); }
+    return p;
+}
+
+void jobs_free(Allocator* a, void* p, usize size) {
+    JobMemory* j = (JobMemory*)a;
+    if (!p) return;
+    j->behind->free(j->behind, p, size);
+    atomic_sub_fetch(&j->allocs, 1, MO_RELAXED);
+    atomic_sub_fetch(&j->bytes, (i64)size, MO_RELAXED);
+}
+
+Allocator* jobs_allocator(Allocator* behind) {
+    g_jobs.view.alloc = jobs_alloc;
+    g_jobs.view.free = jobs_free;
+    g_jobs.view.name = "sockit2m jobs";
+    g_jobs.behind = behind;
+    return &g_jobs.view;
+}
+
+// After a scenario: its jobs have given back all they took. With no engine up (the setup,
+// a direct loop) nothing else in the process allocates, and the whole of it is held to
+// where it stood before as well.
 MemStats g_base;
+bool g_engine_up = false;
 bool mem_settled(const char* what) {
+    bool ok = true;
+    i64 allocs = atomic_load(&g_jobs.allocs, MO_RELAXED), bytes = atomic_load(&g_jobs.bytes, MO_RELAXED);
+    if (allocs || bytes) {
+        KV_ERROR("sockit2m", "%s: %lld allocations, %lld bytes of the jobs' still live", what, (long long)allocs, (long long)bytes);
+        ok = false;
+    }
     MemStats s = mem_stats();
-    if (s.live_allocs != g_base.live_allocs || s.live_bytes != g_base.live_bytes) {
+    if (!g_engine_up && (s.live_allocs != g_base.live_allocs || s.live_bytes != g_base.live_bytes)) {
         KV_ERROR("sockit2m", "%s: %lld allocations, %lld bytes still live", what,
                  (long long)s.live_allocs - (long long)g_base.live_allocs, (long long)s.live_bytes - (long long)g_base.live_bytes);
-        ++g_errors;
-        return false;
+        ok = false;
     }
-    return true;
+    if (!ok) ++g_errors;
+    return ok;
 }
 
 // ---- the driver: who steps the jobs ----------------------------------------------------------------
@@ -91,7 +139,7 @@ struct Driver {
     DgramJob* dgram = nullptr; // the datagram echo, while its scenario runs
 
     IoQueue*   queue() { return e ? platform_io(*e) : nullptr; }
-    Allocator* alloc() { return e ? sockit2m_allocator(*e) : nullptr; }
+    Allocator* alloc() { return jobs_allocator(e ? sockit2m_allocator(*e) : mem_general()); }
     const char* step_name() const { return e ? "frame" : "pump"; }
 
     void begin(FsJob* fs, SockJob* sock) {
@@ -313,15 +361,12 @@ bool run_engine_mode() {
     if (!ok) { KV_ERROR("sockit2m", "engine_init failed"); return false; }
     IoQueue* q = platform_io(e);
     if (!q) { KV_ERROR("sockit2m", "no platform queue"); engine_shutdown(e); return false; }
-    // The queue's working arrays grow as they are used; size them before the baseline so
-    // the leak check sees the jobs' allocations and nothing else.
-    q->queued.reserve(g_opt.files + 16);
-    q->completed.reserve(g_opt.files + 16);
     print("engine: platform queue on %s, tick %.0f Hz, up to %u ticks per frame\n", q->backend_name(), g_opt.tick_hz, e.clock.max_ticks_per_frame);
-    g_base = mem_stats();
+    g_engine_up = true; // its threads allocate as they please: each scenario answers for the jobs' memory alone
     Driver d; d.e = &e;
     run_all(d);
     engine_shutdown(e);
+    g_engine_up = false;
     return true;
 }
 
@@ -388,7 +433,9 @@ int main(int argc, char** argv) {
     }
     if (!o.keep) remove_working_set();
     else print("\nworking set kept in %s\n", g_work_dir);
+    // Everything, the engine's included, with every thread of its gone: nothing is live.
     MemStats s = mem_stats();
+    if (s.live_allocs || s.live_bytes) { KV_ERROR("sockit2m", "memory still live at exit"); ++g_errors; }
     print("\n%s: %u errors; memory at exit: %llu live allocations, %llu bytes\n", g_errors ? "FAILED" : "ok", g_errors,
            (unsigned long long)s.live_allocs, (unsigned long long)s.live_bytes);
     names_shutdown();
