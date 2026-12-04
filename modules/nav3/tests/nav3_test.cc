@@ -12,7 +12,9 @@
 #include "korvid/core/engine.h"
 #include "korvid/core/format.h"
 #include "korvid/core/path.h"
+#include "korvid/core/log.h"
 #include "korvid/core/test.h"
+#include "korvid/core/time.h"
 #include "korvid/debug3/module.h"
 #include "korvid/navbake/bake.h"
 #include "korvid/platform/io.h"
@@ -145,7 +147,9 @@ void test_nav3(kv::TestCtx& c) {
     nok.alloc = again.alloc = mem_general();
     char why[200] = "";
     u32 nowalk = kNoWalk;
+    f64 bake_t0 = time_now();
     KV_CHECK(c, nav_bake(w, agent, &nowalk, nok, why, sizeof why));
+    KV_INFO("test", "nav3: the bake took %.2f ms, %u bytes", (time_now() - bake_t0) * 1000.0, (u32)nok.len);
     KV_CHECK(c, nav_bake(w, agent, &nowalk, again, why, sizeof why) && nok.len == again.len && !memcmp(nok.data, again.data, nok.len)); // twice, the same bytes
     again.free();
     NokView v;

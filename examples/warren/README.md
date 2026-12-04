@@ -12,7 +12,7 @@ level's own torches, and each torch crackles from where it hangs (`audio3`), lou
 one side as the player nears it.
 
     build/linux-dev/bin/warren              # click to walk; arrows or W A S D walk
-    build/linux-dev/bin/warren --demo       # the player walks a round by paths: up the stairs, along the dais, down the ramp
+    build/linux-dev/bin/warren --demo       # the demo clicks its way round: up the stairs, along the dais, down the ramp, a crate now and then
     build/linux-dev/bin/warren --bench 100  # 100 more walkers, each wandering from place to place by its own paths
 
 In a dev build the CLI shows what is under it: `nav3 draw mesh`, `nav3 draw path`,
@@ -55,6 +55,17 @@ action `click` (bound to `mouse left`) and the ray in `camera3.pointer`, both re
 a replay clicks where the player did: `collision3_ray` along it finds a crate or the
 ground, and `nav3_path` the way there.
 
+## The demo and the recording
+
+`--demo` plays as a player would, through the input: it holds the stick still and clicks,
+by the `click` action and a pointer ray, at the next place of its round and now and then at
+a crate. So a recording of it (`--record FILE`) is a recording of clicks, and
+`tests/replays/round.kvr` is one: 2,400 ticks with 20 walkers. `tools/determinism-check.sh`
+replays it on 1 and 16 threads, in debug, dev and ship, and on the CPU renderer, and every
+replay must match its hashes: the walk, the paths and the picks come out the same.
+
+    build/linux-dev/bin/warren --replay examples/warren/tests/replays/round.kvr
+
 ## Live
 
 With `goldberg watch` running on the game's roots, a save in Tiled is the level in the
@@ -72,6 +83,5 @@ pointer), `audio3` (the torches' sound; `assets/sounds/make_sounds.py` makes the
 
 ## Not yet
 
-The rest of 3D slice 3's example waits for its milestones: a second map and a door between
-them, a lift and its hum, a map from a glTF scene, the picked prop named on screen, and a
-recording in the determinism check.
+The rest of 3D slice 3's example: a second map and a door between them, a lift and its
+hum, a map from a glTF scene, and the picked prop named on screen.

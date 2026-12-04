@@ -295,7 +295,7 @@ engine's allocator; they can be replaced later without changing what a game call
 
 - **Relative mouse mode** (pointer lock) in `platform_hid`, for mouse look.
 - **Positional audio**: a listener transform and sources in 3D with distance attenuation
-  and panning, in `audio`.
+  and panning, in `audio3`, over `audio`'s voices (slice 3; `audio` gained nothing).
 
 ### Dev facilities
 
@@ -435,8 +435,9 @@ surprises, the next slice starts on Linux when one closes there, and the ports c
    *Done when* a model saved in Blender appears lit and fogged in the viewer and in a
    game, the glTF sample models (the ones about materials) look right against the Khronos
    viewer, and a second cook with nothing changed does nothing.
-3. **World** ([3D-Slice-3-PRD.md](3D-Slice-3-PRD.md); a draft, developed on Linux ahead of
-   slice 2's D3D12 and Metal, and adding nothing to a backend). 3D collision, queries and
+3. **World** ([3D-Slice-3-PRD.md](3D-Slice-3-PRD.md); built on Linux through its
+   milestone 7, ahead of slice 2's D3D12 and Metal, adding nothing to a backend; its
+   example has one map of the three planned, and Windows and macOS are to come). 3D collision, queries and
    the character controller; levels from Tiled and
    glTF scenes; navmeshes and click to move; positional audio. TrenchBroom's maps and
    relative mouse mode wait for the shooter.
@@ -539,6 +540,30 @@ Dec 3, 2026, at slice 2's close on Linux (`3D-Slice-2-PRD.md`, `docs/design/rend
 - **Overdraw** needs a pass of its own; the other debug views are early returns in the shading.
 - **Metal draws slice 1** (slice 1's milestone 5, on macOS and iOS); its slice 2 half, and
   D3D12's, are slice 2's milestone 7.
+
+## Found in slice 3
+
+Dec 3, 2026, at slice 3's close on Linux (`3D-Slice-3-PRD.md`, `docs/design/collision3-notes.md`,
+`docs/design/world3-notes.md`):
+
+- **Collision's shapes are one thing**: a convex core with a radius around it. A sphere is a
+  point, a capsule a segment; the tests are closed forms where they exist and GJK otherwise,
+  and a cast is conservative advancement over the distance. Only round bodies move.
+- **The static world is baked by the cook** (triangles and hulls under a four-wide BVH, read
+  in place), and so is the navmesh, from that same collision: a level is a `.lok` and a
+  `.nok`, in a format library of their own (`lok`) that the cook and the runtime share.
+- **A Tiled map that places 3D pieces works**, with the kit's tileset made by the viewer.
+  TrenchBroom's maps wait for the shooter, as planned.
+- **The pointer is input, as a ray.** It is made at the frame from the view drawn, and
+  recorded as an input value beside the actions (`platform_hid`), so the sim sees no pixel
+  and a replay clicks where the player did.
+- **Recast and Detour stay vendored and unedited**: their math and sorting are swapped for
+  the engine's by a header compiled ahead of each file. One mesh a level, one agent size.
+- **Positional audio is its own module** (`audio3`), a table over `audio`'s voices set once
+  a tick; the mixer did not change. Whether a set a tick is smooth enough is not yet judged
+  by ear.
+- **1,000 character controllers are 3.9 ms a tick** against a level of 3,540 triangles; the
+  casts against the static world are most of it.
 
 ## Open
 

@@ -37,6 +37,7 @@
 #include "korvid/mesh3/shapes.h"
 #include "korvid/nav3/nav3.h"
 #include "korvid/platform_hid/actions.h"
+#include "korvid/platform_hid/values.h"
 #include "korvid/render/renderer.h"
 #include "korvid/render3/render3.h"
 #include "korvid/scene/parent.h"
@@ -83,6 +84,7 @@ struct Game {
     Handle nav;                        // the level's navmesh
     Route  route;                      // where a click sent the player
     u32    demo_stop = 0;              // the demo's next place
+    f32    demo_ray[7] = {0, 9, 0, 0, -1, 0, 0}; // the demo's pointer: where it last clicked
     Handle props[kProps];
     char   prop_names[kProps][24] = {};
     u32    prop_count = 0;
@@ -134,6 +136,33 @@ void walk(KTable& table, Handle h, vec3 want, f32 dt) {
     }
 }
 
+// Phase Input, before the sample: the demo plays as a player would, through the input. It
+// holds the stick still and clicks: at the next place of its round when the last way is
+// walked, and now and then at a crate. A click is the `click` action and a pointer ray
+// straight down at the place, both overrides, so the walk system cannot tell it from a
+// mouse, a recording of a demo is a recording of clicks, and in a replay it stands down.
+void warren_demo(TickContext& ctx) {
+    Game& g = ctx.state_as<Game>();
+    Engine& e = *ctx.engine;
+    if (!g.demo || frameloop_replaying(e)) return;
+    input_action_override(e, "move", true, vec2{});
+    bool click = false;
+    const KTable* players = ctx.read_ktable("warren.player");
+    if (players->valid(g.player) && g.route.next >= g.route.count && ctx.tick % 30 == 0) {
+        u32 stop = g.demo_stop++;
+        point3 at = k_round[(stop - stop / 4) % KV_COUNTOF(k_round)];
+        if (stop % 4 == 3 && g.prop_count) { // every fourth click is at a crate, and picks it
+            const Transform3* crate = ctx.read_ktable("warren.prop")->get<Transform3>(g.props[(stop / 4) % g.prop_count]);
+            if (crate) at = crate->position;
+        }
+        f32 ray[7] = {at.x, 9.0f, at.z, 0.0f, -1.0f, 0.0f, 1.0f};
+        memcpy(g.demo_ray, ray, sizeof ray);
+        click = true;
+    }
+    input_action_override(e, "click", click);
+    input_value_override(e, "camera3.pointer", g.demo_ray, 7); // every tick: the mouse has no say
+}
+
 // Phase Sim, before collision3.resolve (it writes the intents the resolve reads): the
 // player's walk, by the arrows or along the way a click chose; the click; and the bench.
 void warren_walk(TickContext& ctx) {
@@ -160,14 +189,10 @@ void warren_walk(TickContext& ctx) {
             if (!g.route.count) KV_INFO("warren", "no way there");
         }
     }
-    if (g.demo && g.route.next >= g.route.count && ctx.tick % 30 == 0) {
-        route_to(ctx, g, feet, k_round[g.demo_stop % KV_COUNTOF(k_round)], &g.route);
-        ++g.demo_stop;
-    }
 
     // The arrows have it, and drop the way a click chose; else the way's next corner.
     vec3 want{};
-    vec2 axis = actions && !g.demo ? action_axis(*actions, actions->find("move")) : vec2{};
+    vec2 axis = actions ? action_axis(*actions, actions->find("move")) : vec2{};
     if (axis.x != 0.0f || axis.y != 0.0f) {
         want = vec3{axis.x, 0.0f, -axis.y} * kSpeed; // up on the stick is north, which is -z
         g.route.count = 0;
@@ -376,6 +401,7 @@ constinit const KTableDesc k_ktables[] = {
 };
 
 constinit const SystemDesc k_systems[] = {
+    {.name = ".demo", .phase = Phase::Input, .fn = warren_demo, .reads = ".player, .prop", .before = "input.sample", .main_thread = true},
     {.name = ".walk", .phase = Phase::Sim, .fn = warren_walk,
      .reads = "input.actions, camera3.pointer, *[Collider3].Collider3, .prop.Transform3",
      .writes = ".player, .mob, nav3.query",

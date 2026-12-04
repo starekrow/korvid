@@ -497,6 +497,14 @@ Turned while it was built (milestone 6):
 - The listener's position can follow an entity; its rotation is always the one set.
 - warren has no lift yet, so only its torches sound.
 
+At the close on Linux (milestone 7; the numbers are in `docs/design/world3-notes.md`):
+
+- `--demo` does not play a recording: it plays through the input (the `click` action and
+  the pointer's value, overridden), and the committed recording is one of it.
+- warren has one map. Its second map and door, its lift, its third map from a glTF scene
+  and its HUD are not built (TW17 is the walk, click to move, the pick, `--demo` and
+  `--bench N`, which are).
+
 
 - [x] What the sim casts a pick from: a ray in world space, made at the frame and recorded
       as input (Dec 3; "Queries", above).

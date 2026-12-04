@@ -2,11 +2,13 @@
 # Same input, same game (docs/principles.md, 1), checked: rocks --demo hashed every tick
 # in the configurations that must agree (debug and ship builds, 1 and 16 threads, early
 # reads ordered and from snapshots, the CPU renderer), compared tick by tick, and
-# arcfire's recordings replayed. Builds what it runs. Needs a display (rocks and arcfire
-# open windows); about three minutes.
+# arcfire's recordings replayed; orbit's demo likewise, and warren's recording (3D slice
+# 3: collision, a level, paths and clicks) replayed in each. Builds what it runs. Needs a
+# display (they open windows); about four minutes.
 #
 #   tools/determinism-check.sh            everything
 #   tools/determinism-check.sh --quick    rocks at debug only: threads and early reads
+#   tools/determinism-check.sh --warren   warren's recording only
 set -u
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root" || exit 2
@@ -15,6 +17,43 @@ case "$(uname -s)" in Darwin) host=macos ;; MINGW*|MSYS*|CYGWIN*) host=windows ;
 [ "${1:-}" = "--quick" ] && quick=1
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+failed=0
+
+# warren (3D slice 3): its recording (a demo's clicks and pointer rays, taken on Linux, with
+# the state's hash every 60 ticks) replayed on 1 and 16 threads, with early reads ordered
+# and from snapshots, in debug, dev and ship, and on the CPU renderer. A replay says
+# whether every hash matched: the character controller, the static world's casts, the
+# navmesh's paths and the picks all have to come out as they did.
+warren() {
+    local c r line
+    for c in debug dev ship; do
+        (cd examples && kormake warren "$c" >/dev/null 2>&1) || { echo "determinism-check: warren $c does not build" >&2; exit 2; }
+    done
+    replay() { # name, exe, args...
+        local name=$1 exe=$2; shift 2
+        for r in examples/warren/tests/replays/*.kvr; do
+            # --run-ticks: the recording's length. A replay at its file's end goes on for whoever
+            # is watching; warren has no end of its own to quit at.
+            line=$(SDL_AUDIODRIVER=dummy timeout 60 "$exe" --replay "$r" --rate 4 --no-vsync --run-ticks 2400 "$@" 2>&1 | grep 'frameloop: replay: ' | tail -1)
+            echo "warren $(basename "$r") $name: ${line#*replay: }"
+            case "$line" in *matched*) ;; *) failed=1 ;; esac
+        done
+    }
+    replay t1        build/$host-debug/bin/warren --threads 1
+    replay t16       build/$host-debug/bin/warren --threads 16
+    replay order     build/$host-debug/bin/warren --threads 16 --early-reads order
+    replay snapshot  build/$host-debug/bin/warren --threads 16 --early-reads snapshot
+    replay dev_t16   build/$host-dev/bin/warren --threads 16
+    replay ship_t1   build/$host-ship/bin/warren --threads 1
+    replay ship_t16  build/$host-ship/bin/warren --threads 16
+    replay ship_cpu  build/$host-ship/bin/warren --threads 16 --renderer cpu
+}
+if [ "${1:-}" = "--warren" ]; then
+    warren
+    if [ $failed -ne 0 ]; then echo "determinism-check: failed" >&2; exit 1; fi
+    echo "determinism-check: ok"
+    exit 0
+fi
 
 configs=(debug)
 [ $quick -eq 0 ] && configs+=(dev ship)
@@ -93,6 +132,8 @@ if [ $quick -eq 0 ]; then
     if [ "$got" = "$want" ]; then echo "orbit: tick 600 hashes to $got, as on Linux"
     else echo "orbit: tick 600 hashes to ${got:-nothing}, not $want (Linux's)"; failed=1; fi
 fi
+
+[ $quick -eq 0 ] && warren
 
 if [ $failed -ne 0 ]; then echo "determinism-check: failed" >&2; exit 1; fi
 echo "determinism-check: ok"
