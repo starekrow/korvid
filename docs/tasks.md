@@ -132,4 +132,6 @@ the [module catalog](README.md#modules) has everything.
 - **Find a way round the walls in 3D:** [nav3](../modules/nav3/README.md#using-it), `nav3_load`, `nav3_path`, `nav3_follow`
 - **Walk to where the player clicked:** [nav3](../modules/nav3/README.md#using-it); [camera3](../modules/camera3/README.md), `camera3.pointer`; [collision3](../modules/collision3/README.md), `collision3_ray`; an action bound to `mouse left`
 - **Play a sound at a place in the world, or on an entity:** [audio3](../modules/audio3/README.md#using-it), `audio3_play`, the `audio3.listener` resource
-- **Skins, particles, shadows:** planned in [the 3D roadmap](PRDs/3D-Roadmap.md); physics and more animation types are on the roadmap in [the project README](../README.md)
+- **Play a model's clips, crossfade them, and read where a joint is:** [anim3](../modules/anim3/README.md), `Animator3`, `anim3_play`, `Pose3`
+- **Hang a sword in a character's hand:** [anim3](../modules/anim3/README.md), `Socket3`, `socket3_of`
+- **Skinned drawing, particles, shadows:** planned in [the 3D roadmap](PRDs/3D-Roadmap.md); physics and more animation types are on the roadmap in [the project README](../README.md)

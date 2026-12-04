@@ -11,6 +11,11 @@
 // A model's colliders (what the cook found by convention: a `*_col` node, a `collider`
 // property) are read into Model3::colliders as plain records and nothing is made of them
 // here: a game or level3 turns them into rows or static collision, and viewer3 draws them.
+//
+// Skins and clips (3D slice 4) are read as plain records too: a skin's joints (node
+// indices) and inverse binds, a node's skin, and the clips' tracks and keys, which anim3
+// samples. Spawning a skinned model spawns its nodes, the joints among them, as any other;
+// what poses them is anim3's.
 #pragma once
 #include "korvid/core/array.h"
 #include "korvid/core/name.h"
@@ -30,6 +35,34 @@ struct Model3Node {
     u32        first_primitive = 0, primitive_count = 0; // into Model3::primitives
     Placement3 local;
     const char* extras = "";        // its glTF extras as JSON text, "" for none (in the model's bytes, or a copy)
+    u32        skin = 0xFFFFFFFFu;  // the skin that draws its mesh, or none
+};
+
+// A skin: its joints (node indices) and their inverse binds, from `first_joint` in
+// Model3::skin_joints and Model3::inverse_binds alike.
+struct Model3Skin {
+    Name name;
+    u32  first_joint = 0, joint_count = 0;
+};
+
+enum class Model3Channel : u8 { Translation, Rotation, Scale };
+
+// A track: one node's channel by keys, step or linear. Its times are from `first_key` in
+// Model3::key_times; its values from `first_value` in Model3::key_values, three floats a
+// key (four, x y z w, for a rotation). `node` is none when the clip names a node the
+// model does not have.
+struct Model3Track {
+    u32           node = 0xFFFFFFFFu;
+    Name          node_name;
+    Model3Channel channel = Model3Channel::Translation;
+    bool          step = false;
+    u32           first_key = 0, key_count = 0, first_value = 0;
+};
+
+struct Model3Clip {
+    Name name;
+    f32  duration = 0.0f; // seconds
+    u32  first_track = 0, track_count = 0;
 };
 
 struct Model3Primitive {
@@ -65,6 +98,12 @@ struct Model3 {
     Array<plane3>          collider_planes;
     Array<u8>              collider_edges;
     Array<u32>             collider_indices;
+    Array<Model3Skin>      skins;
+    Array<u32>             skin_joints;   // node indices
+    Array<affine3>         inverse_binds; // beside skin_joints
+    Array<Model3Clip>      clips;
+    Array<Model3Track>     tracks;
+    Array<f32>             key_times, key_values;
     Array<Handle>          meshes, materials, textures; // what it made, to destroy
     Array<char>            strings; // the extras' text
     aabb3                  box;     // every primitive's box at its node's world placement, the model at the origin
@@ -85,6 +124,10 @@ void model3_free(Renderer* r, Model3& m);
 // hands render3 as Mesh3Deltas (the gallery). (mesh, material, placement) per primitive.
 struct Model3Instance { Handle mesh, material; Placement3 placement; };
 void model3_instances(const Model3& m, const Placement3& at, Array<Model3Instance>& out);
+
+// A node and a clip by name; none (0xFFFFFFFF) when the model has none of that name.
+u32 model3_node_find(const Model3& m, Name name);
+u32 model3_clip_find(const Model3& m, Name name);
 
 // Each node's world placement, the model at `at`, into `out` (cleared first), by node index.
 void model3_node_placements(const Model3& m, const Placement3& at, Array<Placement3>& out);

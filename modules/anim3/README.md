@@ -1,0 +1,100 @@
+# anim3
+
+Skeletal clips played on a model, and the poses the sim reads (3D slice 4). A model's clips
+(cooked into its `.mok` from glTF or Blender's actions) are sampled at a time, two of them
+crossfaded, and its joints placed in the model's space on the engine's math, so the same
+clips at the same times give the same bits on every platform, build and thread count. A row
+can hang at a joint: a sword in a hand. No renderer: drawing a skin is the renderer's.
+
+## How it works
+
+**`Animator3`** is sim state beside a model: the model (`model3_load`'s handle), the clip
+playing and its time, rate and loop, and while a fade runs the clip it fades from, with its
+own time. `anim3_play(a, clip, fade)` starts a clip from its start, at once or fading over
+`fade` seconds from whatever played. `anim3.advance` (Sim) moves every animator's times by
+the tick; a looping clip wraps, one that does not holds its last key and emits
+`Anim3Finished` once. A fade ends when its time is up, and the clip faded from is dropped.
+
+**Sampling** (`anim3_locals`): every node starts at its rest placement; the clip's tracks set
+the nodes they move, step or linear between the keys around the time (rotation by nlerp:
+the cook has put each key in the hemisphere of the one before); while a fade runs, the clip
+faded from is sampled the same way and the two blended node by node, translation and scale
+linearly and rotation by nlerp the short way. A node's placement in the model's space
+(`anim3_model_space`) is its chain of locals composed from its root, as `scene3` composes.
+
+**`Pose3`** holds the joints the game asked for, at most eight, by node (`pose3_of(model,
+names)`): `anim3.pose` (Sim, after the advance) places each in the model's space every tick.
+It is what the sim reads, hashed and saved as `Animator3` is. Only the joints asked for are
+kept: a whole skeleton of 240 placements a row, hashed every tick, would cost far more than
+the hand and a bone or two a game reads.
+
+**`Socket3`** on a row makes its `Local3` one of a `Pose3`'s joints (by slot) times an
+offset, in `anim3.socket` (PostSim, before `scene3`'s compose). Parented to the model's root
+row (the one `model3_spawn` made, or the entity that carries the `Animator3`), the row is
+where the joint is, and is drawn there, interpolated as any `Transform3`.
+
+## Using it
+
+```cpp
+// The ktables: the character, and a sword under it.
+{.name = ".hero",  .components = "Transform3, Animator3, Pose3, ..."},
+{.name = ".sword", .components = "Transform3, Local3, Parent, Socket3, Mesh3"},
+
+// Once the model is in (model3_asset(e, h)->state == Model3State::Ready):
+const Model3& m = model3_asset(e, h)->model;
+Animator3 a = animator3_of(h);
+anim3_play(a, model3_clip_find(m, name_intern("idle")), 0.0f);
+const Name hand[] = {name_intern("mixamorig:RightHand")};
+Handle hero = heroes.spawn(transform3_at(at), a, pose3_of(m, hand));
+Parent on; on.parent = hero;
+swords.spawn(Transform3{}, Local3{}, on, socket3_of(hero, 0, grip), mesh3_of(blade, steel));
+
+// In Sim, from a system that writes the hero's Animator3: a walk faded in over 0.2 s.
+anim3_play(*heroes.get<Animator3>(hero), walk, 0.2f);
+```
+
+## Quick reference
+
+Header `korvid/anim3/anim3.h` (and `korvid/anim3/module.h` for the module record):
+
+| name | kind | what |
+|---|---|---|
+| `Animator3` | component | `model`, `clip`, `time`, `rate`, `loop`; `from`, `from_time`, `from_rate`, `from_loop`; `fade`, `fade_at`; `finished` |
+| `Pose3` | component | `node[8]`, `position[8]`, `rotation[8]`, `scale[8]`, `count`; `at(slot)` |
+| `Socket3` | component | `posed`, `slot`, `offset_position`, `offset_rotation`, `offset_scale` |
+| `Anim3Finished` | event | `entity`, `clip`: a clip that does not loop reached its end |
+| `animator3_of`, `anim3_play` | functions | make an animator; play a clip, fading or not |
+| `pose3_of`, `socket3_of` | functions | a Pose3 of nodes by name; a Socket3 at a slot with an offset |
+| `anim3_rest`, `anim3_sample`, `anim3_blend`, `anim3_locals`, `anim3_model_space`, `anim3_advance_time` | functions | the sampling, with no engine |
+| `kAnim3None`, `kPose3Slots` | constants | no clip; eight joints a Pose3 |
+| `anim3.advance`, `anim3.pose` (Sim), `anim3.socket` (PostSim) | systems | the times; the poses; the sockets |
+
+## Behaviour worth knowing
+
+- **The times are sim state.** A clip's time advances on the tick, so a replay plays it the
+  same; what is drawn between ticks is the renderer's business.
+- **A clip with no track for a node leaves it at rest**, not where the last clip had it:
+  sampling starts from rest every time.
+- **A fade blends from where the old clip had reached**, which keeps moving while it fades.
+- **nlerp, not slerp.** Between keys a frame apart the difference is far below what shows;
+  a clip with keys far apart turns a little faster in the middle of each span than slerp
+  would.
+- **Composition is `scene3`'s**: under a non-uniform scale the child keeps its parent's
+  scale along its own axes, as `placement3_compose` does.
+- **A pose costs about 2.4 µs** for a 65-joint skeleton mid-fade (two clips of 130 tracks
+  of 30 keys each, a hand placed), on the slice's laptop.
+
+## Not in this module
+
+Drawing a skinned mesh, and the pose the renderer draws every frame (3D slice 4's milestone
+3); clips bound to another model by joint names; clips on a joint mask, additive clips,
+cubic interpolation, more than two clips at once, events inside clips, state machines.
+
+## Seen in
+
+`anim3`'s tests (`modules/anim3/tests`).
+
+## See also
+
+[model3](../model3/README.md) (the clips' records), [mok](../mok/README.md) (the file),
+`docs/PRDs/3D-Slice-4-PRD.md`.

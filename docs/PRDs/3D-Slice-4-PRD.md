@@ -387,6 +387,24 @@ Turned while it was built (milestone 1), where the text above still has the draf
   not a function of the settings alone. Builds cook its committed `.glb`, so nothing built
   changed; the kit and the crypt, with no modifier, export the same bytes as before.
 
+Turned while it was built (milestone 2):
+
+- **`Pose3` holds the joints asked for, at most eight, not the whole skeleton**: 240
+  placements a row is 9.6 KB hashed every tick, and the sim reads a hand or a bone or two.
+  `pose3_of(model, names)` asks; only those joints' chains are composed (the locals are
+  sampled whole).
+- **A socket names a `Pose3`'s slot**, not a joint: `Socket3{posed, slot, offset}`. The
+  joint is the slot's node.
+- **The sim's composition is `scene3`'s** (`placement3_compose`), not matrices: a socket's
+  `Local3` is a placement, and under non-uniform scale both keep the parent's scale along
+  the child's axes. The joint matrices the renderer skins by are milestone 3's.
+- **Clips bound by name to another model (TA4) wait**: the hero's clips will be its own
+  actions (the import script makes Mixamo's clips actions of the character's armature), so
+  nothing yet needs a library. The format carries the names.
+- **The numbers**: 1,000 poses of a 65-joint skeleton mid-fade (two clips of 130 tracks of
+  30 keys, a hand's chain composed) take 2.4 ms in dev and in ship, about 2.4 µs a
+  character (`modules/anim3/tests`). 1 and 100 were not measured apart: the work is per
+  row, so they should be that fraction of it.
 
 - [ ] Blender's exporter's bytes for armatures and actions from one Blender version to the
       next: measured in milestone 1 and again at the next Blender; if they differ, the committed

@@ -57,6 +57,18 @@ void world_of(const Model3& m, const Placement3& at, Array<Placement3>& world) {
 
 } // namespace
 
+u32 model3_node_find(const Model3& m, Name name) {
+    for (u32 i = 0; i < m.nodes.len; ++i)
+        if (m.nodes[i].name == name) return i;
+    return 0xFFFFFFFFu;
+}
+
+u32 model3_clip_find(const Model3& m, Name name) {
+    for (u32 i = 0; i < m.clips.len; ++i)
+        if (m.clips[i].name == name) return i;
+    return 0xFFFFFFFFu;
+}
+
 void model3_free(Renderer* r, Model3& m) {
     if (r) {
         for (Handle h : m.meshes) renderer3_mesh_destroy(r, h);
@@ -66,6 +78,7 @@ void model3_free(Renderer* r, Model3& m) {
     m.nodes.free(); m.primitives.free(); m.roots.free();
     m.meshes.free(); m.materials.free(); m.textures.free(); m.strings.free();
     m.colliders.free(); m.collider_points.free(); m.collider_planes.free(); m.collider_edges.free(); m.collider_indices.free();
+    m.skins.free(); m.skin_joints.free(); m.inverse_binds.free(); m.clips.free(); m.tracks.free(); m.key_times.free(); m.key_values.free();
     m.ok = false;
 }
 
@@ -75,6 +88,8 @@ bool model3_build(Renderer* r, const u8* bytes, usize size, Model3ReadFn read, v
     out.nodes.alloc = a; out.primitives.alloc = a; out.roots.alloc = a;
     out.meshes.alloc = a; out.materials.alloc = a; out.textures.alloc = a; out.strings.alloc = a;
     out.colliders.alloc = a; out.collider_points.alloc = a; out.collider_planes.alloc = a; out.collider_edges.alloc = a; out.collider_indices.alloc = a;
+    out.skins.alloc = a; out.skin_joints.alloc = a; out.inverse_binds.alloc = a; out.clips.alloc = a; out.tracks.alloc = a;
+    out.key_times.alloc = a; out.key_values.alloc = a;
     MokView v;
     if (!mok_read(bytes, size, &v, why)) return false;
 
@@ -174,6 +189,7 @@ bool model3_build(Renderer* r, const u8* bytes, usize size, Model3ReadFn read, v
         }
         nd.local = placement3_at(point3{n.translation[0], n.translation[1], n.translation[2]},
                                  quat{n.rotation[0], n.rotation[1], n.rotation[2], n.rotation[3]}, vec3{n.scale[0], n.scale[1], n.scale[2]});
+        nd.skin = n.skin;
         const char* ex = v.str(n.extras);
         extras_at.push(out.strings.len);
         usize len = strlen(ex) + 1;
@@ -211,6 +227,38 @@ bool model3_build(Renderer* r, const u8* bytes, usize size, Model3ReadFn read, v
         }
         out.colliders.push(c);
     }
+
+    // The skins and the clips, copied as they are.
+    for (const MokSkin& s : v.skins) {
+        Model3Skin k;
+        k.name = name_intern(v.str(s.name));
+        k.first_joint = s.first_joint;
+        k.joint_count = s.joint_count;
+        out.skins.push(k);
+    }
+    for (u32 j : v.skin_joints) out.skin_joints.push(j);
+    for (const affine3& ib : v.inverse_binds) out.inverse_binds.push(ib);
+    for (const MokClip& c : v.clips) {
+        Model3Clip k;
+        k.name = name_intern(v.str(c.name));
+        k.duration = c.duration;
+        k.first_track = c.first_track;
+        k.track_count = c.track_count;
+        out.clips.push(k);
+    }
+    for (const MokTrack& t : v.tracks) {
+        Model3Track k;
+        k.node = t.node;
+        k.node_name = name_intern(v.str(t.node_name));
+        k.channel = (Model3Channel)t.channel;
+        k.step = t.interp == (u32)MokInterp::Step;
+        k.first_key = t.first_key;
+        k.key_count = t.key_count;
+        k.first_value = t.first_value;
+        out.tracks.push(k);
+    }
+    for (f32 x : v.key_times) out.key_times.push(x);
+    for (f32 x : v.key_values) out.key_values.push(x);
 
     // Its box at the origin.
     Array<Placement3> world;

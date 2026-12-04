@@ -21,6 +21,14 @@ that blends is drawn as a mask at 0.5 until blending is sorted (3D slice 5), sai
 **The nodes.** Each keeps its name, its parent, its local placement and its glTF extras as JSON
 text. `model3_instances` composes them (parents first, whatever the file's order) to each
 primitive's world placement; `Model3::box` is the model's bounds at the origin.
+`model3_node_find` finds a node by name.
+
+**Skins and clips** (3D slice 4) are read as records and nothing is made of them here: a
+skin's joints (node indices) and inverse binds (`Model3::skins`, `skin_joints`,
+`inverse_binds`), the skin a node's mesh is drawn by (`Model3Node::skin`), and the clips'
+tracks and keys (`Model3::clips`, `tracks`, `key_times`, `key_values`; `model3_clip_find`
+by name). [anim3](../anim3/README.md) samples them. The joints are nodes, so a spawned
+skinned model has a row for each, which nothing moves: a pose is anim3's.
 
 **Spawned**, `model3_spawn` writes rows into a ktable with `Transform3`, `Local3`, `Parent` and
 `Mesh3`: a root at the given placement, a row per node under its parent (or the root), and a
@@ -56,7 +64,9 @@ Header `korvid/model3/model3.h`:
 | name | kind | what |
 |---|---|---|
 | `Model3` | record | `nodes`, `primitives`, `roots`, `colliders` (and the arrays they point into), what it made (`meshes`, `materials`, `textures`), `box`, `ok` |
-| `Model3Node` | record | `name`, `parent`, `first_primitive`, `primitive_count`, `local`, `extras` |
+| `Model3Node` | record | `name`, `parent`, `first_primitive`, `primitive_count`, `local`, `extras`, `skin` |
+| `Model3Skin`, `Model3Clip`, `Model3Track`, `Model3Channel` | records, enum | a skin's joints; a clip's tracks; a track's node, channel, step or linear, keys |
+| `model3_node_find(m, name)`, `model3_clip_find(m, name)` | functions | a node, a clip by name; none (`0xFFFFFFFF`) when there is none |
 | `Model3Primitive` | record | `mesh`, `material` (render3 handles), `box` in its node's space |
 | `Model3Collider`, `Model3ColliderShape` | record, enum | a collider the cook found: `name`, `node`, `shape`, `layer`, `surface`, `a`, `b`, `rotation`, `half`, `radius`, `hull`, `points`, `indices` |
 | `model3_node_placements(m, at, out)` | function | each node's world placement |
@@ -85,7 +95,7 @@ Header `korvid/model3/module.h`: `model3_module`. What it registers: the asset k
 
 ## Not in this module
 
-The cook (`tools/goldberg`, `modules/mok`), lights (`light3`), animation and skins (3D slice 4),
+The cook (`tools/goldberg`, `modules/mok`), lights (`light3`), playing clips ([anim3](../anim3/README.md)), drawing skins (3D slice 4, milestone 3),
 collision ([collision3](../collision3/README.md): a model's colliders are handed on, not
 installed).
 
