@@ -501,9 +501,28 @@ At the close on Linux (milestone 7; the numbers are in `docs/design/world3-notes
 
 - `--demo` does not play a recording: it plays through the input (the `click` action and
   the pointer's value, overridden), and the committed recording is one of it.
-- warren has one map. Its second map and door, its lift, its third map from a glTF scene
-  and its HUD are not built (TW17 is the walk, click to move, the pick, `--demo` and
-  `--bench N`, which are).
+- warren had one map at the close; its second map and door, its lift, its third map from
+  a glTF scene and its HUD came after (below).
+
+Finishing warren (after milestone 7):
+
+- A door is an entity of class `trigger` (`to` a level, `entry` a spawn point there) that
+  the game makes a `Collider3` sensor; an `Overlap3Begin` with the player asks for the
+  level. The way in is `LevelTransition::entry`, so a spawn point is named for where the
+  player came from.
+- The lift is an entity of class `lift`, its box the lift when it is up: a solid box flagged
+  a carrier, moved by a Sim system writing its `Transform3`, as `collision3`'s README has
+  it. It fills a shaft with no floor, so nothing is ever under it, and the navmesh has a
+  hole there: a click on the lift walks to the hole's edge and straight on.
+- The navmesh to load is the level's own (`<stem>.nok` beside the catalog's `.lok`).
+- The third map, `crypt.glb`, is made by a script in Blender (`make_crypt.py`) and
+  committed exported beside its `.blend`, as the kit is. Blender's exporter writes a point
+  light's watts as candela at 683 lumens a watt over 4π: the Tiled maps' 60 cd torch is
+  1.1 W in Blender. It writes no range.
+- The HUD is a `sprite_text` label in screen space over the 3D view, cosmetic: the level's
+  name and the prop last picked.
+- The recording is 3,600 ticks: the demo's round of the hall, the deep (the lift up, the
+  gallery, the crates), the crypt, the deep again and back into the hall.
 
 
 - [x] What the sim casts a pick from: a ray in world space, made at the frame and recorded

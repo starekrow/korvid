@@ -11,7 +11,7 @@
  "tilewidth": 64,
  "tileheight": 64,
  "nextlayerid": 4,
- "nextobjectid": 10,
+ "nextobjectid": 11,
  "properties": [
   {
    "name": "cell",
@@ -243,7 +243,7 @@
     },
     {
      "id": 2,
-     "name": "exit",
+     "name": "to_deep",
      "type": "trigger",
      "x": 256,
      "y": 64,
@@ -253,6 +253,11 @@
      "visible": true,
      "properties": [
       {
+       "name": "entry",
+       "type": "string",
+       "value": "from_hall"
+      },
+      {
        "name": "height",
        "type": "float",
        "value": 2.2
@@ -260,7 +265,7 @@
       {
        "name": "to",
        "type": "string",
-       "value": "hall"
+       "value": "deep"
       }
      ]
     },
@@ -469,6 +474,18 @@
        "value": 2.0
       }
      ]
+    },
+    {
+     "id": 10,
+     "name": "from_deep",
+     "type": "spawn",
+     "x": 288.0,
+     "y": 160.0,
+     "width": 0,
+     "height": 0,
+     "rotation": 0,
+     "visible": true,
+     "point": true
     }
    ]
   }

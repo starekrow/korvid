@@ -15,10 +15,14 @@ now ([level3](../../modules/level3/README.md), [lok](../../modules/lok/README.md
 The laptop (Ryzen 7 7840U, Radeon 780M), Linux.
 
 **warren's level.** The map is 6.4 KB of Tiled JSON (ten cells by eight, two layers) over a
-38.7 KB kit (`kit.glb`, eight pieces). It cooks to a 44.1 KB `.lok` (125 pieces, 136
-static shapes under a BVH, 4 entities, 5 lights) and a 4.7 KB `.nok` (29 polygons, 50
-vertices); the kit to a 23.8 KB `.mok`. The level's scope, with its sound, is 258 KB
-loaded, and the level is built in the first tick after its files are in.
+38.7 KB kit (`kit.glb`, eight pieces). It cooks to a 44.2 KB `.lok` (125 pieces, 136
+static shapes under a BVH, 5 entities, 5 lights) and a 4.7 KB `.nok` (29 polygons, 50
+vertices); the kit to a 23.8 KB `.mok`. The level's scope, with its sounds, is 430 KB
+loaded by `level`'s count (258 KB at milestone 7; the lift's hum is 88 KB of it, and the
+rest of the difference is not looked into), and the level is built in the first tick after its files are in. The deep, its
+second map (eight cells by ten, two floors of tiles), cooks to a 47.6 KB `.lok` and a 3.7 KB
+`.nok`; the crypt, saved from Blender (a 40.0 KB `.glb` of 16 boxes), to a 6.3 KB `.lok`,
+a 23.5 KB `.mok` and a 4.5 KB `.nok`.
 
 **The bake.** A test level of 2,960 navmesh bytes bakes in 2.5 ms in a ship build and
 11.9 ms in debug (`modules/nav3/tests`). Baked twice it is the same bytes, and the same on
@@ -31,8 +35,9 @@ own. At most eight walkers ask for a path in a tick. Not measured apart: what on
 query costs, a level's cook cold and warm, and the time from a save in Tiled to the level
 on screen.
 
-**The recording.** `examples/warren/tests/replays/round.kvr`: 2,400 ticks of a demo's
-clicks and pointer rays, with 20 walkers, in 1.6 KB. It replays to its 41 hashes in debug
+**The recording.** `examples/warren/tests/replays/round.kvr`: 3,600 ticks of a demo's
+clicks and pointer rays through all three levels, with 20 walkers, in 2.2 KB (it was
+2,400 ticks in the hall alone, 1.6 KB, at milestone 7). It replays to its 61 hashes in debug
 on 1 and 16 threads, with early reads ordered and from snapshots, in dev, in ship on 1 and
 16 threads, and in ship on the CPU renderer (`tools/determinism-check.sh --warren`).
 
@@ -58,15 +63,16 @@ on 1 and 16 threads, with early reads ordered and from snapshots, in dev, in shi
   `audio.extract`; from PostSim they would reach the mixer a tick late.
 - **A hidden window does not tick.** `viewer3 --tileset` shows its window while it works,
   and a check that runs a game needs a display.
+- **Blender's lights are photometric.** Its glTF exporter writes a point light's watts as
+  candela, at 683 lumens a watt over 4π, and no range: 120 W in Blender is 6,522 cd in
+  the file. The crypt's torches are 1.1 W, the Tiled maps' 60 cd.
+- **A lift that fills its shaft has nothing under it.** The shaft has no floor, the lift
+  is the floor, so the navmesh has a hole there and nobody stands below a lift coming down.
 - **The gallery's test compared dev-only scenes in ship builds** (`debug3` since slice 1):
   `kormake test ship` failed there until the test skipped them.
 
 ## Not done
 
-- warren has one map. The second map and the door between them, the lift (and its hum),
-  the third map saved from Blender as a glTF scene, and the picked prop named in a HUD are
-  not built; the glTF-scene cook is exercised by `examples/samples3`'s Cellar and the
-  gallery's `level3` instead.
 - No one has listened to `audio3`: its arithmetic and its bookkeeping are tested, how it
   sounds is not judged.
 - A click by a real mouse in warren has not been tried by hand since the demo took the

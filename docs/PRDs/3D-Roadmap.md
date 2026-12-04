@@ -437,7 +437,7 @@ surprises, the next slice starts on Linux when one closes there, and the ports c
    viewer, and a second cook with nothing changed does nothing.
 3. **World** ([3D-Slice-3-PRD.md](3D-Slice-3-PRD.md); built on Linux through its
    milestone 7, ahead of slice 2's D3D12 and Metal, adding nothing to a backend; its
-   example has one map of the three planned, and Windows and macOS are to come). 3D collision, queries and
+   example's three maps, doors, lift and HUD are built, and Windows and macOS are to come). 3D collision, queries and
    the character controller; levels from Tiled and
    glTF scenes; navmeshes and click to move; positional audio. TrenchBroom's maps and
    relative mouse mode wait for the shooter.

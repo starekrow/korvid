@@ -1,8 +1,11 @@
 {
-  "//": "warren's levels are Tiled maps over a kit made in Blender. The kit: kit.blend, from make_kit.py, committed exported as kit.glb (tools/blend-export.sh) so no build needs Blender; its tileset, kit.tsj and kit.png, from viewer3 --tileset, for Tiled alone. A map under maps/ is a level (the level3 cook), which reads the kit's .glb for its pieces and their colliders. The names are the colliders' layers, read by the maps' cook (kit/goldberg.berg says them again for the kit on its own, and what of the kit does not cook); the agent is the player's capsule.",
+  "//": "warren's levels are Tiled maps over a kit made in Blender. The kit: kit.blend, from make_kit.py, committed exported as kit.glb (tools/blend-export.sh) so no build needs Blender; its tileset, kit.tsj and kit.png, from viewer3 --tileset, for Tiled alone. A Tiled map under maps/ is a level (the level3 cook), which reads the kit's .glb for its pieces and their colliders; a .glb there is a level saved whole from Blender (the level cook from a glTF scene), committed exported beside its .blend as the kit is. The names are the colliders' layers, read by the maps' cook (kit/goldberg.berg says them again for the kit on its own, and what of the kit does not cook); the agent is the player's capsule.",
   "meta": { "layers": "world=1, body=2", "agent_radius": 0.3, "agent_height": 1.8, "agent_step": 0.3, "agent_slope": 45 },
   "rules": [
     { "match": "*.py",        "meta": { "cook": false } },
-    { "match": "maps/*.tmj",  "meta": { "type": "level3.map" } }
+    { "match": "*.blend",     "meta": { "cook": false } },
+    { "match": "*.blend1",    "meta": { "cook": false } },
+    { "match": "maps/*.tmj",  "meta": { "type": "level3.map" } },
+    { "match": "maps/*.glb",  "meta": { "type": "level3.scene" } }
   ]
 }

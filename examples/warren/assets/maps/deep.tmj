@@ -1,0 +1,570 @@
+{
+ "type": "map",
+ "version": "1.10",
+ "tiledversion": "1.10.2",
+ "orientation": "orthogonal",
+ "renderorder": "right-down",
+ "infinite": false,
+ "compressionlevel": -1,
+ "width": 8,
+ "height": 10,
+ "tilewidth": 64,
+ "tileheight": 64,
+ "nextlayerid": 5,
+ "nextobjectid": 14,
+ "properties": [
+  {
+   "name": "cell",
+   "type": "float",
+   "value": 2
+  }
+ ],
+ "tilesets": [
+  {
+   "firstgid": 1,
+   "source": "../kit/kit.tsj"
+  }
+ ],
+ "layers": [
+  {
+   "id": 1,
+   "name": "ground",
+   "type": "tilelayer",
+   "x": 0,
+   "y": 0,
+   "width": 8,
+   "height": 10,
+   "opacity": 1,
+   "visible": true,
+   "data": [
+    1,
+    8,
+    8,
+    8,
+    8,
+    8,
+    8,
+    2684354561,
+    1610612744,
+    2,
+    2,
+    2,
+    2,
+    4,
+    4,
+    2684354568,
+    1610612744,
+    2,
+    2,
+    2,
+    2,
+    4,
+    4,
+    2684354568,
+    1610612744,
+    4,
+    2,
+    4,
+    0,
+    4,
+    4,
+    2684354568,
+    1610612744,
+    4,
+    7,
+    4,
+    4,
+    4,
+    4,
+    2684354568,
+    1610612744,
+    4,
+    4,
+    4,
+    4,
+    4,
+    5,
+    2684354568,
+    1610612744,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4,
+    2684354568,
+    1610612739,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4,
+    2684354568,
+    1610612744,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4,
+    2684354568,
+    1610612737,
+    3221225480,
+    3221225480,
+    3221225475,
+    3221225480,
+    3221225480,
+    3221225480,
+    3221225473
+   ]
+  },
+  {
+   "id": 2,
+   "name": "upper",
+   "type": "tilelayer",
+   "x": 0,
+   "y": 0,
+   "width": 8,
+   "height": 10,
+   "opacity": 1,
+   "visible": true,
+   "data": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    2,
+    2,
+    2,
+    2,
+    0,
+    0,
+    0,
+    0,
+    2,
+    2,
+    2,
+    2,
+    0,
+    0,
+    0,
+    0,
+    0,
+    7,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "properties": [
+    {
+     "name": "y",
+     "type": "float",
+     "value": 1
+    }
+   ]
+  },
+  {
+   "id": 3,
+   "name": "things",
+   "type": "objectgroup",
+   "draworder": "topdown",
+   "x": 0,
+   "y": 0,
+   "opacity": 1,
+   "visible": true,
+   "objects": [
+    {
+     "id": 1,
+     "name": "from_hall",
+     "type": "spawn",
+     "x": 224.0,
+     "y": 480.0,
+     "width": 0,
+     "height": 0,
+     "rotation": 0,
+     "visible": true,
+     "point": true
+    },
+    {
+     "id": 2,
+     "name": "to_hall",
+     "type": "trigger",
+     "x": 192,
+     "y": 512,
+     "width": 64,
+     "height": 64,
+     "rotation": 0,
+     "visible": true,
+     "properties": [
+      {
+       "name": "entry",
+       "type": "string",
+       "value": "from_deep"
+      },
+      {
+       "name": "height",
+       "type": "float",
+       "value": 2.2
+      },
+      {
+       "name": "to",
+       "type": "string",
+       "value": "hall"
+      }
+     ]
+    },
+    {
+     "id": 3,
+     "name": "from_crypt",
+     "type": "spawn",
+     "x": 160.0,
+     "y": 480.0,
+     "width": 0,
+     "height": 0,
+     "rotation": 0,
+     "visible": true,
+     "point": true
+    },
+    {
+     "id": 4,
+     "name": "to_crypt",
+     "type": "trigger",
+     "x": 64,
+     "y": 448,
+     "width": 64,
+     "height": 64,
+     "rotation": 0,
+     "visible": true,
+     "properties": [
+      {
+       "name": "entry",
+       "type": "string",
+       "value": "from_deep"
+      },
+      {
+       "name": "height",
+       "type": "float",
+       "value": 2.2
+      },
+      {
+       "name": "to",
+       "type": "string",
+       "value": "crypt"
+      }
+     ]
+    },
+    {
+     "id": 5,
+     "name": "lift",
+     "type": "lift",
+     "x": 256,
+     "y": 192,
+     "width": 64,
+     "height": 64,
+     "rotation": 0,
+     "visible": true,
+     "properties": [
+      {
+       "name": "height",
+       "type": "float",
+       "value": 2.0
+      },
+      {
+       "name": "rest",
+       "type": "float",
+       "value": 3.0
+      },
+      {
+       "name": "travel",
+       "type": "float",
+       "value": 2.0
+      }
+     ]
+    },
+    {
+     "id": 6,
+     "name": "crate_d",
+     "type": "prop",
+     "x": 332.8,
+     "y": 403.2,
+     "width": 32.0,
+     "height": 32.0,
+     "rotation": 0,
+     "visible": true,
+     "properties": [
+      {
+       "name": "height",
+       "type": "float",
+       "value": 1.0
+      }
+     ]
+    },
+    {
+     "id": 7,
+     "name": "crate_e",
+     "type": "prop",
+     "x": 403.2,
+     "y": 467.2,
+     "width": 28.8,
+     "height": 28.8,
+     "rotation": 0,
+     "visible": true,
+     "properties": [
+      {
+       "name": "height",
+       "type": "float",
+       "value": 0.9
+      }
+     ]
+    },
+    {
+     "id": 8,
+     "name": "crate_f",
+     "type": "prop",
+     "x": 294.4,
+     "y": 524.8,
+     "width": 25.6,
+     "height": 25.6,
+     "rotation": 0,
+     "visible": true,
+     "properties": [
+      {
+       "name": "height",
+       "type": "float",
+       "value": 0.7
+      }
+     ]
+    },
+    {
+     "id": 9,
+     "name": "",
+     "type": "light",
+     "x": 96.0,
+     "y": 352.0,
+     "width": 0,
+     "height": 0,
+     "rotation": 0,
+     "visible": true,
+     "point": true,
+     "properties": [
+      {
+       "name": "candela",
+       "type": "float",
+       "value": 60
+      },
+      {
+       "name": "color",
+       "type": "color",
+       "value": "#ffffb070"
+      },
+      {
+       "name": "range",
+       "type": "float",
+       "value": 9
+      },
+      {
+       "name": "y",
+       "type": "float",
+       "value": 2.0
+      }
+     ]
+    },
+    {
+     "id": 10,
+     "name": "",
+     "type": "light",
+     "x": 416.0,
+     "y": 224.0,
+     "width": 0,
+     "height": 0,
+     "rotation": 0,
+     "visible": true,
+     "point": true,
+     "properties": [
+      {
+       "name": "candela",
+       "type": "float",
+       "value": 60
+      },
+      {
+       "name": "color",
+       "type": "color",
+       "value": "#ffffb070"
+      },
+      {
+       "name": "range",
+       "type": "float",
+       "value": 9
+      },
+      {
+       "name": "y",
+       "type": "float",
+       "value": 2.0
+      }
+     ]
+    },
+    {
+     "id": 11,
+     "name": "",
+     "type": "light",
+     "x": 352.0,
+     "y": 544.0,
+     "width": 0,
+     "height": 0,
+     "rotation": 0,
+     "visible": true,
+     "point": true,
+     "properties": [
+      {
+       "name": "candela",
+       "type": "float",
+       "value": 60
+      },
+      {
+       "name": "color",
+       "type": "color",
+       "value": "#ffffb070"
+      },
+      {
+       "name": "range",
+       "type": "float",
+       "value": 9
+      },
+      {
+       "name": "y",
+       "type": "float",
+       "value": 2.0
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": 4,
+   "name": "gallery",
+   "type": "objectgroup",
+   "draworder": "topdown",
+   "x": 0,
+   "y": 0,
+   "opacity": 1,
+   "visible": true,
+   "objects": [
+    {
+     "id": 12,
+     "name": "",
+     "type": "light",
+     "x": 128.0,
+     "y": 128.0,
+     "width": 0,
+     "height": 0,
+     "rotation": 0,
+     "visible": true,
+     "point": true,
+     "properties": [
+      {
+       "name": "candela",
+       "type": "float",
+       "value": 60
+      },
+      {
+       "name": "color",
+       "type": "color",
+       "value": "#ffffb070"
+      },
+      {
+       "name": "range",
+       "type": "float",
+       "value": 9
+      },
+      {
+       "name": "y",
+       "type": "float",
+       "value": 1.5
+      }
+     ]
+    },
+    {
+     "id": 13,
+     "name": "crate_c",
+     "type": "prop",
+     "x": 211.2,
+     "y": 83.2,
+     "width": 25.6,
+     "height": 25.6,
+     "rotation": 0,
+     "visible": true,
+     "properties": [
+      {
+       "name": "height",
+       "type": "float",
+       "value": 0.8
+      }
+     ]
+    }
+   ],
+   "properties": [
+    {
+     "name": "y",
+     "type": "float",
+     "value": 2
+    }
+   ]
+  }
+ ]
+}

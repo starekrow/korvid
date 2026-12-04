@@ -1,24 +1,29 @@
 // warren: 3D slice 3's example (docs/PRDs/3D-Slice-3-PRD.md).
 //
-// A level laid out in Tiled (assets/maps/hall.tmj) from a kit made in Blender
-// (assets/kit), cooked by goldberg into a .lok and a .nok and loaded by `level` through
-// level3: its pieces are rows, its colliders collision3's static world, its torches lights,
-// its navmesh nav3's, and its entities the game's: the spawn point where the player starts,
-// and crates (class "prop") it makes solid.
+// Three levels, and doors between them. Two are laid out in Tiled (assets/maps/hall.tmj and
+// deep.tmj) from a kit made in Blender (assets/kit); the third (assets/maps/crypt.glb) is a
+// scene saved whole from Blender. goldberg cooks each into a .lok and a .nok, and `level`
+// loads them through level3: their pieces are rows, their colliders collision3's static
+// world, their torches lights, their navmeshes nav3's, and their entities the game's: spawn
+// points, crates and urns (class "prop") it makes solid, triggers (class "trigger") it
+// makes sensors, which are doors to another level, and a lift (class "lift").
 //
 // The player is a capsule with a Character3. The arrows (or W A S D, or a stick) walk it;
 // a click on the ground walks it there, round the walls, by a path on the navmesh; a click
-// on a crate picks the crate. The click is a ray in the world (camera3's pointer) cast
-// against the colliders in the sim, so the sim never sees a pixel, and a recording carries
-// the ray. The game adds gravity while the player is off the ground, and collision3 does
-// the rest: walls, the stairs a step at a time, the ramp, the edge of the dais.
+// on a prop picks it, and the HUD names it. The click is a ray in the world (camera3's
+// pointer) cast against the colliders in the sim, so the sim never sees a pixel, and a
+// recording carries the ray. The game adds gravity while the player is off the ground, and
+// collision3 does the rest: walls, the stairs a step at a time, the ramp, the edge of the
+// dais, and the lift, a solid the game moves that carries what stands on it.
 //
-// A save of the map, with `goldberg watch` running, is the level again a moment later: the
+// A save of a map, with `goldberg watch` running, is the level again a moment later: the
 // build's entry is then "reload" and the player stays where it stood.
 //
-// --demo walks a round of the hall by itself, by paths: up the stairs, along the dais, down
-// the ramp. --bench N adds N more capsules, each walking from place to place by paths.
+// --demo plays by itself, through the input: a round of each level by clicks, a crate now
+// and then, a ride on the lift, and through the doors from level to level. --bench N adds
+// N more capsules, each walking from place to place by paths.
 #include "korvid/warren/module.h"
+#include "korvid/asset/font.h"
 #include "korvid/asset/sound.h"
 #include "korvid/audio3/audio3.h"
 #include "korvid/camera3/camera3.h"
@@ -28,6 +33,7 @@
 #include "korvid/core/log.h"
 #include "korvid/core/random.h"
 #include "korvid/debug3/debug3.h"
+#include "korvid/dejavu/dejavu.h"
 #include "korvid/frameloop/frameloop.h"
 #include "korvid/level/level.h"
 #include "korvid/level3/level3.h"
@@ -42,6 +48,8 @@
 #include "korvid/render3/render3.h"
 #include "korvid/scene/parent.h"
 #include "korvid/scene3/transform3.h"
+#include "korvid/sprite/transform2.h"
+#include "korvid/sprite_text/sprite_text.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -57,9 +65,16 @@ namespace {
 
 constexpr f32 kSpeed   = 3.5f;  // meters a second
 constexpr f32 kGravity = 18.0f; // heavier than the world's: a game's fall, not a stone's
-constexpr u32 L_WORLD = 1, L_BODY = 2, L_PROP = 4, L_PLAYER = 8;
-constexpr u32 kBenchMax = 2048, kCorners = 24, kProps = 32, kTorches = 16;
+constexpr u32 L_WORLD = 1, L_BODY = 2, L_PROP = 4, L_PLAYER = 8, L_TRIGGER = 16, L_LIFT = 32;
+constexpr u32 kBenchMax = 2048, kCorners = 24, kProps = 32, kTorches = 16, kTriggers = 8;
 constexpr color kDark{0.02f, 0.02f, 0.03f, 1.0f};
+
+// The levels: a name to ask for, and the cooked level; its navmesh is beside it (.nok).
+constinit const LevelDesc k_levels[] = {
+    {"hall", "warren/maps/hall.lok", 0},
+    {"deep", "warren/maps/deep.lok", 0},
+    {"crypt", "warren/maps/crypt.lok", 0},
+};
 
 // A way to walk: corners from the navmesh, and which is next.
 struct Route {
@@ -75,20 +90,65 @@ struct Mob {
     u32    rest = 0; // ticks before it asks for a way again
 };
 
+// Where the lift is in its round: resting down, rising, resting up, falling.
+enum class LiftState : u8 { Down, Rising, Up, Falling };
+
+// One click of the demo's round of a level: at an entity by name (a prop, the lift, a
+// trigger, a spawn point), or else at a place. `ride`: stay on the lift until it has gone
+// to its other end.
+struct DemoStep {
+    const char* name;
+    point3      at;
+    bool        ride = false;
+};
+
+// The rounds, by level, as the levels are laid out (make_maps.py, make_crypt.py). A cell of
+// a Tiled map is 2 m: cell (x, z) is the place (2x + 1, 2z + 1).
+constinit const DemoStep k_hall_round[] = { // the dais is north-east, the stairs at cell (7, 3), the ramp at (8, 3)
+    {nullptr, point3{15, 1, 4}}, {nullptr, point3{17, 1, 2.5f}}, {nullptr, point3{17, 0, 10}}, {"crate_a", point3{}},
+    {nullptr, point3{5, 0, 12}}, {nullptr, point3{3, 0, 3}}, {nullptr, point3{11, 0, 9}}, {"crate_b", point3{}},
+    {"to_deep", point3{}},
+};
+constinit const DemoStep k_deep_round[] = { // the gallery along the north wall, 2 m up; the lift at cell (4, 3)
+    {"lift", point3{}, true}, {nullptr, point3{3, 2, 3}}, {"crate_c", point3{}}, {nullptr, point3{13, 0, 9}},
+    {"crate_d", point3{}}, {"crate_e", point3{}}, {"to_crypt", point3{}},
+};
+constinit const DemoStep k_deep_back[] = { // the way back to the hall, by the crates
+    {nullptr, point3{13, 0, 5}}, {"crate_f", point3{}}, {"to_hall", point3{}},
+};
+constinit const DemoStep k_crypt_round[] = { // the platform at the west end, up a step; the door east
+    {nullptr, point3{2, 0, -3.8f}}, {"urn_a", point3{}}, {nullptr, point3{-4.5f, 0.5f, -1.8f}}, {"urn_b", point3{}},
+    {nullptr, point3{0, 0, 2}}, {"to_deep", point3{}},
+};
+
 struct Game {
     bool   demo = false;
     u32    bench = 0;
     Handle capsule, sphere, box;       // meshes
-    Handle cloth, skin, wood, mob;     // materials
+    Handle cloth, skin, wood, mob, iron; // materials
+    Handle font;                       // the HUD's
+    Handle hud;                        // its label
     Handle player;
     Handle nav;                        // the level's navmesh
     Route  route;                      // where a click sent the player
-    u32    demo_stop = 0;              // the demo's next place
+    Span<const DemoStep> round;        // the demo's round of this level
+    u32    demo_stop = 0;              // the demo's next click
+    i32    demo_riding = -1;           // riding the lift: the state it was in when boarded (-1: not riding)
     f32    demo_ray[7] = {0, 9, 0, 0, -1, 0, 0}; // the demo's pointer: where it last clicked
     Handle props[kProps];
     char   prop_names[kProps][24] = {};
     u32    prop_count = 0;
-    i32    picked = -1;                // the crate last clicked
+    i32    picked = -1;                // the prop last clicked
+    Handle triggers[kTriggers];        // the level's doors, as sensors
+    const LokEntity* trigger_of[kTriggers] = {}; // and the entity each is, for its `to` and `entry`
+    u32    trigger_count = 0;
+    bool   leaving = false;            // a door asked for another level
+    Handle lift;                       // the level's lift, if it has one
+    point3 lift_top;                   // its middle when it is up
+    f32    lift_height = 0.0f;         // how far it goes
+    u32    lift_rest = 0, lift_travel = 0, lift_tick = 0; // ticks at each end, ticks between; its clock
+    LiftState lift_state = LiftState::Down;
+    Handle hum, lift_hum;              // its sound, the level's; playing
     Array<Mob> mobs;
     Handle crackle;                    // the torches' sound, the level's
     Handle torches[kTorches];          // each torch's, playing
@@ -98,12 +158,6 @@ struct Game {
 constinit const InputActionDesc k_actions[] = {
     {"move", ActionKind::Axis2, "keys Up Down Left Right, keys W S A D, stick left, dpad"},
     {"click", ActionKind::Button, "mouse left"},
-};
-
-// The demo's round of the hall (assets/maps/hall.tmj): places it asks the navmesh the way
-// to in turn. The dais is north-east, the stairs at cell (7, 3), the ramp at (8, 3).
-constinit const point3 k_round[] = {
-    point3{15, 1, 4}, point3{17, 1, 2.5f}, point3{17, 0, 10}, point3{5, 0, 12}, point3{3, 0, 3}, point3{11, 0, 9},
 };
 
 // The route from `from` to `to`, by the navmesh; none if there is no way.
@@ -136,11 +190,25 @@ void walk(KTable& table, Handle h, vec3 want, f32 dt) {
     }
 }
 
+// Where the demo clicks for a step: a prop or the lift where it is now, an entity where the
+// level has it, or the step's place.
+point3 demo_target(TickContext& ctx, const Game& g, const DemoStep& step) {
+    if (!step.name) return step.at;
+    for (u32 i = 0; i < g.prop_count; ++i)
+        if (!strcmp(g.prop_names[i], step.name))
+            if (const Transform3* t = ctx.read_ktable("warren.prop")->get<Transform3>(g.props[i])) return t->position;
+    if (!strcmp(step.name, "lift"))
+        if (const Transform3* t = ctx.read_ktable("warren.lift")->get<Transform3>(g.lift)) return t->position;
+    if (const LokEntity* ent = level3_entity_find(*ctx.engine, step.name)) return level3_entity_placement(*ent).position;
+    return step.at;
+}
+
 // Phase Input, before the sample: the demo plays as a player would, through the input. It
-// holds the stick still and clicks: at the next place of its round when the last way is
-// walked, and now and then at a crate. A click is the `click` action and a pointer ray
-// straight down at the place, both overrides, so the walk system cannot tell it from a
-// mouse, a recording of a demo is a recording of clicks, and in a replay it stands down.
+// holds the stick still and clicks: at the next step of its round of the level when the
+// last way is walked (and, on the lift, once the lift has carried it to its other end). A
+// click is the `click` action and a pointer ray straight down at the place, both overrides,
+// so the walk system cannot tell it from a mouse, a recording of a demo is a recording of
+// clicks, and in a replay it stands down.
 void warren_demo(TickContext& ctx) {
     Game& g = ctx.state_as<Game>();
     Engine& e = *ctx.engine;
@@ -148,19 +216,49 @@ void warren_demo(TickContext& ctx) {
     input_action_override(e, "move", true, vec2{});
     bool click = false;
     const KTable* players = ctx.read_ktable("warren.player");
-    if (players->valid(g.player) && g.route.next >= g.route.count && ctx.tick % 30 == 0) {
-        u32 stop = g.demo_stop++;
-        point3 at = k_round[(stop - stop / 4) % KV_COUNTOF(k_round)];
-        if (stop % 4 == 3 && g.prop_count) { // every fourth click is at a crate, and picks it
-            const Transform3* crate = ctx.read_ktable("warren.prop")->get<Transform3>(g.props[(stop / 4) % g.prop_count]);
-            if (crate) at = crate->position;
-        }
+    bool walked = players->valid(g.player) && g.route.next >= g.route.count && !g.leaving && g.round.len;
+    if (walked && g.demo_riding >= 0) { // riding: on until the lift rests at its other end
+        const Character3* legs = players->get<Character3>(g.player);
+        bool on = legs && legs->ground == g.lift;
+        bool rests = g.lift_state == LiftState::Down || g.lift_state == LiftState::Up;
+        if (on && g.demo_riding == 4) g.demo_riding = (i32)g.lift_state; // just boarded
+        walked = g.lift.is_null() || (on && rests && g.demo_riding != 4 && g.demo_riding != (i32)g.lift_state);
+        if (walked && !g.lift.is_null()) KV_INFO("warren", "the demo rode the lift %s", g.lift_state == LiftState::Up ? "up" : "down");
+        if (walked) g.demo_riding = -1;
+    }
+    if (walked && ctx.tick % 30 == 0) {
+        const DemoStep& step = g.round[g.demo_stop++ % g.round.len];
+        point3 at = demo_target(ctx, g, step);
+        if (step.ride) g.demo_riding = 4; // not yet aboard
         f32 ray[7] = {at.x, 9.0f, at.z, 0.0f, -1.0f, 0.0f, 1.0f};
         memcpy(g.demo_ray, ray, sizeof ray);
         click = true;
     }
     input_action_override(e, "click", click);
     input_value_override(e, "camera3.pointer", g.demo_ray, 7); // every tick: the mouse has no say
+}
+
+// Phase Sim: the lift goes round, resting at each end, and moves by its Transform3, before
+// collision3.resolve, which carries what stands on it by how far it went. It hums louder
+// and higher while it moves.
+void warren_lift(TickContext& ctx) {
+    Game& g = ctx.state_as<Game>();
+    Transform3* t = ctx.write_ktable("warren.lift")->get<Transform3>(g.lift);
+    if (!t) return;
+    u32 rest = g.lift_rest, travel = g.lift_travel ? g.lift_travel : 1;
+    u32 c = g.lift_tick++ % (2 * (rest + travel));
+    f32 up = 0.0f;
+    LiftState s;
+    if (c < rest) s = LiftState::Down, up = 0.0f;
+    else if (c < rest + travel) s = LiftState::Rising, up = (f32)(c - rest) / (f32)travel;
+    else if (c < 2 * rest + travel) s = LiftState::Up, up = 1.0f;
+    else s = LiftState::Falling, up = 1.0f - (f32)(c - 2 * rest - travel) / (f32)travel;
+    up = up * up * (3.0f - 2.0f * up); // eased at each end
+    t->position = g.lift_top - vec3{0.0f, (1.0f - up) * g.lift_height, 0.0f};
+    bool moving = s == LiftState::Rising || s == LiftState::Falling;
+    bool was = g.lift_state == LiftState::Rising || g.lift_state == LiftState::Falling;
+    if (moving != was && !g.lift_hum.is_null()) audio3_set(ctx, g.lift_hum, moving ? 0.9f : 0.3f, moving ? 1.0f : 0.85f);
+    g.lift_state = s;
 }
 
 // Phase Sim, before collision3.resolve (it writes the intents the resolve reads): the
@@ -176,12 +274,16 @@ void warren_walk(TickContext& ctx) {
     point3 feet = at->position - vec3{0, half, 0};
     const InputActions* actions = ctx.resource<const InputActions>("input.actions");
 
-    // The click: a ray in the world, cast here against the colliders. A crate is picked;
-    // the ground is somewhere to walk to.
+    // The click: a ray in the world, cast here against the colliders. A prop is picked; the
+    // lift is somewhere to walk onto (the navmesh has a hole where it is: the way goes to
+    // the edge, then straight on); the ground is somewhere to walk to.
     const Pointer3* pointer = ctx.resource<const Pointer3>("camera3.pointer");
     if (actions && pointer && pointer->over > 0.0f && action_pressed(*actions, actions->find("click"))) {
-        Hit3 hit = collision3_ray(ctx, pointer->ray, 200.0f, L_WORLD | L_PROP, g.player);
-        if (hit.hit && !hit.world) {
+        Hit3 hit = collision3_ray(ctx, pointer->ray, 200.0f, L_WORLD | L_PROP | L_LIFT, g.player);
+        if (hit.hit && !hit.world && hit.entity == g.lift) {
+            route_to(ctx, g, feet, hit.point, &g.route);
+            if (g.route.count < kCorners) g.route.corners[g.route.count++] = hit.point;
+        } else if (hit.hit && !hit.world) {
             for (u32 i = 0; i < g.prop_count; ++i)
                 if (g.props[i] == hit.entity) { g.picked = (i32)i; KV_INFO("warren", "picked %s", g.prop_names[i]); }
         } else if (hit.hit) {
@@ -214,7 +316,7 @@ void warren_walk(TickContext& ctx) {
         else if (m.rest) --m.rest;
         else if (asked < 8 && level) {
             const aabb3& box = level->statics.box;
-            point3 to{m.rng.range(box.min.x, box.max.x), m.rng.range(0.0f, 1.2f), m.rng.range(box.min.z, box.max.z)};
+            point3 to{m.rng.range(box.min.x, box.max.x), m.rng.range(0.0f, 2.0f), m.rng.range(box.min.z, box.max.z)};
             route_to(ctx, g, mf, to, &m.route);
             m.rest = 20 + m.rng.below(60);
             ++asked;
@@ -230,18 +332,71 @@ void warren_walk(TickContext& ctx) {
 #endif
 }
 
-// The level's files are being read: its navmesh with them, into the level's scope.
-void on_loading(TickContext& ctx, Span<const LevelLoading> loads) {
+// Phase PostSim: the HUD says where the player is and names the prop last picked. Cosmetic:
+// the label is made the first time and rewritten when the words change.
+void warren_hud(TickContext& ctx) {
     Game& g = ctx.state_as<Game>();
-    for (const LevelLoading& l : loads) {
-        g.nav = nav3_load(*ctx.engine, "warren/maps/hall.nok", l.scope);
-        g.crackle = asset_load_sound(*ctx.engine, "warren/sounds/torch.wav", l.scope);
+    KTable& hud = *ctx.write_ktable("warren.hud");
+    if (!hud.valid(g.hud)) {
+        Text t;
+        t.font = g.font;
+        t.space = SpriteSpace::Screen;
+        t.anchor = ScreenAnchor::BottomLeft;
+        t.tint = color_rgba(1.0f, 0.86f, 0.62f);
+        t.shadow = color_rgba(0.0f, 0.0f, 0.0f, 0.8f);
+        t.layer = 100;
+        g.hud = hud.spawn(transform2_at(point2{20.0f, 24.0f}), t);
+    }
+    Text* t = hud.get<Text>(g.hud);
+    if (!t) return;
+    char words[KV_SPTEXT_MAX];
+    u32 lv = level_current(*ctx.engine);
+    const char* where = lv < KV_LEVELS ? level_name(*ctx.engine, lv) : "";
+    if (g.picked >= 0) format(words, sizeof words, "%s \xc2\xb7 picked %s", where, g.prop_names[g.picked]);
+    else format(words, sizeof words, "%s", where);
+    if (strcmp(words, t->str)) sptext_set(*t, "%s", words);
+}
+
+// Phase Sim, on collision3's overlaps: the player walked into a door. It asks for the level
+// the door names, to come in at the spawn point it names; one door at a time.
+void on_door(TickContext& ctx, Span<const Overlap3Begin> overlaps) {
+    Game& g = ctx.state_as<Game>();
+    Engine& e = *ctx.engine;
+    for (const Overlap3Begin& o : overlaps) {
+        Handle other = o.a == g.player ? o.b : o.b == g.player ? o.a : Handle{};
+        if (other.is_null() || g.leaving || level_state(e) != LevelState::Active) continue;
+        for (u32 i = 0; i < g.trigger_count; ++i) {
+            if (g.triggers[i] != other) continue;
+            const LokView* v = level3_view(e);
+            const char* to = v ? lok_string(*v, level3_property(e, *g.trigger_of[i], "to")) : "";
+            LevelTransition t;
+            t.fade_out = 0.3f; t.fade_in = 0.3f;
+            t.entry = v ? lok_string(*v, level3_property(e, *g.trigger_of[i], "entry")) : "";
+            if (level_request(e, to, t)) { g.leaving = true; KV_INFO("warren", "through the door to the %s", to); }
+            else KV_WARN("warren", "a door to '%s', which is not a level", to);
+        }
     }
 }
 
-// The level is in: its pieces, static world and lights by level3; its crates made solid;
-// and the player at its spawn point, or where it stood if this is the level again after a
-// save.
+// The level's files are being read: its navmesh with them, into the level's scope (the
+// .nok beside its .lok), and its sounds.
+void on_loading(TickContext& ctx, Span<const LevelLoading> loads) {
+    Game& g = ctx.state_as<Game>();
+    for (const LevelLoading& l : loads) {
+        char nok[96] = "";
+        if (l.level < KV_COUNTOF(k_levels)) {
+            format(nok, sizeof nok, "%s", k_levels[l.level].map);
+            if (char* dot = strrchr(nok, '.')) memcpy(dot, ".nok", 5);
+        }
+        g.nav = nav3_load(*ctx.engine, nok, l.scope);
+        g.crackle = asset_load_sound(*ctx.engine, "warren/sounds/torch.wav", l.scope);
+        g.hum = asset_load_sound(*ctx.engine, "warren/sounds/hum.wav", l.scope);
+    }
+}
+
+// The level is in: its pieces, static world and lights by level3; its props made solid,
+// its doors sensors and its lift a carrier; and the player at the spawn point the way in
+// names (or `start`), or where it stood if this is the level again after a save.
 void on_build(TickContext& ctx, Span<const LevelBuild> builds) {
     Game& g = ctx.state_as<Game>();
     Engine& e = *ctx.engine;
@@ -250,24 +405,52 @@ void on_build(TickContext& ctx, Span<const LevelBuild> builds) {
         const LokView* v = level3_view(e);
         LokAgent agent = v ? v->agent : LokAgent{};
         g.route.count = 0;
+        g.leaving = false;
 
         // The props: each a solid box where the map has it, and a box to see.
         KTable& props = *ctx.write_ktable("warren.prop");
         props.destroy_all();
         g.prop_count = 0;
         g.picked = -1;
+        // The doors: each a sensor the player walks into.
+        KTable& triggers = *ctx.write_ktable("warren.trigger");
+        triggers.destroy_all();
+        g.trigger_count = 0;
+        // The lift: a solid the lift system moves, which carries what stands on it.
+        KTable& lifts = *ctx.write_ktable("warren.lift");
+        lifts.destroy_all();
+        g.lift = Handle{};
+        g.lift_tick = 0;
+        g.lift_state = LiftState::Down;
         for (const LokEntity& ent : level3_entities(e)) {
-            if (strcmp(level3_entity_class(e, ent), "prop") || g.prop_count == kProps) continue;
+            const char* cls = level3_entity_class(e, ent);
             vec3 size{ent.size[0], ent.size[1], ent.size[2]};
             Placement3 at = level3_entity_placement(ent);
-            at.scale = size; // the box mesh is a meter each way; a collider takes no scale
-            g.props[g.prop_count] = props.spawn(Transform3{at}, collider3_body(collider3_box(size * 0.5f, L_PROP, L_BODY | L_PLAYER), Body3::Solid), mesh3_of(g.box, g.wood));
-            format(g.prop_names[g.prop_count], sizeof g.prop_names[0], "%s", level3_entity_name(e, ent));
-            ++g.prop_count;
+            if (!strcmp(cls, "prop") && g.prop_count < kProps) {
+                at.scale = size; // the box mesh is a meter each way; a collider takes no scale
+                g.props[g.prop_count] = props.spawn(Transform3{at}, collider3_body(collider3_box(size * 0.5f, L_PROP, L_BODY | L_PLAYER), Body3::Solid), mesh3_of(g.box, g.wood));
+                format(g.prop_names[g.prop_count], sizeof g.prop_names[0], "%s", level3_entity_name(e, ent));
+                ++g.prop_count;
+            } else if (!strcmp(cls, "trigger") && g.trigger_count < kTriggers) {
+                g.trigger_of[g.trigger_count] = &ent;
+                g.triggers[g.trigger_count++] = triggers.spawn(Transform3{at}, collider3_box(size * 0.5f, L_TRIGGER, L_PLAYER));
+            } else if (!strcmp(cls, "lift") && g.lift.is_null()) {
+                // Its box is the lift when it is up; it goes down by its height, its top then
+                // where its bottom was. It just misses its shaft's sides.
+                g.lift_top = at.position;
+                g.lift_height = size.y;
+                g.lift_rest = (u32)(lok_float(level3_property(e, ent, "rest"), 3.0f) / (f32)ctx.dt + 0.5f);
+                g.lift_travel = (u32)(lok_float(level3_property(e, ent, "travel"), 2.0f) / (f32)ctx.dt + 0.5f);
+                at.position = at.position - vec3{0.0f, size.y, 0.0f};
+                at.scale = size;
+                vec3 half{size.x * 0.5f - 0.02f, size.y * 0.5f, size.z * 0.5f - 0.02f};
+                g.lift = lifts.spawn(Transform3{at}, collider3_body(collider3_box(half, L_LIFT, L_BODY | L_PLAYER), Body3::Solid, vec3{}, Collider3Carrier), mesh3_of(g.box, g.iron));
+            }
         }
 
         // The torches crackle from where they hang: a sound at each of the level's lights,
-        // heard by distance and side. The level again is its torches again.
+        // heard by distance and side; the lift hums from its top, quietly while it rests.
+        // The level again is its sounds again.
         for (u32 i = 0; i < g.torch_count; ++i) audio3_stop(ctx, g.torches[i]);
         g.torch_count = 0;
         KTable& lights = *ctx.write_ktable("level3.light");
@@ -279,16 +462,36 @@ void on_build(TickContext& ctx, Span<const LevelBuild> builds) {
             crackle.pitch = 0.92f + 0.04f * (f32)(g.torch_count % 5); // no two quite alike
             g.torches[g.torch_count++] = audio3_play(ctx, crackle);
         }
+        if (!g.lift_hum.is_null()) audio3_stop(ctx, g.lift_hum);
+        g.lift_hum = Handle{};
+        if (!g.lift.is_null()) {
+            Sound3Play hum;
+            hum.sound = g.hum; hum.entity = g.lift; hum.at = point3{0.0f, g.lift_height * 0.5f, 0.0f};
+            hum.volume = 0.3f; hum.pitch = 0.85f; hum.min = 2.0f; hum.max = 18.0f; hum.loop = true;
+            g.lift_hum = audio3_play(ctx, hum);
+        }
+
+        // The demo's round of this level, from the way it came in.
+        const char* name = level_name(e, b.level);
+        g.demo_stop = 0;
+        g.demo_riding = -1;
+        if (!strcmp(name, "hall")) g.round = Span<const DemoStep>(k_hall_round, KV_COUNTOF(k_hall_round));
+        else if (!strcmp(name, "deep") && !strcmp(b.entry, "from_crypt")) g.round = Span<const DemoStep>(k_deep_back, KV_COUNTOF(k_deep_back));
+        else if (!strcmp(name, "deep")) g.round = Span<const DemoStep>(k_deep_round, KV_COUNTOF(k_deep_round));
+        else if (!strcmp(name, "crypt")) g.round = Span<const DemoStep>(k_crypt_round, KV_COUNTOF(k_crypt_round));
+        else g.round = Span<const DemoStep>();
 
         KTable& players = *ctx.write_ktable("warren.player");
         bool again = !strcmp(b.entry, "reload") && players.valid(g.player);
         if (again) { KV_INFO("warren", "the level again: the player stays where it stood"); continue; }
         if (players.valid(g.player)) ctx.destroy(g.player);
         point3 feet{2, 0, 2};
-        if (const LokEntity* start = level3_entity_find(e, "start")) feet = level3_entity_placement(*start).position;
-        else KV_WARN("warren", "the level has no entity named 'start': the player starts at (2, 0, 2)");
+        const LokEntity* start = b.entry[0] ? level3_entity_find(e, b.entry) : nullptr;
+        if (!start) start = level3_entity_find(e, "start");
+        if (start) feet = level3_entity_placement(*start).position;
+        else KV_WARN("warren", "the level has no entity named '%s' or 'start': the player starts at (2, 0, 2)", b.entry);
         // Its position is its middle; a little above the floor, and the first ticks land it.
-        Collider3 body = collider3_body(collider3_capsule(agent.radius, agent.height, L_PLAYER, L_WORLD | L_BODY | L_PROP), Body3::Kinematic);
+        Collider3 body = collider3_body(collider3_capsule(agent.radius, agent.height, L_PLAYER, L_WORLD | L_BODY | L_PROP | L_TRIGGER | L_LIFT), Body3::Kinematic);
         Character3 legs = character3_of(agent.step_height, agent.slope_limit, 0.25f);
         g.player = players.spawn(transform3_at(feet + vec3{0, agent.height * 0.5f + 0.02f, 0}), body, Move3{}, MoveResult3{}, legs, Walker{});
         KTable& parts = *ctx.write_ktable("warren.part");
@@ -299,19 +502,23 @@ void on_build(TickContext& ctx, Span<const LevelBuild> builds) {
         parts.spawn(Transform3{}, local3_at(point3{}, quat{}, fit), on, mesh3_of(g.capsule, g.cloth));
         parts.spawn(Transform3{}, local3_at(point3{0, agent.height * 0.5f - 0.12f, -0.08f}, quat{}, vec3{0.34f, 0.34f, 0.34f}), on, mesh3_of(g.sphere, g.skin));
 
-        // The bench: N more, on a lattice over the level's floor, each with its own run of places.
+        // The bench: N more, each on the navmesh nearest a point of a lattice over the
+        // level's floor, each with its own run of places.
         KTable& mobs = *ctx.write_ktable("warren.mob");
         mobs.destroy_all();
         g.mobs.clear();
         Rng seed = Rng::seeded(0x3a77e2, 7);
         aabb3 box = v ? v->statics.box : aabb3{};
         body.layer = L_BODY;
-        body.mask = L_WORLD | L_PLAYER | L_PROP; // the world, the player and the crates, not each other
+        body.mask = L_WORLD | L_PLAYER | L_PROP | L_LIFT; // the world, the player, the crates and the lift, not each other
         for (u32 i = 0; i < g.bench; ++i) {
             u32 side = 1;
             while (side * side < g.bench) ++side;
-            point3 at{box.min.x + 1.5f + (box.max.x - box.min.x - 3.0f) * ((f32)(i % side) + 0.5f) / (f32)side, 1.2f + agent.height * 0.5f,
+            point3 at{box.min.x + 1.5f + (box.max.x - box.min.x - 3.0f) * ((f32)(i % side) + 0.5f) / (f32)side, 1.0f,
                       box.min.z + 1.5f + (box.max.z - box.min.z - 3.0f) * ((f32)(i / side) + 0.5f) / (f32)side};
+            point3 on_mesh;
+            if (nav3_nearest(ctx, g.nav, at, 2.0f, &on_mesh)) at = on_mesh;
+            at.y += agent.height * 0.5f + 0.02f;
             Mob m;
             Transform3 t = transform3_at(at, quat{}, fit);
             m.h = mobs.spawn(t, body, Move3{}, legs, Walker{}, mesh3_of(g.capsule, g.mob));
@@ -340,8 +547,8 @@ void on_build(TickContext& ctx, Span<const LevelBuild> builds) {
             env.fog_color = kDark;
             env.fog_density = 0.02f;
         }
-        KV_INFO("warren", "%s. %u crates to pick.%s", g.demo ? "Demo: the player walks a round by itself" : "Arrows or W A S D walk; a click walks there, or picks a crate",
-                g.prop_count, g.bench ? " The bench's walkers wander by paths." : "");
+        KV_INFO("warren", "the %s. %s. %u props to pick.%s%s", name, g.demo ? "Demo: the player plays by itself" : "Arrows or W A S D walk; a click walks there, or picks a prop",
+                g.prop_count, g.lift.is_null() ? "" : " A lift.", g.bench ? " The bench's walkers wander by paths." : "");
     }
 }
 
@@ -377,8 +584,9 @@ bool warren_startup(Engine& engine, ModuleInstance& self) {
     g->skin = material("warren.skin", color_rgba(0.9f, 0.74f, 0.6f), 0.7f);
     g->wood = material("warren.crate", color_rgba(0.5f, 0.33f, 0.16f), 0.75f);
     g->mob = material("warren.mob", color_rgba(0.6f, 0.2f, 0.18f), 0.8f);
-    if (!input_actions(engine, k_actions)) return false;
-    static constinit const LevelDesc k_levels[] = {{"hall", "warren/maps/hall.lok", 0}};
+    g->iron = material("warren.lift", color_rgba(0.22f, 0.24f, 0.27f), 0.45f);
+    g->font = asset_load_font(engine, KV_DEJAVU_SANS, 22.0f);
+    if (g->font.is_null() || !input_actions(engine, k_actions)) return false;
     LevelConfig levels;
     levels.levels = k_levels;
     levels.load = level3_load;
@@ -397,21 +605,28 @@ constinit const KTableDesc k_ktables[] = {
     // What the player is drawn as: rows under it, which no tick reads.
     {.name = ".part", .components = "Transform3, Local3, Parent, Mesh3", .capacity = 16, .cosmetic = true},
     {.name = ".prop", .components = "Transform3, Collider3, Mesh3", .capacity = kProps},
+    {.name = ".trigger", .components = "Transform3, Collider3", .capacity = kTriggers},
+    {.name = ".lift", .components = "Transform3, Collider3, Mesh3", .capacity = 2},
     {.name = ".mob", .components = "Transform3, Collider3, Move3, Character3, Walker, Mesh3", .capacity = kBenchMax},
+    // The HUD's label: words on the screen, which no tick reads.
+    {.name = ".hud", .components = "Transform2, Text", .capacity = 2, .cosmetic = true},
 };
 
 constinit const SystemDesc k_systems[] = {
-    {.name = ".demo", .phase = Phase::Input, .fn = warren_demo, .reads = ".player, .prop", .before = "input.sample", .main_thread = true},
+    {.name = ".demo", .phase = Phase::Input, .fn = warren_demo, .reads = ".player, .prop, .lift", .before = "input.sample", .main_thread = true},
+    {.name = ".lift", .phase = Phase::Sim, .fn = warren_lift, .writes = ".lift", .appends = "audio3.sounds"},
     {.name = ".walk", .phase = Phase::Sim, .fn = warren_walk,
-     .reads = "input.actions, camera3.pointer, *[Collider3].Collider3, .prop.Transform3",
+     .reads = "input.actions, camera3.pointer, *[Collider3].Collider3, .prop.Transform3, .lift.Transform3, .trigger.Transform3",
      .writes = ".player, .mob, nav3.query",
      .appends = "debug3.shapes"},
+    {.name = ".hud", .phase = Phase::PostSim, .fn = warren_hud, .writes = ".hud", .before = "scene.compose"}, // it may spawn the label, which compose then places
 };
 constinit const HandlerDesc k_handlers[] = {
     {.name = ".exit", KV_ON(ExitRequested, on_exit), .phase = Phase::PreSim},
+    {.name = ".door", KV_ON(Overlap3Begin, on_door), .phase = Phase::Sim},
     {.name = ".loading", KV_ON(LevelLoading, on_loading), .phase = Phase::Sim},
     {.name = ".build", KV_ON(LevelBuild, on_build), .phase = Phase::Sim,
-     .writes = ".player, .part, .prop, .mob, level3.root, level3.piece, level3.light, camera3.camera, audio3.listener",
+     .writes = ".player, .part, .prop, .trigger, .lift, .mob, level3.root, level3.piece, level3.light, camera3.camera, audio3.listener, nav3.query",
      .appends = "audio3.sounds"},
 };
 

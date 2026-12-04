@@ -1,18 +1,28 @@
 # warren
 
-3D slice 3's example: a small dungeon, laid out in Tiled from a kit made in Blender, cooked
-by goldberg into a level, and walked. A hall ten cells by eight, walled round, with a
-doorway, two pillars and a dais a meter up, reached by stairs and by a ramp. The player is
-a capsule with a character controller (`collision3`'s `Character3`). A click on the ground
-walks it there by the level's navmesh (`nav3`), round the pillars and up the stairs; a
-click on a crate picks it. The arrows, W A S D or a stick walk it directly and drop the
-path. It slides along the walls, climbs the stairs a step at a time, walks the ramp, and
-follows the ground down again. The camera follows from a fixed angle, the light is the
-level's own torches, and each torch crackles from where it hangs (`audio3`), louder and to
-one side as the player nears it.
+3D slice 3's example: a small dungeon of three levels, two laid out in Tiled from a kit
+made in Blender and one saved whole from Blender as a glTF scene, cooked by goldberg and
+walked, with doors between them.
+
+- **The hall**: ten cells by eight, walled round, with two pillars, two crates and a dais a
+  meter up, reached by stairs and by a ramp. Its doorway, north, leads to the deep.
+- **The deep**: eight cells by ten, a gallery 2 m up along its north wall reached by two
+  flights of stairs and by a lift, and a room of crates. Doorways lead back to the hall
+  (south) and on to the crypt (west).
+- **The crypt**: a room 12 m by 10 with a tomb, four pillars, and an altar on a platform
+  up a step; its doorway leads back to the deep.
+
+The player is a capsule with a character controller (`collision3`'s `Character3`). A click
+on the ground walks it there by the level's navmesh (`nav3`), round the pillars and up the
+stairs; a click on a crate or an urn picks it, and the HUD names it; a click on the lift
+walks onto it. The arrows, W A S D or a stick walk it directly and drop the path. It slides
+along the walls, climbs the stairs a step at a time, walks the ramp, rides the lift, and
+follows the ground down again. Walking into a doorway is the next level. The camera follows
+from a fixed angle, the light is the level's own torches, each torch crackles from where it
+hangs and the lift hums, louder and higher while it moves (`audio3`).
 
     build/linux-dev/bin/warren              # click to walk; arrows or W A S D walk
-    build/linux-dev/bin/warren --demo       # the demo clicks its way round: up the stairs, along the dais, down the ramp, a crate now and then
+    build/linux-dev/bin/warren --demo       # the demo clicks its way round each level and through the doors
     build/linux-dev/bin/warren --bench 100  # 100 more walkers, each wandering from place to place by its own paths
 
 In a dev build the CLI shows what is under it: `nav3 draw mesh`, `nav3 draw path`,
@@ -36,52 +46,76 @@ same anywhere; make it again when a piece is added:
 
     build/linux-dev/bin/viewer3 examples/warren/assets/kit/kit.glb --tileset
 
-**The map** (`assets/maps/hall.tmj`) places the tiles: a tile layer is a floor (its `y`
-property its height in meters), Tiled's rotations turn a piece, and an object layer holds
-the spawn point (`start`, class `spawn`), a trigger, two crates (class `prop`) and the
-torches (class `light`). The
-first one was written by `make_maps.py`; it is Tiled's from there.
+**The Tiled maps** (`assets/maps/hall.tmj`, `deep.tmj`) place the tiles: a tile layer is a
+floor (its `y` property its height in meters; the deep's gallery is a dais on a dais),
+Tiled's rotations turn a piece, and an object layer (with a `y` of its own) holds the
+entities: spawn points (class `spawn`), doors (class `trigger`: `to` the level, `entry` the
+spawn point there, `height` its height), crates (class `prop`), the lift (class `lift`: its
+box is the lift when it is up; `rest` and `travel` in seconds) and the torches (class
+`light`). They were first written by `make_maps.py`; they are Tiled's from there.
 
-**The cook.** A rule types the map `level3.map` (`assets/goldberg.berg`), and goldberg's
-level cook reads it with the kit's `.glb` and writes `hall.lok`: the pieces, the static
-collision baked from the pieces' colliders, the entities, the lights; and `hall.nok`
-beside it, the navmesh baked from that collision for the agent the rules name (`agent_radius`
-and the rest, the player's own numbers). The kit cooks to `kit.mok` on its own.
+**The glTF-scene map** (`assets/maps/crypt.glb`) is a scene made in Blender by script
+(`make_crypt.py`) and committed exported beside its `.blend`, as the kit is. Its drawn
+objects are the level's pieces, their `*_col` children the colliders, the objects with a
+`class` property the entities (an object's mesh bounds are its size, as the trigger's
+are), and the point lights the torches (1.1 W in Blender is the Tiled maps' 60 cd):
 
-**The game** (`src/game.cc`) gives `level` the loader `level3_load`, and in its `LevelBuild`
-handler calls `level3_spawn`, puts the player at `start` and makes a solid box of each
-`prop`; its `LevelLoading` handler loads the navmesh into the level's scope. A click is the
-action `click` (bound to `mouse left`) and the ray in `camera3.pointer`, both recorded, so
-a replay clicks where the player did: `collision3_ray` along it finds a crate or the
-ground, and `nav3_path` the way there.
+    blender -b --factory-startup --python examples/warren/assets/maps/make_crypt.py
+    tools/blend-export.sh examples/warren/assets/maps/crypt.blend examples/warren/assets/maps/crypt.glb
+
+**The cook.** Rules type a Tiled map `level3.map` and a `.glb` under `maps/`
+`level3.scene` (`assets/goldberg.berg`); goldberg's level cooks write `<map>.lok` (the
+pieces, the static collision baked from the colliders, the entities, the lights) and
+`<map>.nok` beside it, the navmesh baked from that collision for the agent the rules name
+(`agent_radius` and the rest, the player's own numbers). The kit cooks to `kit.mok` on its
+own, and the crypt to `crypt.mok` with its level.
+
+**The game** (`src/game.cc`) gives `level` its catalog (`hall`, `deep`, `crypt`) and the
+loader `level3_load`. Its `LevelLoading` handler loads the level's own navmesh into the
+level's scope; its `LevelBuild` handler calls `level3_spawn`, makes each `prop` a solid box,
+each `trigger` a sensor, and the `lift` a solid carrier, and puts the player at the spawn
+point the door named (the transition's `entry`), or `start`. An `Overlap3Begin` of the
+player and a door asks for that door's level. The lift is moved by a Sim system writing its
+`Transform3`, so `collision3` carries what stands on it. A click is the action `click`
+(bound to `mouse left`) and the ray in `camera3.pointer`, both recorded, so a replay clicks
+where the player did: `collision3_ray` along it finds a prop, the lift or the ground, and
+`nav3_path` the way there. The HUD is a `sprite_text` label in screen space: the level and
+the prop last picked.
 
 ## The demo and the recording
 
 `--demo` plays as a player would, through the input: it holds the stick still and clicks,
-by the `click` action and a pointer ray, at the next place of its round and now and then at
-a crate. So a recording of it (`--record FILE`) is a recording of clicks, and
-`tests/replays/round.kvr` is one: 2,400 ticks with 20 walkers. `tools/determinism-check.sh`
-replays it on 1 and 16 threads, in debug, dev and ship, and on the CPU renderer, and every
-replay must match its hashes: the walk, the paths and the picks come out the same.
+by the `click` action and a pointer ray, at the next place of its round of the level, at a
+crate now and then, at the lift (and stays on until the lift has carried it to its other
+end), and at last at a doorway. So a recording of it (`--record FILE`) is a recording of
+clicks, and `tests/replays/round.kvr` is one: 3,600 ticks with 20 walkers, through the
+hall, the deep, the crypt, the deep again and back into the hall.
+`tools/determinism-check.sh` replays it on 1 and 16 threads, in debug, dev and ship, and on
+the CPU renderer, and every replay must match its hashes: the walk, the lift, the paths,
+the picks and the doors come out the same.
 
-    build/linux-dev/bin/warren --replay examples/warren/tests/replays/round.kvr
+    build/linux-dev/bin/warren --replay examples/warren/tests/replays/round.kvr --run-ticks 3600
 
 ## Live
 
-With `goldberg watch` running on the game's roots, a save in Tiled is the level in the
-running game a moment later, the player where it stood:
+With `goldberg watch` running on the game's roots, a save in Tiled is the
+level in the running game a moment later, the player where it stood:
 
     build/linux-dev/bin/goldberg watch --roots build/linux-dev/goldberg/warren.roots &
     build/linux-dev/bin/warren
 
 ## What it uses
 
-`level` and `level3` (the level), `collision3` (the character, the static world, the ray a
-click is), `nav3` (the paths), `lok` (the level file), `model3` and `mesh3` (the kit's
-pieces and the player's shapes), `light3` (the torches), `camera3` (the view and the
-pointer), `audio3` (the torches' sound; `assets/sounds/make_sounds.py` makes the file), `platform_hid` (the `move` and `click` actions), `asset_live` (the reload).
+`level` and `level3` (the levels and the doors' transitions), `collision3` (the character,
+the static world, the ray a click is, the doors' sensors, the lift's carrying), `nav3` (the
+paths), `lok` (the level file), `model3` and `mesh3` (the pieces and the player's shapes),
+`light3` (the torches), `camera3` (the view and the pointer), `audio3` (the torches' sound
+and the lift's hum; `assets/sounds/make_sounds.py` makes the files), `sprite_text` and
+`dejavu` (the HUD), `platform_hid` (the `move` and `click` actions), `asset_live` (the
+reload).
 
 ## Not yet
 
-The rest of 3D slice 3's example: a second map and a door between them, a lift and its
-hum, a map from a glTF scene, and the picked prop named on screen.
+- No one has listened to the torches or the hum: every run so far was silent.
+- A click by a real mouse has not been tried by hand since the demo took the input's path.
+- Windows and macOS (3D slice 3's milestone 8).

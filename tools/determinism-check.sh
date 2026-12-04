@@ -34,7 +34,7 @@ warren() {
         for r in examples/warren/tests/replays/*.kvr; do
             # --run-ticks: the recording's length. A replay at its file's end goes on for whoever
             # is watching; warren has no end of its own to quit at.
-            line=$(SDL_AUDIODRIVER=dummy timeout 60 "$exe" --replay "$r" --rate 4 --no-vsync --run-ticks 2400 "$@" 2>&1 | grep 'frameloop: replay: ' | tail -1)
+            line=$(SDL_AUDIODRIVER=dummy timeout 90 "$exe" --replay "$r" --rate 4 --no-vsync --run-ticks 3600 "$@" 2>&1 | grep 'frameloop: replay: ' | tail -1)
             echo "warren $(basename "$r") $name: ${line#*replay: }"
             case "$line" in *matched*) ;; *) failed=1 ;; esac
         done
