@@ -445,7 +445,7 @@ surprises, the next slice starts on Linux when one closes there, and the ports c
    in Tiled from a Blender kit, a click on the ground walks it there around the walls by
    the navmesh, a ray picks what's under the mouse, and a replay of it hashes the same on
    Linux, Windows and macOS.
-4. **Skins.** Skins, clips, the player with crossfades, sockets, GPU and CPU skinning, poses
+4. **Skins** ([3D-Slice-4-PRD.md](3D-Slice-4-PRD.md); draft). Skins, clips, the player with crossfades, sockets, GPU and CPU skinning, poses
    in the sim when asked.
    *Done when* a Mixamo character, through Blender, walks and runs with a crossfade and
    carries a sword in its hand, the same on every backend.
