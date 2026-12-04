@@ -281,7 +281,43 @@ void cook_materials(GltfCook& c) {
 // A triangle list's corners as floats, before quantizing.
 struct Corner {
     f32 pos[3], nrm[3], tan[4], uv0[2], uv1[2], col[4];
+    MokSkinVertex skin; // with joints: its four, quantized
 };
+
+// A vertex's joints and weights, from as many JOINTS_n/WEIGHTS_n sets as it has: the four
+// heaviest kept (ties to the lower joint), made to sum to one, quantized to bytes that sum
+// to exactly 255, the remainder on the heaviest. False when a kept joint is past 255 (a
+// skin has at most 240). `more` is set when a vertex had more than four weights.
+bool skin_vertex(const u32* joints, const f32* weights, u32 n, MokSkinVertex* out, bool* more) {
+    // Every (joint, weight) with weight, heaviest first, ties to the lower joint: at most
+    // sixteen, so a plain insertion sort.
+    u32 j[16];
+    f32 w[16];
+    u32 m = 0;
+    for (u32 i = 0; i < n && i < 16; ++i) {
+        if (!(weights[i] > 0.0f)) continue;
+        u32 at = m++;
+        while (at > 0 && (weights[i] > w[at - 1] || (weights[i] == w[at - 1] && joints[i] < j[at - 1]))) { j[at] = j[at - 1]; w[at] = w[at - 1]; --at; }
+        j[at] = joints[i];
+        w[at] = weights[i];
+    }
+    if (m > 4) *more = true;
+    u32 kept = m < 4 ? m : 4;
+    *out = MokSkinVertex{};
+    if (!kept) { out->weights[0] = 255; return true; } // no weight at all: the first joint has it
+    f32 sum = 0.0f;
+    for (u32 k = 0; k < kept; ++k) sum += w[k];
+    i32 total = 0;
+    for (u32 k = 0; k < kept; ++k) {
+        if (j[k] > 255) return false;
+        i32 q = (i32)(w[k] / sum * 255.0f + 0.5f);
+        out->joints[k] = (u8)j[k];
+        out->weights[k] = (u8)(q < 0 ? 0 : q > 255 ? 255 : q);
+        total += out->weights[k];
+    }
+    out->weights[0] = (u8)((i32)out->weights[0] + (255 - total));
+    return true;
+}
 
 struct MikkUser {
     Array<Corner>* corners;
@@ -316,7 +352,7 @@ const cgltf_accessor* attr(const cgltf_primitive& p, cgltf_attribute_type type, 
 
 // One primitive into the writer: read, expanded to a triangle list, normals and tangents made
 // where it has none and needs them, quantized, welded, put in meshoptimizer's orders.
-bool cook_primitive(GltfCook& c, const cgltf_primitive& p, u32 mesh_index, u32 prim_index) {
+bool cook_primitive(GltfCook& c, const cgltf_primitive& p, u32 mesh_index, u32 prim_index, bool skinned) {
     if (p.type != cgltf_primitive_type_triangles) {
         sayf(c.o, "mesh %u primitive %u: not triangles (points, lines or strips), left out", mesh_index, prim_index);
         return true;
@@ -329,6 +365,17 @@ bool cook_primitive(GltfCook& c, const cgltf_primitive& p, u32 mesh_index, u32 p
     const cgltf_accessor* uv0 = attr(p, cgltf_attribute_type_texcoord, 0);
     const cgltf_accessor* uv1 = attr(p, cgltf_attribute_type_texcoord, 1);
     const cgltf_accessor* col = attr(p, cgltf_attribute_type_color, 0);
+    // Joints and weights, in as many sets as it has, when it is drawn by a skin.
+    const cgltf_accessor* jsets[4] = {};
+    const cgltf_accessor* wsets[4] = {};
+    u32 sets = 0;
+    while (skinned && sets < 4 && attr(p, cgltf_attribute_type_joints, (int)sets) && attr(p, cgltf_attribute_type_weights, (int)sets)) {
+        jsets[sets] = attr(p, cgltf_attribute_type_joints, (int)sets);
+        wsets[sets] = attr(p, cgltf_attribute_type_weights, (int)sets);
+        ++sets;
+    }
+    if (skinned && !sets) sayf(c.o, "mesh %u primitive %u: drawn by a skin and has no JOINTS_0 and WEIGHTS_0: drawn unskinned", mesh_index, prim_index);
+    bool more_than_four = false;
     bool normal_mapped = p.material && p.material->normal_texture.texture;
     usize n = p.indices ? p.indices->count : pos->count;
     if (n % 3) { sayf(c.o, "mesh %u primitive %u: %u indices, not whole triangles", mesh_index, prim_index, (u32)n); c.failed = true; return false; }
@@ -344,6 +391,20 @@ bool cook_primitive(GltfCook& c, const cgltf_primitive& p, u32 mesh_index, u32 p
         if (tan) cgltf_accessor_read_float(tan, v, k.tan, 4);
         if (uv0) cgltf_accessor_read_float(uv0, v, k.uv0, 2);
         if (uv1) cgltf_accessor_read_float(uv1, v, k.uv1, 2); else { k.uv1[0] = k.uv0[0]; k.uv1[1] = k.uv0[1]; }
+        if (sets) {
+            u32 js[16];
+            f32 ws[16];
+            for (u32 s = 0; s < sets; ++s) {
+                cgltf_uint ju[4] = {0, 0, 0, 0};
+                cgltf_accessor_read_uint(jsets[s], v, ju, 4);
+                cgltf_accessor_read_float(wsets[s], v, ws + s * 4, 4);
+                for (u32 q = 0; q < 4; ++q) js[s * 4 + q] = (u32)ju[q];
+            }
+            if (!skin_vertex(js, ws, sets * 4, &k.skin, &more_than_four)) {
+                sayf(c.o, "mesh %u primitive %u: a joint index past 255", mesh_index, prim_index);
+                corners.free(); c.failed = true; return false;
+            }
+        }
         k.col[0] = k.col[1] = k.col[2] = k.col[3] = 1.0f;
         if (col) {
             cgltf_size comps = cgltf_num_components(col->type);
@@ -407,21 +468,37 @@ bool cook_primitive(GltfCook& c, const cgltf_primitive& p, u32 mesh_index, u32 p
             v.color[q] = (u8)(i32)(x * 255.0f + 0.5f);
         }
     }
+    if (more_than_four) sayf(c.o, "mesh %u primitive %u: vertices with more than four weights keep their heaviest four", mesh_index, prim_index);
+    // The skin stream beside them, when there is one.
+    Array<MokSkinVertex> skin;
+    skin.alloc = mem_general();
+    if (sets) {
+        skin.resize_fill(corners.len, MokSkinVertex{});
+        for (u32 i = 0; i < corners.len; ++i) skin[i] = corners[i].skin;
+    }
     corners.free();
-    // Welded: corners whose quantized bytes are equal are one vertex.
+    // Welded: corners whose quantized bytes are equal (both streams) are one vertex.
     Array<u32> remap;
     remap.alloc = mem_general();
     remap.resize_fill(verts.len, 0u);
-    usize unique = meshopt_generateVertexRemap(remap.data, nullptr, verts.len, verts.data, verts.len, sizeof(MokVertex));
+    meshopt_Stream streams[2] = {{verts.data, sizeof(MokVertex), sizeof(MokVertex)}, {skin.data, sizeof(MokSkinVertex), sizeof(MokSkinVertex)}};
+    usize unique = meshopt_generateVertexRemapMulti(remap.data, nullptr, verts.len, verts.len, streams, sets ? 2 : 1);
     Array<MokVertex> uv;
     uv.alloc = mem_general();
     uv.resize_fill((u32)unique, MokVertex{});
     meshopt_remapVertexBuffer(uv.data, verts.data, verts.len, sizeof(MokVertex), remap.data);
+    Array<MokSkinVertex> us;
+    us.alloc = mem_general();
+    if (sets) {
+        us.resize_fill((u32)unique, MokSkinVertex{});
+        meshopt_remapVertexBuffer(us.data, skin.data, verts.len, sizeof(MokSkinVertex), remap.data);
+    }
     Array<u32> idx;
     idx.alloc = mem_general();
     idx.resize_fill(verts.len, 0u);
     meshopt_remapIndexBuffer(idx.data, nullptr, verts.len, remap.data);
     verts.free();
+    skin.free();
     remap.free();
     // The orders: the vertex cache, then overdraw (on the decoded positions), then fetch.
     meshopt_optimizeVertexCache(idx.data, idx.data, idx.len, uv.len);
@@ -435,7 +512,19 @@ bool cook_primitive(GltfCook& c, const cgltf_primitive& p, u32 mesh_index, u32 p
     }
     meshopt_optimizeOverdraw(idx.data, idx.data, idx.len, fpos.data, uv.len, sizeof(f32) * 3, 1.05f);
     fpos.free();
-    meshopt_optimizeVertexFetch(uv.data, idx.data, idx.len, uv.data, uv.len, sizeof(MokVertex));
+    if (sets) { // the fetch order, the same for both streams
+        Array<u32> fetch;
+        fetch.alloc = mem_general();
+        fetch.resize_fill(uv.len, 0u);
+        usize kept = meshopt_optimizeVertexFetchRemap(fetch.data, idx.data, idx.len, uv.len);
+        meshopt_remapIndexBuffer(idx.data, idx.data, idx.len, fetch.data);
+        meshopt_remapVertexBuffer(uv.data, uv.data, uv.len, sizeof(MokVertex), fetch.data);
+        meshopt_remapVertexBuffer(us.data, us.data, us.len, sizeof(MokSkinVertex), fetch.data);
+        uv.len = us.len = (u32)kept;
+        fetch.free();
+    } else {
+        meshopt_optimizeVertexFetch(uv.data, idx.data, idx.len, uv.data, uv.len, sizeof(MokVertex));
+    }
     // Into the writer.
     MokPrimitive pr{};
     pr.material = p.material ? (u32)(p.material - c.data->materials) : kMokNone;
@@ -449,8 +538,10 @@ bool cook_primitive(GltfCook& c, const cgltf_primitive& p, u32 mesh_index, u32 p
     pr.box_max[0] = box.max.x; pr.box_max[1] = box.max.y; pr.box_max[2] = box.max.z;
     sphere3 s = sphere3_of(box);
     pr.sphere[0] = s.center.x; pr.sphere[1] = s.center.y; pr.sphere[2] = s.center.z; pr.sphere[3] = s.radius;
-    pr.flags = (tangents ? kMokHasTangents : 0u) | (col ? kMokHasColors : 0u) | (uv1 ? kMokHasUv1 : 0u);
+    pr.flags = (tangents ? kMokHasTangents : 0u) | (col ? kMokHasColors : 0u) | (uv1 ? kMokHasUv1 : 0u) | (sets ? kMokHasSkin : 0u);
+    pr.first_skin_vertex = sets ? c.w.skin_vertices.len : 0;
     for (const MokVertex& v : uv) c.w.vertices.push(v);
+    for (const MokSkinVertex& v : us) c.w.skin_vertices.push(v);
     if (pr.index_width == 2) {
         u8* dst = c.w.indices.push_n(idx.len * 2);
         for (u32 i = 0; i < idx.len; ++i) { u16 x = (u16)idx[i]; memcpy(dst + i * 2, &x, 2); }
@@ -459,6 +550,7 @@ bool cook_primitive(GltfCook& c, const cgltf_primitive& p, u32 mesh_index, u32 p
     }
     c.w.primitives.push(pr);
     uv.free();
+    us.free();
     idx.free();
     return true;
 }
@@ -702,7 +794,7 @@ void cook_nodes(GltfCook& c) {
         r.translation[0] = p.position.x; r.translation[1] = p.position.y; r.translation[2] = p.position.z;
         r.rotation[0] = p.rotation.x; r.rotation[1] = p.rotation.y; r.rotation[2] = p.rotation.z; r.rotation[3] = p.rotation.w;
         r.scale[0] = p.scale.x; r.scale[1] = p.scale.y; r.scale[2] = p.scale.z;
-        if (nd.skin) sayf(c.o, "node %u: a skin, left out until 3D slice 4 (its mesh is kept, unskinned)", (u32)i);
+        r.skin = nd.skin && r.mesh != kMokNone ? (u32)(nd.skin - c.data->skins) : kMokNone;
         c.w.nodes.push(r);
     }
     const cgltf_scene* scene = c.data->scene ? c.data->scene : c.data->scenes_count ? &c.data->scenes[0] : nullptr;
@@ -713,6 +805,111 @@ void cook_nodes(GltfCook& c) {
     }
 }
 
+
+// ---- skins and clips (3D slice 4) -------------------------------------------------------------
+
+// The skins: each its joints (nodes) and their inverse binds, identity where glTF gives none.
+void cook_skins(GltfCook& c) {
+    for (cgltf_size i = 0; i < c.data->skins_count && !c.failed; ++i) {
+        const cgltf_skin& sk = c.data->skins[i];
+        if (sk.joints_count == 0 || sk.joints_count > kMokMaxJoints) {
+            sayf(c.o, "skin %u: %u joints, where a skin has 1 to %u", (u32)i, (u32)sk.joints_count, kMokMaxJoints);
+            c.failed = true;
+            return;
+        }
+        MokSkin r{};
+        r.name = sk.name ? c.w.add_string(sk.name) : kMokNone;
+        r.first_joint = c.w.skin_joints.len;
+        r.joint_count = (u32)sk.joints_count;
+        r.skeleton = sk.skeleton ? (u32)(sk.skeleton - c.data->nodes) : kMokNone;
+        for (cgltf_size j = 0; j < sk.joints_count; ++j) {
+            c.w.skin_joints.push((u32)(sk.joints[j] - c.data->nodes));
+            affine3 ib{};
+            if (sk.inverse_bind_matrices) {
+                f32 m[16];
+                cgltf_accessor_read_float(sk.inverse_bind_matrices, j, m, 16);
+                ib = affine3_of(mat4{vec4{m[0], m[1], m[2], m[3]}, vec4{m[4], m[5], m[6], m[7]}, vec4{m[8], m[9], m[10], m[11]}, vec4{m[12], m[13], m[14], m[15]}});
+            }
+            c.w.inverse_binds.push(ib);
+        }
+        c.w.skins.push(r);
+    }
+}
+
+// The animations as clips: a track a channel on a node's translation, rotation or scale,
+// step or linear, its keys as authored. Rotation keys are made unit, each in the hemisphere
+// of the one before. Morph weights, cubic splines and keys before time zero are said and
+// left out.
+void cook_clips(GltfCook& c) {
+    bool said_weights = false, said_cubic = false, said_negative = false;
+    for (cgltf_size a = 0; a < c.data->animations_count; ++a) {
+        const cgltf_animation& an = c.data->animations[a];
+        MokClip clip{};
+        char name[32];
+        format(name, sizeof name, "clip%u", (u32)a);
+        clip.name = c.w.add_string(an.name && an.name[0] ? an.name : name);
+        clip.first_track = c.w.tracks.len;
+        for (cgltf_size ch = 0; ch < an.channels_count; ++ch) {
+            const cgltf_animation_channel& chan = an.channels[ch];
+            const cgltf_animation_sampler& smp = *chan.sampler;
+            if (!chan.target_node) continue;
+            MokTrack t{};
+            switch (chan.target_path) {
+                case cgltf_animation_path_type_translation: t.channel = (u32)MokChannel::Translation; break;
+                case cgltf_animation_path_type_rotation: t.channel = (u32)MokChannel::Rotation; break;
+                case cgltf_animation_path_type_scale: t.channel = (u32)MokChannel::Scale; break;
+                default:
+                    if (!said_weights) sayf(c.o, "animation %u: morph weights, left out", (u32)a);
+                    said_weights = true;
+                    continue;
+            }
+            if (smp.interpolation == cgltf_interpolation_type_cubic_spline) {
+                if (!said_cubic) sayf(c.o, "animation %u: a cubic spline track, left out (step and linear are read)", (u32)a);
+                said_cubic = true;
+                continue;
+            }
+            t.interp = smp.interpolation == cgltf_interpolation_type_step ? (u32)MokInterp::Step : (u32)MokInterp::Linear;
+            u32 width = t.channel == (u32)MokChannel::Rotation ? 4 : 3;
+            u32 keys = (u32)smp.input->count;
+            if (!keys || smp.output->count < keys) continue;
+            bool negative = false;
+            for (u32 k = 0; k < keys; ++k) {
+                f32 at = 0.0f;
+                cgltf_accessor_read_float(smp.input, k, &at, 1);
+                negative = negative || at < 0.0f;
+            }
+            if (negative) {
+                if (!said_negative) sayf(c.o, "animation %u: keys before time zero, their track left out", (u32)a);
+                said_negative = true;
+                continue;
+            }
+            u32 node = (u32)(chan.target_node - c.data->nodes);
+            t.node = node;
+            t.node_name = c.w.add_string(chan.target_node->name ? chan.target_node->name : "");
+            t.first_key = c.w.key_times.len;
+            t.key_count = keys;
+            t.first_value = c.w.key_values.len;
+            f32 last[4] = {0, 0, 0, 0};
+            for (u32 k = 0; k < keys; ++k) {
+                f32 at = 0.0f, v[4] = {0, 0, 0, 0};
+                cgltf_accessor_read_float(smp.input, k, &at, 1);
+                cgltf_accessor_read_float(smp.output, k, v, width);
+                if (width == 4) {
+                    quat q = normalize(quat{v[0], v[1], v[2], v[3]});
+                    if (k && q.x * last[0] + q.y * last[1] + q.z * last[2] + q.w * last[3] < 0.0f) q = quat{-q.x, -q.y, -q.z, -q.w};
+                    v[0] = q.x; v[1] = q.y; v[2] = q.z; v[3] = q.w;
+                    memcpy(last, v, sizeof last);
+                }
+                c.w.key_times.push(at);
+                for (u32 q = 0; q < width; ++q) c.w.key_values.push(v[q]);
+                if (at > clip.duration) clip.duration = at;
+            }
+            c.w.tracks.push(t);
+        }
+        clip.track_count = c.w.tracks.len - clip.first_track;
+        c.w.clips.push(clip);
+    }
+}
 
 // The glTF cook in its steps, so that the level cooks can stop between them: the file
 // parsed and its buffers in; its materials, meshes, nodes and colliders into the writer; the
@@ -757,14 +954,22 @@ bool gltf_build(GltfCook& c, bool textures = true) {
         mm.first_primitive = c.w.primitives.len;
         // A mesh no drawn node uses (a collider's alone, or nobody's) keeps its place and has
         // no primitives. One that no node names at all is drawn as before: a tool may ask for it.
-        bool used = false, drawn = false;
+        // Skinned when a node draws it by a skin; then every node that draws it must.
+        bool used = false, drawn = false, skinned = false, bare = false;
         for (cgltf_size n = 0; n < c.data->nodes_count; ++n)
-            if (c.data->nodes[n].mesh == &mesh) { used = true; drawn = drawn || node_drawn(c, (u32)n); }
-        for (cgltf_size p = 0; p < mesh.primitives_count && !c.failed && (drawn || !used); ++p) cook_primitive(c, mesh.primitives[p], (u32)m, (u32)p);
+            if (c.data->nodes[n].mesh == &mesh) {
+                used = true;
+                drawn = drawn || node_drawn(c, (u32)n);
+                if (node_drawn(c, (u32)n)) { skinned = skinned || c.data->nodes[n].skin; bare = bare || !c.data->nodes[n].skin; }
+            }
+        if (skinned && bare) { sayf(c.o, "mesh %u is drawn by a skin and without one: a mesh drawn both ways is not cooked", (u32)m); c.failed = true; }
+        for (cgltf_size p = 0; p < mesh.primitives_count && !c.failed && (drawn || !used); ++p) cook_primitive(c, mesh.primitives[p], (u32)m, (u32)p, skinned);
         mm.primitive_count = c.w.primitives.len - mm.first_primitive;
         c.w.meshes.push(mm);
     }
     if (!c.failed && textures) cook_nodes(c);
+    if (!c.failed && textures) cook_skins(c);
+    if (!c.failed && textures) cook_clips(c);
     if (!c.failed) cook_colliders(c);
     return !c.failed;
 }

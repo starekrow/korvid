@@ -85,6 +85,81 @@ vec3 mok_oct_decode(const i16 in[2]) {
 
 // ---- reading ----------------------------------------------------------------------------------
 
+namespace {
+
+bool finite(f32 x) { return (math_bits::of(x) & 0x7F800000u) != 0x7F800000u; }
+
+// Skins: joints that are nodes, each skin at most kMokMaxJoints; every skinned primitive's
+// stream in the file, drawn only under nodes with a skin, its joints below every such skin's
+// count and its weights summing to 255.
+bool skins_ok(const MokView& v, const char** why) {
+    for (const MokSkin& sk : v.skins) {
+        if ((sk.name != kMokNone && sk.name >= v.strings_size) || (sk.skeleton != kMokNone && sk.skeleton >= v.nodes.len)) return fail(why, "a skin's fields"), false;
+        if (sk.joint_count == 0 || sk.joint_count > kMokMaxJoints || sk.first_joint > v.skin_joints.len || sk.joint_count > v.skin_joints.len - sk.first_joint)
+            return fail(why, "a skin's joints"), false;
+        for (u32 j = 0; j < sk.joint_count; ++j)
+            if (v.skin_joints[sk.first_joint + j] >= v.nodes.len) return fail(why, "a skin's joint that is not a node"), false;
+    }
+    for (const MokPrimitive& pr : v.primitives) {
+        if (!(pr.flags & kMokHasSkin)) continue;
+        if (pr.first_skin_vertex > v.skin_vertices.len || pr.vertex_count > v.skin_vertices.len - pr.first_skin_vertex) return fail(why, "a primitive's skin stream"), false;
+        for (u32 i = 0; i < pr.vertex_count; ++i) {
+            const MokSkinVertex& sv = v.skin_vertices[pr.first_skin_vertex + i];
+            if ((u32)sv.weights[0] + sv.weights[1] + sv.weights[2] + sv.weights[3] != 255) return fail(why, "a skinned vertex's weights do not sum to 255"), false;
+        }
+    }
+    for (const MokNode& nd : v.nodes) {
+        if (nd.mesh == kMokNone) continue;
+        const MokMesh& m = v.meshes[nd.mesh];
+        for (u32 k = 0; k < m.primitive_count; ++k) {
+            const MokPrimitive& pr = v.primitives[m.first_primitive + k];
+            if (!(pr.flags & kMokHasSkin)) continue;
+            if (nd.skin == kMokNone) return fail(why, "a skinned mesh under a node with no skin"), false;
+            u32 joints = v.skins[nd.skin].joint_count;
+            for (u32 i = 0; i < pr.vertex_count; ++i) {
+                const MokSkinVertex& sv = v.skin_vertices[pr.first_skin_vertex + i];
+                for (u32 j = 0; j < 4; ++j)
+                    if (sv.weights[j] && sv.joints[j] >= joints) return fail(why, "a skinned vertex's joint past its skin's"), false;
+            }
+        }
+    }
+    return true;
+}
+
+// Clips: tracks in the file, on a node of it or by name, of a known channel and
+// interpolation; keys in the file, times finite from 0 and never going back, values finite,
+// rotations unit.
+bool clips_ok(const MokView& v, const char** why) {
+    for (const MokClip& cl : v.clips) {
+        if (cl.name >= v.strings_size || !finite(cl.duration) || cl.duration < 0.0f) return fail(why, "a clip's fields"), false;
+        if (cl.first_track > v.tracks.len || cl.track_count > v.tracks.len - cl.first_track) return fail(why, "a clip's tracks"), false;
+    }
+    for (const MokTrack& t : v.tracks) {
+        if ((t.node != kMokNone && t.node >= v.nodes.len) || t.node_name >= v.strings_size) return fail(why, "a track's node"), false;
+        if (t.channel > (u32)MokChannel::Scale || t.interp > (u32)MokInterp::Linear) return fail(why, "a track's channel or interpolation"), false;
+        u32 width = t.channel == (u32)MokChannel::Rotation ? 4 : 3;
+        if (t.key_count == 0 || t.first_key > v.key_times.len || t.key_count > v.key_times.len - t.first_key) return fail(why, "a track's key times"), false;
+        if (t.first_value > v.key_values.len || (u64)t.key_count * width > v.key_values.len - t.first_value) return fail(why, "a track's key values"), false;
+        f32 last = 0.0f;
+        for (u32 k = 0; k < t.key_count; ++k) {
+            f32 at = v.key_times[t.first_key + k];
+            if (!finite(at) || at < last) return fail(why, "a track's key times go back"), false;
+            last = at;
+        }
+        for (u32 k = 0; k < t.key_count * width; ++k)
+            if (!finite(v.key_values[t.first_value + k])) return fail(why, "a track's key value is not finite"), false;
+        if (width == 4)
+            for (u32 k = 0; k < t.key_count; ++k) {
+                const f32* q = &v.key_values[t.first_value + k * 4];
+                f32 l = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3];
+                if (l < 0.99f || l > 1.01f) return fail(why, "a track's rotation key is not unit"), false;
+            }
+    }
+    return true;
+}
+
+} // namespace
+
 bool mok_read(const u8* data, usize size, MokView* out, const char** why) {
     *out = MokView{};
     if (!data || ((usize)data & 15) != 0) return fail(why, "the bytes are not 16-aligned"), false;
@@ -147,6 +222,23 @@ bool mok_read(const u8* data, usize size, MokView* out, const char** why) {
     v.collider_edges_size = edge_bytes;
     if (!items(MokSection::ColliderIndices, sizeof(u32), &p, &n)) return fail(why, "the collider indices' size"), false;
     v.collider_indices = Span<const u32>((const u32*)p, n);
+    if (!items(MokSection::Skins, sizeof(MokSkin), &p, &n)) return fail(why, "the skins' size"), false;
+    v.skins = Span<const MokSkin>((const MokSkin*)p, n);
+    if (!items(MokSection::SkinJoints, sizeof(u32), &p, &n)) return fail(why, "the skin joints' size"), false;
+    v.skin_joints = Span<const u32>((const u32*)p, n);
+    if (!items(MokSection::InverseBinds, sizeof(affine3), &p, &n)) return fail(why, "the inverse binds' size"), false;
+    v.inverse_binds = Span<const affine3>((const affine3*)p, n);
+    if (!items(MokSection::SkinVertices, sizeof(MokSkinVertex), &p, &n)) return fail(why, "the skin vertices' size"), false;
+    v.skin_vertices = Span<const MokSkinVertex>((const MokSkinVertex*)p, n);
+    if (!items(MokSection::Clips, sizeof(MokClip), &p, &n)) return fail(why, "the clips' size"), false;
+    v.clips = Span<const MokClip>((const MokClip*)p, n);
+    if (!items(MokSection::Tracks, sizeof(MokTrack), &p, &n)) return fail(why, "the tracks' size"), false;
+    v.tracks = Span<const MokTrack>((const MokTrack*)p, n);
+    if (!items(MokSection::KeyTimes, sizeof(f32), &p, &n)) return fail(why, "the key times' size"), false;
+    v.key_times = Span<const f32>((const f32*)p, n);
+    if (!items(MokSection::KeyValues, sizeof(f32), &p, &n)) return fail(why, "the key values' size"), false;
+    v.key_values = Span<const f32>((const f32*)p, n);
+    if (v.skin_joints.len != v.inverse_binds.len) return fail(why, "a skin joint without its inverse bind"), false;
 
     auto str_ok = [&](u32 at) { return at == kMokNone || at < v.strings_size; };
     auto tex_ok = [&](const MokTexture& t) { return str_ok(t.path) && t.uv_set < 2 && t.min_filter < 3 && t.wrap_s < 3 && t.wrap_t < 3; };
@@ -176,6 +268,7 @@ bool mok_read(const u8* data, usize size, MokView* out, const char** why) {
         if (!str_ok(nd.name) || !str_ok(nd.extras)) return fail(why, "a node's strings"), false;
         if (nd.mesh != kMokNone && nd.mesh >= v.meshes.len) return fail(why, "a node's mesh"), false;
         if (nd.parent != kMokNone && nd.parent >= v.nodes.len) return fail(why, "a node's parent"), false;
+        if (nd.skin != kMokNone && nd.skin >= v.skins.len) return fail(why, "a node's skin"), false;
     }
     // Acyclic: every chain of parents ends within the node count.
     for (u32 i = 0; i < v.nodes.len; ++i) {
@@ -205,6 +298,7 @@ bool mok_read(const u8* data, usize size, MokView* out, const char** why) {
                 if (v.collider_indices[cl.first_index + i] >= cl.point_count) return fail(why, "a mesh collider's index past its points"), false;
         }
     }
+    if (!skins_ok(v, why) || !clips_ok(v, why)) return false;
     *out = v;
     return true;
 }
@@ -215,12 +309,16 @@ void MokWriter::init(Allocator* a) {
     strings.alloc = a; meshes.alloc = a; primitives.alloc = a; vertices.alloc = a;
     indices.alloc = a; materials.alloc = a; nodes.alloc = a; roots.alloc = a;
     colliders.alloc = a; collider_points.alloc = a; collider_planes.alloc = a; collider_edges.alloc = a; collider_indices.alloc = a;
+    skins.alloc = a; skin_joints.alloc = a; inverse_binds.alloc = a; skin_vertices.alloc = a;
+    clips.alloc = a; tracks.alloc = a; key_times.alloc = a; key_values.alloc = a;
 }
 
 void MokWriter::free() {
     strings.free(); meshes.free(); primitives.free(); vertices.free();
     indices.free(); materials.free(); nodes.free(); roots.free();
     colliders.free(); collider_points.free(); collider_planes.free(); collider_edges.free(); collider_indices.free();
+    skins.free(); skin_joints.free(); inverse_binds.free(); skin_vertices.free();
+    clips.free(); tracks.free(); key_times.free(); key_values.free();
 }
 
 u32 MokWriter::add_string(const char* s) {
@@ -247,22 +345,37 @@ void MokWriter::write(Array<u8>& out) const {
         {MokSection::ColliderPlanes, collider_planes.len, collider_planes.data, (u64)collider_planes.len * sizeof(plane3)},
         {MokSection::ColliderEdges, collider_edges.len, collider_edges.data, collider_edges.len},
         {MokSection::ColliderIndices, collider_indices.len, collider_indices.data, (u64)collider_indices.len * sizeof(u32)},
+        // Version 3's: written only when there are any, so a model with no skin and no clip
+        // has the sections it had.
+        {MokSection::Skins, skins.len, skins.data, (u64)skins.len * sizeof(MokSkin)},
+        {MokSection::SkinJoints, skin_joints.len, skin_joints.data, (u64)skin_joints.len * sizeof(u32)},
+        {MokSection::InverseBinds, inverse_binds.len, inverse_binds.data, (u64)inverse_binds.len * sizeof(affine3)},
+        {MokSection::SkinVertices, skin_vertices.len, skin_vertices.data, (u64)skin_vertices.len * sizeof(MokSkinVertex)},
+        {MokSection::Clips, clips.len, clips.data, (u64)clips.len * sizeof(MokClip)},
+        {MokSection::Tracks, tracks.len, tracks.data, (u64)tracks.len * sizeof(MokTrack)},
+        {MokSection::KeyTimes, key_times.len, key_times.data, (u64)key_times.len * sizeof(f32)},
+        {MokSection::KeyValues, key_values.len, key_values.data, (u64)key_values.len * sizeof(f32)},
     };
-    const u32 n = (u32)(sizeof parts / sizeof parts[0]);
+    constexpr u32 kAlways = 13; // the sections before version 3's
+    const u32 all = (u32)(sizeof parts / sizeof parts[0]);
+    Part kept[all];
+    u32 n = 0;
+    for (u32 i = 0; i < all; ++i)
+        if (i < kAlways || parts[i].count) kept[n++] = parts[i];
     usize start = out.len;
     usize at = align16(sizeof(MokHeader) + n * sizeof(MokSectionEntry));
-    MokSectionEntry table[n];
+    MokSectionEntry table[all];
     for (u32 i = 0; i < n; ++i) {
-        table[i] = MokSectionEntry{(u32)parts[i].kind, parts[i].count, (u64)at, parts[i].size, 0};
-        at = align16(at + (usize)parts[i].size);
+        table[i] = MokSectionEntry{(u32)kept[i].kind, kept[i].count, (u64)at, kept[i].size, 0};
+        at = align16(at + (usize)kept[i].size);
     }
     MokHeader h{kMokMagic, kMokVersion, n, 0, (u64)at, {0, 0}};
     u8* dst = out.push_n((u32)at);
     memset(dst, 0, at);
     memcpy(dst, &h, sizeof h);
-    memcpy(dst + sizeof h, table, sizeof table);
+    memcpy(dst + sizeof h, table, n * sizeof(MokSectionEntry));
     for (u32 i = 0; i < n; ++i)
-        if (parts[i].size) memcpy(dst + table[i].offset, parts[i].data, (usize)parts[i].size);
+        if (kept[i].size) memcpy(dst + table[i].offset, kept[i].data, (usize)kept[i].size);
     (void)start;
 }
 

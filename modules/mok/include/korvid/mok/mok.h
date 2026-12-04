@@ -13,6 +13,16 @@
 // its planes and edges baked, a triangle mesh, or a box, sphere or capsule fitted to its
 // bounds, with a layer and a surface word. Plain floats, not quantized. A model's reader
 // makes nothing of them: a game or level3 turns them into rows or static collision.
+//
+// Skins and clips (3D slice 4, version 3). A skin is its joints (nodes, at most 240) and
+// each joint's inverse bind; a node that draws a skinned mesh names its skin. A skinned
+// primitive has a second stream beside its vertices, a MokSkinVertex each: four joints (into
+// its skin's joints) and four weights summing to 255. A clip is a name, a length and tracks;
+// a track moves one node's translation, rotation or scale by keys, step or linear, and names
+// its node by index and by name, so a file of clips and a skeleton with no mesh can be bound
+// to another model's nodes by their names. Rotation keys are unit quaternions (x, y, z, w),
+// each in the same hemisphere as the one before. The skin and clip sections are written only
+// when a model has them.
 #pragma once
 #include "korvid/core/array.h"
 #include "korvid/math/math3.h"
@@ -20,12 +30,13 @@
 namespace kv {
 
 constexpr u32 kMokMagic   = 0x4B4F4D4Bu; // "KMOK"
-constexpr u32 kMokVersion = 2; // 2: colliders
+constexpr u32 kMokVersion = 3; // 2: colliders; 3: skins and clips
 constexpr u32 kMokNone    = 0xFFFFFFFFu;
 
 enum class MokSection : u32 {
     Strings = 1, Meshes, Primitives, Vertices, Indices, Materials, Nodes, Roots,
     Colliders, ColliderPoints, ColliderPlanes, ColliderEdges, ColliderIndices,
+    Skins, SkinJoints, InverseBinds, SkinVertices, Clips, Tracks, KeyTimes, KeyValues,
     Count
 };
 
@@ -63,9 +74,20 @@ struct MokPrimitive {
     f32 box_min[3], box_max[3]; // its bounds, which are its positions' range
     f32 sphere[4];      // center, radius
     u32 flags;          // MokPrimitiveFlags
-    u32 pad[3];
+    u32 first_skin_vertex; // with kMokHasSkin: its MokSkinVertex stream's first, vertex_count of them
+    u32 pad[2];
 };
-enum MokPrimitiveFlags : u32 { kMokHasTangents = 1, kMokHasColors = 2, kMokHasUv1 = 4 };
+enum MokPrimitiveFlags : u32 { kMokHasTangents = 1, kMokHasColors = 2, kMokHasUv1 = 4, kMokHasSkin = 8 };
+
+// A skinned vertex's joints and weights, beside its MokVertex.
+struct MokSkinVertex {
+    u8 joints[4];  // into its node's skin's joints
+    u8 weights[4]; // unorm; they sum to 255
+};
+static_assert(sizeof(MokSkinVertex) == 8, "the skin stream's vertex");
+
+// The most joints a skin has (3D roadmap: 240, the rest of 256 kept for effects to come).
+constexpr u32 kMokMaxJoints = 240;
 
 struct MokMesh {
     u32 name;            // string offset, or kMokNone
@@ -107,7 +129,37 @@ struct MokNode {
     u32 mesh;            // mesh index, or kMokNone
     u32 extras;          // string offset of its glTF extras as JSON, or kMokNone
     f32 translation[3], rotation[4], scale[3];
+    u32 skin = kMokNone; // skin index, or kMokNone: its mesh drawn by this skin's pose
+    u32 pad = 0;
 };
+static_assert(sizeof(MokNode) == 64, "the node record");
+static_assert(sizeof(affine3) == 48, "an inverse bind: three columns, then the translation");
+
+struct MokSkin {
+    u32 name;            // string offset, or kMokNone
+    u32 first_joint, joint_count; // into the skin joints (node indices) and the inverse binds alike
+    u32 skeleton;        // glTF's common root of the joints, or kMokNone
+};
+
+enum class MokChannel : u32 { Translation, Rotation, Scale };
+enum class MokInterp : u32 { Step, Linear };
+
+struct MokClip {
+    u32 name;            // string offset
+    f32 duration;        // seconds: its last key's time
+    u32 first_track, track_count;
+};
+
+struct MokTrack {
+    u32 node;            // node index, or kMokNone in a file of clips bound by name
+    u32 node_name;       // string offset of the node's name
+    u32 channel;         // MokChannel
+    u32 interp;          // MokInterp
+    u32 first_key, key_count;   // into the key times
+    u32 first_value;     // into the key values: key_count * 3 floats, or * 4 for rotation
+    u32 pad;
+};
+static_assert(sizeof(MokTrack) == 32, "the track record");
 
 enum class MokColliderShape : u32 {
     Hull,    // its points, planes and edges: a hull3 (korvid/math/collide3.h)
@@ -153,6 +205,14 @@ struct MokView {
     const u8*                collider_edges = nullptr;
     u64                      collider_edges_size = 0; // bytes: two an edge
     Span<const u32>          collider_indices;
+    Span<const MokSkin>       skins;
+    Span<const u32>           skin_joints;   // node indices
+    Span<const affine3>       inverse_binds; // a joint's, beside it in skin_joints
+    Span<const MokSkinVertex> skin_vertices;
+    Span<const MokClip>       clips;
+    Span<const MokTrack>      tracks;
+    Span<const f32>           key_times;
+    Span<const f32>           key_values;
 
     // A hull collider's hull, in place.
     hull3 hull(const MokCollider& c) const {
@@ -164,7 +224,10 @@ struct MokView {
 // False, with why, unless every bound holds: the header, the sections, every string, every
 // primitive's vertices and indices (and each index below its vertex count), every material,
 // mesh and parent reference, the tree acyclic, every collider's node, shape and ranges (a
-// hull's edges and a mesh's indices each below its point count). `data` must be 16-aligned.
+// hull's edges and a mesh's indices each below its point count), every skin's joints (nodes,
+// at most 240) and every skinned primitive's stream (its joints below its skin's count, its
+// weights summing to 255, under a node with a skin), every clip's tracks and keys (times
+// finite, from 0, never going back; rotations unit). `data` must be 16-aligned.
 bool mok_read(const u8* data, usize size, MokView* out, const char** why);
 
 // ---- writing (the cook) ---------------------------------------------------------------------
@@ -183,6 +246,14 @@ struct MokWriter {
     Array<plane3>       collider_planes;
     Array<u8>           collider_edges;
     Array<u32>          collider_indices;
+    Array<MokSkin>       skins;
+    Array<u32>           skin_joints;
+    Array<affine3>       inverse_binds;
+    Array<MokSkinVertex> skin_vertices;
+    Array<MokClip>       clips;
+    Array<MokTrack>      tracks;
+    Array<f32>           key_times;
+    Array<f32>           key_values;
 
     void init(Allocator* a);
     void free();

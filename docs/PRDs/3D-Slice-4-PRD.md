@@ -364,6 +364,30 @@ Choices the draft made that the slice can still turn:
 
 ## Open
 
+Turned while it was built (milestone 1), where the text above still has the draft's words:
+
+- `MokNode` gains `skin` (and a pad, 64 bytes a node), so a model with no skin cooks to the
+  same bytes as version 2 but for the version and each node's `skin` (none), not to the
+  same bytes outright. Held for every model the repository cooks (the samples, the kit, the
+  crypt, the brazier): every other section is byte for byte what it was.
+- A skinned primitive's stream is named by a word that was padding (`first_skin_vertex`);
+  the skin and clip sections are written only when there are any.
+- The weights are chosen and quantized by the cook from every set the vertex has, and the
+  Blender converter exports every influence for it to choose from (`export_all_influences`):
+  one rule, wherever the model came from. A vertex with no weight is its first joint's.
+- The cook's test rig is a glTF made by script (`tools/goldberg/tests/skin`), not by
+  Blender; the Blender rig (`tools/goldberg/tests/blend/make_rig.py`) is in the blend
+  converter's test folder, which `tools/model-cook-check.sh` cooks twice.
+- Blender 5.3's exporter, with keys sampled (`export_force_sampling`), writes every bone's
+  translation, rotation and scale at every frame of an action, whether keyed or not: the
+  rig's two actions of five and three keys are 18 tracks of 342 keys. Thinning is for the
+  notes to measure (above, 10).
+- The brazier, a `.blend` with a bevel modifier, exports a few bytes apart (a unit in the
+  last place) depending on what Blender exported before in the same process: the bytes are
+  not a function of the settings alone. Builds cook its committed `.glb`, so nothing built
+  changed; the kit and the crypt, with no modifier, export the same bytes as before.
+
+
 - [ ] Blender's exporter's bytes for armatures and actions from one Blender version to the
       next: measured in milestone 1 and again at the next Blender; if they differ, the committed
       `.glb` (as the kit's) is what the build cooks, and the `.blend` is the source by hand.

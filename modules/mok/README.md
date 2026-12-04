@@ -8,12 +8,14 @@ the texture format, `.ktex`. goldberg writes them (its `gltf`, `blend` and `ktex
 ## How it works
 
 **A `.mok`** is a header, a table of sections (strings, meshes, primitives, vertices, indices,
-materials, nodes, roots, and the colliders with their points, planes, edges and indices),
+materials, nodes, roots, the colliders with their points, planes, edges and indices, and
+the skins and clips with their joints, inverse binds, skin vertices, tracks and keys),
 each 16-aligned, little-endian, no pointers: a program reads it in
 place. `mok_read` checks the header, the version, every section's size and every reference
 (each index below its primitive's vertex count, each material, mesh, parent and string inside
-its table, the node tree acyclic, each collider's node, shape and ranges) before anything
-trusts the file.
+its table, the node tree acyclic, each collider's node, shape and ranges, each skin's joints
+and each skinned vertex's weights, each clip's tracks and keys) before anything trusts the
+file.
 
 **Vertices** are quantized, 28 bytes (`MokVertex`): position as three 16-bit fractions of the
 primitive's box; normal and tangent octahedral in two signed 16-bit numbers each, the tangent's
@@ -27,6 +29,19 @@ Nodes keep their names, placements and glTF `extras` (JSON text).
 word, and its shape: a hull with its planes and edges baked (`MokView::hull` gives the
 `hull3`), a triangle mesh, or a box, sphere or capsule. Plain floats, not quantized. A
 reader makes nothing of them; `model3` hands them on as records.
+
+**Skins and clips** (version 3, 3D slice 4). A `MokSkin` is its joints (node indices, at
+most `kMokMaxJoints`, 240) and an inverse bind each (`affine3`); a node that draws a skinned
+mesh names its skin (`MokNode::skin`). A skinned primitive (`kMokHasSkin`) has a second
+stream beside its vertices, a `MokSkinVertex` each (8 bytes: four joints into its node's
+skin, four weights that sum to exactly 255), so the 28-byte vertex is what it was. A
+`MokClip` is a name, a length and `MokTrack`s; a track moves one node's translation,
+rotation or scale (`MokChannel`) by keys, step or linear (`MokInterp`), and names its node
+by index and by name, so a file of clips and a skeleton with no mesh can be bound to
+another model by names. Rotation keys are unit quaternions (x, y, z, w), each in the
+hemisphere of the one before, so sampling takes the short way without a test. The skin and
+clip sections are written only when a model has them: a model with neither has the
+sections it had at version 2, with the same bytes but for each node's `skin` (none).
 
 **A `.ktex`** is RGBA8, sRGB or linear, with its mip levels largest first. `ktex_make` makes
 them by a 2 x 2 box, a color image in linear light (decoded and encoded with kv's math), a
@@ -52,6 +67,7 @@ Header `korvid/mok/mok.h`:
 |---|---|---|
 | `MokHeader`, `MokSectionEntry`, `MokSection` | records, enum | the file's frame |
 | `MokVertex`, `MokPrimitive`, `MokMesh`, `MokMaterial`, `MokTexture`, `MokNode`, `MokAlpha` | records, enum | the sections' items |
+| `MokSkin`, `MokSkinVertex`, `MokClip`, `MokTrack`, `MokChannel`, `MokInterp`, `kMokMaxJoints` | records, enums, constant | skins (`first_joint`, `joint_count`, `skeleton`), the skin stream (`joints`, `weights`), clips (`name`, `duration`, tracks) and tracks (`node`, `node_name`, `channel`, `interp`, keys and values) |
 | `MokCollider`, `MokColliderShape` | record, enum | a collider: `node`, `name`, `shape` (`Hull`, `Mesh`, `Box`, `Sphere`, `Capsule`), `layer`, `surface`, `a`, `b`, `rotation`, `half`, `radius`, its ranges |
 | `MokPrimitiveFlags`, `MokMaterialFlags`, `kMokMagic`, `kMokVersion`, `kMokNone` | constants | |
 | `MokView`, `mok_read(data, size, &view, &why)` | record, function | a checked file in place; `data` 16-aligned |
@@ -82,4 +98,4 @@ goldberg's model cook (`tools/goldberg/src/model_cook.cc`); `mok`'s tests.
 
 ## See also
 
-`docs/PRDs/3D-Slice-2-PRD.md`, `tools/goldberg/README.md` ("The model cook").
+`docs/PRDs/3D-Slice-2-PRD.md`, `docs/PRDs/3D-Slice-4-PRD.md`, `tools/goldberg/README.md` ("The model cook").

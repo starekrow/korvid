@@ -275,7 +275,15 @@ hashes Linux made).
   it; MikkTSpace makes tangents where a normal-mapped mesh has none; meshoptimizer welds,
   quantizes and orders. Images are PNG or JPEG (stb_image's, `vendor/`). The `.bin` and images
   a `.gltf` names are edges: one saved cooks the model again. What it does not keep (morph
-  targets, skins until slice 4, an extension it does not read) it says, and cooks the rest.
+  targets and their weights, cubic-spline tracks, keys before time zero, an extension it does
+  not read) it says, and cooks the rest.
+  **Skins and clips** (3D slice 4): a glTF skin's joints and inverse binds; a skinned
+  primitive's `JOINTS_n`/`WEIGHTS_n` (any count of sets, any component type), of which each
+  vertex keeps its heaviest four (ties to the lower joint), made to sum to one and quantized
+  to bytes summing to 255, the remainder on the heaviest; a vertex with no weight is all its
+  first joint's. A mesh drawn both by a skin and without one is refused. Animations are
+  clips: a track a channel (translation, rotation, scale), step or linear, its keys as
+  authored, rotations made unit and each in the hemisphere of the one before.
   Each model cooks its own textures: two models naming one image each have a copy.
   **Colliders** are read by convention (3D slice 3) into the `.mok`'s collider records: a
   mesh node named `*_col` (Blender's `.001` after it allowed), or with the custom property
@@ -322,7 +330,8 @@ hashes Linux made).
   walk has none. A surface the rules name `nowalk` (in `"surfaces"`) is in the way and never
   ground. The same level bakes to the same bytes on every platform.
 - **`blend`**: a `*.blend` (type `blend`) through Blender's glTF exporter
-  (`converters/blend_export.py`, fixed settings, custom properties as extras), then as `gltf`.
+  (`converters/blend_export.py`, fixed settings, custom properties as extras, armatures as
+  skins and every action as a clip, sampled each frame from time zero), then as `gltf`.
   Blender is `BLENDER`, else `blender` on `PATH`; it is run, never linked. Its backups
   (`*.blend1`, `*.blend@`) are not cooked.
 - **`ktex`**: an image a rule types `texture3` to `<stem>.ktex` with its mip levels: metadata

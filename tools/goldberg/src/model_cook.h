@@ -19,10 +19,10 @@ struct CookOut {
 bool cook_decode_jpeg(const u8* data, usize size, u8** rgba, u32* width, u32* height);
 
 // The versions in every step's key: bump one when what it writes changes.
-constexpr u32 KV_GLTF_COOK_VERSION = 3; // 2: generated tangents' handedness as glTF has it; 3: colliders, .mok version 2
+constexpr u32 KV_GLTF_COOK_VERSION = 4; // 2: generated tangents' handedness as glTF has it; 3: colliders, .mok version 2; 4: skins and clips, .mok version 3
 constexpr u32 KV_KTEX_COOK_VERSION = 1;
 constexpr u32 KV_LEVEL_COOK_VERSION = 2; // the `level` and `level3` cooks; the gltf cook's version is in their keys too. 2: the navmesh
-constexpr u32 KV_BLEND_COOK_VERSION = 1;
+constexpr u32 KV_BLEND_COOK_VERSION = 2; // 2: armatures and actions
 
 // The names a collider's `layer` and `surface` properties may use, from the asset's metadata
 // ("layers" and "surfaces" in a .berg): "ground=1, wall=2, prop=4", a name and its bits or

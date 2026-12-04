@@ -840,6 +840,84 @@ void test_colliders(TestCtx& c) {
     t.free();
 }
 
+// The model the skin and clip cook is tested on, as tests/skin/make_rig_gltf.py made it.
+const char k_rig_gltf[] =
+#include "skin/rig_gltf.inc"
+    ;
+
+// Skins and clips (3D slice 4): the rig's skin, its joints and inverse binds; its tube's
+// joints and weights as the cook keeps them (the heaviest four, ties to the lower joint,
+// bytes that sum to 255); its clips, a rotation's last key brought to the hemisphere of the
+// one before, a step track, and a cubic track left out; the node drawn by the
+// skin naming it. Two cooks give the same bytes.
+void test_skins(TestCtx& c) {
+    c.begin("goldberg skins and clips");
+    Tree t;
+    KV_CHECK(c, t.make("kv-goldberg-skins"));
+    char root[600], out[600];
+    snprintf(root, sizeof root, "g=%s/assets", t.dir.c_str());
+    snprintf(out, sizeof out, "%s/out", t.dir.c_str());
+#define COOK() gb("cook", "game", "--root", root, "--project", t.dir.c_str(), "--out", out, "--watch", "none")
+    t.put("assets/rig.gltf", k_rig_gltf);
+    KV_CHECK(c, COOK() == 0); // (what the cook says of the fifth weight and the cubic track: a step that passes prints nothing)
+    IoBytes file;
+    KV_CHECK(c, io_read_file(t.path("out/g/rig.mok"), &file));
+    u8* bytes = (u8*)alloc_in(mem_general(), file.size + 16, 16);
+    memcpy(bytes, file.data, file.size);
+    MokView v;
+    const char* why = "";
+    KV_CHECK(c, mok_read(bytes, file.size, &v, &why));
+    KV_CHECK(c, v.nodes.len == 6 && v.skins.len == 1 && v.primitives.len == 1 && v.clips.len == 2);
+    if (v.nodes.len == 6 && v.skins.len == 1 && v.primitives.len == 1 && v.clips.len == 2) {
+        // The skin: five joints, the nodes 1 to 5, each with the inverse of its place.
+        const MokSkin& sk = v.skins[0];
+        KV_CHECK(c, !strcmp(v.str(sk.name), "rig") && sk.joint_count == 5 && sk.skeleton == 1);
+        bool joints = true;
+        const f32 down[5] = {0, -1, -2, -2, -2};
+        for (u32 j = 0; j < 5; ++j) joints = joints && v.skin_joints[sk.first_joint + j] == j + 1 && nearly(v.inverse_binds[sk.first_joint + j].t, vec3{0, down[j], 0});
+        KV_CHECK(c, joints);
+        KV_CHECK(c, v.nodes[0].skin == 0 && v.nodes[0].mesh == 0 && v.nodes[1].skin == kMokNone);
+        // The tube's stream: every vertex's weights by its ring (its height, from its position).
+        const MokPrimitive& pr = v.primitives[0];
+        KV_CHECK(c, (pr.flags & kMokHasSkin) && pr.vertex_count >= 12);
+        bool rings = true;
+        for (u32 i = 0; i < pr.vertex_count; ++i) {
+            const MokVertex& mv = v.vertices[pr.first_vertex + i];
+            const MokSkinVertex& sv = v.skin_vertices[pr.first_skin_vertex + i];
+            u32 ring = mv.pos[1] < 16384 ? 0 : mv.pos[1] < 49152 ? 1 : 2;
+            if (ring == 0) rings = rings && sv.joints[0] == 0 && sv.weights[0] == 255;
+            // mid 0.5, then base and tip at 0.25 each: 128, 64, 64 is 256, so mid gives one back.
+            if (ring == 1) rings = rings && sv.joints[0] == 1 && sv.joints[1] == 0 && sv.joints[2] == 2 && sv.weights[0] == 127 && sv.weights[1] == 64 && sv.weights[2] == 64 && sv.weights[3] == 0;
+            // tip, mid, base, x1 of five (x2's 0.05 dropped), over 0.95: 134, 54, 40, 27.
+            if (ring == 2) rings = rings && sv.joints[0] == 2 && sv.joints[1] == 1 && sv.joints[2] == 0 && sv.joints[3] == 3 && sv.weights[0] == 134 && sv.weights[1] == 54 && sv.weights[2] == 40 && sv.weights[3] == 27;
+        }
+        KV_CHECK(c, rings);
+        // The clips: bend's three rotation keys on mid, the last turned to the first's side.
+        const MokClip& bend = v.clips[0];
+        KV_CHECK(c, !strcmp(v.str(bend.name), "bend") && bend.track_count == 1 && nearly(bend.duration, 1.0f));
+        const MokTrack& turn = v.tracks[bend.first_track];
+        KV_CHECK(c, turn.node == 2 && !strcmp(v.str(turn.node_name), "mid") && turn.channel == (u32)MokChannel::Rotation && turn.interp == (u32)MokInterp::Linear && turn.key_count == 3);
+        const f32* q = &v.key_values[turn.first_value];
+        KV_CHECK(c, nearly(q[8 + 2], 0.70710678f) && nearly(q[8 + 3], 0.70710678f) && nearly(v.key_times[turn.first_key + 1], 0.5f));
+        // rise: base stepped up; the cubic track on tip left out.
+        const MokClip& rise = v.clips[1];
+        KV_CHECK(c, !strcmp(v.str(rise.name), "rise") && rise.track_count == 1 && nearly(rise.duration, 0.25f));
+        const MokTrack& up = v.tracks[rise.first_track];
+        KV_CHECK(c, up.node == 1 && up.channel == (u32)MokChannel::Translation && up.interp == (u32)MokInterp::Step && nearly(v.key_values[up.first_value + 4], 0.5f));
+    }
+    free_in(mem_general(), bytes, file.size + 16);
+    // The same bytes from a cook from nothing.
+    char again[600];
+    snprintf(again, sizeof again, "%s/again", t.dir.c_str());
+    KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir.c_str(), "--out", again, "--watch", "none", "--state", t.path("state2.json")) == 0);
+    IoBytes second;
+    KV_CHECK(c, io_read_file(t.path("again/g/rig.mok"), &second) && second.size == file.size && !memcmp(second.data, file.data, file.size));
+    second.free();
+    file.free();
+#undef COOK
+    t.free();
+}
+
 // A glTF scene as a level (3D slice 3): the same model, typed `level3.scene` by a rule, with its
 // ball made an entity and its pillar's collider a box, cooks to a .lok beside its .mok:
 // the drawn nodes as pieces where the scene has them, the colliders baked into the static
@@ -1535,6 +1613,7 @@ int main(int argc, char** argv) {
     test_exec(c);
     test_kim(c);
     test_colliders(c);
+    test_skins(c);
     test_level(c);
     test_level3_map(c);
     test_learn(c);
