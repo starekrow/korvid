@@ -32,7 +32,7 @@ namespace {
 
 constexpr VkFormat kWorldFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
 constexpr VkFormat kDepthFormat = VK_FORMAT_D32_SFLOAT;
-constexpr u32      kBindings    = 14; // storage buffers: 0 to 11, then 13 and 14; binding 12 is the samplers' array
+constexpr u32      kBindings    = 16; // storage buffers: 0 to 11, then 13 to 16; binding 12 is the samplers' array
 constexpr u32      kSamplerBinding = 12;
 // A storage buffer's binding by its place among them.
 constexpr u32 binding_of(u32 i) { return i < kSamplerBinding ? i : i + 1; }
@@ -55,6 +55,8 @@ struct R3 {
     VkSampler samplers[kR3Samplers] = {}; // the materials' (rw3_sampler_of), immutable in the set
     Buffer views[kFramesInFlight]; // host-visible GpuView3
     Buffer lights[kFramesInFlight]; // host-visible GpuLight3 table, kR3MaxLights rows
+    Buffer palettes[kFramesInFlight]; // host-visible joint matrices (3D slice 4), kR3MaxPalette rows of three float4
+    Buffer qskin;                   // the skin stream beside the quantized vertices, a uint2 each
     u32    generation = 1;          // moves when a table is replaced: each frame's set is written again
     u32    set_generation[kFramesInFlight] = {};
     bool   upload_groups = true, upload_draws = true, upload_all_materials = true;
@@ -163,8 +165,11 @@ bool fit_tables(Renderer* r, R3& s) {
     }
     if (w.qvertices.len > s.cap_qvertices || !s.qvertices.buffer) {
         s.cap_qvertices = grown(s.cap_qvertices, w.qvertices.len, 4096);
-        if (!make_table(r, s.qvertices, (u64)s.cap_qvertices * sizeof(Vertex3Q), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, "3d quantized vertices"))
+        if (!make_table(r, s.qvertices, (u64)s.cap_qvertices * sizeof(Vertex3Q), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, "3d quantized vertices") ||
+            !make_table(r, s.qskin, (u64)s.cap_qvertices * sizeof(SkinVertex3), kTable, "3d skin stream"))
             return false;
+        ++s.generation; // the skin stream is in the set
+        if (w.skinned_meshes) { w.qskin_dirty_a = 0; w.qskin_dirty_b = w.qskin.len; } // a new table: the skinned runs again
         w.qvertices_dirty_a = 0;
         w.qvertices_dirty_b = w.qvertices.len;
     }
@@ -515,8 +520,10 @@ bool make_ready(Renderer* r, R3& s) {
     if (!make_layouts(r, s) || !make_pipelines(r, s)) { KV_ERROR("vulkan", "the 3D path could not be made: no 3D view is drawn"); return false; }
     for (u32 i = 0; i < kFramesInFlight; ++i) {
         if (!rb_create_host_buffer(r, sizeof(GpuView3), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, s.views[i]) ||
-            !rb_create_host_buffer(r, (u64)kR3MaxLights * sizeof(GpuLight3), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, s.lights[i]))
+            !rb_create_host_buffer(r, (u64)kR3MaxLights * sizeof(GpuLight3), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, s.lights[i]) ||
+            !rb_create_host_buffer(r, (u64)kR3MaxPalette * 48, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, s.palettes[i]))
             return false;
+        rb_name(r, VK_OBJECT_TYPE_BUFFER, (u64)s.palettes[i].buffer, "3d palette");
         rb_name(r, VK_OBJECT_TYPE_BUFFER, (u64)s.views[i].buffer, "3d view");
         rb_name(r, VK_OBJECT_TYPE_BUFFER, (u64)s.lights[i].buffer, "3d lights");
     }
@@ -528,10 +535,11 @@ bool make_ready(Renderer* r, R3& s) {
 void destroy_now(Renderer* r, R3& s) {
     if (!r->device) return;
     Buffer* bufs[] = {&s.instances, &s.materials, &s.meshes, &s.groups, &s.draw_order, &s.counts, &s.starts, &s.ranks, &s.order,
-                      &s.matrices, &s.indirect, &s.vertices, &s.indices, &s.qvertices, &s.instance_lights};
+                      &s.matrices, &s.indirect, &s.vertices, &s.indices, &s.qvertices, &s.instance_lights, &s.qskin};
     for (Buffer* b : bufs) rb_destroy_buffer(r, *b);
     for (Buffer& b : s.views) rb_destroy_buffer(r, b);
     for (Buffer& b : s.lights) rb_destroy_buffer(r, b);
+    for (Buffer& b : s.palettes) rb_destroy_buffer(r, b);
     destroy_image_now(r, s.target);
     destroy_image_now(r, s.depth);
     destroy_image_now(r, s.ms_target);
@@ -600,7 +608,8 @@ void image_barrier(VkCommandBuffer cmd, VkImage image, VkImageAspectFlags aspect
 void write_sets(Renderer* r, R3& s, u32 fi) {
     if (s.set_generation[fi] == s.generation) return;
     const Buffer* tables[kBindings] = {&s.instances, &s.materials, &s.meshes, &s.groups, &s.draw_order, &s.counts, &s.starts,
-                                      &s.ranks, &s.order, &s.matrices, &s.indirect, &s.views[fi], &s.lights[fi], &s.instance_lights};
+                                      &s.ranks, &s.order, &s.matrices, &s.indirect, &s.views[fi], &s.lights[fi], &s.instance_lights,
+                                      &s.palettes[fi], &s.qskin};
     VkDescriptorBufferInfo info[kBindings];
     VkWriteDescriptorSet w[kBindings]{};
     for (u32 i = 0; i < kBindings; ++i) {
@@ -712,6 +721,11 @@ void uploads(Renderer* r, R3& s, FrameInFlight& f) {
                       (u64)(w.qvertices_dirty_b - w.qvertices_dirty_a) * sizeof(Vertex3Q));
         w.qvertices_dirty_a = w.qvertices_dirty_b = 0;
     }
+    if (w.qskin_dirty_a != w.qskin_dirty_b) { // skinned meshes' runs only (3D slice 4)
+        ok &= copy_in(r, f, s.qskin, (u64)w.qskin_dirty_a * sizeof(SkinVertex3), &w.qskin[w.qskin_dirty_a],
+                      (u64)(w.qskin_dirty_b - w.qskin_dirty_a) * sizeof(SkinVertex3));
+        w.qskin_dirty_a = w.qskin_dirty_b = 0;
+    }
     if (w.indices_dirty_a != w.indices_dirty_b) {
         ok &= copy_in(r, f, s.indices, (u64)w.indices_dirty_a * 4, &w.indices[w.indices_dirty_a], (u64)(w.indices_dirty_b - w.indices_dirty_a) * 4);
         w.indices_dirty_a = w.indices_dirty_b = 0;
@@ -734,6 +748,7 @@ void compute(Renderer* r, R3& s, FrameInFlight& f, const RenderView& view) {
     if (w.view.env.sky == Sky3::Cubemap)
         for (u32 k = 0; k < 6; ++k) block.sky_slots[k] = w.view.env.sky_faces[k].is_null() ? 0 : renderer_texture_slot(r, w.view.env.sky_faces[k]);
     memcpy(s.views[fi].mapped, &block, sizeof block);
+    rw3_palette_rows(w, (f32*)s.palettes[fi].mapped, kR3MaxPalette);
     write_sets(r, s, fi);
 
     rb_label_begin(r, cmd, "cull3");

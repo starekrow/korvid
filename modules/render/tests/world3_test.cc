@@ -172,3 +172,61 @@ void test_world3(kv::TestCtx& c) {
 
     rw3_free(w);
 }
+
+// Skins (3D slice 4): a quantized mesh with a skin stream, its sphere grown; a skinned instance
+// given its palette's place at the frame's begin, drawn as cooked when its palette is gone, and
+// the palette as the GPU reads it (rows of a 3x4 matrix).
+void test_world3_skins(kv::TestCtx& c) {
+    using namespace kv;
+    c.begin("world3 skins");
+    RenderWorld3 w;
+    KV_CHECK(c, rw3_init(w, mem_general()));
+    Vertex3Q q[3] = {};
+    q[1].pos[0] = 65535; q[2].pos[1] = 65535;
+    SkinVertex3 sk[3] = {{{0, 0, 0, 0}, {255, 0, 0, 0}}, {{1, 0, 0, 0}, {255, 0, 0, 0}}, {{0, 1, 0, 0}, {128, 127, 0, 0}}};
+    MeshDesc md;
+    md.qvertices = Span<const Vertex3Q>(q, 3);
+    md.qmax[0] = md.qmax[1] = 2.0f;
+    md.skin = Span<const SkinVertex3>(sk, 3);
+    Handle mesh = rw3_mesh_create(w, md);
+    const Mesh3Record* rec = w.meshes.get(mesh);
+    KV_CHECK(c, rec && rec->skinned && w.qskin.len == w.qvertices.len && w.qskin[rec->first_vertex + 2].weights[1] == 127);
+    KV_CHECK(c, rec && nearly(rec->sphere.radius, 2.0f * sqrt(2.0f))); // twice the box's sphere
+    MeshDesc short_skin = md;
+    short_skin.skin = Span<const SkinVertex3>(sk, 2);
+    KV_CHECK(c, rw3_mesh_create(w, short_skin).is_null()); // a stream that is not one a vertex
+
+    Mesh3Delta d{};
+    d.kind = Mesh3DeltaKind::Set;
+    d.entity = Handle{20};
+    d.state.mesh = mesh;
+    d.state.placement = placement3_at(point3{});
+    d.state.skin_owner = Handle{99};
+    d.state.skin_node = 3;
+    Mesh3Delta plain = d;
+    plain.entity = Handle{21};
+    plain.state.skin_owner = Handle{};
+    Mesh3Delta both[2] = {d, plain};
+    rw3_apply(w, Span<const Mesh3Delta>(both, 2));
+    u32 slot = *w.instance_of_entity.find(Handle{20}), other = *w.instance_of_entity.find(Handle{21});
+    // No palette yet: drawn as cooked.
+    rw3_frame(w);
+    KV_CHECK(c, !(w.instances.items[slot].gpu.flags & kR3Skinned));
+    // Two palettes: the instance's is the second, from joint 2.
+    affine3 a[2] = {}, b[2] = {};
+    b[1].t = vec3{0, 5, 0};
+    rw3_palette_begin(w);
+    KV_CHECK(c, rw3_palette_set(w, Handle{98}, 3, Span<const affine3>(a, 2)) && rw3_palette_set(w, Handle{99}, 3, Span<const affine3>(b, 2)));
+    for (u64& x : w.instance_dirty) x = 0;
+    rw3_frame(w);
+    const GpuInstance3& g = w.instances.items[slot].gpu;
+    KV_CHECK(c, (g.flags & kR3Skinned) && (g.flags & kR3Alive) && g.palette == 2 && (w.instance_dirty[slot / 64] >> (slot % 64) & 1));
+    KV_CHECK(c, !(w.instances.items[other].gpu.flags & kR3Skinned));
+    f32 rows[4 * 12];
+    KV_CHECK(c, rw3_palette_rows(w, rows, 4) == 4 && rows[36] == 1.0f && rows[43] == 5.0f && rows[41] == 1.0f); // joint 3: identity, 5 up
+    // Next frame, no palettes: as cooked again.
+    rw3_palette_begin(w);
+    rw3_frame(w);
+    KV_CHECK(c, !(w.instances.items[slot].gpu.flags & kR3Skinned));
+    rw3_free(w);
+}

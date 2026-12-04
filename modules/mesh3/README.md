@@ -7,6 +7,12 @@ builders make meshes in code: box, plane, sphere, cylinder, cone, capsule.
 
 ## How it works
 
+**A skinned primitive** (3D slice 4) has a `Skin3 { owner, node }` beside its `Mesh3`: the
+entity whose palette poses it (the one with the model's `Animator3`, anim3) and the model
+node it belongs to. The extract hands them to render3 with the row; a ktable without the
+column draws as before. `model3_spawn` writes it on a skinned model's rows when the column
+is there.
+
 **The component.** `Mesh3 { mesh, material, view_mask }`: handles from
 `renderer3_mesh_create` and `renderer3_material_create`. A null or stale material draws
 with render3's default; a null or stale mesh draws nothing.
@@ -53,6 +59,7 @@ Header `korvid/mesh3/mesh3.h`:
 | name | kind | what |
 |---|---|---|
 | `Mesh3` | component | `mesh`, `material` (render3 handles), `view_mask` |
+| `Skin3` | component | `owner`, `node`: a skinned primitive's pose (3D slice 4) |
 | `mesh3_of(mesh, material, view_mask)` | function | a constructor |
 
 Header `korvid/mesh3/shapes.h`:
@@ -69,8 +76,8 @@ Header `korvid/mesh3/module.h`:
 | `mesh3_module` | record | the module |
 | `mesh3_deltas(engine)` | function | the last extract's deltas |
 
-What the module registers with the engine: component `Mesh3`; system `mesh3.extract`
-(Frame, main thread; reads `*[Mesh3].Transform3`, `*[Mesh3].Mesh3`).
+What the module registers with the engine: components `Mesh3`, `Skin3`; system `mesh3.extract`
+(Frame, main thread; reads `*[Mesh3].Transform3`, `*[Mesh3].Mesh3`, `*[Skin3].Skin3`).
 
 ## Behaviour worth knowing
 

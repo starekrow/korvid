@@ -7,6 +7,8 @@
 #include "korvid/core/sort.h"
 #include "korvid/math/fields3.h"
 #include "korvid/model3/model3.h"
+#include "korvid/render/renderer.h"
+#include "korvid/render3/render3.h"
 #include "korvid/scene3/transform3.h"
 
 namespace kv {
@@ -156,6 +158,62 @@ void anim3_socket(TickContext& ctx) {
     }
 }
 
+// A time drawn between ticks: the clip's time this tick, moved back by the part of the tick
+// the frame has not reached, wrapped into a looping clip.
+f32 drawn_time(f32 time, f32 back, f32 duration, bool loop) {
+    f32 t = time - back;
+    if (t >= 0.0f) return t;
+    return loop && duration > 0.0f ? t + duration * (1.0f + floor(-t / duration)) : 0.0f;
+}
+
+// Phase Frame: the poses drawn. Each animator's clips at the frame's point between ticks,
+// every skinned node of its model given its joint matrices: the joint's placement in the
+// model times its inverse bind, brought into the node's own space (its rest placement's
+// inverse), since the node's row is drawn where it rests. Handed to render3 as palettes
+// keyed by the animator's entity, which model3_spawn's Skin3 rows name.
+void anim3_draw(TickContext& ctx) {
+    KV_ZONE("anim3.draw");
+    Engine& e = *ctx.engine;
+    Renderer* r = renderer_get(e);
+    if (!r) return;
+    Anim3State& st = ctx.state_as<Anim3State>();
+    renderer3_palette_begin(r);
+    f32 back = (1.0f - (f32)e.clock.alpha()) * (f32)e.clock.tick_dt;
+    MemScope scope;
+    for (KTableRows k : ctx.view<const Animator3>()) {
+        Span<const Animator3> as = k.col<const Animator3>();
+        for (u32 i = 0; i < k.rows(); ++i) {
+            if (!k.alive(i)) continue;
+            const Model3* m = model_of(e, as[i].model);
+            if (!m || !m->skins.len) continue;
+            const Model3* clips = nullptr;
+            const u32* bind = nullptr;
+            if (!as[i].clips.is_null()) {
+                clips = model_of(e, as[i].clips);
+                if (!clips) continue;
+                bind = binding(e, st, as[i].model, as[i].clips);
+            }
+            const Model3& from = clips ? *clips : *m;
+            Animator3 a = as[i];
+            if (a.clip < from.clips.len) a.time = drawn_time(a.time, back * a.rate, from.clips[a.clip].duration, a.loop != 0);
+            if (a.from < from.clips.len) a.from_time = drawn_time(a.from_time, back * a.from_rate, from.clips[a.from].duration, a.from_loop != 0);
+            a.fade_at = a.fade_at > back ? a.fade_at - back : 0.0f;
+            u32 n = m->nodes.len;
+            Placement3* locals = arena_push_n<Placement3>(*scope.arena, n);
+            Placement3* scratch = arena_push_n<Placement3>(*scope.arena, n);
+            anim3_locals(*m, a, locals, scratch, clips, bind);
+            anim3_rest(*m, scratch);
+            for (u32 node = 0; node < n; ++node) {
+                u32 sk = m->nodes[node].skin;
+                if (sk >= m->skins.len || !m->nodes[node].primitive_count) continue;
+                affine3* joints = arena_push_n<affine3>(*scope.arena, m->skins[sk].joint_count);
+                u32 count = anim3_palette(*m, locals, scratch, node, joints);
+                renderer3_palette_set(r, k.handle_at(i), node, Span<const affine3>(joints, count));
+            }
+        }
+    }
+}
+
 bool anim3_startup(Engine&, ModuleInstance& self) {
     Anim3State* s = arena_push<Anim3State>(self.arena);
     if (!s) return false;
@@ -186,6 +244,7 @@ constinit const SystemDesc k_systems[] = {
     {.name = ".advance", .phase = Phase::Sim, .fn = anim3_advance, .writes = "*[Animator3].Animator3", .emits = "Anim3Finished", .state = StateUse::None},
     // Its state is the bindings it makes as pairs meet: content, not sim state.
     {.name = ".pose", .phase = Phase::Sim, .fn = anim3_pose, .reads = "*[Animator3].Animator3", .writes = "*[Pose3].Pose3", .after = ".advance"},
+    {.name = ".draw", .phase = Phase::Frame, .fn = anim3_draw, .reads = "*[Animator3].Animator3", .main_thread = true, .runs = RunWhen::Always},
     {.name = ".socket", .phase = Phase::PostSim, .fn = anim3_socket, .reads = "*[Pose3].Pose3, *[Socket3].Socket3", .writes = "*[Socket3].Local3",
      .before = "scene3.compose", .state = StateUse::None},
 };

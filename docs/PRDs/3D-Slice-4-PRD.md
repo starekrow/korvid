@@ -408,6 +408,42 @@ Turned while it was built (milestone 2):
   character (`modules/anim3/tests`). 1 and 100 were not measured apart: the work is per
   row, so they should be that fraction of it.
 
+Turned while it was built (milestone 3):
+
+- **No new pipelines.** A skinned instance is the quantized pipeline's with a flag
+  (`kR3Skinned`) and its palette's place in a spare word of `GpuInstance3`; the vertex stage
+  branches on the flag. `kR3Pipelines` stays 8, which D3D12 and Metal share.
+- **The palette is a host-visible buffer a frame in flight** (`kR3MaxPalette`, 65,536 joint
+  matrices, about 3 MB each), written whole each frame; each skinned instance is given its
+  place as the frame begins (`rw3_frame`), and one with no palette that frame is drawn as
+  cooked. The skin stream is a storage table beside the quantized vertices, uploaded only
+  for skinned meshes' runs.
+- **`SV_VertexID` is the index within the draw, without its vertex offset**, on Vulkan as on
+  D3D: Slang keeps D3D's meaning. The skin stream is read at the mesh's offset plus it.
+  Found when the gallery's full run drew `skin3` empty: alone, the rig was the only cooked
+  mesh and its offset 0.
+- **Uploading the skin stream for every cooked mesh moved another scene**: in the gallery's
+  full run `models3_mirror` came out 21 pixels apart from its reference (a texture's hard
+  edges), though the scene alone was the same with the old shader and the new. Uploading
+  only skinned meshes' runs put it back exactly. The cause was not pinned; the upload ring
+  filling sooner, and some upload landing a frame later, is the guess.
+- **Culling grows a skinned mesh's sphere to twice its cooked one**, not the cook growing its
+  bounds by its clips (above, 11): simpler, and a clip bound later from another file is
+  covered too. The cook's bounds wait for a model that needs them.
+- **`Skin3 { owner, node }` is mesh3's** (its extract hands it to render3), and
+  `model3_spawn` writes it naming the model's root row, so the `Animator3` goes on the root
+  row. `anim3.draw` (Frame) hands render3 each skinned node's palette, its clips' times
+  moved back from the tick's by the part of the tick the frame has not reached.
+- **D3D12 and Metal compile the skinning out** (`KV_R3_SKIN` in `render3_common.slangh`):
+  their shaders neither declare nor read the palette and the skin stream, so they draw
+  skinned meshes as cooked until their milestone, and nothing of theirs changed.
+- **The gallery's `skin3` draws a rig made by script** (`examples/samples3/assets/Rig`), not
+  the Mixamo hero, which is milestone 4's: three columns at rest, half bent, and half way
+  through a fade. Vulkan's and the CPU's pictures are exact against their references and
+  within the perceptual measure of each other.
+- **Not measured yet**: the frame's cost for 100 and 1,000 skinned characters, on Vulkan and
+  the CPU renderer. It wants warren's walkers skinned (milestone 5).
+
 - [ ] Blender's exporter's bytes for armatures and actions from one Blender version to the
       next: measured in milestone 1 and again at the next Blender; if they differ, the committed
       `.glb` (as the kit's) is what the build cooks, and the `.blend` is the source by hand.

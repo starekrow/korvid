@@ -14,6 +14,15 @@ struct Mesh3 {
     u32    view_mask = 0xFFFFFFFFu;
 };
 
+// A skinned primitive's pose (3D slice 4), beside its Mesh3: the entity whose palette draws
+// it (the one with the model's Animator3) and the model node it belongs to. model3_spawn
+// writes it on a skinned model's primitive rows when the ktable has the column; anim3 sets
+// the palettes every frame. Without one, or with none set, the mesh is drawn as cooked.
+struct Skin3 {
+    Handle owner;
+    u32    node = 0xFFFFFFFFu;
+};
+
 inline Mesh3 mesh3_of(Handle mesh, Handle material = Handle{}, u32 view_mask = 0xFFFFFFFFu) {
     Mesh3 m;
     m.mesh = mesh;

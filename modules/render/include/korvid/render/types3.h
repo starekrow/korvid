@@ -37,6 +37,15 @@ struct Vertex3Q {
 };
 static_assert(sizeof(Vertex3Q) == 28, "the GPU's quantized vertex, packed");
 
+// A skinned vertex's joints and weights (3D slice 4), beside its Vertex3Q, as a cooked model
+// (.mok's MokSkinVertex) holds them: four joints into its skin's palette, four unorm weights
+// that sum to 255.
+struct SkinVertex3 {
+    u8 joints[4];
+    u8 weights[4];
+};
+static_assert(sizeof(SkinVertex3) == 8, "the GPU's skin stream vertex, packed");
+
 // Triangles, counter-clockwise seen from the front. Either `vertices` (made in code) or
 // `qvertices` with the box their positions are fractions of (a cooked model's). Exactly one of
 // indices16 and indices32 is non-empty (or neither: the vertices are a list of triangles).
@@ -45,6 +54,7 @@ struct MeshDesc {
     Span<const Vertex3>  vertices;
     Span<const Vertex3Q> qvertices;
     f32                  qmin[3] = {}, qmax[3] = {}; // qvertices' box
+    Span<const SkinVertex3> skin;        // with qvertices, one each: a skinned mesh (3D slice 4)
     Span<const u16>      indices16;
     Span<const u32>      indices32;
     const char*          name = ""; // for tools and the log
@@ -114,6 +124,10 @@ struct RenderMesh3State {
     Placement3 placement;
     u32        view_mask = 0xFFFFFFFFu; // drawn by views whose mask shares a bit
     bool       snap = false;          // a teleport: not interpolated from where it was
+    // A skinned mesh's pose (3D slice 4): the palette set this frame for (skin_owner,
+    // skin_node) by renderer3_palette_set. None set, or a mesh with no skin: drawn as cooked.
+    Handle     skin_owner;
+    u32        skin_node = 0xFFFFFFFFu;
 };
 
 enum class Mesh3DeltaKind : u8 { Tick, Set, Remove };

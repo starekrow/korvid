@@ -464,6 +464,9 @@ void setup(Renderer* r, Cpu3& s, bool fast) {
         const u32* is = &w.indices[mesh.first_index];
         vec3 qlo{mesh.qmin[0], mesh.qmin[1], mesh.qmin[2]};
         vec3 qsz = vec3{mesh.qmax[0], mesh.qmax[1], mesh.qmax[2]} - qlo;
+        // Its palette is the frame's (render/world3.h): a row resolved at the frame's begin
+        // whose joints run past the palette is drawn as cooked.
+        bool skinned = (g.flags & kR3Skinned) && mesh.skinned && g.palette < w.palette.len && w.qskin.len >= mesh.first_vertex + mesh.vertex_count;
         for (u32 i = 0; i + 2 < mesh.index_count; i += 3) {
             ClipVert v[3];
             for (u32 j = 0; j < 3; ++j) {
@@ -481,6 +484,22 @@ void setup(Renderer* r, Cpu3& s, bool fast) {
                     for (u32 c = 0; c < 4; ++c) col[c] = (f32)q.color[c] / 255.0f;
                     nrm = oct_decode(q.normal);
                     if (q.tangent[0] || q.tangent[1]) { tan = oct_decode(q.tangent); tw = q.handedness < 0 ? -1.0f : 1.0f; }
+                    // Skinned (3D slice 4): the four joints' matrices blended by the weights,
+                    // before the instance's, as the GPU's vertex stage does.
+                    if (skinned) {
+                        const SkinVertex3& sv = w.qskin[mesh.first_vertex + is[i + j]];
+                        affine3 b{mat3{vec3{}, vec3{}, vec3{}}, vec3{}};
+                        for (u32 k4 = 0; k4 < 4; ++k4) {
+                            if (!sv.weights[k4] || g.palette + sv.joints[k4] >= w.palette.len) continue;
+                            f32 wt = (f32)sv.weights[k4] / 255.0f;
+                            const affine3& jm = w.palette[g.palette + sv.joints[k4]];
+                            b.m.x = b.m.x + jm.m.x * wt; b.m.y = b.m.y + jm.m.y * wt; b.m.z = b.m.z + jm.m.z * wt; b.t = b.t + jm.t * wt;
+                        }
+                        point3 sp = transform_point(b, point3{pos[0], pos[1], pos[2]});
+                        pos[0] = sp.x; pos[1] = sp.y; pos[2] = sp.z;
+                        nrm = normalize(b.m * nrm);
+                        if (tw != 0.0f) tan = normalize(b.m * tan);
+                    }
                 } else {
                     const Vertex3& src = w.vertices[mesh.first_vertex + is[i + j]];
                     pos[0] = src.position[0]; pos[1] = src.position[1]; pos[2] = src.position[2];

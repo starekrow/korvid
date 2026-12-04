@@ -4,7 +4,7 @@
 -- nothing that depends on a platform's libm, so the pictures differ only where the GPUs do.
 module "gallery" {
   output        = "exe",
-  deps          = { "core", "math", "platform", "platform_hid", "render", "render3", "mesh3", "debug3", "image", "patherizer", "mok", "lok", "model3", "samples3" }, -- image: its tests read the pictures back
+  deps          = { "core", "math", "platform", "platform_hid", "render", "render3", "mesh3", "debug3", "image", "patherizer", "mok", "lok", "model3", "anim3", "samples3" }, -- image: its tests read the pictures back
   tools         = { ["shader-compile"] = { install = "shaders" } },
   engine_module = true,
   test_files    = { "examples/gallery/references/cpu", "examples/gallery/references/cpu-none", "examples/gallery/references/cpu-fast", "examples/gallery/references/vulkan" }, -- what its tests compare with

@@ -96,14 +96,36 @@ MeshVaryings vs_mesh(MeshIn i, uint iid : SV_InstanceID, uint base : SV_StartIns
 }
 
 [shader("vertex")]
-MeshVaryings vs_mesh_q(MeshInQ i, uint iid : SV_InstanceID, uint base : SV_StartInstanceLocation) {
+MeshVaryings vs_mesh_q(MeshInQ i, uint iid : SV_InstanceID, uint base : SV_StartInstanceLocation, uint vid : SV_VertexID) {
     uint row = gOrder[base + iid];
     GpuMesh3 mesh = gMeshes[gGroups[gInstances[row].group].mesh];
     float3 local = mesh.qmin.xyz + i.position.xyz * 65535.0 * mesh.qscale.xyz;
     bool has_tangent = any(i.tangent != float2(0.0, 0.0));
     float sign = i.position.w * 65535.0 >= 32768.0 ? -1.0 : 1.0; // the i16's sign bit
     float4 tangent = has_tangent ? float4(oct_decode(i.tangent), sign) : float4(0.0, 0.0, 0.0, 0.0);
-    return place(local, oct_decode(i.normal), tangent, i.uv0, i.uv1, i.color, row);
+    float3 normal = oct_decode(i.normal);
+#if defined(KV_R3_SKIN)
+    // Skinned (3D slice 4): the four joints' matrices blended by the weights, applied before
+    // the instance's. SV_VertexID is the index within the draw, without its vertex offset (as
+    // D3D has it, and Slang keeps it on Vulkan): the mesh's offset is added for the skin
+    // stream, which lies beside every mesh's vertices. The normal and tangent go by the
+    // blend's linear part: right for rotation and uniform scale, as joints are.
+    GpuInstance3 inst = gInstances[row];
+    if ((inst.flags & kR3Skinned) != 0) {
+        uint2 sv = gSkin[uint(mesh.vertex_offset) + vid];
+        float4 r0 = float4(0.0, 0.0, 0.0, 0.0), r1 = r0, r2 = r0;
+        [unroll] for (uint k = 0; k < 4; ++k) {
+            float w = float((sv.y >> (8 * k)) & 0xFFu) / 255.0;
+            InstanceMatrix j = gPalette[inst.palette + ((sv.x >> (8 * k)) & 0xFFu)];
+            r0 += j.r0 * w; r1 += j.r1 * w; r2 += j.r2 * w;
+        }
+        float4 p = float4(local, 1.0);
+        local = float3(dot(r0, p), dot(r1, p), dot(r2, p));
+        normal = normalize(float3(dot(r0.xyz, normal), dot(r1.xyz, normal), dot(r2.xyz, normal)));
+        if (has_tangent) tangent.xyz = normalize(float3(dot(r0.xyz, tangent.xyz), dot(r1.xyz, tangent.xyz), dot(r2.xyz, tangent.xyz)));
+    }
+#endif
+    return place(local, normal, tangent, i.uv0, i.uv1, i.color, row);
 }
 
 // A map's uv: its set, its transform.

@@ -29,6 +29,8 @@ constexpr u32 kR3Samplers     = 54;    // (mag 2 x min 3 x wrap s 3 x wrap t 3):
 constexpr u32 kR3Group        = 256;   // threads per workgroup in the 3D compute passes
 constexpr u32 kR3Culled       = 0xFFFFFFFFu;
 constexpr u32 kR3Alive        = 1;     // GpuInstance3::flags
+constexpr u32 kR3Skinned      = 2;     // GpuInstance3::flags: drawn by the palette from `palette`
+constexpr u32 kR3MaxPalette   = 1u << 16; // joint matrices a frame, every skinned instance's
 
 struct GpuInstance3 {
     f32 prev_pos[4];   // xyz; at the start of the stamped tick
@@ -37,8 +39,8 @@ struct GpuInstance3 {
     f32 cur_pos[4];
     f32 cur_rot[4];
     f32 cur_scale[4];
-    u32 material, group, stamp, flags; // flags: bit 0 alive
-    u32 view_mask, pad0, pad1, pad2;
+    u32 material, group, stamp, flags; // flags: bit 0 alive, bit 1 skinned
+    u32 view_mask, palette, pad1, pad2; // palette: its first joint matrix in the frame's palette, when skinned
 };
 static_assert(sizeof(GpuInstance3) == 128, "std430 instance row");
 
@@ -121,8 +123,9 @@ struct Mesh3Record {
     u32     first_vertex = 0, vertex_count = 0;
     u32     first_index = 0, index_count = 0;
     aabb3   box;
-    sphere3 sphere;
+    sphere3 sphere;   // a skinned mesh's is grown (its pose may reach past its cooked box)
     Name    name;
+    bool    skinned = false; // its skin stream is in RenderWorld3::qskin beside its vertices
 };
 
 struct Material3Record {
@@ -141,6 +144,15 @@ struct RenderInstance3 {
     Handle       entity;
     u32          group = 0;
     GpuInstance3 gpu{};
+    Handle       skin_owner;              // whose palette poses it (3D slice 4); null: none
+    u32          skin_node = 0xFFFFFFFFu;
+};
+
+// A palette as the frame has it: the joint matrices one skinned node of one entity is drawn
+// by, from `first` in RenderWorld3::palette.
+struct Palette3 {
+    Handle owner;
+    u32    node, first, count;
 };
 
 struct Group3 {
@@ -166,11 +178,14 @@ struct RenderWorld3 {
     // relative to their mesh's first vertex (the draw's vertex offset adds it).
     Array<Vertex3> vertices;
     Array<Vertex3Q> qvertices;          // a cooked model's, in their own buffer
+    Array<SkinVertex3> qskin;           // beside qvertices, one each: a skinned mesh's joints and weights (zero for the rest)
     Array<u32>     indices;
     Array<Range3>  free_vertices, free_indices, free_qvertices; // reusable runs (freed_at past the frames in flight)
     Array<Range3>  retiring_vertices, retiring_indices, retiring_qvertices;
     u32            vertices_dirty_a = 0, vertices_dirty_b = 0; // [a, b) to upload; a == b: none
     u32            qvertices_dirty_a = 0, qvertices_dirty_b = 0;
+    u32            qskin_dirty_a = 0, qskin_dirty_b = 0; // a skinned mesh's run only: the rest of qskin is never read
+    u32            skinned_meshes = 0;
     u32            indices_dirty_a = 0, indices_dirty_b = 0;
 
     Array<Group3>  groups;
@@ -201,6 +216,13 @@ struct RenderWorld3 {
     u64            version = 1;
     u32            sets_this_tick = 0;
     u64            deltas_applied = 0;
+
+    // The frame's poses (3D slice 4): joint matrices (model space times inverse bind, in the
+    // skinned node's space), set by renderer3_palette_set since renderer3_palette_begin, and
+    // the skinned instances, each given its palette's place at the frame's begin.
+    Array<affine3>  palette;
+    Array<Palette3> palettes;
+    Array<u32>      skin_slots;         // instance slots with a skin owner (some may be stale)
 };
 
 bool rw3_init(RenderWorld3& w, Allocator* general);
@@ -215,8 +237,17 @@ void   rw3_material_destroy(RenderWorld3& w, Handle material);
 void   rw3_apply(RenderWorld3& w, Span<const Mesh3Delta> deltas);
 void   rw3_apply_lights(RenderWorld3& w, Span<const Light3Delta> deltas);
 
+// The frame's poses: begin forgets the last frame's; set adds one skinned node's joint
+// matrices (at most kR3MaxPalette in a frame), its owner the entity whose Skin3 names it.
+void rw3_palette_begin(RenderWorld3& w);
+bool rw3_palette_set(RenderWorld3& w, Handle owner, u32 node, Span<const affine3> joints);
+// The frame's palette as the GPU reads it: three rows of a 3x4 matrix a joint (render3's
+// InstanceMatrix), into `out` (12 floats a joint, up to `cap` joints): how many.
+u32  rw3_palette_rows(const RenderWorld3& w, f32* out, u32 cap);
+
 // A frame begins: geometry let go of long enough ago becomes reusable; the draw order is
-// made again if it must be.
+// made again if it must be; each skinned instance is given its palette (or drawn as cooked
+// when it has none this frame).
 void rw3_frame(RenderWorld3& w);
 void rw3_build_draws(RenderWorld3& w);
 

@@ -124,6 +124,13 @@ void anim3_locals(const Model3& m, const Animator3& a, Placement3* locals, Place
 // A node's placement in the model's space: its chain of locals composed from its root.
 Placement3 anim3_model_space(const Model3& m, const Placement3* locals, u32 node);
 
+// A skinned node's palette for the renderer (renderer3_palette_set): for each joint of its
+// skin, the joint's placement in the model (from `locals`) times its inverse bind, brought
+// into the node's own space by its rest placement's inverse (`rest`: anim3_rest's locals),
+// since the node's row is drawn where it rests. `out` holds the skin's joint count.
+// Returns: the joint count, 0 when the node has no skin.
+u32 anim3_palette(const Model3& m, const Placement3* locals, const Placement3* rest, u32 node, affine3* out);
+
 // A time moved by `dt` in a clip of `duration`: wrapped when it loops, else held at the end.
 // `ended` is set when it reached the end this step.
 f32 anim3_advance_time(f32 time, f32 dt, f32 duration, bool loop, bool* ended);

@@ -17,6 +17,7 @@ struct SentKTable {
     Array<Handle>     sent;        // by row: the handle the renderer knows there, or null
     Array<Mesh3>      sent_meshes; // by row: what it was last told
     Array<Transform3> sent_placements;
+    Array<Skin3>      sent_skins;
 };
 
 struct Mesh3State {
@@ -27,11 +28,12 @@ struct Mesh3State {
 };
 
 constinit const FieldDesc     k_mesh3_fields[] = {KV_FIELDS(Mesh3, mesh, material, view_mask)};
-constinit const ComponentDesc k_components[]   = {KV_COMPONENT(Mesh3, k_mesh3_fields)};
+constinit const FieldDesc     k_skin3_fields[] = {KV_FIELDS(Skin3, owner, node)};
+constinit const ComponentDesc k_components[]   = {KV_COMPONENT(Mesh3, k_mesh3_fields), KV_COMPONENT(Skin3, k_skin3_fields)};
 
 bool is_mesh_ktable(const KTable& t) { return t.has(ComponentType<Transform3>::id) && t.has(ComponentType<Mesh3>::id); }
 
-Mesh3Delta set_delta(Handle h, const Mesh3& m, const Transform3& t, bool snap) {
+Mesh3Delta set_delta(Handle h, const Mesh3& m, const Transform3& t, bool snap, const Skin3& skin) {
     Mesh3Delta d{};
     d.kind = Mesh3DeltaKind::Set;
     d.entity = h;
@@ -40,6 +42,8 @@ Mesh3Delta set_delta(Handle h, const Mesh3& m, const Transform3& t, bool snap) {
     d.state.placement = t;
     d.state.view_mask = m.view_mask;
     d.state.snap = snap;
+    d.state.skin_owner = skin.owner;
+    d.state.skin_node = skin.node;
     return d;
 }
 
@@ -49,7 +53,7 @@ void extract(Engine& e, Mesh3State& st, u32 ticks) {
     const ComponentDesc& mschema = k_components[0];
     while (st.ktables.len < e.ktables.len) {
         SentKTable t;
-        t.sent.alloc = t.sent_meshes.alloc = t.sent_placements.alloc = st.alloc;
+        t.sent.alloc = t.sent_meshes.alloc = t.sent_placements.alloc = t.sent_skins.alloc = st.alloc;
         st.ktables.push(t);
     }
     // More than one tick since the last frame: where each row was as the last tick began goes
@@ -63,7 +67,7 @@ void extract(Engine& e, Mesh3State& st, u32 ticks) {
             for (u32 i = 0; i < n; ++i) {
                 if (et.sent[i].is_null() || !table.is_alive(i) || table.handle_at(i) != et.sent[i]) continue;
                 if (component_equal(tschema, &prev[i], &et.sent_placements[i])) continue;
-                out.push(set_delta(et.sent[i], et.sent_meshes[i], prev[i], true));
+                out.push(set_delta(et.sent[i], et.sent_meshes[i], prev[i], true, i < et.sent_skins.len ? et.sent_skins[i] : Skin3{}));
                 et.sent_placements[i] = prev[i];
             }
         }
@@ -81,7 +85,11 @@ void extract(Engine& e, Mesh3State& st, u32 ticks) {
             et.sent.resize_fill(n, Handle{});
             et.sent_meshes.resize_fill(n, Mesh3{});
             et.sent_placements.resize_fill(n, Transform3{});
+            et.sent_skins.resize_fill(n, Skin3{});
         }
+        bool skinned = table.has(ComponentType<Skin3>::id);
+        Span<const Skin3> skins;
+        if (skinned) { Span<Skin3> all = table.rows_of<Skin3>(); skins = Span<const Skin3>(all.data, all.len); }
         Span<const Transform3> cur  = table.rows_of<Transform3>();
         Span<const Transform3> prev = table.prev_rows_of<Transform3>();
         Span<const Mesh3>      mesh = table.rows_of<Mesh3>();
@@ -98,12 +106,15 @@ void extract(Engine& e, Mesh3State& st, u32 ticks) {
             if (!table.is_alive(i)) continue;
             bool is_new  = et.sent[i].is_null();
             bool moved   = !component_equal(tschema, &cur[i], &et.sent_placements[i]);
-            bool changed = is_new || !component_equal(mschema, &mesh[i], &et.sent_meshes[i]);
+            Skin3 skin = skinned ? skins[i] : Skin3{};
+            bool changed = is_new || !component_equal(mschema, &mesh[i], &et.sent_meshes[i]) ||
+                           skin.owner != et.sent_skins[i].owner || skin.node != et.sent_skins[i].node;
             if (!is_new && !moved && !changed) continue;
             // A move whose previous copy already equals the new placement is a teleport.
             bool snap = moved && !is_new && component_equal(tschema, &cur[i], &prev[i]);
-            out.push(set_delta(table.handle_at(i), mesh[i], cur[i], snap));
+            out.push(set_delta(table.handle_at(i), mesh[i], cur[i], snap, skin));
             et.sent[i] = table.handle_at(i);
+            et.sent_skins[i] = skin;
             et.sent_meshes[i] = mesh[i];
             et.sent_placements[i] = cur[i];
         }
@@ -135,13 +146,13 @@ bool mesh3_startup(Engine&, ModuleInstance& self) {
 void mesh3_shutdown(Engine&, ModuleInstance& self) {
     Mesh3State* s = self.state_as<Mesh3State>();
     if (!s) return;
-    for (SentKTable& t : s->ktables) { t.sent.free(); t.sent_meshes.free(); t.sent_placements.free(); }
+    for (SentKTable& t : s->ktables) { t.sent.free(); t.sent_meshes.free(); t.sent_placements.free(); t.sent_skins.free(); }
     s->ktables.free();
     s->deltas.free();
 }
 
 constinit const SystemDesc k_systems[] = {
-    {.name = ".extract", .phase = Phase::Frame, .fn = mesh3_extract, .reads = "*[Mesh3].Transform3, *[Mesh3].Mesh3", .main_thread = true},
+    {.name = ".extract", .phase = Phase::Frame, .fn = mesh3_extract, .reads = "*[Mesh3].Transform3, *[Mesh3].Mesh3, *[Skin3].Skin3", .main_thread = true},
 };
 
 } // namespace

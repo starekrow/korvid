@@ -28,7 +28,10 @@ skin's joints (node indices) and inverse binds (`Model3::skins`, `skin_joints`,
 `inverse_binds`), the skin a node's mesh is drawn by (`Model3Node::skin`), and the clips'
 tracks and keys (`Model3::clips`, `tracks`, `key_times`, `key_values`; `model3_clip_find`
 by name). [anim3](../anim3/README.md) samples them. The joints are nodes, so a spawned
-skinned model has a row for each, which nothing moves: a pose is anim3's.
+skinned model has a row for each, which nothing moves: a pose is anim3's. A skinned
+primitive's mesh carries its skin stream to render3, and its spawned row gets a `Skin3`
+naming the root row and its node when the ktable has the column: an `Animator3` on the root
+then poses it.
 
 **Spawned**, `model3_spawn` writes rows into a ktable with `Transform3`, `Local3`, `Parent` and
 `Mesh3`: a root at the given placement, a row per node under its parent (or the root), and a
@@ -95,7 +98,7 @@ Header `korvid/model3/module.h`: `model3_module`. What it registers: the asset k
 
 ## Not in this module
 
-The cook (`tools/goldberg`, `modules/mok`), lights (`light3`), playing clips ([anim3](../anim3/README.md)), drawing skins (3D slice 4, milestone 3),
+The cook (`tools/goldberg`, `modules/mok`), lights (`light3`), playing clips ([anim3](../anim3/README.md)), skinning (render3),
 collision ([collision3](../collision3/README.md): a model's colliders are handed on, not
 installed).
 

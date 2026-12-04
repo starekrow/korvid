@@ -36,6 +36,15 @@ Handle renderer3_default_material(const Renderer* r);           // row 0: white,
 void renderer3_apply(Renderer* r, Span<const Mesh3Delta> deltas);
 u32  renderer3_instance_count(const Renderer* r);
 
+// ---- poses (3D slice 4) ---------------------------------------------------------------
+// A frame's skinned poses: begin forgets the last frame's, then each skinned node of each
+// posed entity gets its joint matrices (the joint's placement in the model times its inverse
+// bind, brought into the skinned node's space), at most kR3MaxPalette (render/world3.h) in a
+// frame. An instance whose RenderMesh3State names (skin_owner, skin_node) is drawn by them;
+// one with none this frame is drawn as cooked. anim3 sets them every frame.
+void renderer3_palette_begin(Renderer* r);
+bool renderer3_palette_set(Renderer* r, Handle owner, u32 node, Span<const affine3> joints);
+
 // ---- point lights (3D slice 2) --------------------------------------------------------
 // Written by deltas as instances are (types3.h, Light3Delta); light3 turns components into
 // them. The view's own light (the ambient, the directional lights), fog and sky are View3's.

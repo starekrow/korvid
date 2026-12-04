@@ -133,6 +133,17 @@ Placement3 anim3_model_space(const Model3& m, const Placement3* locals, u32 node
     return p;
 }
 
+u32 anim3_palette(const Model3& m, const Placement3* locals, const Placement3* rest, u32 node, affine3* out) {
+    if (node >= m.nodes.len || m.nodes[node].skin >= m.skins.len) return 0;
+    const Model3Skin& sk = m.skins[m.nodes[node].skin];
+    affine3 to_node = inverse(affine3_trs(anim3_model_space(m, rest, node)));
+    for (u32 j = 0; j < sk.joint_count; ++j) {
+        u32 jn = m.skin_joints[sk.first_joint + j];
+        out[j] = to_node * affine3_trs(anim3_model_space(m, locals, jn)) * m.inverse_binds[sk.first_joint + j];
+    }
+    return sk.joint_count;
+}
+
 f32 anim3_advance_time(f32 time, f32 dt, f32 duration, bool loop, bool* ended) {
     *ended = false;
     f32 t = time + dt;

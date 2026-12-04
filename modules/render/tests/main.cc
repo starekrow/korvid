@@ -7,6 +7,7 @@ void test_world_push(kv::TestCtx&);
 void test_world_sort_check(kv::TestCtx&);
 void test_ui_lists(kv::TestCtx&);
 void test_world3(kv::TestCtx&);
+void test_world3_skins(kv::TestCtx&);
 
 int main() {
     kv::TestCtx c;
@@ -17,5 +18,6 @@ int main() {
     test_world_sort_check(c);
     test_ui_lists(c);
     test_world3(c);
+    test_world3_skins(c);
     return kv::test_report(c, "render_tests");
 }

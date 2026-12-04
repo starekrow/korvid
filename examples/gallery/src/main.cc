@@ -26,6 +26,7 @@
 #include "korvid/render/ui.h"
 #include "korvid/render3/render3.h"
 #include "korvid/mesh3/shapes.h"
+#include "korvid/anim3/anim3.h"
 #include "korvid/model3/model3.h"
 #include "korvid/mok/ktex.h"
 #include "korvid/platform/paths.h"
@@ -1103,6 +1104,63 @@ View3 scene_level3(Gallery& g) {
 }
 
 
+// A skinned model (3D slice 4): examples/samples3's Rig, a column on three joints, three times
+// side by side under the studio's light. At rest; bent half way (its "bend" clip at 0.5 s:
+// mid and tip each an eighth of a turn); and half way through a fade from bend's end to
+// twist's (the tip turned half a turn about its length). The poses are anim3's sampling, the
+// palettes render3's: each backend skins in its own vertex stage.
+View3 scene_skin3(Gallery& g) {
+    View3 v = look(point3{0, 1.1f, 5.2f}, point3{0, 1.0f, 0});
+    v.clear = true;
+    v.clear_color = color_rgba(0.18f, 0.19f, 0.21f);
+    studio(v);
+    LocalPath dir;
+    if (!platform_assets_dir(dir)) { KV_ERROR("gallery", "no asset tree: the skin scene draws nothing"); ++g.failed; return v; }
+    char path[1024];
+    format(path, sizeof path, "%s/samples3/Rig/Rig.mok", dir.c_str());
+    ModelRead mr{dir.c_str(), IoBytes{}};
+    IoBytes mok;
+    Model3 model;
+    const char* why = "the file would not read";
+    bool built = io_read_file(path, &mok) && model3_build(g.r, mok.data, mok.size, read_cooked, &mr, model, &why);
+    mok.free();
+    mr.bytes.free();
+    u32 node = built ? model3_node_find(model, name_intern("column")) : 0xFFFFFFFFu;
+    u32 bend = built ? model3_clip_find(model, name_intern("bend")) : 0xFFFFFFFFu, twist = built ? model3_clip_find(model, name_intern("twist")) : 0xFFFFFFFFu;
+    if (!built || node >= model.nodes.len || !model.nodes[node].primitive_count || bend == kAnim3None || twist == kAnim3None) {
+        KV_ERROR("gallery", "model '%s': %s", path, built ? "not the rig: no column, or no bend and twist" : why);
+        ++g.failed;
+        if (built) g.models.push(model);
+        return v;
+    }
+    renderer3_palette_begin(g.r);
+    Placement3 rest[16], locals[16], scratch[16];
+    affine3 joints[16];
+    anim3_rest(model, rest);
+    const Model3Primitive& pr = model.primitives[model.nodes[node].first_primitive];
+    for (u32 i = 0; i < 3; ++i) {
+        Animator3 a = animator3_of(Handle{});
+        if (i == 1) { anim3_play(a, bend, 0.0f); a.time = 0.5f; }
+        if (i == 2) { anim3_play(a, bend, 0.0f); a.time = 1.0f; anim3_play(a, twist, 1.0f); a.time = 0.5f; a.fade_at = 0.5f; }
+        anim3_locals(model, a, locals, scratch);
+        u32 n = anim3_palette(model, locals, rest, node, joints);
+        Handle owner = Handle::make(0, 1, (u32)g.next_entity++);
+        renderer3_palette_set(g.r, owner, node, Span<const affine3>(joints, n));
+        Mesh3Delta d{};
+        d.kind = Mesh3DeltaKind::Set;
+        d.entity = Handle::make(0, 1, (u32)g.next_entity++);
+        d.state.mesh = pr.mesh;
+        d.state.material = pr.material;
+        d.state.placement = placement3_at(point3{-1.3f + 1.3f * (f32)i, 0, 0});
+        d.state.skin_owner = owner;
+        d.state.skin_node = node;
+        g.deltas3.push(d);
+        g.live3.push(d.entity);
+    }
+    g.models.push(model); // freed once its picture is taken
+    return v;
+}
+
 // ---- light, fog and sky (3D slice 2) ---------------------------------------------------------
 
 Handle lit3(Gallery& g, const char* name, color c, f32 metallic, f32 roughness) {
@@ -1474,6 +1532,8 @@ int run(int argc, char** argv) {
             debug_of("debug3_mips", Debug3View::MipLevel, scene_mips3);
             // 3D slice 3: a cooked level, its pieces as rows under its own lights.
             scene3("level3", scene_level3);
+            // 3D slice 4: a skinned model at three poses, skinned by each backend.
+            scene3("skin3", scene_skin3);
 #if KV_DEV
             // 3D slice 3: collision shapes, a cast and a ray at each, drawn by debug3.
             scene3("collide3", scene_collide3);

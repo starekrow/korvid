@@ -20,3 +20,7 @@ and BoxTextured (its texture is a trademark its license excludes).
 (`docs/PRDs/3D-Slice-3-PRD.md`). A rule types it `level3.scene`, so goldberg's level cook
 makes `Cellar.lok` beside `Cellar.mok`; the gallery's `level3` scene draws it, and
 `cooked.sha256` holds both to Linux's bytes.
+
+`Rig` is not Khronos's either: a skinned column on three joints with two clips, made by its
+script (`Rig/make_rig.py`; Apache 2.0) for 3D slice 4 (`docs/PRDs/3D-Slice-4-PRD.md`). The
+gallery's `skin3` scene draws it at three poses, and `cooked.sha256` holds its `.mok`.

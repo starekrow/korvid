@@ -166,12 +166,16 @@ bool model3_build(Renderer* r, const u8* bytes, usize size, Model3ReadFn read, v
         MeshDesc d;
         d.qvertices = Span<const Vertex3Q>((const Vertex3Q*)(v.vertices.data + p.first_vertex), p.vertex_count);
         for (u32 k = 0; k < 3; ++k) { d.qmin[k] = p.box_min[k]; d.qmax[k] = p.box_max[k]; }
+        bool skinned = (p.flags & kMokHasSkin) != 0;
+        static_assert(sizeof(MokSkinVertex) == sizeof(SkinVertex3), "the cooked skin stream is the GPU's");
+        if (skinned) d.skin = Span<const SkinVertex3>((const SkinVertex3*)(v.skin_vertices.data + p.first_skin_vertex), p.vertex_count);
         if (p.index_width == 2) d.indices16 = Span<const u16>((const u16*)(v.indices + p.index_offset), p.index_count);
         else d.indices32 = Span<const u32>((const u32*)(v.indices + p.index_offset), p.index_count);
         Model3Primitive mp;
         mp.mesh = r ? renderer3_mesh_create(r, d) : Handle{};
         mp.material = p.material != kMokNone ? out.materials[p.material] : Handle{};
         mp.box = aabb3{point3{p.box_min[0], p.box_min[1], p.box_min[2]}, point3{p.box_max[0], p.box_max[1], p.box_max[2]}};
+        mp.skinned = skinned;
         if (!mp.mesh.is_null()) out.meshes.push(mp.mesh);
         out.primitives.push(mp);
     }
@@ -324,7 +328,9 @@ Handle model3_spawn(KTable& table, const Model3& m, const Placement3& at) {
             --left;
             for (u32 k = 0; k < m.nodes[i].primitive_count; ++k) {
                 const Model3Primitive& pr = m.primitives[m.nodes[i].first_primitive + k];
-                table.spawn(Transform3{world[i]}, local3_at(point3{}), Parent{row[i]}, mesh3_of(pr.mesh, pr.material));
+                Handle prim = table.spawn(Transform3{world[i]}, local3_at(point3{}), Parent{row[i]}, mesh3_of(pr.mesh, pr.material));
+                if (pr.skinned && m.nodes[i].skin != 0xFFFFFFFFu)
+                    if (Skin3* sk = prim.is_null() ? nullptr : table.get<Skin3>(prim)) { sk->owner = root; sk->node = i; }
             }
         }
     world.free();

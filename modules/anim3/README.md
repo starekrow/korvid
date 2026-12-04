@@ -39,6 +39,13 @@ It is what the sim reads, hashed and saved as `Animator3` is. Only the joints as
 kept: a whole skeleton of 240 placements a row, hashed every tick, would cost far more than
 the hand and a bone or two a game reads.
 
+**The pose drawn.** `anim3.draw` (Frame) samples every animator's clips at the frame's point
+between ticks (its times moved back by the part of the tick the frame has not reached) and
+hands render3 each skinned node's joint matrices (`anim3_palette`: the joint's placement in
+the model times its inverse bind, in the node's own space), keyed by the animator's entity.
+`model3_spawn` names the model's root row as the owner of its skinned rows (`Skin3`), so the
+`Animator3` goes on the root row. It is not sim state and nothing reads it but the renderer.
+
 **`Socket3`** on a row makes its `Local3` one of a `Pose3`'s joints (by slot) times an
 offset, in `anim3.socket` (PostSim, before `scene3`'s compose). Parented to the model's root
 row (the one `model3_spawn` made, or the entity that carries the `Animator3`), the row is
@@ -79,7 +86,8 @@ Header `korvid/anim3/anim3.h` (and `korvid/anim3/module.h` for the module record
 | `anim3_rest`, `anim3_sample`, `anim3_blend`, `anim3_locals`, `anim3_model_space`, `anim3_advance_time` | functions | the sampling, with no engine |
 | `anim3_bind`, `anim3_bound_count`, `anim3_sample_bound` | functions | another file's clips bound to a model's nodes by name, and sampled by that binding |
 | `kAnim3None`, `kPose3Slots` | constants | no clip; eight joints a Pose3 |
-| `anim3.advance`, `anim3.pose` (Sim), `anim3.socket` (PostSim) | systems | the times; the poses; the sockets |
+| `anim3_palette` | function | a skinned node's joint matrices, for render3 |
+| `anim3.advance`, `anim3.pose` (Sim), `anim3.socket` (PostSim), `anim3.draw` (Frame) | systems | the times; the poses; the sockets; the poses drawn |
 
 ## Behaviour worth knowing
 
@@ -98,8 +106,7 @@ Header `korvid/anim3/anim3.h` (and `korvid/anim3/module.h` for the module record
 
 ## Not in this module
 
-Drawing a skinned mesh, and the pose the renderer draws every frame (3D slice 4's milestone
-3); retargeting between skeletons of other proportions; clips on a joint mask, additive clips,
+Skinning itself (render3 and the backends); retargeting between skeletons of other proportions; clips on a joint mask, additive clips,
 cubic interpolation, more than two clips at once, events inside clips, state machines.
 
 ## Seen in

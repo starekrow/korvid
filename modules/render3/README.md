@@ -68,6 +68,22 @@ the shader returns early. A value in [0, 1] shows as itself (`renderer3_view` se
 and no tonemap while a view is on), and fog is off. An unlit material shows its color as base
 color and emission, gray for the rest. camera3's F7 cycles them in any program (dev builds).
 
+**Skins** (3D slice 4). A quantized mesh may carry a skin stream (`MeshDesc::skin`, a
+`SkinVertex3` a vertex: four joints, four weights summing to 255), packed beside the
+quantized vertices. Each frame `renderer3_palette_begin` forgets the last frame's poses and
+`renderer3_palette_set(owner, node, joints)` adds a skinned node's joint matrices (anim3
+does both: the joint's placement in the model times its inverse bind, in the node's space).
+An instance whose `RenderMesh3State` names a `skin_owner` and `skin_node` is given its
+palette's place as the frame begins and flagged skinned; one with no palette this frame is
+drawn as cooked. The vertex stage blends the four joints' matrices by the weights and
+applies the blend before the instance's matrix, the normal and tangent by its linear part;
+there are no extra pipelines, only a branch on the instance's flag. A skinned mesh is culled
+by a sphere twice its cooked one, since a pose may reach past the cooked box. The palette is
+a host-visible buffer a frame in flight (`kR3MaxPalette` joint matrices, about 3 MB);
+the skin stream a device table beside the quantized vertices. Vulkan and the CPU renderer
+skin; D3D12 and Metal draw skinned meshes as cooked until their milestone (their shaders
+neither declare nor read the two tables).
+
 **The color pipeline.** Factors and vertex colors are linear; the base color texture is
 sampled as sRGB (one made `RGBA8_UNORM` is logged by name and read as it is); the world stays
 linear until the tonemap: `None` clamps, `Neutral` (Khronos PBR Neutral, the default) leaves
@@ -112,6 +128,7 @@ Header `korvid/render3/render3.h`:
 | `renderer3_mesh_create`, `renderer3_mesh_destroy`, `renderer3_mesh_bounds` | functions | meshes; destruction deferred past the frames in flight |
 | `renderer3_material_create`, `renderer3_material_set`, `renderer3_material_destroy`, `renderer3_default_material` | functions | materials, unlit or lit; row 0 the default |
 | `renderer3_apply`, `renderer3_instance_count` | functions | instances by `Mesh3Delta` |
+| `renderer3_palette_begin`, `renderer3_palette_set` | functions | the frame's skinned poses (3D slice 4): a skinned node's joint matrices, by the entity that owns them |
 | `renderer3_lights`, `renderer3_light_count` | functions | point lights by `Light3Delta` |
 | `renderer3_view` | function | the view the next frames draw; null for none |
 | `renderer3_stats`, `Render3Stats` | function, record | instances, groups, draws, meshes, materials, lights, rows uploaded |
@@ -145,6 +162,9 @@ What the module registers with the engine: nothing but its startup. Its shaders 
   is lit by the four that score best at its sphere, so split a floor into tiles where lights
   should pool on it (the gallery's `lights3` shows the seam a cap makes).
 - **No shadows**: slice 5 brings blob shadows.
+- **Skinning blends matrices** (linear blend skinning): a joint turned far bends its weighted
+  vertices toward its axis (the familiar "candy wrapper"); dual quaternions are not done.
+  Normals go by the blend's linear part, right for rotation and uniform scale, as joints are.
 - **The CPU renderer draws all of it**, within perceptual limits of Vulkan's pictures that the
   render gate holds it to: the defaults for most scenes; looser where smooth light differs by a
   level (the backends' transcendental functions) and where texture filtering differs (designed

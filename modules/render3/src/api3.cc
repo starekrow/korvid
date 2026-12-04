@@ -101,6 +101,15 @@ void renderer3_apply(Renderer* r, Span<const Mesh3Delta> deltas) {
     if (RenderWorld3* w = world_of(r)) rw3_apply(*w, deltas);
 }
 
+void renderer3_palette_begin(Renderer* r) {
+    if (RenderWorld3* w = world_of(r)) rw3_palette_begin(*w);
+}
+
+bool renderer3_palette_set(Renderer* r, Handle owner, u32 node, Span<const affine3> joints) {
+    RenderWorld3* w = world_of(r);
+    return w && rw3_palette_set(*w, owner, node, joints);
+}
+
 void renderer3_lights(Renderer* r, Span<const Light3Delta> deltas) {
     if (RenderWorld3* w = world_of(r)) rw3_apply_lights(*w, deltas);
 }

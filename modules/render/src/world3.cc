@@ -115,6 +115,7 @@ bool rw3_init(RenderWorld3& w, Allocator* general) {
     w.light_of_entity.init(general);
     w.group_of.init(general);
     w.vertices.alloc = w.indices.alloc = w.qvertices.alloc = general;
+    w.qskin.alloc = w.palette.alloc = w.palettes.alloc = w.skin_slots.alloc = general;
     w.free_vertices.alloc = w.free_indices.alloc = w.retiring_vertices.alloc = w.retiring_indices.alloc = general;
     w.free_qvertices.alloc = w.retiring_qvertices.alloc = general;
     w.groups.alloc = w.draw_order.alloc = general;
@@ -138,6 +139,7 @@ void rw3_free(RenderWorld3& w) {
     w.light_of_entity.free();
     w.group_of.free();
     w.vertices.free(); w.indices.free(); w.qvertices.free();
+    w.qskin.free(); w.palette.free(); w.palettes.free(); w.skin_slots.free();
     w.free_vertices.free(); w.free_indices.free(); w.retiring_vertices.free(); w.retiring_indices.free();
     w.free_qvertices.free(); w.retiring_qvertices.free();
     w.groups.free(); w.draw_order.free();
@@ -151,6 +153,7 @@ Handle rw3_mesh_create(RenderWorld3& w, const MeshDesc& desc) {
     const char* name = desc.name && *desc.name ? desc.name : "mesh3";
     bool q = desc.qvertices.len > 0;
     if (q && desc.vertices.len) { KV_ERROR("render3", "mesh '%s': both float and quantized vertices", name); return Handle{}; }
+    if (desc.skin.len && desc.skin.len != desc.qvertices.len) { KV_ERROR("render3", "mesh '%s': a skin stream of %u for %u quantized vertices", name, (u32)desc.skin.len, (u32)desc.qvertices.len); return Handle{}; }
     u32 nv = q ? (u32)desc.qvertices.len : (u32)desc.vertices.len;
     u32 ni = desc.indices16.len ? (u32)desc.indices16.len : desc.indices32.len ? (u32)desc.indices32.len : nv;
     if (nv == 0 || ni == 0 || ni % 3 != 0 || (desc.indices16.len && desc.indices32.len)) {
@@ -171,7 +174,14 @@ Handle rw3_mesh_create(RenderWorld3& w, const MeshDesc& desc) {
         u32 vlen = w.qvertices.len;
         m.first_vertex = take_range(w.free_qvertices, nv, &vlen);
         if (vlen > w.qvertices.len) w.qvertices.resize_fill(vlen, Vertex3Q{});
+        if (vlen > w.qskin.len) w.qskin.resize_fill(vlen, SkinVertex3{});
         memcpy(&w.qvertices[m.first_vertex], desc.qvertices.data, sizeof(Vertex3Q) * nv);
+        m.skinned = desc.skin.len > 0;
+        if (m.skinned) {
+            memcpy(&w.qskin[m.first_vertex], desc.skin.data, sizeof(SkinVertex3) * nv);
+            dirty_range(&w.qskin_dirty_a, &w.qskin_dirty_b, m.first_vertex, nv);
+            ++w.skinned_meshes;
+        }
         dirty_range(&w.qvertices_dirty_a, &w.qvertices_dirty_b, m.first_vertex, nv);
         for (u32 k = 0; k < 3; ++k) { m.qmin[k] = desc.qmin[k]; m.qmax[k] = desc.qmax[k]; }
     } else {
@@ -198,6 +208,9 @@ Handle rw3_mesh_create(RenderWorld3& w, const MeshDesc& desc) {
     }
     m.box = box;
     m.sphere = sphere3_of(box);
+    // A pose may reach past the cooked box (an arm raised): a skinned mesh is culled by a
+    // sphere twice the size. The cook growing the bounds by the clips is 3D slice 4's to come.
+    if (m.skinned) m.sphere.radius *= 2.0f;
 
     Handle h = w.meshes.create(m);
     if (h.is_null()) { KV_ERROR("render3", "mesh '%s': the mesh table is full (%u)", name, kR3MaxMeshes); return h; }
@@ -210,6 +223,7 @@ void rw3_mesh_destroy(RenderWorld3& w, Handle mesh) {
     Mesh3Record* m = w.meshes.get(mesh);
     if (!m) return;
     (m->format ? w.retiring_qvertices : w.retiring_vertices).push(Range3{m->first_vertex, m->vertex_count, w.frame});
+    if (m->skinned) --w.skinned_meshes;
     w.retiring_indices.push(Range3{m->first_index, m->index_count, w.frame});
     u32 slot = mesh.index();
     // Its groups stop drawing, and a mesh made later in the slot gets groups of its own.
@@ -320,7 +334,11 @@ void rw3_apply(RenderWorld3& w, Span<const Mesh3Delta> deltas) {
             in->gpu.material  = material;
             in->gpu.group     = group;
             in->gpu.flags     = kR3Alive;
+            in->gpu.palette   = 0;
             in->gpu.view_mask = st.view_mask;
+            if (!st.skin_owner.is_null() && in->skin_owner.is_null()) w.skin_slots.push(slot);
+            in->skin_owner = st.skin_owner;
+            in->skin_node  = st.skin_node;
             mark(w.instance_dirty, slot);
             ++w.sets_this_tick;
             ++w.version;
@@ -331,6 +349,7 @@ void rw3_apply(RenderWorld3& w, Span<const Mesh3Delta> deltas) {
             if (!found) break;
             u32 slot = *found;
             count_out(w, w.instances.items[slot].group);
+            w.instances.items[slot].skin_owner = Handle{}; // its skin slot goes stale
             w.instances.destroy(w.instances.handle_at(slot));
             w.instance_of_entity.remove(d.entity);
             mark(w.instance_dirty, slot);
@@ -446,8 +465,71 @@ u32 rw3_light_table(const RenderWorld3& w, f32 alpha, GpuLight3* out, u32 cap) {
     return n;
 }
 
+void rw3_palette_begin(RenderWorld3& w) {
+    if (w.palettes.len) ++w.version; // the poses drawn last frame are gone
+    w.palette.len = 0;
+    w.palettes.len = 0;
+}
+
+bool rw3_palette_set(RenderWorld3& w, Handle owner, u32 node, Span<const affine3> joints) {
+    if (w.palette.len + joints.len > kR3MaxPalette) {
+        KV_ERROR("render3", "the frame's palette is full (%u joint matrices): a pose drawn as cooked", kR3MaxPalette);
+        return false;
+    }
+    w.palettes.push(Palette3{owner, node, w.palette.len, (u32)joints.len});
+    for (const affine3& j : joints) w.palette.push(j);
+    ++w.version;
+    return true;
+}
+
+u32 rw3_palette_rows(const RenderWorld3& w, f32* out, u32 cap) {
+    u32 n = w.palette.len < cap ? w.palette.len : cap;
+    for (u32 i = 0; i < n; ++i) {
+        const affine3& a = w.palette[i];
+        f32* o = out + (usize)i * 12;
+        o[0] = a.m.x.x; o[1] = a.m.y.x; o[2]  = a.m.z.x; o[3]  = a.t.x;
+        o[4] = a.m.x.y; o[5] = a.m.y.y; o[6]  = a.m.z.y; o[7]  = a.t.y;
+        o[8] = a.m.x.z; o[9] = a.m.y.z; o[10] = a.m.z.z; o[11] = a.t.z;
+    }
+    return n;
+}
+
+namespace {
+
+// Each skinned instance given its palette's place, or drawn as cooked; a row whose place or
+// flag changed is uploaded again. The stale (removed, or no longer skinned) leave the list.
+void resolve_skins(RenderWorld3& w) {
+    u32 kept = 0;
+    for (u32 k = 0; k < w.skin_slots.len; ++k) {
+        u32 slot = w.skin_slots[k];
+        if (!w.instances.is_alive(slot)) continue;
+        RenderInstance3& in = w.instances.items[slot];
+        if (in.skin_owner.is_null()) continue;
+        bool listed = false; // the slot once only, however often it was pushed
+        for (u32 j = 0; j < kept && !listed; ++j) listed = w.skin_slots[j] == slot;
+        if (listed) continue;
+        w.skin_slots[kept++] = slot;
+        const Mesh3Record* mesh = nullptr;
+        if (in.group < w.groups.len) mesh = w.meshes.is_alive(w.groups[in.group].mesh) ? &w.meshes.items[w.groups[in.group].mesh] : nullptr;
+        const Palette3* p = nullptr;
+        for (const Palette3& x : w.palettes)
+            if (x.owner == in.skin_owner && x.node == in.skin_node) { p = &x; break; }
+        u32 flags = (in.gpu.flags & ~kR3Skinned) | (p && mesh && mesh->skinned ? kR3Skinned : 0u);
+        u32 first = p && mesh && mesh->skinned ? p->first : 0u;
+        if (flags != in.gpu.flags || first != in.gpu.palette) {
+            in.gpu.flags = flags;
+            in.gpu.palette = first;
+            mark(w.instance_dirty, slot);
+        }
+    }
+    w.skin_slots.len = kept;
+}
+
+} // namespace
+
 void rw3_frame(RenderWorld3& w) {
     ++w.frame;
+    resolve_skins(w);
     retire(w.retiring_vertices, w.free_vertices, w.frame, w.frames_in_flight);
     retire(w.retiring_indices, w.free_indices, w.frame, w.frames_in_flight);
     retire(w.retiring_qvertices, w.free_qvertices, w.frame, w.frames_in_flight);
