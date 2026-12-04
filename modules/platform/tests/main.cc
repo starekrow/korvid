@@ -16,6 +16,9 @@ void test_io_make_dirs(kv::TestCtx&);
 void test_io_remove_tree(kv::TestCtx&);
 void test_io_now(kv::TestCtx&);
 void test_io_tasks(kv::TestCtx&);
+void test_io_provider(kv::TestCtx&);
+void test_io_stream(kv::TestCtx&);
+void test_net_wait_many(kv::TestCtx&);
 void test_io_long_ranged_stat(kv::TestCtx&);
 void test_io_errors(kv::TestCtx&);
 void test_io_take(kv::TestCtx&);
@@ -79,6 +82,8 @@ int main(int argc, char** argv) {
     test_io_remove_tree(c);
     test_io_now(c);
     test_io_tasks(c);
+    test_io_provider(c);
+    test_io_stream(c);
     test_io_long_ranged_stat(c);
     test_io_errors(c);
     test_io_take(c);
@@ -97,6 +102,7 @@ int main(int argc, char** argv) {
     test_net_write_now(c);
     test_net_blocking(c);
     test_net_waiting_on_nothing(c);
+    test_net_wait_many(c);
     test_net_families(c);
     test_net_lookup(c);
     test_net_interfaces(c);

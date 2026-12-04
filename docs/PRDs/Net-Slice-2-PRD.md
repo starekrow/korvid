@@ -1,6 +1,6 @@
 # Net Slice 2 — The net thread, on the I/O queue
 
-Dec 3, 2026 · reviewed Dec 3 (see Decided) · nothing built
+Dec 3, 2026 · reviewed Dec 3 (see Decided) · milestone 1 built on Linux
 
 ## Goal and exit criteria
 
@@ -556,4 +556,38 @@ Dec 3, 2026, at review. The first three in the first pass, the rest in the secon
 
 ## Status
 
-Not started.
+**Milestone 1, the seam and the stream (Q1, Q2, N12): built on Linux, Dec 3.**
+
+- `korvid/platform/io_provider.h`: `IoProvider`, `io_provider_add`, `io_provider_remove`
+  (not in the draft: `net_detach` needs it; what is still out completes Cancelled),
+  `io_provider_begin`, `io_provider_complete`, `io_provider_wake` (set_wake's function,
+  read under a lock of its own so a provider's thread sees the pair together). An entry
+  carries its provider's id; `cancel` asks the provider; `drain` closes the owner's
+  streams and calls each provider's `owner_gone` whether or not a request is out.
+- **The pool**: reserved at init for `max_in_flight` and 8 providers of at most 4,096
+  requests each (address space, committed as used), and held to each share by count:
+  the queue's own requests by `max_in_flight` as before, a provider's by its `requests`,
+  completed and unreaped included. `capacity()` is the sum.
+- **Streams**: one block a stream (both rings whole at their limits, Decided 6 still to
+  be measured), shared by refcount between the holder's handle and the backend. Each
+  ring's positions only grow; a side that waits raises a flag and looks once more, and
+  the other side pokes only when it sees the flag: a write is a copy, a load, a store and
+  a load; a read the same. A backend's poke never runs after it released the stream.
+  `IoQueue::close` makes the handle stale at once; the memory goes with whichever side is
+  last.
+- `net_wait_many` on POSIX (`poll`, the items past 64 from a block of their own) and,
+  written and not built, Win32 (`WSAPoll`; the waker does not open there, as before).
+  `net_wait` is a call of it.
+- Tests (`io_provider_test.cc`): a provider on its own thread whose requests complete
+  onto owners' lists, refuse past its count without refusing reads, cancel, drain and
+  are cancelled by `io_provider_remove`; a dropped completion's stream released; 64 MB
+  each way through 4 KiB and 16 KiB queues in random pieces, every byte checked, neither
+  queue past its limit (`in_high`, `out_high`), refusals counted; a failure read at once;
+  `net_wait_many` over three sockets, a waker and 200 items. Every existing test
+  unchanged. `platform_tests` clean under `--sanitize thread` and
+  `--sanitize address,undefined`.
+- Verified: every suite on linux-debug, linux-dev and linux-ship (`ninja -k 0`);
+  `--no-unity` in all three; `tools/determinism-check.sh` ok (rocks in every
+  configuration, arcfire's recordings); `tools/render-gate.sh linux`: the gallery within
+  tolerance, sort checks and arcfire's demo clean. Its one failed line is the missing
+  baseline (`--baseline` at main was not run before the slice); no shader changed.

@@ -9,6 +9,7 @@
 #include "../os_handle_table.h"
 #include "korvid/core/format.h"
 #include "korvid/core/log.h"
+#include "korvid/core/memory.h"
 #include "wide.h"
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -295,6 +296,45 @@ void net_wait_readable(const Handle* fds, u32 count, f64 seconds) {
     long us = seconds <= 0.0 ? 0 : (long)(seconds * 1e6);
     timeval t{us / 1000000, us % 1000000};
     select(0, &can_read, nullptr, &failed, &t);
+}
+
+// net_wait_many (net.h, N12): WSAPoll over the items. A waker does not open on Windows,
+// so only the sockets and the time end it. Written and not yet built (net slice 2).
+i32 net_wait_many(NetWaitItem* items, u32 count, NetWaker*, f64 seconds, bool* woken) {
+    if (woken) *woken = false;
+    constexpr u32 kStack = 64;
+    WSAPOLLFD stack[kStack];
+    WSAPOLLFD* p = count <= kStack ? stack : (WSAPOLLFD*)mem_alloc(sizeof(WSAPOLLFD) * count);
+    if (!p) return -1;
+    bool any = false;
+    for (u32 i = 0; i < count; ++i) {
+        items[i].got = 0;
+        i64 v = os_handle_value(items[i].fd, OsKind::Socket);
+        if (v >= 0) any = true;
+        p[i].fd = v >= 0 ? (SOCKET)v : INVALID_SOCKET; // passed over, as a negative one is by poll
+        p[i].events = (SHORT)((items[i].want_read ? POLLRDNORM : 0) | (items[i].want_write ? POLLWRNORM : 0));
+        p[i].revents = 0;
+    }
+    if (!any || !winsock_up()) {
+        if (p != stack) mem_free(p);
+        if (seconds > 0.0) Sleep((DWORD)(seconds * 1000.0));
+        return 0;
+    }
+    int ms = seconds < 0.0 ? -1 : (int)(seconds * 1000.0 + 0.999);
+    int r = WSAPoll(p, (ULONG)count, ms);
+    i32 found = 0;
+    if (r > 0) {
+        for (u32 i = 0; i < count; ++i) {
+            SHORT re = p[i].revents;
+            u8 got = 0;
+            if (re & (POLLRDNORM | POLLHUP | POLLERR | POLLNVAL)) got |= kNetReadable;
+            if (re & POLLWRNORM) got |= kNetWritable;
+            items[i].got = got;
+            if (got) ++found;
+        }
+    }
+    if (p != stack) mem_free(p);
+    return r < 0 ? -1 : found;
 }
 
 bool NetSocket::write_str(const char* s) { return write(s, (u32)strlen(s)); }
