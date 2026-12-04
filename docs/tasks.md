@@ -23,6 +23,8 @@ the [module catalog](README.md#modules) has everything.
 - **Show a player the name behind an `xn--` host:** [idna](../modules/idna/README.md), `idna_to_unicode`
 - **Find a host's addresses by name, with a timeout:** [platform](../modules/platform/README.md), `net_lookup_now`, `NetAddrs`
 - **Look up a host's addresses without the frame waiting:** [net](../modules/net/README.md#using-it), `net_lookup`, `net_lookup_result`
+- **Connect to a host by name without the frame waiting, and talk over it:** [net](../modules/net/README.md#using-it), `net_connect`, `IoQueue::read`, `IoQueue::write`
+- **Connect to a host by name from a tool, waiting:** [net](../modules/net/README.md#using-it), `net_connect_now`, `NetStream`
 - **Give another module's work to the I/O queue, with a thread of its own:** [platform](../modules/platform/README.md#how-it-works), `IoProvider`, `io_provider_add`, `io_stream_make`
 - **List this machine's network addresses:** [platform](../modules/platform/README.md), `net_interfaces`, `NetInterface`
 - **Listen on IPv4 and IPv6 at once:** [platform](../modules/platform/README.md), `NetListener::open`, `NetScope::Any`, `NetListener::families`

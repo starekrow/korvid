@@ -4,8 +4,8 @@ Connections on the I/O queue ([the networking design](../../docs/design/net.md),
 [Net Slice 2](../../docs/PRDs/Net-Slice-2-PRD.md)). One thread, started at the first
 request, does everything about the network that takes time; a program asks with a request
 on the queue it already reaps for files and is answered by a completion on its owner's
-list. So far: name lookups and connections to an address. Connect by name, listeners and
-splice come with the rest of the slice.
+list. So far: name lookups, and connections by name or address. Listeners and splice come
+with the rest of the slice.
 
 ## How it works
 
@@ -53,6 +53,23 @@ costs a pass nothing but its place in the wait. Backpressure is real both ways: 
 thread, which sends it for 5 seconds at most. The thread writes a connection's log
 lines: a failed connect at info, connected and closed at trace.
 
+**Connect by name** is one request with one deadline: `idna` and the lookup on the thread,
+then RFC 8305's race. The addresses are interleaved by family, IPv6 first; the first
+attempt starts at once and another every 250 ms while the earlier ones are silent; one
+that fails outright starts the next at once; the first to connect wins and the rest are
+closed. So `localhost` reaches a listener on `::1`, and `127.0.0.1` at once when nothing
+holds `::1`; a machine whose IPv6 goes nowhere connects a quarter second late, not a
+minute. A failure is one log line naming every address and what it said:
+
+```
+net: connect to both.test:9: timed out ([::1]:9 no answer, 127.0.0.1:9 no answer; after 0.60 s)
+```
+
+**The blocking twin**, `net_connect_now(host, port, &stream, seconds)`, runs the same
+`idna`, lookup and race on the caller's thread, with no queue and no thread, and gives a
+`NetStream`: what `NetSocket`'s blocking calls are, in a type of its own so that TLS goes
+behind it in slice 3 with no caller's code changed.
+
 **Inline.** `NetBackend::Inline` has no thread: each pump does one pass of the thread's
 work without waiting. For a test that wants an order; every test of the module runs both
 ways.
@@ -76,11 +93,11 @@ for (u32 i = 0; i < io->completions(&state).len; ++i) {
 }
 ```
 
-**Connect to an address** and talk:
+**Connect** and talk:
 
 ```cpp
 NetConnectRequest r;
-r.to = addr; r.owner = &state;          // or r.host = "127.0.0.1", r.port = 4000
+r.host = "example.com"; r.port = 443; r.owner = &state;   // or r.to = an address
 state.connect = net_connect(*io, r);
 // when it completes: state.stream = c.made; then each tick
 io->write(state.stream, line, n);       // false: no room now (room() says how much)
@@ -88,12 +105,23 @@ i32 k = io->read(state.stream, buf, sizeof buf);   // bytes, 0 none yet, -1 the 
 io->close(state.stream);                // what is queued still goes
 ```
 
+**Connect from straight-line code**, waiting:
+
+```cpp
+NetStream s; i32 err;
+if (!net_connect_now("localhost", port, &s, 5.0, &err)) return fail(err);
+s.write_now(request, n, 5.0);
+i32 k = s.read(buf, sizeof buf, 5.0);    // bytes; 0 the time ran out; -1 the end
+s.close();
+```
+
 **A tool's own queue**: `net_attach(q, nullptr)` after `q.init`, `net_detach(q)` before
 `q.free()` (or let `free` stop it).
 
 **A test that wants an answer of its own**: `net_set_seams(q, seams)` with an `answer`
-function, called on the net thread with the ASCII name; `*after` holds the answer back as
-a slow resolver would.
+function, called on the net thread with the ASCII name (`*after` holds the answer back as
+a slow resolver would), and an `attempt` function asked before each connect of a race
+(`Err::TimedOut` makes the address silent; another error fails it after `*after`).
 
 ## Quick reference
 
@@ -106,12 +134,13 @@ Header `korvid/net/net.h`:
 | `net_attach(q, storage, max_conns, backend)`, `net_detach(q)`, `net_attached(q)` | functions | net on a tool's own queue; false if it is there already or the queue has no room for a provider |
 | `NetLookupRequest` | record | `host` (copied; a name as people write it, or a literal), `port`, `only` (a family, or `None`), `seconds` (10), `alloc`, `priority`, `user`, `owner` |
 | `net_lookup(q, req)`, `net_lookup_result(c, &addrs)` | functions | a lookup's request; its answer from a Done completion's bytes |
-| `NetConnectRequest` | record | `host` (a literal address, for now) and `port`, or `to`; `seconds` (30), `in_limit`, `out_limit` (256 KiB each), `nodelay` (true), `priority`, `user`, `owner` (the stream's too) |
-| `net_connect(q, req)` | function | a connect's request; its completion's `made` is the stream |
+| `NetConnectRequest` | record | `host` (a name or a literal) and `port`, or `to`; `seconds` (30: the lookup and every attempt), `in_limit`, `out_limit` (256 KiB each), `nodelay` (true), `priority`, `user`, `owner` (the stream's too) |
+| `net_connect(q, req)` | function | a connect's request, by name with RFC 8305's race; its completion's `made` is the stream |
+| `NetStream`, `net_connect_now(host, port, &stream, seconds, &err)` | record, function | connect by name, waiting, on the caller's thread: `is_open()`, `ended()`, `error()`, `read(buf, cap, seconds)`, `write_now(data, size, seconds)`, `shut_write(seconds)`, `close()`, `peer()`, `local()`, `sock` |
 | `NetConnInfo`, `net_conn_info(q, stream, &info)` | record, function | `peer`, `local`, `lookup_seconds`, `connect_seconds`, `host` |
 | `net_set_nodelay(q, stream, on)` | function | TCP_NODELAY, on unless the request said otherwise; done by the thread |
 | `NetStats`, `net_stats(q, &stats)` | record, function | `thread`, `passes`, `sleeps`, `busy_seconds`, `main_wakes`, `lookups`, `lookups_failed`, `lookups_cancelled`, `lookups_waiting`, `lookups_running`, `connects`, `connects_failed`, `conns_open`, `bytes_in`, `bytes_out`, `requests`, `completed` |
-| `NetSeams` (`answer`, `user`), `net_set_seams(q, seams)` | record, function | tests: a lookup's answer given by the test, on the net thread, held back `*after` seconds |
+| `NetSeams` (`answer`, `attempt`, `user`), `net_set_seams(q, seams)` | record, function | tests: a lookup's answer given by the test, on the net thread, held back `*after` seconds; an address made silent, or failing after a time |
 
 Header `korvid/net/peer.h`, for tests only (Decided 9 of the slice):
 
@@ -131,6 +160,8 @@ Header `korvid/net/peer.h`, for tests only (Decided 9 of the slice):
   comes, is dropped. A lookup past its `seconds` is `Err::TimedOut`.
 - **`drain(owner)` cancels the owner's lookups and waits them out**, which is short: a
   cancel ends a lookup at once.
+- **A connect's lookup does not wait for a lookup's slot**: the 4 at once are `net_lookup`'s.
+- **At most 8 addresses race**; the rest of a long answer is not tried.
 - **The helpers are the platform's**: past 8 left waiting on a resolver that stopped
   answering, a lookup fails `Err::Busy` (`kNetLookupsLeft`).
 - **No cache.** Two lookups of one name ask twice.
@@ -143,7 +174,8 @@ Header `korvid/net/peer.h`, for tests only (Decided 9 of the slice):
 
 ## Not in this module
 
-- **The blocking lookup** for a tool: `net_lookup_now` in `platform` (`net.h`).
+- **The blocking lookup** for a tool: `net_lookup_now` in `platform` (`net.h`); a connect
+  to one address, waiting: `net_connect_now(addr, &sock, ...)` there too.
 - **Sockets polled by their owner**: `NetSocket`, `NetListener` in `platform`.
 - **Names beyond ASCII's tables**: link `idna_small` or `idna_full` beside it.
 

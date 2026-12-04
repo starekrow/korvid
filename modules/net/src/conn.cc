@@ -36,6 +36,10 @@ int conn_describe(void*, const IoStream* s, char* out, u32 cap) {
 }
 
 void conn_free(NetConn* c) {
+    if (c->job) net_lookup_cancel(c->job); // its answer is dropped when it comes
+    c->job = nullptr;
+    c->race.close_all();
+    c->ascii.free();
     c->sock.close();
     c->sock.out.free();
     c->~NetConn();
@@ -167,8 +171,63 @@ bool send(NetState& s, NetConn& c, bool closing) {
     }
 }
 
+// The connect by name failed: one log line with every address and what it said.
+bool race_failed(NetState& s, Array<NetDone>& out, NetConn& c, i32 err, f64 t) {
+    char tried[600];
+    c.race.describe(tried, sizeof tried);
+    KV_INFO("net", "connect to %s:%u: %s (%s; after %.2f s)", c.info.host, c.port, os_error_text(err), tried, t - c.started);
+    post(out, c.req, IoStatus::Failed, err);
+    count(&s.stats.connects_failed, 1);
+    return true;
+}
+
+// By name: the lookup's answer, then the race. True when the connection is gone; the
+// state moves to Connecting with the winner's socket, which settle() takes from there.
+bool resolve_and_race(NetState& s, Array<NetDone>& out, NetConn& c, f64 t, const NetSeams& seams) {
+    if (c.state == NetConnState::Resolving) {
+        NetAddrs found;
+        i32 err = 0;
+        bool answered = false;
+        if (c.seam_lookup) {
+            if (t >= c.seam_ready) { answered = true; found = c.seam_out; err = c.seam_err; }
+        } else if (net_lookup_take(c.job, &found, &err)) { c.job = nullptr; answered = true; }
+        if (!answered) {
+            if (t < c.deadline) return false;
+            KV_INFO("net", "connect to %s:%u: the lookup had no answer in %.1f s", c.info.host, c.port, t - c.started);
+            post(out, c.req, IoStatus::Failed, Err::TimedOut);
+            count(&s.stats.connects_failed, 1);
+            return true;
+        }
+        c.info.lookup_seconds = t - c.started;
+        if (err) {
+            KV_INFO("net", "connect to %s:%u: the lookup: %s", c.info.host, c.port, os_error_text(err));
+            post(out, c.req, IoStatus::Failed, err);
+            count(&s.stats.connects_failed, 1);
+            return true;
+        }
+        c.race.begin(found, t, &seams);
+        c.state = NetConnState::Racing;
+    }
+    u32 won = 0;
+    i32 r = c.race.step(t, &won);
+    if (r == 0) {
+        if (t < c.deadline) return false;
+        return race_failed(s, out, c, Err::TimedOut, t);
+    }
+    if (r < 0) return race_failed(s, out, c, c.race.last_error() ? c.race.last_error() : (i32)Err::Io, t);
+    c.sock = c.race.socks[won];
+    c.race.socks[won] = NetSocket{};
+    c.race.close_all();
+    c.state = NetConnState::Connecting; // up already: settle() makes the stream
+    return false;
+}
+
 // One connection served. True when it is gone (and freed by the caller).
-bool serve(NetState& s, Array<NetDone>& out, NetConn& c, f64 t) {
+bool serve(NetState& s, Array<NetDone>& out, NetConn& c, f64 t, const NetSeams& seams) {
+    if (c.state == NetConnState::Resolving || c.state == NetConnState::Racing) {
+        if (resolve_and_race(s, out, c, t, seams)) return true;
+        if (c.state != NetConnState::Connecting) return false;
+    }
     if (c.state == NetConnState::Connecting) {
         if (!settle(s, out, c, t)) {
             if (c.state == NetConnState::Connecting) return false;
@@ -205,7 +264,7 @@ void unlist(Array<NetConn*>& a, u32 i) { a[i] = a.last(); a.pop(); }
 
 const IoStreamOps kNetStreamOps = {conn_poke, conn_describe};
 
-void net_conn_begin(NetState& s, Array<NetDone>& out, Handle h, const NetConnectCmd& cmd, const void* owner) {
+void net_conn_begin(NetState& s, Array<NetDone>& out, Handle h, const NetConnectCmd& cmd, const void* owner, const NetSeams& seams) {
     count(&s.stats.connects, 1);
     NetConn* c = new (mem_alloc(sizeof(NetConn))) NetConn{};
     c->net = &s;
@@ -217,8 +276,33 @@ void net_conn_begin(NetState& s, Array<NetDone>& out, Handle h, const NetConnect
     c->out_limit = cmd.out_limit;
     c->nodelay = cmd.nodelay;
     c->info.peer = cmd.to;
+    c->port = cmd.port;
     format(c->info.host, sizeof c->info.host, "%s", cmd.host);
     i32 err = 0;
+    if (cmd.to.family == NetFamily::None) {
+        // A name: made ASCII, then looked up (the test's seam, or the platform's helper).
+        if (!net_name_ascii(cmd.host, c->ascii, &err)) {
+            post(out, h, IoStatus::Failed, err);
+            count(&s.stats.connects_failed, 1);
+            conn_free(c);
+            return;
+        }
+        c->state = NetConnState::Resolving;
+        if (seams.answer && !net_is_localhost(c->ascii.c_str())) {
+            f64 after = 0.0;
+            c->seam_lookup = true;
+            c->seam_err = seams.answer(seams.user, c->ascii.c_str(), c->port, NetFamily::None, &c->seam_out, &after);
+            c->seam_ready = c->started + (after > 0.0 ? after : 0.0);
+        } else if (!(c->job = net_lookup_start(c->ascii.c_str(), c->port, NetFamily::None, net_lookup_answered, &s, &err))) {
+            KV_INFO("net", "connect to %s:%u: the lookup: %s", cmd.host, c->port, os_error_text(err ? err : (i32)Err::Io));
+            post(out, h, IoStatus::Failed, err ? err : (i32)Err::Io);
+            count(&s.stats.connects_failed, 1);
+            conn_free(c);
+            return;
+        }
+        s.conns.push(c);
+        return;
+    }
     if (!net_connect(cmd.to, &c->sock, &err)) {
         KV_INFO("net", "connect to %s: %s", AddrText(cmd.to).text, os_error_text(err ? err : (i32)Err::Io));
         post(out, h, IoStatus::Failed, err ? err : (i32)Err::Io);
@@ -234,7 +318,7 @@ void net_conn_begin(NetState& s, Array<NetDone>& out, Handle h, const NetConnect
 bool net_conn_cancel(NetState& s, Array<NetDone>& out, Handle h) {
     for (u32 i = 0; i < s.conns.len; ++i) {
         NetConn* c = s.conns[i];
-        if (c->state != NetConnState::Connecting || c->req != h) continue;
+        if (c->req != h || (c->state != NetConnState::Connecting && c->state != NetConnState::Resolving && c->state != NetConnState::Racing)) continue;
         post(out, h, IoStatus::Cancelled, Err::Cancelled);
         unlist(s.conns, i);
         conn_free(c);
@@ -243,14 +327,16 @@ bool net_conn_cancel(NetState& s, Array<NetDone>& out, Handle h) {
     return false;
 }
 
-void net_conns_serve(NetState& s, Array<NetDone>& out, f64 t, bool all) {
+void net_conns_serve(NetState& s, Array<NetDone>& out, f64 t, bool all, const NetSeams& seams) {
     for (u32 i = 0; i < s.conns.len;) {
         NetConn* c = s.conns[i];
         bool poked = atomic_exchange(&c->poked, 0u, MO_RELAXED) != 0;
-        bool due = all || poked || c->ready || (c->state == NetConnState::Connecting && t >= c->deadline) ||
-                   (c->close_by > 0.0 && t >= c->close_by);
+        f64 race_at = c->state == NetConnState::Racing ? c->race.next_time() : -1.0;
+        bool due = all || poked || c->ready || c->state == NetConnState::Resolving ||
+                   ((c->state == NetConnState::Connecting || c->state == NetConnState::Racing) && t >= c->deadline) ||
+                   (race_at >= 0.0 && t >= race_at) || (c->close_by > 0.0 && t >= c->close_by);
         c->ready = 0;
-        if (due && serve(s, out, *c, t)) {
+        if (due && serve(s, out, *c, t, seams)) {
             unlist(s.conns, i);
             conn_free(c);
             continue;
@@ -261,7 +347,16 @@ void net_conns_serve(NetState& s, Array<NetDone>& out, f64 t, bool all) {
 
 void net_conns_items(NetState& s) {
     s.items.clear();
+    s.item_conns.clear();
     for (NetConn* c : s.conns) {
+        if (c->state == NetConnState::Resolving) continue; // the helper's answer wakes the thread
+        if (c->state == NetConnState::Racing) {
+            u32 before = s.items.len;
+            c->race.items(s.items);
+            for (u32 i = before; i < s.items.len; ++i) s.item_conns.push(c);
+            continue;
+        }
+        if (c->state == NetConnState::Over) continue;
         NetWaitItem it;
         if (c->state == NetConnState::Connecting) { it.fd = c->sock.fd; it.want_read = false; it.want_write = true; }
         else if (c->state == NetConnState::Up) {
@@ -270,14 +365,18 @@ void net_conns_items(NetState& s) {
             it.want_write = c->want_write;
         }
         s.items.push(it);
+        s.item_conns.push(c);
     }
 }
 
 f64 net_conns_deadline(const NetState& s) {
     f64 until = -1.0;
+    auto at = [&](f64 d) { if (d >= 0.0 && (until < 0.0 || d < until)) until = d; };
     for (const NetConn* c : s.conns) {
-        f64 d = c->state == NetConnState::Connecting ? c->deadline : c->close_by > 0.0 ? c->close_by : -1.0;
-        if (d >= 0.0 && (until < 0.0 || d < until)) until = d;
+        if (c->state == NetConnState::Connecting || c->state == NetConnState::Resolving || c->state == NetConnState::Racing) at(c->deadline);
+        if (c->state == NetConnState::Resolving && c->seam_lookup) at(c->seam_ready);
+        if (c->state == NetConnState::Racing) at(c->race.next_time());
+        if (c->close_by > 0.0) at(c->close_by);
     }
     return until;
 }
@@ -294,6 +393,7 @@ void net_conns_stop(NetState& s) {
     }
     s.conns.free();
     s.items.free();
+    s.item_conns.free();
 }
 
 } // namespace kv

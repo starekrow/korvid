@@ -5,10 +5,12 @@
 
 void test_lookup(kv::TestCtx&);
 void test_conn(kv::TestCtx&);
+void test_names(kv::TestCtx&);
 
 int main() {
     kv::TestCtx c;
     test_lookup(c);
+    test_names(c);
     test_conn(c);
     int rc = kv::test_report(c, "net_tests");
     kv::mem_shutdown();
