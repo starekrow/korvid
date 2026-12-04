@@ -1,6 +1,6 @@
 # Net Slice 2 — The net thread, on the I/O queue
 
-Dec 3, 2026 · reviewed Dec 3 (see Decided) · milestones 1 to 4, and 5's listeners and alerts, built on Linux
+Dec 3, 2026 · reviewed Dec 3 (see Decided) · milestones 1 to 5 built on Linux
 
 ## Goal and exit criteria
 
@@ -738,3 +738,35 @@ Dec 3, 2026, at review. The first three in the first pass, the rest in the secon
   it and passes. Not chased here.
 - Clean under both sanitizers; every suite on linux-debug, linux-dev and linux-ship;
   `--no-unity` in all three.
+
+**Milestone 5, second part: splice and the soak (N19, N20): built on Linux, Dec 3.**
+
+- **`IoQueue::splice(IoSpliceRequest)`** in `platform`, routed to the backend through a new
+  `IoStreamOps::splice`: both streams must be one backend's. While it runs the backend is
+  `from`'s reader and `to`'s writer (`io_stream_splice_move`), and the holder's read of
+  `from` says 0 and its write to `to` false; every holder read of a ring position the
+  backend may now write became an atomic load. At `from`'s end, `to` is shut
+  (`shut_after`) and the request completes with `written`. A cancel, or the holder closing
+  either, ends it Cancelled; a failure of either ends it Failed.
+- **Found and fixed while testing**: the thread's splice loop stopped when a move found
+  `to` full, though the send after it might empty `to`; then `from` stayed full and paused
+  and nothing woke either (1 run in 5 hung with 4 to 6 MB of 8 relayed). It goes on while
+  either side moves now: 30 runs of 30.
+- **Tests** (`splice_test.cc`, thread and Inline): `splice(c, c)` echoes 256 KiB and shuts;
+  `splice(a, b)` relays 8 MB, every byte checked at b's peer, with a second splice of
+  either refused; a cancel mid-way, after which the holder reads again. 8 MB relayed in
+  5 to 7 ms on the thread (1.1 to 1.6 GB/s), 80 ms Inline.
+- **The soak** (`soak_test.cc`, `KV_FUZZ_SECONDS`, seed printed, `KV_FUZZ_SEED`): random
+  peers (echo, source, sink, deaf; cut, reset, slow to accept) against random connects by
+  address and by name, writes, reads, shuts, closes, cancels and drains, the thread then
+  Inline. Ten minutes under each sanitizer: under `thread`, 13,963 connects, 1.96 GB read
+  and every byte checked, 4,313 cancels, 9,669 closes, 3,488 drains, nothing wrong; under
+  `address,undefined`, 14,091 connects, 1.97 GB, nothing wrong. (Connects and completions
+  seen differ by the few a drain dropped, which is what drain does.) Listeners and splice
+  are not in it yet.
+- **Not explained**: in the full run before this commit, one `asset_tests` check failed
+  once on linux-dev, with every suite running in parallel and another session's tests on
+  the machine; its line was not kept. 50 runs after, alone and under load, all passed.
+  `asset` links `platform`, whose queue this slice changed, so it is noted here.
+- Clean under both sanitizers; every other suite on linux-debug, linux-dev and
+  linux-ship; `--no-unity` in all three.

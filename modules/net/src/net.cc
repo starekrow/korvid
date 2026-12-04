@@ -194,7 +194,8 @@ void pass(NetState& s, f64* wait_until) {
         else if (c.kind == NetCmdKind::Nodelay) net_conn_nodelay(s, c.conn, c.on);
         else if (c.kind == NetCmdKind::Listen) net_listen_begin(s, out, c.h, c.listen, c.owner);
         else if (c.kind == NetCmdKind::CloseListen) net_listen_close(s, c.listener);
-        else if (c.kind == NetCmdKind::Cancel) { if (!net_conn_cancel(s, out, c.h)) lookup_cancel(s, out, c.h); }
+        else if (c.kind == NetCmdKind::Splice) net_splice_begin(s, out, c.h, c.conn, c.to, c.on);
+        else if (c.kind == NetCmdKind::Cancel) { if (!net_conn_cancel(s, out, c.h) && !net_splice_cancel(s, out, c.h)) lookup_cancel(s, out, c.h); }
     }
     cmds.clear();
     f64 t = now();
@@ -355,6 +356,7 @@ void provider_pump(void* user, IoQueue& q) {
         c.status = d.status;
         c.error = d.error;
         c.bytes = d.bytes;
+        c.written = (usize)d.written;
         if (d.made) c.made = io_stream_adopt(q, d.made, d.owner);
         if (d.arrival) {
             // A connection a listener took: a request of its own, the listener's owner's.

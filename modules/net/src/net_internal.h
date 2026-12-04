@@ -27,7 +27,7 @@ struct NetLookup {
     i32           seam_err;
 };
 
-enum class NetCmdKind : u8 { Lookup, Cancel, Connect, Nodelay, Listen, CloseListen, Taken };
+enum class NetCmdKind : u8 { Lookup, Cancel, Connect, Nodelay, Listen, CloseListen, Taken, Splice };
 
 // A listen as asked.
 struct NetListenCmd {
@@ -58,6 +58,7 @@ struct NetCmd {
     struct NetConn* conn; // Nodelay's: the stream's, alive while its holder has it
     bool          on;
     NetListenCmd  listen;
+    struct NetConn* to;   // Splice's: `conn` is from
     struct NetListen* listener; // CloseListen's and Taken's: alive until the thread takes CloseListen
 };
 
@@ -73,6 +74,7 @@ struct NetDone {
     struct NetListen* listener; // a listen's: the listener bound; an arrival's (no `h`): whose
     bool        arrival;        // a connection a listener took: the pump begins its request
     bool        gone;           // a listener the thread is done with: the pump frees it, after its arrivals
+    u64         written;        // a splice's count
 };
 
 // A listener, the thread's from its bind to its free. What the main thread reads of it
@@ -161,6 +163,12 @@ struct NetConn {
     NetAddrs     seam_out;
     i32          seam_err;
     NetRace      race;
+    // A splice from this connection (to `splice_to`, maybe itself), and the one into it.
+    struct NetConn* splice_to;
+    struct NetConn* splice_from;
+    Handle       splice_req;
+    u64          spliced;
+    bool         shut_after;
 };
 
 // A listener's handle, the main thread's: what it names, and whose.
@@ -228,6 +236,9 @@ void net_conns_items(NetState& s);  // the next wait's items
 f64  net_conns_deadline(const NetState& s); // the nearest, or -1
 void net_conns_stop(NetState& s);   // the holder's thread: everything closed and released
 void net_conn_nodelay(NetState& s, struct NetConn* c, bool on);
+void net_splice_begin(NetState& s, Array<NetDone>& out, Handle h, struct NetConn* from, struct NetConn* to, bool shut_after);
+bool net_splice_cancel(NetState& s, Array<NetDone>& out, Handle h);
+Handle net_splice_op(void* user, IoQueue& q, const IoSpliceRequest& req, IoStream* from, IoStream* to);
 // A connection a listener accepted: up at once, its stream made. Null (the socket closed)
 // without memory.
 struct NetConn* net_conn_accepted(NetState& s, Handle fd, const NetAddr& peer, NetListen* l);

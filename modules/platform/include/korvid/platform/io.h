@@ -209,6 +209,18 @@ struct IoStreamInfo {
     u32  in_high = 0, out_high = 0;       // the most either queue has held
     u64  refused = 0;                     // writes refused for want of room
 };
+// A splice (net slice 2, N19): everything `from` receives is written to `to` by their
+// backend, until `from` ends; then `to` is shut (with `shut_after`) and the request
+// completes with the count in `written`. While it runs, `from`'s read and `to`'s write are
+// the backend's: the holder's read says 0 and its write false. The pace is `to`'s.
+// splice(c, c) is an echo. Both must be one backend's, one that splices.
+struct IoSpliceRequest {
+    Handle      from, to;
+    bool        shut_after = true;
+    IoPriority  priority = IoPriority::Normal;
+    u64         user = 0;
+    const void* owner = nullptr;
+};
 struct IoStreamSlot;  // the holder's record of a stream (src/io_stream.cc)
 struct IoProviders;   // the providers added (io_provider.h)
 
@@ -407,6 +419,9 @@ struct IoQueue {
     // seconds, net's); nothing more is read.
     void   close(Handle stream);
     bool   stream_info(Handle stream, IoStreamInfo* out) const;
+    // A splice's request; null with a log line when either is not a live stream, they are
+    // not one backend's or it does not splice, or either is in a splice already.
+    Handle splice(const IoSpliceRequest& req);
 };
 
 // ---- The process's tree ---------------------------------------------------------------

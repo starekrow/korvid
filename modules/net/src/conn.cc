@@ -222,6 +222,53 @@ bool resolve_and_race(NetState& s, Array<NetDone>& out, NetConn& c, f64 t, const
     return false;
 }
 
+// A splice over: the holder's read and write its own again, the request complete.
+void splice_end(Array<NetDone>& out, NetConn& from, IoStatus status, i32 err) {
+    NetConn& to = *from.splice_to;
+    io_stream_splice_end(from.stream, to.stream);
+    NetDone d{};
+    d.h = from.splice_req;
+    d.status = status;
+    d.error = err;
+    d.written = from.spliced;
+    out.push(d);
+    to.splice_from = nullptr;
+    from.splice_to = nullptr;
+    from.splice_req = Handle{};
+    from.spliced = 0;
+}
+
+bool send(NetState& s, NetConn& c, bool closing);
+
+// What `from` holds unread, into `to`'s queue and out; again while it moves. Ends the splice
+// at `from`'s end (shutting `to` with shut_after), at a failure of either, or at either's close.
+void splice_run(NetState& s, Array<NetDone>& out, NetConn& from) {
+    NetConn& to = *from.splice_to;
+    // Again while either side moves: a move that found `to` full is followed by a send that
+    // may empty it, and then there is room for the next move.
+    for (u32 round = 0; round < 64; ++round) {
+        u32 moved = io_stream_splice_move(from.stream, to.stream);
+        from.spliced += moved;
+        if (moved) from.paused = false; // room again in `from`'s queue: read on
+        u32 queued = io_stream_out_queued(to.stream);
+        if (to.state == NetConnState::Up && !send(s, to, false)) break;
+        bool sent = io_stream_out_queued(to.stream) < queued;
+        if (!moved && !sent) break;
+    }
+    u32 said_from = io_stream_holder(from.stream), said_to = io_stream_holder(to.stream);
+    if ((said_from | said_to) & kIoStreamClosed) { splice_end(out, from, IoStatus::Cancelled, Err::Cancelled); s.wake_loop = true; return; }
+    if (to.state != NetConnState::Up && !to.shut_sent) { splice_end(out, from, IoStatus::Failed, Err::Reset); s.wake_loop = true; return; }
+    bool drained = io_stream_in_queued(from.stream) == 0; // asked, not moved: a move here would leave bytes unsent
+    if (from.in_end && drained) {
+        if (from.shut_after) { io_stream_backend_shut(to.stream); if (to.state == NetConnState::Up) send(s, to, false); }
+        splice_end(out, from, IoStatus::Done, 0);
+        s.wake_loop = true;
+    } else if (from.state == NetConnState::Over && !from.in_end) {
+        splice_end(out, from, IoStatus::Failed, Err::Reset);
+        s.wake_loop = true;
+    }
+}
+
 // One connection served. True when it is gone (and freed by the caller).
 bool serve(NetState& s, Array<NetDone>& out, NetConn& c, f64 t, const NetSeams& seams) {
     if (c.state == NetConnState::Resolving || c.state == NetConnState::Racing) {
@@ -236,13 +283,23 @@ bool serve(NetState& s, Array<NetDone>& out, NetConn& c, f64 t, const NetSeams& 
     u32 said = io_stream_holder(c.stream);
     bool closing = (said & kIoStreamClosed) != 0;
     if (c.state == NetConnState::Over) {
+        if (c.splice_to || c.splice_from) {
+            NetConn& from = c.splice_to ? c : *c.splice_from;
+            splice_run(s, out, from); // ends it, at a close or this connection's end
+        }
         if (!closing) return false;
+        if (c.splice_to) splice_end(out, c, IoStatus::Cancelled, Err::Cancelled);
+        if (c.splice_from) splice_end(out, *c.splice_from, IoStatus::Cancelled, Err::Cancelled);
         io_stream_release(c.stream);
         return true;
     }
     if (closing && c.close_by == 0.0) c.close_by = t + kCloseFlush;
-    if (!closing && !receive(s, c)) return false;
-    if (c.state == NetConnState::Up && !send(s, c, closing)) return false;
+    bool ok = closing || receive(s, c);
+    if (ok && c.state == NetConnState::Up) ok = send(s, c, closing);
+    // A splice from here, or into here: the bytes moved on, and its end looked for.
+    if (c.splice_to) splice_run(s, out, c);
+    if (c.splice_from) splice_run(s, out, *c.splice_from);
+    if (!ok) return false;
     if (closing) {
         // What was queued goes first, for kCloseFlush at most; then the socket and the stream.
         if (io_stream_out_queued(c.stream) && t < c.close_by) return false;
@@ -262,7 +319,7 @@ void unlist(Array<NetConn*>& a, u32 i) { a[i] = a.last(); a.pop(); }
 
 } // namespace
 
-const IoStreamOps kNetStreamOps = {conn_poke, conn_describe};
+const IoStreamOps kNetStreamOps = {conn_poke, conn_describe, net_splice_op};
 
 void net_conn_begin(NetState& s, Array<NetDone>& out, Handle h, const NetConnectCmd& cmd, const void* owner, const NetSeams& seams) {
     count(&s.stats.connects, 1);
@@ -313,6 +370,42 @@ void net_conn_begin(NetState& s, Array<NetDone>& out, Handle h, const NetConnect
     c->state = NetConnState::Connecting;
     c->ready = kNetWritable; // looked at in this pass: a loopback connect may be up already
     s.conns.push(c);
+}
+
+Handle net_splice_op(void* user, IoQueue& q, const IoSpliceRequest& req, IoStream* from, IoStream* to) {
+    NetState& s = *(NetState*)user;
+    Handle h = io_provider_begin(q, s.provider, "splice", req.priority, req.user, req.owner);
+    if (h.is_null()) return h;
+    NetCmd c{};
+    c.kind = NetCmdKind::Splice;
+    c.h = h;
+    c.conn = (NetConn*)io_stream_user(from);
+    c.to = (NetConn*)io_stream_user(to);
+    c.on = req.shut_after;
+    os_mutex_lock(&s.lock);
+    s.inbox.push(c);
+    os_mutex_unlock(&s.lock);
+    net_give_work(s, true);
+    return h;
+}
+
+void net_splice_begin(NetState& s, Array<NetDone>& out, Handle h, NetConn* from, NetConn* to, bool shut_after) {
+    from->splice_to = to;
+    to->splice_from = from;
+    from->splice_req = h;
+    from->spliced = 0;
+    from->shut_after = shut_after;
+    splice_run(s, out, *from);
+}
+
+bool net_splice_cancel(NetState& s, Array<NetDone>& out, Handle h) {
+    for (NetConn* c : s.conns) {
+        if (!c->splice_to || c->splice_req != h) continue;
+        splice_end(out, *c, IoStatus::Cancelled, Err::Cancelled);
+        s.wake_loop = true;
+        return true;
+    }
+    return false;
 }
 
 bool net_conn_cancel(NetState& s, Array<NetDone>& out, Handle h) {

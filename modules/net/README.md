@@ -4,8 +4,7 @@ Connections on the I/O queue ([the networking design](../../docs/design/net.md),
 [Net Slice 2](../../docs/PRDs/Net-Slice-2-PRD.md)). One thread, started at the first
 request, does everything about the network that takes time; a program asks with a request
 on the queue it already reaps for files and is answered by a completion on its owner's
-list. So far: name lookups, connections by name or address, and listeners. Splice comes with
-the rest of the slice.
+list: name lookups, connections by name or address, listeners, and splice.
 
 ## How it works
 
@@ -77,6 +76,12 @@ it accepts is a completion of its own on the listener's owner's list, `made` its
 thread leaves the listener's sockets out of its wait and the OS's backlog holds the rest;
 taking one lets the next in. `net_close_listener` makes the handle stale at once; what it
 accepted stays its owner's.
+
+**Splice.** `IoQueue::splice({from, to})` on two of `net`'s streams moves everything `from`
+receives to `to` on the thread, with no tick involved, until `from` ends; then `to` is shut
+(`shut_after`) and the request completes with the count. While it runs the thread is
+`from`'s reader and `to`'s writer, and the holder's `read` of one says 0 and its `write` to
+the other false. `splice(c, c)` is an echo. A cancel, or a close of either, ends it.
 
 **In an engine** the module states the platform queue's wake (`PlatformWatch::add(queue)`),
 so a loop asleep in `platform_wait` is woken by the thread when a request finishes or bytes
@@ -196,6 +201,10 @@ Header `korvid/net/peer.h`, for tests only (Decided 9 of the slice):
   completes exactly once, Cancelled or not.
 - **`drain(owner)` closes the owner's streams and listeners**, without waiting for what they
   had queued to be sent.
+- **A splice's pace is `to`'s**: `from` is read only as fast as `to` sends.
+- **The soak** (`KV_FUZZ_SECONDS=N net_tests`) runs random peers, faults, connects, writes,
+  cancels, closes and drains, checking every byte and every completion; the seed is printed
+  and `KV_FUZZ_SEED` runs one again.
 - **A listener's connections are requests of the provider's**: with many accepted and never
   reaped, the provider's count (connections and listeners, and 64 more) refuses the next,
   which is closed at once.

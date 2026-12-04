@@ -63,6 +63,9 @@ struct IoStreamOps {
     void (*poke)(void* user, IoStream* s) = nullptr;
     // The holder's thread: the handle's description past "platform.stream#n:g ".
     int  (*describe)(void* user, const IoStream* s, char* out, u32 cap) = nullptr;
+    // The holder's thread: a splice (io.h). The backend begins a request of its own and
+    // returns it; null refuses. Both streams are its own and marked spliced already.
+    Handle (*splice)(void* user, IoQueue& q, const IoSpliceRequest& req, IoStream* from, IoStream* to) = nullptr;
 };
 
 // What the holder has said, as io_stream_holder gives it.
@@ -105,6 +108,14 @@ u32       io_stream_holder(const IoStream* s);
 // failed or ended already) and poke no more. On the backend's thread once the holder has
 // closed; on the holder's thread at any time (a stop).
 void      io_stream_release(IoStream* s);
+
+// The backend's thread, while a splice runs: what `from` holds unread moved into `to`'s
+// outbound queue, as much as fits (the bytes moved); and the end of it, the holder's read
+// and write its own again. `backend_shut` says the holder's shut_write for it (shut_after).
+u32       io_stream_splice_move(IoStream* from, IoStream* to);
+u32       io_stream_in_queued(const IoStream* s); // what the holder has not read: the splice's to move
+void      io_stream_splice_end(IoStream* from, IoStream* to);
+void      io_stream_backend_shut(IoStream* s);
 
 // The main thread, from a provider's pump: the handle for a stream the backend made, the
 // holder's from now on (its completion's `made`). The owner's: drain closes it.
