@@ -5,6 +5,7 @@
 #include "korvid/core/memory.h"
 #include "korvid/core/module.h"
 #include "korvid/core/profile.h"
+#include "korvid/core/time.h"
 #include <string.h>
 
 namespace kv {

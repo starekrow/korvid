@@ -3,6 +3,7 @@
 #include "korvid/core/arena.h"
 #include "korvid/core/memory.h"
 #include "korvid/math/scalar.h"
+#include <stdlib.h>
 #include <string.h>
 
 namespace kv {

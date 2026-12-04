@@ -13,6 +13,7 @@
 #include "korvid/core/name.h"
 #include "korvid/core/pool.h"
 #include "korvid/core/os_thread.h"
+#include "korvid/platform/io.h"
 
 namespace kv {
 
