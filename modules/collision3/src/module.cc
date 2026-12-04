@@ -1,6 +1,7 @@
 #include "korvid/collision3/module.h"
 #include "collision3_internal.h"
 #include "korvid/core/arena.h"
+#include "korvid/core/cli.h"
 #include "korvid/core/engine.h"
 #include "korvid/core/log.h"
 #include "korvid/lok/static3.h"
@@ -12,8 +13,14 @@ namespace kv {
 
 namespace {
 
-constinit const FieldDesc k_collider_fields[] = {KV_FIELDS(Collider3, half, radius, half_height, offset, layer, mask, shape, body, axis, pad)};
-constinit const ComponentDesc k_components[]  = {KV_COMPONENT(Collider3, k_collider_fields)};
+constinit const FieldDesc k_collider_fields[] = {KV_FIELDS(Collider3, half, radius, half_height, offset, layer, mask, pace, shape, body, axis, flags)};
+constinit const FieldDesc k_move_fields[]     = {KV_FIELDS(Move3, delta)};
+constinit const FieldDesc k_result_fields[]   = {KV_FIELDS(MoveResult3, asked, moved, normal, blocker, pushed, pushed_by, surface, hit, world, displaced, pad)};
+constinit const FieldDesc k_character_fields[] = {KV_FIELDS(Character3, step_height, slope_limit, snap, ground_normal, ground, ground_surface, grounded, ground_world, pad)};
+constinit const ComponentDesc k_components[]  = {
+    KV_COMPONENT(Collider3, k_collider_fields), KV_COMPONENT(Move3, k_move_fields), KV_COMPONENT(MoveResult3, k_result_fields),
+    KV_COMPONENT(Character3, k_character_fields),
+};
 
 constinit const FieldDesc k_begin_fields[] = {KV_FIELDS(Overlap3Begin, a, b)};
 constinit const FieldDesc k_end_fields[]   = {KV_FIELDS(Overlap3End, a, b)};
@@ -23,25 +30,6 @@ constinit const EventTypeDesc k_events[] = {
 };
 
 typedef Coll3Pair Pair;
-
-// An installed block: where it is, whose it is. Changed on the main thread outside the tick
-// only, so the queries read the list from any system without a declaration.
-struct StaticWorld {
-    u32         id = 0;
-    Static3View view;
-    point3      position;
-    quat        rotation;
-    bool        placed = false; // not at the origin unturned: asked in its own space
-    Handle      owner;
-};
-
-struct Collision3State {
-    Array<Pair>        prev; // sorted, from the last tick
-    Array<Pair>        now;
-    Array<StaticWorld> statics; // in the order added
-    u32                next_static = 1;
-    Collision3Stats    stats;
-};
 
 int compare_pairs(const Pair& a, const Pair& b) {
     if (a.a != b.a) return a.a < b.a ? -1 : 1;
@@ -84,19 +72,34 @@ void broadphase(TickContext& ctx) {
 bool collision3_startup(Engine&, ModuleInstance& self) {
     Collision3State* s = arena_push<Collision3State>(self.arena);
     if (!s) return false;
-    s->prev.alloc = s->now.alloc = s->statics.alloc = &self.general;
+    s->prev.alloc = s->now.alloc = s->statics.alloc = s->contacts.alloc = &self.general;
     self.set_state(s);
     return true;
 }
 
 void collision3_shutdown(Engine&, ModuleInstance& self) {
     Collision3State* s = self.state_as<Collision3State>();
-    if (s) { s->prev.free(); s->now.free(); s->statics.free(); }
+    if (s) { s->prev.free(); s->now.free(); s->statics.free(); s->contacts.free(); }
 }
 
 constinit const SystemDesc k_systems[] = {
-    {.name = ".broadphase", .phase = Phase::Sim, .fn = broadphase, .reads = "*[Collider3].Transform3, *[Collider3].Collider3", .emits = "Overlap3Begin, Overlap3End"},
+    // Every body as it stands and every intent; the bodies that may move, their results, and
+    // what a character is told of its ground.
+    {.name = ".resolve", .phase = Phase::Sim, .fn = collision3_resolve,
+     .reads = "*[Collider3].Transform3, *[Collider3].Collider3, *[Move3].Move3",
+     .writes = "*[Move3].Transform3, *[Move3].Local3, *[MoveResult3].MoveResult3, *[Character3].Character3"},
+    {.name = ".broadphase", .phase = Phase::Sim, .fn = broadphase, .reads = "*[Collider3].Transform3, *[Collider3].Collider3", .emits = "Overlap3Begin, Overlap3End", .after = ".resolve"},
+    {.name = ".clear", .phase = Phase::PostSim, .fn = collision3_clear, .writes = "*[Move3].Move3", .state = StateUse::None},
+#if KV_DEV
+    {.name = ".draw", .phase = Phase::PostSim, .fn = collision3_draw, .reads = "*[Collider3].Transform3, *[Collider3].Collider3", .appends = "debug3.shapes"},
+#endif
 };
+
+#if KV_DEV
+constinit const CliCommandDesc k_commands[] = {
+    {.name = "collision3 draw", .help = "[bodies|static|contacts|off]: draw the colliders by body, the static world near the bodies that move, or this tick's contacts", .fn = collision3_draw_command},
+};
+#endif
 
 // A fresh sim: last tick's pairs name handles the new run will be issued again, so a pair
 // of the new run would pass for an old one and never begin.
@@ -118,6 +121,9 @@ KV_MODULE_DEFINE(collision3_module) = {
     .components = k_components,
     .systems    = k_systems,
     .handlers   = k_handlers,
+#if KV_DEV
+    .commands   = k_commands,
+#endif
     .startup    = collision3_startup,
     .shutdown   = collision3_shutdown,
     .memory     = {.reserve = 64 * 1024},
@@ -148,19 +154,19 @@ const Collision3Stats* collision3_stats(Engine& e) {
 
 // ---- the static world --------------------------------------------------------------------------
 
-namespace {
-
-bool owner_alive(Engine& e, Handle owner) {
+bool collision3_owner_alive(Engine& e, Handle owner) {
     if (owner.is_null()) return true;
     KTable* t = engine_ktable_of(e, owner);
     return t && t->valid(owner);
 }
 
+namespace {
+
 // Installations whose owner died: gone from the list. On the main thread, outside the tick.
 void drop_orphans(Engine& e, Collision3State& s) {
     u32 kept = 0;
     for (u32 i = 0; i < s.statics.len; ++i)
-        if (owner_alive(e, s.statics[i].owner)) s.statics[kept++] = s.statics[i];
+        if (collision3_owner_alive(e, s.statics[i].owner)) s.statics[kept++] = s.statics[i];
     s.statics.len = kept;
 }
 
@@ -170,7 +176,7 @@ u32 collision3_static_add(Engine& e, const u8* bytes, usize size, const Placemen
     Collision3State* s = engine_module_state_as<Collision3State>(e, "collision3");
     if (!s) return 0;
     drop_orphans(e, *s);
-    StaticWorld w;
+    Static3World w;
     const char* why = "";
     if (!static3_read(bytes, size, &w.view, &why)) {
         KV_ERROR("collision3", "static world refused: %s", why);
@@ -199,7 +205,7 @@ void collision3_static_remove(Engine& e, u32 id) {
 u32 collision3_static_count(Engine& e) {
     Collision3State* s = engine_module_state_as<Collision3State>(e, "collision3");
     u32 n = 0;
-    for (u32 i = 0; s && i < s->statics.len; ++i) n += owner_alive(e, s->statics[i].owner);
+    for (u32 i = 0; s && i < s->statics.len; ++i) n += collision3_owner_alive(e, s->statics[i].owner);
     return n;
 }
 
@@ -212,32 +218,36 @@ template <class F>
 void each_static(TickContext& ctx, F fn) {
     Collision3State* s = engine_module_state_as<Collision3State>(*ctx.engine, "collision3");
     for (u32 i = 0; s && i < s->statics.len; ++i)
-        if (owner_alive(*ctx.engine, s->statics[i].owner)) fn(s->statics[i]);
+        if (collision3_owner_alive(*ctx.engine, s->statics[i].owner)) fn(s->statics[i]);
 }
 
-// A shape of the world in a block's own space, and a block's answer back in the world.
-convex3 into(const StaticWorld& w, const convex3& s) {
+} // namespace
+
+convex3 collision3_into(const Static3World& w, const convex3& s) {
     if (!w.placed) return s;
     quat back = conjugate(w.rotation);
     return convex3_placed(s, as_point(rotate(back, point3{} - w.position)), back);
 }
-vec3 into(const StaticWorld& w, vec3 v) { return w.placed ? rotate(conjugate(w.rotation), v) : v; }
-Hit3 out_of(const StaticWorld& w, const Static3Hit& h) {
+vec3 collision3_into(const Static3World& w, vec3 v) { return w.placed ? rotate(conjugate(w.rotation), v) : v; }
+Hit3 collision3_out_of(const Static3World& w, const Static3Hit& h) {
     Hit3 hit;
     hit.t = h.t; hit.surface = h.surface; hit.hit = true; hit.world = true;
     hit.point = w.placed ? w.position + rotate(w.rotation, as_vec(h.point)) : h.point;
     hit.normal = w.placed ? rotate(w.rotation, h.normal) : h.normal;
     return hit;
 }
-bool static_ray(const StaticWorld& w, const ray3& ray, f32 max_t, u32 layers, Hit3* out) {
+
+namespace {
+
+bool static_ray(const Static3World& w, const ray3& ray, f32 max_t, u32 layers, Hit3* out) {
     ray3 local = ray;
     if (w.placed) {
         local.origin = as_point(rotate(conjugate(w.rotation), ray.origin - w.position));
-        local.dir = into(w, ray.dir);
+        local.dir = collision3_into(w, ray.dir);
     }
     Static3Hit h;
     if (!static3_ray(w.view, local, max_t, layers, &h)) return false;
-    *out = out_of(w, h);
+    *out = collision3_out_of(w, h);
     return true;
 }
 
@@ -265,7 +275,7 @@ Hit3 ray_hit(Handle h, const ray3& ray, f32 t, vec3 normal) {
 Hit3 collision3_ray(TickContext& ctx, const ray3& ray, f32 max_t, u32 layers, Handle ignore) {
     Hit3 best;
     best.t = max_t;
-    each_static(ctx, [&](const StaticWorld& w) {
+    each_static(ctx, [&](const Static3World& w) {
         Hit3 hit;
         if (static_ray(w, ray, best.t, layers, &hit) && !(best.hit && hit.t >= best.t)) best = hit;
     });
@@ -289,7 +299,7 @@ u32 collision3_ray_all(TickContext& ctx, const ray3& ray, f32 max_t, u32 layers,
         for (; j > first && out[j - 1].t > hit.t; --j) out[j] = out[j - 1];
         out[j] = hit;
     };
-    each_static(ctx, [&](const StaticWorld& w) {
+    each_static(ctx, [&](const Static3World& w) {
         Hit3 hit;
         if (static_ray(w, ray, max_t, layers, &hit)) add(hit);
     });
@@ -308,9 +318,9 @@ Hit3 collision3_cast(TickContext& ctx, const convex3& shape, vec3 delta, u32 lay
     // Everywhere the mover goes, and the tolerance a cast calls a hit beyond it.
     vec3 slack{k_cast3_tolerance, k_cast3_tolerance, k_cast3_tolerance};
     aabb3 swept{pmin(from.min, from.min + delta) - slack, pmax(from.max, from.max + delta) + slack};
-    each_static(ctx, [&](const StaticWorld& w) {
+    each_static(ctx, [&](const Static3World& w) {
         Static3Hit h;
-        if (static3_cast(w.view, into(w, shape), into(w, delta), layers, &h) && !(best.hit && h.t >= best.t)) best = out_of(w, h);
+        if (static3_cast(w.view, collision3_into(w, shape), collision3_into(w, delta), layers, &h) && !(best.hit && h.t >= best.t)) best = collision3_out_of(w, h);
     });
     each_collider(ctx, layers, [&](Handle h, const convex3& s) {
         if (h == ignore || !aabb3_overlaps(swept, convex3_bounds(s))) return;
@@ -335,7 +345,7 @@ u32 collision3_overlap(TickContext& ctx, const convex3& shape, u32 layers, Array
 
 bool collision3_static_overlaps(TickContext& ctx, const convex3& shape, u32 layers) {
     bool any = false;
-    each_static(ctx, [&](const StaticWorld& w) { any = any || static3_overlaps(w.view, into(w, shape), layers); });
+    each_static(ctx, [&](const Static3World& w) { any = any || static3_overlaps(w.view, collision3_into(w, shape), layers); });
     return any;
 }
 

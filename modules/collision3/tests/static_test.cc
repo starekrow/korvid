@@ -6,6 +6,7 @@
 #include "korvid/collision3/module.h"
 #include "korvid/core/engine.h"
 #include "korvid/core/test.h"
+#include "korvid/debug3/module.h"
 #include "korvid/lok/static3.h"
 #include "korvid/scene/module.h"
 #include "korvid/scene3/module.h"
@@ -72,7 +73,7 @@ void make_block(Array<u8>& bytes) {
 void test_static3_world(kv::TestCtx& c) {
     using namespace kv;
     c.begin("static world");
-    const ModuleDesc* const list[] = {&sprite_module, &scene_module, &scene3_module, &collision3_module, &k_w};
+    const ModuleDesc* const list[] = {&sprite_module, &scene_module, &scene3_module, &debug3_module, &collision3_module, &k_w};
     Engine e;
     KV_CHECK(c, engine_init(e, list));
     KTable* props = engine_ktable(e, "w.prop");

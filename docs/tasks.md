@@ -122,5 +122,8 @@ the [module catalog](README.md#modules) has everything.
 
 ## Not built yet
 
-- **Bodies that move and stop in 3D, a character controller, levels, navigation:** not built; planned in [3D slice 3](PRDs/3D-Slice-3-PRD.md)
+- **Move a body in 3D and have walls stop it:** [collision3](../modules/collision3/README.md#how-it-works), `Move3`, `MoveResult3`
+- **Walk a character up stairs and ramps:** [collision3](../modules/collision3/README.md#using-it), `Character3`, `character3_of`
+- **Make a lift or a moving platform:** [collision3](../modules/collision3/README.md#using-it), `Collider3Carrier`
+- **Levels in 3D, navigation, sounds placed in the world:** not built; planned in [3D slice 3](PRDs/3D-Slice-3-PRD.md)
 - **Skins, particles, shadows:** planned in [the 3D roadmap](PRDs/3D-Roadmap.md); physics and more animation types are on the roadmap in [the project README](../README.md)

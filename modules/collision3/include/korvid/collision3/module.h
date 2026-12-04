@@ -37,6 +37,13 @@ struct Collision3Stats {
     u32 colliders = 0;
     u32 tested    = 0;
     u32 groups    = 0;
+    // The last resolve: solid and kinematic bodies, intents that were not zero, the casts it
+    // made, the times a body met something and turned along it, and bodies pushed.
+    u32 bodies = 0;
+    u32 moves  = 0;
+    u32 casts  = 0;
+    u32 slides = 0;
+    u32 pushes = 0;
 };
 const Collision3Stats* collision3_stats(Engine& e);
 

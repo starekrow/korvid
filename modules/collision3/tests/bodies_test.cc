@@ -6,6 +6,7 @@
 #include "korvid/collision3/module.h"
 #include "korvid/core/engine.h"
 #include "korvid/core/test.h"
+#include "korvid/debug3/module.h"
 #include "korvid/scene/module.h"
 #include "korvid/scene3/module.h"
 #include "korvid/sprite/module.h"
@@ -74,7 +75,7 @@ KV_MODULE_DEFINE(k_b) = {.name = "b", .ktables = k_ktables, .systems = k_systems
 void test_bodies3(kv::TestCtx& c) {
     using namespace kv;
     c.begin("bodies3");
-    const ModuleDesc* const list[] = {&sprite_module, &scene_module, &scene3_module, &collision3_module, &k_b};
+    const ModuleDesc* const list[] = {&sprite_module, &scene_module, &scene3_module, &debug3_module, &collision3_module, &k_b};
     Engine e;
     KV_CHECK(c, engine_init(e, list));
     KTable* actors = engine_ktable(e, "b.actor");

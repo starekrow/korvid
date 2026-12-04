@@ -468,10 +468,13 @@ Choices the draft made that the slice can still turn:
       does not, that milestone finds it.
 - [ ] Whether `audio_set` once a tick is smooth enough for a fast source, or the mixer needs
       to ramp between sets as it does for fades. By ear, at the 60 Hz tick.
-- [ ] The skin width (1 mm) and the cap on slides (four): found by the seam and corridor
-      tests, and by 1,000 ticks pushed into a corner without drifting.
-- [ ] The broadphase for bodies: a hashed grid a group, or one BVH refitted a tick. Whichever
-      the 1,000-capsule number picks.
+- [x] The skin width (1 mm) and the cap on slides (four): both hold. A thousand ticks
+      pushed into a corner, or walked at a corridor too narrow, leave the body where the
+      first tick did, to a tenth of a millimeter (milestone 3;
+      `docs/design/collision3-notes.md`).
+- [x] The broadphase for bodies: a hashed grid, rebuilt a tick. 1,000 characters in a level
+      of 3,540 triangles are 3.9 ms a tick, most of it casts against the static world
+      (milestone 3).
 - [ ] Whether the level cook reads a kit's colliders from its glTF (an edge to the source,
       as drafted) or from its cooked `.mok` (a step that waits on another's output).
 - [ ] How a level's entity classes reach Tiled: a Tiled "custom types" file generated from
