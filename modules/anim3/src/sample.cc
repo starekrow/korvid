@@ -3,6 +3,7 @@
 // bits on every platform and thread count.
 #include "korvid/anim3/anim3.h"
 #include "korvid/model3/model3.h"
+#include "korvid/core/arena.h"
 
 namespace kv {
 
@@ -133,12 +134,37 @@ Placement3 anim3_model_space(const Model3& m, const Placement3* locals, u32 node
     return p;
 }
 
+void anim3_model_spaces(const Model3& m, const Placement3* locals, Placement3* out) {
+    MemScope scope;
+    u8* done = arena_push_n<u8>(*scope.arena, m.nodes.len);
+    for (u32 i = 0; i < m.nodes.len; ++i) done[i] = 0;
+    u32 chain[256];
+    for (u32 i = 0; i < m.nodes.len; ++i) {
+        if (done[i]) continue;
+        // Up to a node placed already, or the root; then down, each placed from its parent's,
+        // in the order anim3_model_space composes: the same bits.
+        u32 n = 0;
+        u32 at = i;
+        for (; at < m.nodes.len && !done[at] && n < 256; at = m.nodes[at].parent) chain[n++] = at;
+        Placement3 p = at < m.nodes.len ? out[at] : locals[chain[--n]];
+        if (at >= m.nodes.len) { out[chain[n]] = p; done[chain[n]] = 1; }
+        while (n-- > 0) {
+            p = placement3_compose(p, locals[chain[n]]);
+            out[chain[n]] = p;
+            done[chain[n]] = 1;
+        }
+    }
+}
+
 u32 anim3_palette(const Model3& m, const Placement3* locals, u32 node, affine3* out) {
     if (node >= m.nodes.len || m.nodes[node].skin >= m.skins.len) return 0;
     const Model3Skin& sk = m.skins[m.nodes[node].skin];
+    MemScope scope;
+    Placement3* placed = arena_push_n<Placement3>(*scope.arena, m.nodes.len);
+    anim3_model_spaces(m, locals, placed);
     for (u32 j = 0; j < sk.joint_count; ++j) {
         u32 jn = m.skin_joints[sk.first_joint + j];
-        out[j] = affine3_trs(anim3_model_space(m, locals, jn)) * m.inverse_binds[sk.first_joint + j];
+        out[j] = affine3_trs(placed[jn]) * m.inverse_binds[sk.first_joint + j];
     }
     return sk.joint_count;
 }

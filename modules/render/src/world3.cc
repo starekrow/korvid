@@ -466,16 +466,19 @@ u32 rw3_light_table(const RenderWorld3& w, f32 alpha, GpuLight3* out, u32 cap) {
 }
 
 void rw3_palette_begin(RenderWorld3& w) {
+    // Poses left out last frame: said when their number changes, not once a pose a frame.
+    if (w.palette_dropped != w.palette_dropped_said) {
+        if (w.palette_dropped) KV_WARN("render3", "the frame's palette is full (%u joint matrices): %u poses drawn as cooked", kR3MaxPalette, w.palette_dropped);
+        w.palette_dropped_said = w.palette_dropped;
+    }
+    w.palette_dropped = 0;
     if (w.palettes.len) ++w.version; // the poses drawn last frame are gone
     w.palette.len = 0;
     w.palettes.len = 0;
 }
 
 bool rw3_palette_set(RenderWorld3& w, Handle owner, u32 node, Span<const affine3> joints) {
-    if (w.palette.len + joints.len > kR3MaxPalette) {
-        KV_ERROR("render3", "the frame's palette is full (%u joint matrices): a pose drawn as cooked", kR3MaxPalette);
-        return false;
-    }
+    if (w.palette.len + joints.len > kR3MaxPalette) { ++w.palette_dropped; return false; } // said at the next frame's begin
     w.palettes.push(Palette3{owner, node, w.palette.len, (u32)joints.len});
     for (const affine3& j : joints) w.palette.push(j);
     ++w.version;

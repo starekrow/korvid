@@ -475,6 +475,60 @@ Turned while it was built (milestone 4):
 - **A clip made for another character is refused** by the script (a bone of the character's
   missing), not bent to fit; at run time `anim3` binds by name and skips what is missing.
 
+Turned while it was built (milestone 5):
+
+- **The hero is held by every level's scope** (`asset_scope_add` in the `LevelLoading`
+  handler): a level is built only once the hero and its sword are, so the first tick of a
+  level always has its clips, whatever the load took. Loaded once, at startup; the global
+  scope keeps it between levels.
+- **A row a character, not a row a node.** `model3_spawn` would make 56 rows a character
+  (54 nodes, the root, the primitive), which nothing moves; warren spawns the one skinned
+  primitive's row under the body (at its feet, turned to face the body's way: Mixamo's
+  characters face +z) with its `Skin3` naming the body, which carries the `Animator3`. The
+  sword's two rows hang under that row by `Socket3`.
+- **The grip is found from the bind pose, not typed in**: in the T-pose, the grip's middle
+  a little short of the middle finger's root and toward the palm, the blade forward and
+  its edges up and down; that, brought into the hand joint's space (its scale a hundredth,
+  so the offset's is a hundred).
+- **The clip by speed, after the walk, before `anim3.advance`**: idle below 0.25 m/s (0.5 to
+  leave it), run above 2.6 m/s (2.2 to leave it), walk between, crossfading over 0.25 s at
+  each change; walk and run at the rate that keeps the feet on the ground (the clips' paces,
+  1.70 and 4.51 m/s, from the hips' travel the import took out). The swing plays once,
+  through, faded in over 0.1 s, then the gait again. The bench walks at the walk's pace
+  (1.7 m/s, from 2.8).
+- **`anim3_palette` composed each joint's chain from the root**, so a hand's dozen joints
+  were composed again for each of 52: 25 µs a character in `anim3.draw` at 100 walkers.
+  `anim3_model_spaces` places every node once from its parent's (the same bits, checked
+  against `anim3_model_space` in the tests): 8 to 11 µs.
+- **The numbers** (warren `--bench N` in the hall, a dev build, the profiler, per frame;
+  `--unskinned` draws the walkers' meshes as cooked, their clips still run). The hero is
+  32,098 triangles, so 1,000 are 32 million:
+
+  | walkers | Vulkan GPU, skinned | unskinned | `anim3.draw` (CPU) | CPU renderer, skinned | unskinned |
+  |---|---|---|---|---|---|
+  | 100 | 3.56 ms | 3.39 ms | 1.14 ms | 0.94 s | 0.81 s |
+  | 1,000 | 21.4 ms | 19.3 ms | 8.3 ms | about 5 s | about 5 s |
+
+  Skinning costs the GPU about 0.17 ms at 100 and 2.1 ms at 1,000; the GPU's frame is the
+  triangles'. `anim3.draw` runs on the main thread, one character after another: at 1,000
+  it is the frame's largest piece of the CPU's after `collision3.resolve`. The CPU renderer
+  is the triangles' too (decision 12: measured, not chased); at 1,000 it draws a frame in
+  five seconds, and the skin's share is lost in that. The pose in the sim is the player's
+  alone (the walkers have no `Pose3`) and does not reach the profiler's top zones; 1,000
+  poses take 2.4 ms in the tests (above, milestone 2).
+- **The palette holds 65,536 joints a frame**: 1,260 of the hero. `--bench` goes to 2,048;
+  past 1,260 a walker is drawn as cooked, in its bind pose.
+- **The recording is made again** (`round.kvr`, 3,600 ticks, 20 walkers, 2.0 KB): the
+  demo swings at each crate and urn it picks, so the swing is in it. With the walkers
+  slower it now goes through the hall, the deep and the crypt, not back to the hall.
+- **The CPU renderer's replay outran its time limit, and the check passed it anyway.** With
+  the skinned hero and 20 walkers the CPU renderer replays about 20 ticks a second at
+  `--rate 4`; at 90 s it stopped at tick 1,830, "matched so far", and the check's pattern
+  (`*matched*`) took that for a pass. warren's replays must now say they ended, but for the
+  CPU one, which is asked for the first 1,200 ticks (the hall's round, its crates and
+  swings) and must match those. (arcfire's replays are matched the old way: whether they say they ended
+  was not looked at.)
+
 - [ ] Blender's exporter's bytes for armatures and actions from one Blender version to the
       next: measured in milestone 1 and again at the next Blender; if they differ, the committed
       `.glb` (as the kit's) is what the build cooks, and the `.blend` is the source by hand.

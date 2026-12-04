@@ -5,9 +5,11 @@
 -- by the level's navmesh, a click on a crate picks it and the HUD names it, and a doorway is
 -- the next level. The torches crackle and the lift hums from where they are (audio3). A save
 -- of a map with `goldberg watch` running is the level a moment later, the player where it stood.
+-- Since 3D slice 4 the player is drawn as a skinned Mixamo character with a sword in its hand
+-- (anim3), idling, walking, running and swinging; the bench's walkers are the same character.
 module "warren" {
   output        = "exe",
   engine_module = true,
   deps   = { "core", "platform", "platform_hid", "math", "render", "render3", "sprite", "scene", "scene3", "mesh3", "camera3", "debug3",
-             "frameloop", "light3", "model3", "asset", "asset_live", "level", "level3", "collision3", "lok", "nav3", "audio", "audio3", "sprite_text", "dejavu" }, -- asset_live: a save under goldberg watch reloads the level
+             "frameloop", "light3", "model3", "anim3", "asset", "asset_live", "level", "level3", "collision3", "lok", "nav3", "audio", "audio3", "sprite_text", "dejavu" }, -- asset_live: a save under goldberg watch reloads the level
 }

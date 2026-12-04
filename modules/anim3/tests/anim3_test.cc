@@ -216,6 +216,7 @@ void test_anim3(kv::TestCtx& c) {
     // The bits: a run of a fade sampled 240 times, every placement's bits hashed; the same
     // on every build and platform (the constant was taken on Linux).
     u64 h = 0xcbf29ce484222325ull;
+    bool same_bits = true;
     for (u32 i = 0; i < 240; ++i) {
         Animator3 b = animator3_of(Handle{});
         anim3_play(b, 0, 0.0f);
@@ -224,12 +225,16 @@ void test_anim3(kv::TestCtx& c) {
         b.time = (f32)(i % 31) / 60.0f;
         b.fade_at = (f32)(i % 45) / 60.0f;
         anim3_locals(m, b, locals, scratch);
+        Placement3 all[4];
+        anim3_model_spaces(m, locals, all);
         for (u32 n = 0; n < 4; ++n) {
             Placement3 p = anim3_model_space(m, locals, n);
+            same_bits = same_bits && !memcmp(&p, &all[n], sizeof p); // all at once is node by node, to the bit
             const f32 f[10] = {p.position.x, p.position.y, p.position.z, p.rotation.x, p.rotation.y, p.rotation.z, p.rotation.w, p.scale.x, p.scale.y, p.scale.z};
             h = h * 1099511628211ull ^ hash_bytes(f, sizeof f);
         }
     }
+    KV_CHECK(c, same_bits);
     const u64 want = 0x47d05db629e6f32aull;
     if (h != want) print_err("anim3: the poses hash to 0x%016llxull, not 0x%016llxull\n", (unsigned long long)h, (unsigned long long)want);
     KV_CHECK(c, h == want);

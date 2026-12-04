@@ -123,6 +123,9 @@ void anim3_blend(const Placement3* a, const Placement3* b, f32 w, u32 n, Placeme
 void anim3_locals(const Model3& m, const Animator3& a, Placement3* locals, Placement3* scratch, const Model3* clips = nullptr, const u32* bind = nullptr);
 // A node's placement in the model's space: its chain of locals composed from its root.
 Placement3 anim3_model_space(const Model3& m, const Placement3* locals, u32 node);
+// Every node's, into `out` (m.nodes.len), each composed once from its parent's: the same bits
+// as anim3_model_space node by node, for the work of one composition a node.
+void anim3_model_spaces(const Model3& m, const Placement3* locals, Placement3* out);
 
 // A skinned node's palette for the renderer (renderer3_palette_set): for each joint of its
 // skin, the joint's placement in the model (from `locals`) times its inverse bind. A skinned

@@ -21,8 +21,16 @@
 //
 // --demo plays by itself, through the input: a round of each level by clicks, a crate now
 // and then, a ride on the lift, and through the doors from level to level. --bench N adds
-// N more capsules, each walking from place to place by paths.
+// N more walkers, each walking from place to place by paths.
+//
+// The player is drawn as Mixamo's character (3D slice 4: assets/hero), skinned: an Animator3
+// beside its body plays idle, walk or run by its speed, crossfading at each change, and a
+// swing on Space or the right button; a Pose3 keeps its right hand, and a sword hangs there
+// by a Socket3. The bench's walkers are the same character, each with its own clip times.
+// The capsule still walks: the skin is only drawn.
 #include "korvid/warren/module.h"
+#include "korvid/anim3/anim3.h"
+#include "korvid/asset/scope.h"
 #include "korvid/asset/font.h"
 #include "korvid/asset/sound.h"
 #include "korvid/audio3/audio3.h"
@@ -41,6 +49,7 @@
 #include "korvid/math/math3.h"
 #include "korvid/mesh3/mesh3.h"
 #include "korvid/mesh3/shapes.h"
+#include "korvid/model3/model3.h"
 #include "korvid/nav3/nav3.h"
 #include "korvid/platform_hid/actions.h"
 #include "korvid/platform_hid/values.h"
@@ -64,6 +73,10 @@ struct Walker {
 namespace {
 
 constexpr f32 kSpeed   = 3.5f;  // meters a second
+constexpr f32 kMobSpeed = 1.7f; // the bench's: the walk clip's own pace
+// The clips' own paces (the hips' travel a cycle before the import took it out): the rate a
+// clip plays at is the walker's speed over its pace, so the feet keep to the ground.
+constexpr f32 kWalkPace = 1.70f, kRunPace = 4.51f;
 constexpr f32 kGravity = 18.0f; // heavier than the world's: a game's fall, not a stone's
 constexpr u32 L_WORLD = 1, L_BODY = 2, L_PROP = 4, L_PLAYER = 8, L_TRIGGER = 16, L_LIFT = 32;
 constexpr u32 kBenchMax = 2048, kCorners = 24, kProps = 32, kTorches = 16, kTriggers = 8;
@@ -124,8 +137,19 @@ constinit const DemoStep k_crypt_round[] = { // the platform at the west end, up
 struct Game {
     bool   demo = false;
     u32    bench = 0;
+    bool   unskinned = false;              // --unskinned: the bench's meshes drawn as cooked, for the numbers
     Handle capsule, sphere, box;       // meshes
     Handle cloth, skin, wood, mob, iron; // materials
+    // The hero (3D slice 4): its model and sword, held by each level's scope so a level is
+    // not built before them; what of them is drawn; its clips; the sword's grip in the hand.
+    Handle hero_model, sword_model;
+    Handle hero_mesh, hero_material;
+    u32    hero_node = kAnim3None;
+    u32    clip_idle = kAnim3None, clip_walk = kAnim3None, clip_run = kAnim3None, clip_swing = kAnim3None;
+    Handle sword_mesh[2], sword_material[2];
+    u32    sword_parts = 0;
+    Placement3 grip;            // the sword in the hand joint's space
+    Name   hand;
     Handle font;                       // the HUD's
     Handle hud;                        // its label
     Handle player;
@@ -158,6 +182,7 @@ struct Game {
 constinit const InputActionDesc k_actions[] = {
     {"move", ActionKind::Axis2, "keys Up Down Left Right, keys W S A D, stick left, dpad"},
     {"click", ActionKind::Button, "mouse left"},
+    {"swing", ActionKind::Button, "key Space, mouse right"},
 };
 
 // The route from `from` to `to`, by the navmesh; none if there is no way.
@@ -188,6 +213,27 @@ void walk(KTable& table, Handle h, vec3 want, f32 dt) {
         w.heading += turn * clampf(10.0f * dt, 0.0f, 1.0f);
         at->rotation = quat_axis_angle(vec3_y(), w.heading);
     }
+}
+
+// A walker's clips, after its walk (3D slice 4): a swing asked for plays once, through; else
+// idle, walk or run by its speed, with a little room at each change so it does not flicker
+// between two, crossfading at each; walk and run at the rate that keeps the feet on the
+// ground.
+void animate(KTable& table, Handle h, const Game& g, bool swing) {
+    Animator3* a = table.get<Animator3>(h);
+    const Walker* w = table.get<Walker>(h);
+    if (!a || !w || g.clip_idle == kAnim3None) return;
+    if (swing && g.clip_swing != kAnim3None && a->clip != g.clip_swing) { anim3_play(*a, g.clip_swing, 0.1f, false); return; }
+    if (a->clip == g.clip_swing && !a->finished) return;
+    f32 speed = sqrt(w->velocity.x * w->velocity.x + w->velocity.z * w->velocity.z);
+    u32 want = a->clip;
+    if (a->clip == g.clip_run) want = speed < 2.2f ? g.clip_walk : g.clip_run;
+    else if (a->clip == g.clip_walk) want = speed > 2.6f ? g.clip_run : speed < 0.25f ? g.clip_idle : g.clip_walk;
+    else want = speed > 2.6f ? g.clip_run : speed > 0.5f ? g.clip_walk : g.clip_idle;
+    if (want != a->clip) anim3_play(*a, want, 0.25f);
+    if (want == g.clip_walk) a->rate = clampf(speed / kWalkPace, 0.6f, 1.6f);
+    else if (want == g.clip_run) a->rate = clampf(speed / kRunPace, 0.75f, 1.4f);
+    else a->rate = 1.0f;
 }
 
 // Where the demo clicks for a step: a prop or the lift where it is now, an entity where the
@@ -235,6 +281,13 @@ void warren_demo(TickContext& ctx) {
         click = true;
     }
     input_action_override(e, "click", click);
+    // At a crate or an urn it swings as it clicks: the recording has the swing too.
+    bool swing = false;
+    if (click) {
+        const DemoStep& step = g.round[(g.demo_stop - 1) % g.round.len];
+        for (u32 i = 0; i < g.prop_count && step.name; ++i) swing |= !strcmp(g.prop_names[i], step.name);
+    }
+    input_action_override(e, "swing", swing);
     input_value_override(e, "camera3.pointer", g.demo_ray, 7); // every tick: the mouse has no say
 }
 
@@ -307,6 +360,7 @@ void warren_walk(TickContext& ctx) {
         want = nav3_follow(Span<const point3>(g.route.corners, g.route.count), &g.route.next, feet, kSpeed, dt) / dt;
     }
     walk(players, g.player, want, dt);
+    animate(players, g.player, g, actions && action_pressed(*actions, actions->find("swing")));
 
     // The bench: each walks its way; a few of those that have none ask for one, to a place
     // of its own choosing, each tick.
@@ -317,7 +371,7 @@ void warren_walk(TickContext& ctx) {
         if (!mt) continue;
         point3 mf = mt->position - vec3{0, half, 0};
         vec3 go{};
-        if (m.route.next < m.route.count) go = nav3_follow(Span<const point3>(m.route.corners, m.route.count), &m.route.next, mf, kSpeed * 0.8f, dt) / dt;
+        if (m.route.next < m.route.count) go = nav3_follow(Span<const point3>(m.route.corners, m.route.count), &m.route.next, mf, kMobSpeed, dt) / dt;
         else if (m.rest) --m.rest;
         else if (asked < 8 && level) {
             const aabb3& box = level->statics.box;
@@ -327,6 +381,7 @@ void warren_walk(TickContext& ctx) {
             ++asked;
         }
         walk(mobs, m.h, go, dt);
+        animate(mobs, m.h, g, false);
     }
 
 #if KV_DEV
@@ -396,7 +451,58 @@ void on_loading(TickContext& ctx, Span<const LevelLoading> loads) {
         g.nav = nav3_load(*ctx.engine, nok, l.scope);
         g.crackle = asset_load_sound(*ctx.engine, "warren/sounds/torch.wav", l.scope);
         g.hum = asset_load_sound(*ctx.engine, "warren/sounds/hum.wav", l.scope);
+        // The hero and its sword, loaded once, held by every level's scope: the level waits
+        // for them, so the sim never starts a level without its clips.
+        asset_scope_add(*ctx.engine, l.scope, g.hero_model);
+        asset_scope_add(*ctx.engine, l.scope, g.sword_model);
     }
+}
+
+// The hero and its sword, once built (the level's scope held them, so they are by its build):
+// the skinned primitive and its node, the clips by name, the sword's parts, and where the
+// sword sits in the hand. The grip is found from the bind pose, not typed in: the grip's
+// middle a little short of the middle finger's root, toward the palm, and the blade forward
+// (+z) with its edges up and down when the arms are out; that, in the hand joint's space.
+void hero_ready(Engine& e, Game& g) {
+    if (g.hero_node != kAnim3None) return;
+    const Model3Asset* ha = model3_asset(e, g.hero_model);
+    const Model3Asset* sa = model3_asset(e, g.sword_model);
+    if (!ha || ha->state != Model3State::Ready || !sa || sa->state != Model3State::Ready) {
+        KV_ERROR("warren", "the hero is not in with the level: drawn as a capsule");
+        return;
+    }
+    const Model3& m = ha->model;
+    for (u32 n = 0; n < m.nodes.len && g.hero_node == kAnim3None; ++n)
+        if (m.nodes[n].skin != kAnim3None && m.nodes[n].primitive_count) {
+            const Model3Primitive& pr = m.primitives[m.nodes[n].first_primitive];
+            g.hero_mesh = pr.mesh;
+            g.hero_material = pr.material;
+            g.hero_node = n;
+        }
+    g.clip_idle = model3_clip_find(m, name_intern("idle"));
+    g.clip_walk = model3_clip_find(m, name_intern("walk"));
+    g.clip_run = model3_clip_find(m, name_intern("run"));
+    g.clip_swing = model3_clip_find(m, name_intern("swing"));
+    if (g.clip_idle == kAnim3None || g.clip_walk == kAnim3None || g.clip_run == kAnim3None) KV_WARN("warren", "the hero lacks a clip of idle, walk, run");
+    const Model3& sw = sa->model;
+    g.sword_parts = 0;
+    for (u32 i = 0; i < sw.primitives.len && g.sword_parts < 2; ++i, ++g.sword_parts) {
+        g.sword_mesh[g.sword_parts] = sw.primitives[i].mesh;
+        g.sword_material[g.sword_parts] = sw.primitives[i].material;
+    }
+    u32 hand = model3_node_find(m, g.hand), finger = model3_node_find(m, name_intern("mixamorig:RightHandMiddle1"));
+    if (hand == kAnim3None || finger == kAnim3None) { KV_WARN("warren", "the hero has no right hand: no sword"); g.sword_parts = 0; return; }
+    MemScope scope;
+    Placement3* rest = arena_push_n<Placement3>(*scope.arena, m.nodes.len);
+    anim3_rest(m, rest);
+    Placement3 j = anim3_model_space(m, rest, hand);
+    point3 knuckle = anim3_model_space(m, rest, finger).position;
+    point3 at = j.position + (knuckle - j.position) * 0.85f - vec3{0.0f, 0.025f, 0.0f};
+    quat back = conjugate(j.rotation);
+    f32 s = j.scale.x > 0.0f ? j.scale.x : 1.0f;
+    g.grip = placement3_at(as_point(rotate(back, at - j.position) / s), back, vec3_one() / s);
+    KV_INFO("warren", "the hero: %u joints, clips idle %u walk %u run %u swing %u; the hand at (%.2f %.2f %.2f)", m.skin_joints.len,
+            g.clip_idle, g.clip_walk, g.clip_run, g.clip_swing, (f64)j.position.x, (f64)j.position.y, (f64)j.position.z);
 }
 
 // The level is in: its pieces, static world and lights by level3; its props made solid,
@@ -486,6 +592,7 @@ void on_build(TickContext& ctx, Span<const LevelBuild> builds) {
         else if (!strcmp(name, "crypt")) g.round = Span<const DemoStep>(k_crypt_round, KV_COUNTOF(k_crypt_round));
         else g.round = Span<const DemoStep>();
 
+        hero_ready(e, g);
         KTable& players = *ctx.write_ktable("warren.player");
         bool again = !strcmp(b.entry, "reload") && players.valid(g.player);
         if (again) { KV_INFO("warren", "the level again: the player stays where it stood"); continue; }
@@ -498,19 +605,36 @@ void on_build(TickContext& ctx, Span<const LevelBuild> builds) {
         // Its position is its middle; a little above the floor, and the first ticks land it.
         Collider3 body = collider3_body(collider3_capsule(agent.radius, agent.height, L_PLAYER, L_WORLD | L_BODY | L_PROP | L_TRIGGER | L_LIFT), Body3::Kinematic);
         Character3 legs = character3_of(agent.step_height, agent.slope_limit, 0.25f);
-        g.player = players.spawn(transform3_at(feet + vec3{0, agent.height * 0.5f + 0.02f, 0}), body, Move3{}, MoveResult3{}, legs, Walker{});
+        Animator3 hero = animator3_of(g.hero_model);
+        anim3_play(hero, g.clip_idle, 0.0f);
+        Pose3 hand;
+        if (const Model3Asset* ha = model3_asset(e, g.hero_model)) hand = pose3_of(ha->model, Span<const Name>(&g.hand, 1));
+        g.player = players.spawn(transform3_at(feet + vec3{0, agent.height * 0.5f + 0.02f, 0}), body, Move3{}, MoveResult3{}, legs, Walker{}, hero, hand);
         KTable& parts = *ctx.write_ktable("warren.part");
         Parent on;
         on.parent = g.player;
-        // The capsule mesh is 1.2 tall and 0.7 across: scaled to the agent's.
-        vec3 fit{agent.radius / 0.35f, agent.height / 1.2f * 0.82f, agent.radius / 0.35f};
-        parts.spawn(Transform3{}, local3_at(point3{}, quat{}, fit), on, mesh3_of(g.capsule, g.cloth));
-        parts.spawn(Transform3{}, local3_at(point3{0, agent.height * 0.5f - 0.12f, -0.08f}, quat{}, vec3{0.34f, 0.34f, 0.34f}), on, mesh3_of(g.sphere, g.skin));
+        if (g.hero_node != kAnim3None) {
+            // The character, its feet at the capsule's foot, turned to face the way the body
+            // does (it faces +z; a heading of 0 is -z); the sword under it, at the hand.
+            Handle skin = parts.spawn(Transform3{}, local3_at(point3{0, -agent.height * 0.5f, 0}, quat_axis_angle(vec3_y(), KV_PI)), on,
+                                      mesh3_of(g.hero_mesh, g.hero_material));
+            if (Skin3* sk = parts.get<Skin3>(skin)) { sk->owner = g.player; sk->node = g.hero_node; }
+            Parent in;
+            in.parent = skin;
+            for (u32 i = 0; i < g.sword_parts; ++i)
+                parts.spawn(Transform3{}, Local3{}, in, mesh3_of(g.sword_mesh[i], g.sword_material[i]), socket3_of(g.player, 0, g.grip));
+        } else {
+            // No hero: the capsule as before, 1.2 tall and 0.7 across, scaled to the agent's.
+            vec3 fit{agent.radius / 0.35f, agent.height / 1.2f * 0.82f, agent.radius / 0.35f};
+            parts.spawn(Transform3{}, local3_at(point3{}, quat{}, fit), on, mesh3_of(g.capsule, g.cloth));
+        }
 
         // The bench: N more, each on the navmesh nearest a point of a lattice over the
         // level's floor, each with its own run of places.
         KTable& mobs = *ctx.write_ktable("warren.mob");
+        KTable& mob_parts = *ctx.write_ktable("warren.mobpart");
         mobs.destroy_all();
+        mob_parts.destroy_all();
         g.mobs.clear();
         Rng seed = Rng::seeded(0x3a77e2, 7);
         aabb3 box = v ? v->statics.box : aabb3{};
@@ -525,9 +649,19 @@ void on_build(TickContext& ctx, Span<const LevelBuild> builds) {
             if (nav3_nearest(ctx, g.nav, at, 2.0f, &on_mesh)) at = on_mesh;
             at.y += agent.height * 0.5f + 0.02f;
             Mob m;
-            Transform3 t = transform3_at(at, quat{}, fit);
-            m.h = mobs.spawn(t, body, Move3{}, legs, Walker{}, mesh3_of(g.capsule, g.mob));
             m.rng = Rng::seeded(seed.next(), i);
+            // The hero again, each a walk into its idle of its own: their feet out of step.
+            Animator3 a = animator3_of(g.hero_model);
+            anim3_play(a, g.clip_idle, 0.0f);
+            a.time = m.rng.range(0.0f, 3.0f);
+            m.h = mobs.spawn(transform3_at(at), body, Move3{}, legs, Walker{}, a);
+            if (g.hero_node != kAnim3None) {
+                Parent under;
+                under.parent = m.h;
+                Handle skin = mob_parts.spawn(Transform3{}, local3_at(point3{0, -agent.height * 0.5f, 0}, quat_axis_angle(vec3_y(), KV_PI)), under,
+                                              mesh3_of(g.hero_mesh, g.hero_material));
+                if (Skin3* sk = g.unskinned ? nullptr : mob_parts.get<Skin3>(skin)) { sk->owner = m.h; sk->node = g.hero_node; }
+            }
             m.rest = i % 40;
             g.mobs.push(m);
         }
@@ -567,6 +701,7 @@ bool warren_startup(Engine& engine, ModuleInstance& self) {
     self.set_state(g);
     g->mobs.alloc = &self.general;
     g->demo = frameloop_flag(engine, "--demo");
+    g->unskinned = frameloop_flag(engine, "--unskinned");
     if (const char* n = frameloop_option(engine, "--bench")) {
         long v = strtol(n, nullptr, 10);
         g->bench = v < 0 ? 0 : v > (long)kBenchMax ? kBenchMax : (u32)v;
@@ -591,6 +726,9 @@ bool warren_startup(Engine& engine, ModuleInstance& self) {
     g->mob = material("warren.mob", color_rgba(0.6f, 0.2f, 0.18f), 0.8f);
     g->iron = material("warren.lift", color_rgba(0.22f, 0.24f, 0.27f), 0.45f);
     g->font = asset_load_font(engine, KV_DEJAVU_SANS, 22.0f);
+    g->hero_model = model3_load(engine, "warren/hero/hero.mok");
+    g->sword_model = model3_load(engine, "warren/hero/sword.mok");
+    g->hand = name_intern("mixamorig:RightHand");
     if (g->font.is_null() || !input_actions(engine, k_actions)) return false;
     LevelConfig levels;
     levels.levels = k_levels;
@@ -606,13 +744,16 @@ constinit const FieldDesc k_walker_fields[] = {KV_FIELDS(Walker, velocity, headi
 constinit const ComponentDesc k_components[] = {KV_COMPONENT(Walker, k_walker_fields)};
 
 constinit const KTableDesc k_ktables[] = {
-    {.name = ".player", .components = "Transform3, Collider3, Move3, MoveResult3, Character3, Walker", .capacity = 4},
-    // What the player is drawn as: rows under it, which no tick reads.
-    {.name = ".part", .components = "Transform3, Local3, Parent, Mesh3", .capacity = 16, .cosmetic = true},
+    {.name = ".player", .components = "Transform3, Collider3, Move3, MoveResult3, Character3, Walker, Animator3, Pose3", .capacity = 4},
+    // What the player is drawn as: rows under it, which no tick reads: the skinned character,
+    // and the sword at its hand (anim3.socket writes its Local3 from the player's Pose3).
+    {.name = ".part", .components = "Transform3, Local3, Parent, Mesh3, Skin3, Socket3", .capacity = 16, .cosmetic = true},
     {.name = ".prop", .components = "Transform3, Collider3, Mesh3", .capacity = kProps},
     {.name = ".trigger", .components = "Transform3, Collider3", .capacity = kTriggers},
     {.name = ".lift", .components = "Transform3, Collider3, Mesh3", .capacity = 2},
-    {.name = ".mob", .components = "Transform3, Collider3, Move3, Character3, Walker, Mesh3", .capacity = kBenchMax},
+    {.name = ".mob", .components = "Transform3, Collider3, Move3, Character3, Walker, Animator3", .capacity = kBenchMax},
+    // What each of the bench is drawn as: the character, skinned by its walker's Animator3.
+    {.name = ".mobpart", .components = "Transform3, Local3, Parent, Mesh3, Skin3", .capacity = kBenchMax, .cosmetic = true},
     // The HUD's label: words on the screen, which no tick reads.
     {.name = ".hud", .components = "Transform2, Text", .capacity = 2, .cosmetic = true},
 };
@@ -623,7 +764,8 @@ constinit const SystemDesc k_systems[] = {
     {.name = ".walk", .phase = Phase::Sim, .fn = warren_walk,
      .reads = "input.actions, camera3.pointer, *[Collider3].Collider3, .prop.Transform3, .lift.Transform3, .trigger.Transform3",
      .writes = ".player, .mob, nav3.query",
-     .appends = "debug3.shapes"},
+     .appends = "debug3.shapes",
+     .before = "anim3.advance"}, // the clips it chose, then the tick's time
     {.name = ".hud", .phase = Phase::PostSim, .fn = warren_hud, .writes = ".hud", .before = "scene.compose"}, // it may spawn the label, which compose then places
 };
 constinit const HandlerDesc k_handlers[] = {
@@ -631,7 +773,7 @@ constinit const HandlerDesc k_handlers[] = {
     {.name = ".door", KV_ON(Overlap3Begin, on_door), .phase = Phase::Sim},
     {.name = ".loading", KV_ON(LevelLoading, on_loading), .phase = Phase::Sim},
     {.name = ".build", KV_ON(LevelBuild, on_build), .phase = Phase::Sim,
-     .writes = ".player, .part, .prop, .trigger, .lift, .mob, level3.root, level3.piece, level3.light, camera3.camera, audio3.listener, nav3.query",
+     .writes = ".player, .part, .prop, .trigger, .lift, .mob, .mobpart, level3.root, level3.piece, level3.light, camera3.camera, audio3.listener, nav3.query",
      .appends = "audio3.sounds"},
 };
 

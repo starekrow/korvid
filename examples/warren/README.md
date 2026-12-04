@@ -2,7 +2,8 @@
 
 3D slice 3's example: a small dungeon of three levels, two laid out in Tiled from a kit
 made in Blender and one saved whole from Blender as a glTF scene, cooked by goldberg and
-walked, with doors between them.
+walked, with doors between them. Since 3D slice 4 the player is a skinned character with a
+sword.
 
 - **The hall**: ten cells by eight, walled round, with two pillars, two crates and a dais a
   meter up, reached by stairs and by a ramp. Its doorway, north, leads to the deep.
@@ -21,9 +22,17 @@ follows the ground down again. Walking into a doorway is the next level. The cam
 from a fixed angle, the light is the level's own torches, each torch crackles from where it
 hangs and the lift hums, louder and higher while it moves (`audio3`).
 
-    build/linux-dev/bin/warren              # click to walk; arrows or W A S D walk
-    build/linux-dev/bin/warren --demo       # the demo clicks its way round each level and through the doors
+**The player is drawn as a Mixamo character** (3D slice 4, `assets/hero`), skinned. It idles
+at rest and walks or runs by its speed, crossfading at each change, each at the rate that
+keeps its feet on the ground; it turns to its way; Space or the right button swings. A
+sword hangs from its right hand by a socket and follows the hand through every clip and
+fade. The capsule still walks: the skin is only drawn. The bench's walkers are the same
+character, each with its own clip times.
+
+    build/linux-dev/bin/warren              # click to walk; arrows or W A S D walk; Space swings
+    build/linux-dev/bin/warren --demo       # the demo clicks its way round each level and through the doors, swinging at the crates
     build/linux-dev/bin/warren --bench 100  # 100 more walkers, each wandering from place to place by its own paths
+    build/linux-dev/bin/warren --bench 100 --unskinned  # the walkers' meshes drawn as cooked: the cost of skinning, by difference
 
 In a dev build the CLI shows what is under it: `nav3 draw mesh`, `nav3 draw path`,
 `collision3 draw bodies`.
@@ -82,6 +91,17 @@ where the player did: `collision3_ray` along it finds a prop, the lift or the gr
 `nav3_path` the way there. The HUD is a `sprite_text` label in screen space: the level and
 the prop last picked.
 
+**The hero** (`assets/hero`) is Mixamo's "Ch39" and four of its clips (idle, walk, run, a
+sword swing), made one `.glb` by `make_hero.sh` through `tools/mixamo-import.py` in Blender
+(the textures to 1,024 pixels, the material plain, the root motion out); `LICENSE-Mixamo.txt`
+says where they came from and on what terms. The sword is `make_sword.py`'s. Both models
+are loaded once and held by every level's scope too, so a level is not built before them.
+The player's row carries an `Animator3` (anim3) and a `Pose3` of its right hand; a cosmetic
+row under it draws the skinned mesh (its `Skin3` naming the player), and the sword's rows
+under that carry a `Socket3` on the hand, its grip worked out from the bind pose. The walk
+system picks the clip after the walk, before `anim3.advance`; the swing is the action
+`swing`, recorded with the others.
+
 ## The demo and the recording
 
 `--demo` plays as a player would, through the input: it holds the stick still and clicks,
@@ -89,9 +109,11 @@ by the `click` action and a pointer ray, at the next place of its round of the l
 crate now and then, at the lift (and stays on until the lift has carried it to its other
 end), and at last at a doorway. So a recording of it (`--record FILE`) is a recording of
 clicks, and `tests/replays/round.kvr` is one: 3,600 ticks with 20 walkers, through the
-hall, the deep, the crypt, the deep again and back into the hall.
+hall, the deep (up the lift) and the crypt, swinging at each crate and urn it picks (made
+again for 3D slice 4, whose clips and poses are in the hash).
 `tools/determinism-check.sh` replays it on 1 and 16 threads, in debug, dev and ship, and on
-the CPU renderer, and every replay must match its hashes: the walk, the lift, the paths,
+the CPU renderer (its first 1,200 ticks: the CPU renderer draws the skinned crowd slowly),
+and every replay must match its hashes: the walk, the lift, the paths,
 the picks and the doors come out the same.
 
     build/linux-dev/bin/warren --replay examples/warren/tests/replays/round.kvr --run-ticks 3600

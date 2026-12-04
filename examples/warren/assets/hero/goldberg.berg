@@ -1,10 +1,11 @@
 {
-  "//": "warren's hero: hero.glb cooks (a skinned model and its clips). It is made by make_hero.sh from Mixamo's FBX files through tools/mixamo-import.py into a .blend that is exported and not kept; the FBX files and the script do not cook.",
+  "//": "warren's hero: hero.glb cooks (a skinned model and its clips), and sword.gltf, which hangs from its right hand. hero.glb is made by make_hero.sh from Mixamo's FBX files through tools/mixamo-import.py, by way of a .blend that is not kept; sword.gltf by make_sword.py. The FBX files and the scripts do not cook.",
   "rules": [
-    { "match": "*.fbx",    "meta": { "cook": false } },
-    { "match": "*.blend",  "meta": { "cook": false } },
-    { "match": "*.blend1", "meta": { "cook": false } },
-    { "match": "*.sh",     "meta": { "cook": false } },
-    { "match": "*.txt",    "meta": { "cook": false } }
+    {"match": "*.fbx", "meta": {"cook": false}},
+    {"match": "*.blend", "meta": {"cook": false}},
+    {"match": "*.blend1", "meta": {"cook": false}},
+    {"match": "*.sh", "meta": {"cook": false}},
+    {"match": "*.py", "meta": {"cook": false}},
+    {"match": "*.txt", "meta": {"cook": false}}
   ]
 }

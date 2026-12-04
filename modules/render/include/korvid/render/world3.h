@@ -222,6 +222,7 @@ struct RenderWorld3 {
     // the skinned instances, each given its palette's place at the frame's begin.
     Array<affine3>  palette;
     Array<Palette3> palettes;
+    u32             palette_dropped = 0, palette_dropped_said = 0; // poses the full palette left out this frame; the count last logged
     Array<u32>      skin_slots;         // instance slots with a skin owner (some may be stale)
 };
 
