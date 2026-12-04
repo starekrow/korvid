@@ -33,7 +33,7 @@ bool NetDatagram::open(u16 want_port, NetScope scope, i32* err) {
     i64 s[2] = {-1, -1};
     NetAddr at[2];
     i32 why = 0;
-    if (!net_open_families(want_port, scope, skip, true, "datagrams", s, at, &port, &why)) { error = why; return os_fail(err, why); }
+    if (!net_open_families(want_port, scope, skip, true, shared, "datagrams", s, at, &port, &why)) { error = why; return os_fail(err, why); }
     for (u32 i = 0; i < 2; ++i) {
         if (s[i] < 0) continue;
         fds[i] = datagram_handle(s[i], at[i], port);
@@ -47,7 +47,7 @@ bool NetDatagram::open(const NetAddr& at, i32* err) {
     close();
     i32 why = EINVAL;
     u16 bound = 0;
-    i64 s = at.family == NetFamily::None ? -1 : net_os_bound(at, true, &bound, &why);
+    i64 s = at.family == NetFamily::None ? -1 : net_os_bound(at, true, shared, &bound, &why);
     if (s < 0) { error = why; return os_fail(err, why); }
     u32 i = slot_of(at.family);
     port = bound;

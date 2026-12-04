@@ -71,7 +71,7 @@ int tcp_socket(NetFamily family, int type = SOCK_STREAM) {
 
 } // namespace
 
-i64 net_os_bound(const NetAddr& at, bool datagram, u16* port, i32* err) {
+i64 net_os_bound(const NetAddr& at, bool datagram, bool shared, u16* port, i32* err) {
     sockaddr_storage addr;
     socklen_t len = (socklen_t)net_to_sockaddr(at, &addr);
     if (!len) { *err = EINVAL; return -1; }
@@ -79,9 +79,15 @@ i64 net_os_bound(const NetAddr& at, bool datagram, u16* port, i32* err) {
     if (s < 0) { *err = errno; return -1; }
     int one = 1;
     // A listener may take a port whose last holder's connections are still winding down. A
-    // datagram socket may not share: on Linux that option would let a second program bind
-    // the same port and take datagrams meant for the first.
-    if (!datagram) setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    // datagram socket does not share unless it asked: that option lets a second program
+    // bind the same port and take datagrams meant for the first. One that asked sets both
+    // options, as each holder must: SO_REUSEADDR is what Linux wants of sockets that all
+    // hear a group, SO_REUSEPORT what macOS and the BSDs want, and a daemon already at a
+    // well-known port (mDNS's, SSDP's) has set one or the other.
+    if (!datagram || shared) setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+#ifdef SO_REUSEPORT
+    if (datagram && shared) setsockopt(s, SOL_SOCKET, SO_REUSEPORT, &one, sizeof one);
+#endif
     if (bind(s, (sockaddr*)&addr, len) != 0 || (!datagram && listen(s, 8) != 0) || !set_nonblocking(s)) {
         *err = errno;
         ::close(s);

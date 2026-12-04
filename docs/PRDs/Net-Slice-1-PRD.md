@@ -529,11 +529,18 @@ none lost or wrong; TCP over `::1` equal to `127.0.0.1` in engine mode.
     its answer has gone, so `echo pwd | nc -N 127.0.0.1 PORT` prints the answer (it
     printed nothing before); checked by hand with `nc -N` and with a Python peer that
     sends, shuts its writes and reads to the end, against goldberg's `--cli-port`.
+12. **Two programs share a UDP port when both ask** (after the slice's milestones):
+    `NetDatagram::shared`, set before `open`, off by default. `SO_REUSEADDR` and
+    `SO_REUSEPORT` on POSIX, `SO_REUSEADDR` in place of `SO_EXCLUSIVEADDRUSE` on Windows
+    (written, not built). A group's or a broadcast's datagrams reach every holder; one
+    sent to the port by address reaches one of them. The test runs its own binary as
+    the second program. By hand: a Python socket holding the port with both options and
+    the engine's in another process each heard one datagram sent to the group, and the
+    engine's open was refused (`Err::AddrInUse`) against a holder that had not asked,
+    and when it had not asked itself.
 
 **Left open.**
 
-- **Two programs cannot share a UDP port** (no `SO_REUSEADDR` on a datagram socket), which
-  limits discovery between two copies on one machine.
 - **The Win32 halves**: `net_win32.cc`, `net_lookup_win32.cc`, the `iphlpapi` delay load.
   Not built.
 - **`getifaddrs` on Android** against the toolchain's API level: with the Android catch-up.
