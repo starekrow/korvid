@@ -148,6 +148,9 @@ constexpr u32 kServerBuf = 64 * 1024;
 constexpr u32 kOutLimit  = 1024 * 1024; // queued bytes a socket may hold before writes are refused
 constexpr u32 kFlowMark  = 256 * 1024;  // a client stops writing above this much queued
 
+// A socket call, timed, as StreamJob times the queue's: the network's calls alone.
+#define KV_SOCK_TIMED(expr) ([&]() { f64 t_ = time_now(); auto r_ = (expr); calls_seconds += time_now() - t_; return r_; }())
+
 bool SockJob::begin(u32 conns, bool line_mode, f64 seconds, Allocator* a) {
     lines = line_mode;
     alloc = a;
@@ -185,7 +188,7 @@ void SockJob::client_send(Client& c, u32 id) {
         char buf[16];
         while (c.sent - c.acked < 2048 && c.sock.out.len < kFlowMark) {
             int len = format(buf, sizeof buf, "%llu\n", (unsigned long long)c.sent);
-            if (!c.sock.write(buf, (u32)len)) break;
+            if (!KV_SOCK_TIMED(c.sock.write(buf, (u32)len))) break;
             c.sent_at[c.sent & 4095] = time_now();
             ++c.sent; tx += (u64)len;
         }
@@ -194,7 +197,7 @@ void SockJob::client_send(Client& c, u32 id) {
     u32 size = g_opt.chunk_kb * 1024;
     while (c.sock.out.len < kFlowMark) {
         for (u32 i = 0; i < size; ++i) chunk[i] = pattern(id, c.sent + i);
-        if (!c.sock.write(chunk, size)) break;
+        if (!KV_SOCK_TIMED(c.sock.write(chunk, size))) break;
         c.sent += size; tx += size;
     }
 }
@@ -226,23 +229,24 @@ void SockJob::step() {
         NetSocket& s = servers[i].sock;
         // Backpressure: do not read more than can be queued back.
         while (s.out.len < kFlowMark) {
-            i32 got = s.read(buf, sizeof buf);
+            i32 got = KV_SOCK_TIMED(s.read(buf, sizeof buf));
             if (got <= 0) break;
-            if (!s.write(buf, (u32)got)) { ++g_errors; failed = true; }
+            if (!KV_SOCK_TIMED(s.write(buf, (u32)got))) { ++g_errors; failed = true; }
             echoed += (u64)got;
         }
-        s.flush();
+        { f64 t_ = time_now(); s.flush(); calls_seconds += time_now() - t_; }
     }
     bool sending = !done();
     for (u32 i = 0; i < n; ++i) {
         Client& c = clients[i];
         if (sending) client_send(c, i);
-        for (;;) {
-            i32 got = c.sock.read(buf, sizeof buf);
+        for (u32 taken = 0; taken < kOutLimit;) { // at most a queue's worth a step, as StreamJob
+            i32 got = KV_SOCK_TIMED(c.sock.read(buf, sizeof buf));
             if (got <= 0) break;
             client_receive(c, i, buf, (u32)got);
+            taken += (u32)got;
         }
-        c.sock.flush();
+        { f64 t_ = time_now(); c.sock.flush(); calls_seconds += time_now() - t_; }
     }
     if (!sending && t1 == 0.0) t1 = time_now();
 }
@@ -372,6 +376,7 @@ struct Sockit2m {
     FsJob*     fs   = nullptr;
     SockJob*   sock = nullptr;
     DgramJob*  dgram = nullptr;
+    StreamJob* stream = nullptr;
     Allocator* general = nullptr;
     u64        ticks = 0;
 };
@@ -390,6 +395,7 @@ void sockit2m_sockets(TickContext& ctx) {
     ++s.ticks;
     if (s.sock) s.sock->step();
     if (s.dgram) s.dgram->step();
+    if (s.stream) s.stream->step();
 }
 
 // Phase PreSim, after the platform pumped the queue this frame: reap what landed and
@@ -420,6 +426,10 @@ void sockit2m_set_jobs(Engine& e, FsJob* fs, SockJob* sock) {
     if (!s) return;
     s->fs = fs;
     s->sock = sock;
+}
+
+void sockit2m_set_stream(Engine& e, StreamJob* stream) {
+    if (Sockit2m* s = engine_module_state_as<Sockit2m>(e, "sockit2m")) s->stream = stream;
 }
 
 void sockit2m_set_datagrams(Engine& e, DgramJob* dgram) {

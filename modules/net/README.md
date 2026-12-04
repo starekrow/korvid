@@ -87,6 +87,13 @@ the other false. `splice(c, c)` is an echo. A cancel, or a close of either, ends
 so a loop asleep in `platform_wait` is woken by the thread when a request finishes or bytes
 arrive. A stream named by an `Alertable` alerts its entity while it has something unread.
 
+**`/net`** in the CLI's tree lists what the thread has: `conns/` (each stream: the peer,
+how long it has been up, bytes each way, the module that opened it), `listeners/`,
+`requests/` (what is out, how long of its deadline), and `stats` (the thread's passes,
+sleeps and time; the main thread's wakes of it and its pumps, and how many of those found
+anything to collect; lookups, connects, bytes, refusals). Nothing is writable. The main
+thread keeps the records it reads; the rest are the thread's atomics.
+
 **Inline.** `NetBackend::Inline` has no thread: each pump does one pass of the thread's
 work without waiting. For a test that wants an order; every test of the module runs both
 ways.
@@ -156,7 +163,7 @@ Header `korvid/net/net.h`:
 
 | name | kind | what |
 |---|---|---|
-| `net_module` | module | adds the provider to the platform's queue at startup; no thread until a request |
+| `net_module` (`korvid/net/module.h`) | module | adds the provider to the platform's queue at startup (1,024 requests out at once); no thread until a request; mounts `/net` |
 | `NetBackend` | enum | `Auto` (the thread), `Thread`, `Inline` (each pump does the thread's pass) |
 | `net_attach(q, storage, max_conns, backend)`, `net_detach(q)`, `net_attached(q)` | functions | net on a tool's own queue; false if it is there already or the queue has no room for a provider |
 | `NetLookupRequest` | record | `host` (copied; a name as people write it, or a literal), `port`, `only` (a family, or `None`), `seconds` (10), `alloc`, `priority`, `user`, `owner` |
@@ -218,7 +225,8 @@ Header `korvid/net/peer.h`, for tests only (Decided 9 of the slice):
 
 ## Seen in
 
-Nothing yet: the CLI, `asset_live` and goldberg move onto it later in net slice 2.
+- [sockit2m](../../examples/sockit2m/README.md): `stream bulk`, `stream lines`, `stream splice`,
+  `stream conns`, `stream connect`, beside the polled sockets' scenarios.
 
 ## See also
 

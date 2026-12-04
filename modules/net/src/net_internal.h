@@ -175,6 +175,16 @@ struct NetConn {
 struct NetListenSlot {
     NetListen*  l;
     const void* owner;
+    u16         by;     // mem_owner() at the listen: the module that asked
+};
+
+// The main thread's record of a request out, or a stream it handed over: what /net lists.
+struct NetRecord {
+    Handle h;
+    f64    began;
+    f64    seconds;     // a request's deadline, from began; 0: none
+    u16    by;          // mem_owner() when it was asked: the module
+    char   what[120];
 };
 
 struct NetCounters { // atomics: written by the thread or the main thread, read by either
@@ -216,6 +226,9 @@ struct NetState {
     u16         listen_kind = 0;
     struct Arrival { Handle req, listener; };
     Array<Arrival> arrivals;
+    Array<NetRecord> open_requests; // begun, not completed
+    Array<NetRecord> open_streams;  // handed over; a stale one is dropped when /net looks
+    u64         pumps = 0, pumps_collected = 0; // M1: the pumps, and those that took the lock
     bool        wake_loop = false; // this pass gave the holder something: wake the main loop once
     // The main thread's own.
     Array<NetDone> collected;
@@ -226,6 +239,13 @@ struct NetState {
 };
 
 NetState* net_state(const IoQueue& q);
+// /net in the CLI's tree (mount.cc).
+void net_mount_list(struct CliContext& ctx, const char* dir, bool (*emit)(void* user, const char* name, const char* summary), void* user);
+bool net_mount_describe(struct CliContext& ctx, const char* rel);
+// /net's records (net.cc): a request begun, with what it is and its deadline.
+void net_record_request(NetState& s, Handle h, const char* what, f64 seconds);
+// The name of the module that asked, from a record's `by`.
+const char* net_module_name(u16 by);
 
 // Connections (conn.cc), on the thread (the pump's, Inline).
 void net_give_work(NetState& s, bool from_main);

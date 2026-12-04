@@ -17,6 +17,8 @@ struct DgramJob;
 void sockit2m_set_jobs(Engine& e, FsJob* fs, SockJob* sock);
 // The datagram echo, stepped with the sockets; null for none.
 void sockit2m_set_datagrams(Engine& e, DgramJob* dgram);
+struct StreamJob;
+void sockit2m_set_stream(Engine& e, StreamJob* stream);
 // The module's general allocator, for buffers that should count as the module's.
 Allocator* sockit2m_allocator(Engine& e);
 
