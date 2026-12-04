@@ -41,14 +41,14 @@ is not ASCII written as `xn--` and its Punycode.
 LocalPath host;
 const char* why = nullptr;
 i32 err = 0;
-if (!idna_to_ascii(typed, host, &why, &err)) {
+if (!idna_from_utf8(typed, host, &why, &err)) {
     KV_WARN("lobby", "'%s' is not a host name: %s", typed, why);   // label 2 ("b c"): a character that is not ...
     return false;
 }
 net_lookup_now(host.c_str(), 443, &found, 5.0);
 ```
 
-**Show a name to a person:** `idna_to_unicode(host.c_str(), shown)`. It never fails: a
+**Show a name to a person:** `idna_to_utf8(host.c_str(), shown)`. It never fails: a
 label it cannot decode and check stays as it is.
 
 ## Quick reference
@@ -57,9 +57,9 @@ Header `korvid/idna/idna.h`:
 
 | name | kind | what |
 |---|---|---|
-| `idna_to_ascii(name, out, &why, &err)` | function | the name DNS has; false with `Err::Invalid` (a rule broken, `why` saying which label and rule) or `Err::NotSupported` (beyond the tables linked) |
-| `idna_to_unicode(name, out)` | function | the other way, for showing; never fails |
-| `kIdnaMaxName` | constant | 1,024: bytes of a name `idna_to_ascii` will look at |
+| `idna_from_utf8(name, out, &why, &err)` | function | the name DNS has; false with `Err::Invalid` (a rule broken, `why` saying which label and rule) or `Err::NotSupported` (beyond the tables linked) |
+| `idna_to_utf8(name, out)` | function | the other way, for showing; never fails |
+| `kIdnaMaxName` | constant | 1,024: bytes of a name `idna_from_utf8` will look at |
 | `punycode_encode(cps, count, out, cap, &len)`, `punycode_decode(text, len, out, cap, &count)` | functions | RFC 3492 on one label, code points in and out, without `xn--` |
 | `IdnaTables`, `idna_use(tables)`, `idna_tables()` | record, functions | a table module's record (`name`, `version`, `rank`, and its data), installing it, and which is in use: `"none"`, `"small"`, `"full"` |
 
@@ -82,13 +82,13 @@ The module registers nothing with the engine.
 - **The name is mapped before its Punycode is read.** `XN--BCHER-KVA` is `xn--bcher-kva`.
 - **Not UTS 46 in one place: the root's dot.** UTS 46 with DNS's lengths checked refuses
   `example.com.` for its empty last label. Here one dot at the end is kept.
-- **`idna_to_unicode` works a label at a time.** An `xn--` label that passes becomes what
+- **`idna_to_utf8` works a label at a time.** An `xn--` label that passes becomes what
   it stands for; one that fails stays `xn--`. Other labels are not mapped: `BÜcher` stays
   `BÜcher`.
 - **`Err::NotSupported` is not `Err::Invalid`.** The first says this build's tables cannot
   answer; the name may be a good one.
 - **Punycode keeps the case of ASCII letters.** `punycode_encode` writes them as given;
-  lower-casing is `idna_to_ascii`'s.
+  lower-casing is `idna_from_utf8`'s.
 - **A label that starts with a hyphen and has no other is not Punycode here** (`-abc`):
   the RFC's reading. Some decoders take it.
 

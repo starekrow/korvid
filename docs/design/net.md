@@ -121,9 +121,9 @@ host on every platform, so the rules are written once, here.
 ```cpp
 // `name` (UTF-8, any length) as DNS has it, in `out`. False with *err Err::Invalid and
 // *why saying which label and which rule, in words fit for a log.
-bool idna_to_ascii(const char* name, PathBuf& out, const char** why = nullptr, i32* err = nullptr);
+bool idna_from_utf8(const char* name, PathBuf& out, const char** why = nullptr, i32* err = nullptr);
 // The other way, for showing a person. A label that does not decode cleanly stays as it is.
-void idna_to_unicode(const char* name, PathBuf& out);
+void idna_to_utf8(const char* name, PathBuf& out);
 ```
 
 - **The rules**: UTS 46, nontransitional (ß and ς stay themselves, as every current

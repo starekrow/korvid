@@ -2,7 +2,7 @@
 
 The Unicode tables for host names in any script. [idna](../idna/README.md) holds the rules
 for turning a name as people write it into the name DNS has; this module holds everything
-those rules need to know about each code point, so that with it linked `idna_to_ascii`
+those rules need to know about each code point, so that with it linked `idna_from_utf8`
 converts every name UTS 46 allows: Arabic, Hebrew, the Indic scripts, Thai, names typed
 with their accents apart, full-width letters.
 

@@ -1,5 +1,5 @@
 // Korvid idna_full: the Unicode tables for every host name (README.md). Name it in a
-// module's deps beside idna and idna_to_ascii converts any name UTS 46 allows; there is
+// module's deps beside idna and idna_from_utf8 converts any name UTS 46 allows; there is
 // nothing to call. A tool with no engine installs the tables itself, at its start:
 //
 //   idna_use(&k_idna_full);

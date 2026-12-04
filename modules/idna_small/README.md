@@ -1,7 +1,7 @@
 # idna_small
 
 A small Unicode table for host names: with it linked beside [idna](../idna/README.md),
-`idna_to_ascii` converts names in Latin (with its accented letters), Greek, Cyrillic,
+`idna_from_utf8` converts names in Latin (with its accented letters), Greek, Cyrillic,
 Chinese, Japanese and Korean, for about 3.5 KB in a ship build where
 [idna_full](../idna_full/README.md) is 66 KB.
 
@@ -44,7 +44,7 @@ module "mygame" {
 **Tell a name that is wrong from one this table cannot answer** by the error:
 
 ```cpp
-if (!idna_to_ascii(typed, host, &why, &err)) {
+if (!idna_from_utf8(typed, host, &why, &err)) {
     if (err == Err::NotSupported) { /* a real name, perhaps: this build cannot say. why: label 1 ("אב"): U+05D0 needs idna_full */ }
     else                          { /* Err::Invalid: no name with any tables */ }
 }

@@ -13,7 +13,7 @@ bool gives(const char* name, const char* want) {
     LocalPath out;
     const char* why = nullptr;
     i32 err = 0;
-    bool ok = idna_to_ascii(name, out, &why, &err) && !strcmp(out.c_str(), want) && err == 0 && why && !why[0];
+    bool ok = idna_from_utf8(name, out, &why, &err) && !strcmp(out.c_str(), want) && err == 0 && why && !why[0];
     if (!ok) KV_ERROR("test", "\"%s\": \"%s\" (%s), wanted \"%s\"", name, out.c_str(), why ? why : "", want);
     return ok;
 }
@@ -24,7 +24,7 @@ bool refused(const char* name, i32 code, const char* part) {
     out.set("left over");
     const char* why = nullptr;
     i32 err = 0;
-    bool ok = !idna_to_ascii(name, out, &why, &err) && out.empty() && err == code && why && strstr(why, part) != nullptr;
+    bool ok = !idna_from_utf8(name, out, &why, &err) && out.empty() && err == code && why && strstr(why, part) != nullptr;
     if (!ok) KV_ERROR("test", "\"%.60s\": \"%s\", %s (%s); wanted %s with \"%s\"", name ? name : "(null)", out.c_str(), os_error_name(err), why ? why : "", os_error_name(code), part);
     return ok;
 }
@@ -74,16 +74,16 @@ void test_idna_ascii(kv::TestCtx& c) {
     name[10] = '_'; name[200] = 0;
     const char* why = nullptr;
     LocalPath out;
-    KV_CHECK(c, !idna_to_ascii(name, out, &why) && strlen(why) < 200 && strstr(why, "...\")"));
+    KV_CHECK(c, !idna_from_utf8(name, out, &why) && strlen(why) < 200 && strstr(why, "...\")"));
 
     // The other way: an ASCII name is itself, lower-cased; never a failure.
-    idna_to_unicode("EXAMPLE.com", out);
+    idna_to_utf8("EXAMPLE.com", out);
     KV_CHECK(c, !strcmp(out.c_str(), "example.com"));
-    idna_to_unicode("not a name at all!", out);
+    idna_to_utf8("not a name at all!", out);
     KV_CHECK(c, !strcmp(out.c_str(), "not a name at all!"));
-    idna_to_unicode("", out);
+    idna_to_utf8("", out);
     KV_CHECK(c, out.empty());
-    idna_to_unicode(nullptr, out);
+    idna_to_utf8(nullptr, out);
     KV_CHECK(c, out.empty());
 }
 
@@ -106,9 +106,9 @@ void test_idna_no_tables(kv::TestCtx& c) {
 
     // For showing, with no tables: as it came.
     LocalPath out;
-    idna_to_unicode("xn--bcher-kva.Example", out);
+    idna_to_utf8("xn--bcher-kva.Example", out);
     KV_CHECK(c, !strcmp(out.c_str(), "xn--bcher-kva.example"));
-    idna_to_unicode("b\xC3\xBC" "cher.Example", out);
+    idna_to_utf8("b\xC3\xBC" "cher.Example", out);
     KV_CHECK(c, !strcmp(out.c_str(), "b\xC3\xBC" "cher.Example"));
 
     // idna_use: a record of a higher rank replaces a lower, never the other way; null is none again.

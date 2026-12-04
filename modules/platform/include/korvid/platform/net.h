@@ -346,7 +346,7 @@ constexpr u32 kNetDatagramSafe = 1200;
 //   or a wrong hosts file, still reaches itself.
 // - The name is ASCII, as DNS holds it: letters, digits, hyphens and dots, 253 bytes at
 //   most. Anything else is Err::Invalid, with a log line naming the host and
-//   idna_to_ascii (the idna module), which turns a name as people write it into this.
+//   idna_from_utf8 (the idna module), which turns a name as people write it into this.
 //   So is a name whose last part is a number (`1.2.3`): an address written wrongly,
 //   which some resolvers would take as one nobody meant.
 // - The order is the OS's: it sorts by RFC 6724 and knows the machine's routes. Duplicates

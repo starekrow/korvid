@@ -19,7 +19,7 @@ bool gives(const char* name, const char* want) {
     LocalPath out;
     const char* why = nullptr;
     i32 err = 0;
-    bool ok = idna_to_ascii(name, out, &why, &err) && !strcmp(out.c_str(), want);
+    bool ok = idna_from_utf8(name, out, &why, &err) && !strcmp(out.c_str(), want);
     if (!ok) KV_ERROR("test", "\"%s\": \"%s\" (%s), wanted \"%s\"", name, out.c_str(), why ? why : "", want);
     return ok;
 }
@@ -28,14 +28,14 @@ bool refused(const char* name, const char* part) {
     LocalPath out;
     const char* why = nullptr;
     i32 err = 0;
-    bool ok = !idna_to_ascii(name, out, &why, &err) && out.empty() && err == Err::Invalid && why && strstr(why, part) != nullptr;
+    bool ok = !idna_from_utf8(name, out, &why, &err) && out.empty() && err == Err::Invalid && why && strstr(why, part) != nullptr;
     if (!ok) KV_ERROR("test", "\"%s\": \"%s\", %s (%s); wanted Invalid with \"%s\"", name, out.c_str(), os_error_name(err), why ? why : "", part);
     return ok;
 }
 
 bool shows(const char* name, const char* want) {
     LocalPath out;
-    idna_to_unicode(name, out);
+    idna_to_utf8(name, out);
     if (strcmp(out.c_str(), want)) KV_ERROR("test", "\"%s\" shown as \"%s\", wanted \"%s\"", name, out.c_str(), want);
     return !strcmp(out.c_str(), want);
 }
@@ -49,7 +49,7 @@ void whole_file(TestCtx& c) {
         LocalPath out, shown;
         const char* why = nullptr;
         i32 err = 0;
-        bool ok = idna_to_ascii(l.source, out, &why, &err);
+        bool ok = idna_from_utf8(l.source, out, &why, &err);
         bool want = idna_line_accepted(l);
         if (ok != want || (ok && strcmp(out.c_str(), l.ascii) != 0) || (!ok && err != Err::Invalid)) {
             if (wrong++ < 10) KV_ERROR("test", "IdnaTestV2.txt:%u \"%s\": %s \"%s\" (%s), the file has %s \"%s\"", l.number, l.source, ok ? "taken as" : "refused", out.c_str(), why, want ? "taken as" : "refused", l.ascii);
@@ -57,7 +57,7 @@ void whole_file(TestCtx& c) {
         if (!ok) return;
         ++taken;
         if (l.unicode_errors) return;
-        idna_to_unicode(l.ascii, shown);
+        idna_to_utf8(l.ascii, shown);
         if (strcmp(shown.c_str(), l.unicode) != 0 && shown_wrong++ < 10) KV_ERROR("test", "IdnaTestV2.txt:%u \"%s\" shown as \"%s\", the file has \"%s\"", l.number, l.ascii, shown.c_str(), l.unicode);
     }, &skipped, version);
     KV_INFO("test", "IdnaTestV2.txt: %u lines, %u names taken, %u lines left out (not UTF-8's to carry)", lines, taken, skipped);
@@ -171,8 +171,8 @@ void test_uts46(kv::TestCtx& c) {
         LocalPath out, again, shown;
         const char* why = nullptr;
         i32 err = 0;
-        idna_to_unicode(text, shown);
-        if (!idna_to_ascii(text, out, &why, &err)) {
+        idna_to_utf8(text, shown);
+        if (!idna_from_utf8(text, out, &why, &err)) {
             if (!out.empty() || err != Err::Invalid || !why || !why[0]) ++wrong;
             continue;
         }
@@ -186,9 +186,9 @@ void test_uts46(kv::TestCtx& c) {
             if (ch == '.') { ok = run > 0; run = 0; continue; }
             ok = ++run <= 63 && ((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '-');
         }
-        ok = ok && run > 0 && idna_to_ascii(out.c_str(), again) && !strcmp(again.c_str(), out.c_str());
-        idna_to_unicode(out.c_str(), shown);
-        ok = ok && idna_to_ascii(shown.c_str(), again) && !strcmp(again.c_str(), out.c_str());
+        ok = ok && run > 0 && idna_from_utf8(out.c_str(), again) && !strcmp(again.c_str(), out.c_str());
+        idna_to_utf8(out.c_str(), shown);
+        ok = ok && idna_from_utf8(shown.c_str(), again) && !strcmp(again.c_str(), out.c_str());
         if (!ok && wrong++ < 5) KV_ERROR("test", "fuzz: \"%s\" taken as \"%s\"", text, out.c_str());
     }
     if (f.on) {

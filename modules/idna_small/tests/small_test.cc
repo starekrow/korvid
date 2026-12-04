@@ -20,7 +20,7 @@ void use(const IdnaTables& t) { idna_use(nullptr); idna_use(&t); }
 bool gives(const char* name, const char* want) {
     LocalPath out;
     const char* why = nullptr;
-    bool ok = idna_to_ascii(name, out, &why) && !strcmp(out.c_str(), want);
+    bool ok = idna_from_utf8(name, out, &why) && !strcmp(out.c_str(), want);
     if (!ok) KV_ERROR("test", "\"%s\": \"%s\" (%s), wanted \"%s\"", name, out.c_str(), why ? why : "", want);
     return ok;
 }
@@ -29,14 +29,14 @@ bool refused(const char* name, i32 code, const char* part) {
     LocalPath out;
     const char* why = nullptr;
     i32 err = 0;
-    bool ok = !idna_to_ascii(name, out, &why, &err) && out.empty() && err == code && why && strstr(why, part) != nullptr;
+    bool ok = !idna_from_utf8(name, out, &why, &err) && out.empty() && err == code && why && strstr(why, part) != nullptr;
     if (!ok) KV_ERROR("test", "\"%s\": \"%s\", %s (%s); wanted %s with \"%s\"", name, out.c_str(), os_error_name(err), why ? why : "", os_error_name(code), part);
     return ok;
 }
 
 bool shows(const char* name, const char* want) {
     LocalPath out;
-    idna_to_unicode(name, out);
+    idna_to_utf8(name, out);
     if (strcmp(out.c_str(), want)) KV_ERROR("test", "\"%s\" shown as \"%s\", wanted \"%s\"", name, out.c_str(), want);
     return !strcmp(out.c_str(), want);
 }
@@ -47,9 +47,9 @@ bool shows(const char* name, const char* want) {
 bool agrees(const char* name, bool* answered) {
     LocalPath small, full;
     i32 small_err = 0, full_err = 0;
-    bool s = idna_to_ascii(name, small, nullptr, &small_err);
+    bool s = idna_from_utf8(name, small, nullptr, &small_err);
     use(k_idna_full);
-    bool f = idna_to_ascii(name, full, nullptr, &full_err);
+    bool f = idna_from_utf8(name, full, nullptr, &full_err);
     use(k_idna_small);
     *answered = s;
     if (s) return f && !strcmp(small.c_str(), full.c_str());
@@ -127,7 +127,7 @@ void test_idna_small(kv::TestCtx& c) {
     u32 lines = idna_each_line([&](const IdnaLine& l) {
         LocalPath out;
         i32 err = 0;
-        bool ok = idna_to_ascii(l.source, out, nullptr, &err), same = false, want = idna_line_accepted(l);
+        bool ok = idna_from_utf8(l.source, out, nullptr, &err), same = false, want = idna_line_accepted(l);
         bool held = agrees(l.source, &same);
         bool plain = true; // a name the ASCII path answers with no table
         for (const char* p = l.source; *p; ++p) if ((u8)*p >= 0x80) plain = false;
@@ -178,7 +178,7 @@ void test_idna_small(kv::TestCtx& c) {
         if (!agrees(text, &same) && differ++ < 5) KV_ERROR("test", "fuzz: \"%s\": the small tables and the full disagree", text);
         if (same) ++taken;
         LocalPath shown;
-        idna_to_unicode(text, shown);
+        idna_to_utf8(text, shown);
     }
     if (f.on) {
         KV_INFO("test", "fuzz idna_small: %llu rounds, %llu names taken", (unsigned long long)f.rounds, (unsigned long long)taken);
