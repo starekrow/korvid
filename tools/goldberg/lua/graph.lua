@@ -364,7 +364,7 @@ local function check_shell(g, step, f)
     -- its key. One being read is waited for, as a script is.
     -- Steps whose runs name the files they read besides their source: kim's preludes, and a
     -- model's .bin and images (gltf, blend).
-    local kim = kind == "builtin" and (conv.builtin == "kim" or conv.builtin == "gltf" or conv.builtin == "blend")
+    local kim = kind == "builtin" and (conv.builtin == "kim" or conv.builtin == "gltf" or conv.builtin == "blend" or conv.builtin == "level" or conv.builtin == "level3")
     if kim and not step.uses and saved and saved.uses then link_uses(g, step, saved.uses) end
     if kim then
         for _, k in ipairs(step.uses or {}) do

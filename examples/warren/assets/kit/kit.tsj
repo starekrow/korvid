@@ -1,0 +1,14 @@
+{ "type": "tileset", "name": "kit", "tiledversion": "1.10", "version": "1.10",
+  "tilewidth": 64, "tileheight": 64, "tilecount": 8, "columns": 16, "margin": 0, "spacing": 0,
+  "image": "kit.png", "imagewidth": 1024, "imageheight": 64,
+  "tiles": [
+    { "id": 0, "properties": [ { "name": "model", "type": "string", "value": "kit.glb" }, { "name": "node", "type": "string", "value": "corner" } ] },
+    { "id": 1, "properties": [ { "name": "model", "type": "string", "value": "kit.glb" }, { "name": "node", "type": "string", "value": "dais" } ] },
+    { "id": 2, "properties": [ { "name": "model", "type": "string", "value": "kit.glb" }, { "name": "node", "type": "string", "value": "door" } ] },
+    { "id": 3, "properties": [ { "name": "model", "type": "string", "value": "kit.glb" }, { "name": "node", "type": "string", "value": "floor" } ] },
+    { "id": 4, "properties": [ { "name": "model", "type": "string", "value": "kit.glb" }, { "name": "node", "type": "string", "value": "pillar" } ] },
+    { "id": 5, "properties": [ { "name": "model", "type": "string", "value": "kit.glb" }, { "name": "node", "type": "string", "value": "ramp" } ] },
+    { "id": 6, "properties": [ { "name": "model", "type": "string", "value": "kit.glb" }, { "name": "node", "type": "string", "value": "stairs" } ] },
+    { "id": 7, "properties": [ { "name": "model", "type": "string", "value": "kit.glb" }, { "name": "node", "type": "string", "value": "wall" } ] }
+  ]
+}

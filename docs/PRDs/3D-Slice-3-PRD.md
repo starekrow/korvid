@@ -453,6 +453,22 @@ Choices the draft made that the slice can still turn:
 
 ## Open
 
+Turned while it was built (milestone 4), where the text above still has the draft's words:
+
+- The sources' types are `level3.scene` (a glTF scene) and `level3.map` (a Tiled map), not
+  `level` and `level3`: a project's own type named `level` is likely (goldberg's tests have
+  one), and a built-in converter from it would take its files. The built-in converters
+  keep the names `level` and `level3`.
+- A light in a Tiled map is an object of class `light` (`color`, `candela`, `range`, `y`).
+- A kit piece's place in the kit's own scene is not used; its turn and its scale are.
+- A sphere or a capsule collider on a level's piece is refused by name: the static world
+  is triangles and hulls. A box becomes a hull.
+- `viewer3 --tileset` shows its window while it works: a hidden window draws no frames.
+  Under `viewer3` a kit's folder cooks on its own, so it has a `.berg` of its own for its
+  layer names.
+- warren's first map is written by a script as Tiled saves one, not drawn in Tiled.
+
+
 - [x] What the sim casts a pick from: a ray in world space, made at the frame and recorded
       as input (Dec 3; "Queries", above).
 - [x] How a recording carries `camera3.pointer`: as an input value in `platform_hid`
@@ -475,7 +491,9 @@ Choices the draft made that the slice can still turn:
 - [x] The broadphase for bodies: a hashed grid, rebuilt a tick. 1,000 characters in a level
       of 3,540 triangles are 3.9 ms a tick, most of it casts against the static world
       (milestone 3).
-- [ ] Whether the level cook reads a kit's colliders from its glTF (an edge to the source,
-      as drafted) or from its cooked `.mok` (a step that waits on another's output).
+- [x] The level cook reads a kit's colliders from its glTF (Dec 3): an edge to the source,
+      as drafted. The kit is parsed twice, once by its own step and once by each map's, and
+      a map's step waits on nothing. The cost found: the colliders' layer names are read
+      from the map's metadata, not the kit's, so a project says them where both see them.
 - [ ] How a level's entity classes reach Tiled: a Tiled "custom types" file generated from
       the game's list, as the roadmap has TrenchBroom's FGD.

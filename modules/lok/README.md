@@ -1,15 +1,26 @@
 # lok
 
-The engine's cooked level formats, as plain functions over bytes. For now it holds one: the
-baked static collision (`static3`), triangles and convex hulls under a BVH, written by the
-cook and read in place by [collision3](../collision3/README.md). The level file (`.lok`) and
-the navmesh file (`.nok`) join it in [3D slice 3](../../docs/PRDs/3D-Slice-3-PRD.md). Games
-do not call it: they hand a block's bytes to `collision3_static_add`. Depends on `core` and
-`math` only; no engine state, no I/O.
+The engine's cooked level formats, as plain functions over bytes: the level file (`.lok`)
+and the baked static collision it holds (`static3`), triangles and convex hulls under a BVH.
+goldberg writes them; [level3](../level3/README.md) reads the level and
+[collision3](../collision3/README.md) the static collision. The navmesh file (`.nok`) joins
+them in [3D slice 3](../../docs/PRDs/3D-Slice-3-PRD.md). Games do not call it for the most
+part: they load a level through `level3`, and read an entity's properties with `lok_int`
+and its kin. Depends on `core` and `math` only; no engine state, no I/O.
 
 ## How it works
 
-**A block** is a header (`Static3Header`: magic, version, counts, the box around everything,
+**A `.lok`** (`korvid/lok/level.h`) is a header, a table of sections, each 16-aligned,
+little-endian, no pointers, read in place as a `.mok` is: the models it uses by asset path;
+the pieces (a model, a node of it, a placement in the world); the static block below; the
+entities (a name, a class, a placement, a size, a range of properties); the properties, as
+typed values (string, int, float, bool, color); the point lights. Its header holds the
+agent (who walks the level: a radius, a height, a step height, a slope limit) and the
+level's own properties. `lok_read` checks the header, the version, every section's and
+every reference's bounds, that every float is finite, and the static block with
+`static3_read`, before `LokView` points into the bytes.
+
+**A static block** is a header (`Static3Header`: magic, version, counts, the box around everything,
 the size) and then its arrays in a fixed order, each 16-aligned, little-endian, no pointers:
 vertices, triangles (three vertex indices, a layer, a surface word), hulls (ranges into the
 hulls' points, planes and edges, a layer, a surface word, a box), the BVH's nodes, and the
@@ -64,6 +75,19 @@ In a game the block is installed instead: `collision3_static_add(e, bytes, size,
 
 ## Quick reference
 
+Header `korvid/lok/level.h`:
+
+| name | kind | what |
+|---|---|---|
+| `LokHeader`, `LokSectionEntry`, `LokSection`, `LokAgent` | records, enum | the file's frame; the agent: `radius`, `height`, `step_height`, `slope_limit` |
+| `LokPiece`, `LokEntity`, `LokProp`, `LokPropType`, `LokLight` | records, enum | the sections' items |
+| `kLokMagic`, `kLokVersion`, `kLokNone` | constants | |
+| `LokView` | record | a checked file in place: `models`, `pieces`, `static_bytes` and `statics`, `entities`, `props`, `lights`, `agent`, `level_props`; `str(at)`, `props_of(entity)` |
+| `lok_read(data, size, out, why)` | function | checks a file; false with why |
+| `lok_prop(v, props, key)` | function | a property by its key, or null |
+| `lok_string`, `lok_int`, `lok_float`, `lok_bool`, `lok_color` | functions | a property as each type, a fallback when it is absent or another |
+| `LokWriter` | record | `init`, `free`, `add_string`, `add_model`, `write`; the cook's |
+
 Header `korvid/lok/static3.h`:
 
 | name | kind | what |
@@ -83,6 +107,10 @@ The module registers nothing with the engine; it has no `ModuleDesc`.
 
 ## Behaviour worth knowing
 
+- **A level's formats are versioned**, and a reader refuses another version: the cook of
+  the new one makes them again.
+- **A color property is `0xAARRGGBB`** as it was written (sRGB bytes), not linear floats.
+- **An int reads as a float and a float as an int** (truncated); a string reads as neither.
 - **A block is content, not state.** Nothing of it is hashed or saved.
 - **Triangles have two sides.** A ray or a mover meets a triangle from behind as from in
   front; the normal faces whoever asked.
@@ -100,18 +128,21 @@ The module registers nothing with the engine; it has no `ModuleDesc`.
 
 ## Not in this module
 
-Placing a block in the world, several at once, owners, the queries a game calls:
-[collision3](../collision3/README.md). The cook that fills a writer from a level's
-colliders, the `.lok` and the `.nok`: planned in
+Loading a level and building it ([level3](../level3/README.md)); placing a static block in
+the world, several at once, owners, the queries a game calls
+([collision3](../collision3/README.md)); the cooks that write a `.lok`
+([goldberg](../../tools/goldberg/README.md#converters)). The `.nok` is planned in
 [3D slice 3](../../docs/PRDs/3D-Slice-3-PRD.md), not built.
 
 ## Seen in
 
-`collision3` (its static world and its tests); `lok`'s own tests (`tests/static3_test.cc`:
-random worlds against a pass over every shape).
+`level3` (the level), `collision3` (its static world and its tests), goldberg (the level
+cooks), the gallery's `level3` scene; `lok`'s own tests (`tests/static3_test.cc`: random
+worlds against a pass over every shape; `tests/level_test.cc`).
 
 ## See also
 
+- [level3](../level3/README.md): the level at runtime.
 - [collision3](../collision3/README.md): where a block is installed and asked.
 - [math](../math/README.md#quick-reference): `convex3` and the tests each shape is held to.
 - [mok](../mok/README.md): the model format, which carries a model's colliders to the cook.

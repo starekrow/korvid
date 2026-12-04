@@ -290,6 +290,32 @@ hashes Linux made).
   by spaces, commas, `+` or `|`). A model with no collider nodes has none: nothing is
   guessed from the drawn mesh. A name the rules do not give, a shape that is not one, and
   points that make no hull each fail the step, naming the node.
+- **`level`** (the converter `level3_scene`): a glTF a rule types `level3.scene`, saved
+  whole as a level (3D slice 3). It writes the `.mok` as `gltf` does and `<stem>.lok`
+  beside it: the drawn nodes are the level's pieces, each where the scene has it; the
+  colliders (hulls, boxes, meshes) are baked into the level's static collision in the
+  world, and a sphere or a capsule there is refused by its node's name; a node with a
+  `class` property is an entity, with its other scalar properties (a string `"#rrggbb"` or
+  `"#aarrggbb"` is a color; anything nested is left out), its mesh's bounds as its size if
+  it has one, and neither it nor what is under it is drawn or solid: the game makes it;
+  `KHR_lights_punctual`'s point lights are the lights; the scene's own scalar properties
+  are the level's. The metadata `agent_radius`, `agent_height`, `agent_step` (meters) and
+  `agent_slope` (degrees) say who walks it.
+- **`level3`** (the converter `level3_map`): a Tiled map (`.tmj`) a rule types `level3.map`,
+  placing a kit's pieces on a grid, to `<stem>.lok`. A kit is a glTF whose top-level nodes
+  are the pieces, each modeled around its cell's center on the floor; its tileset is a
+  `.tsj` with a tile a piece (the properties `model`, the kit's file from the tileset's own,
+  and `node`), which `viewer3 --tileset` writes. The map's `cell` is a tile's size in meters
+  (2); map x is world +x and map y world +z. A tile layer is a floor: its pieces at their
+  cells' centers at the layer's `y` (meters), turned by Tiled's rotations; a flip that
+  mirrors is refused with the layer and the cell. An object layer holds pieces placed
+  freely (tile objects, any turn about +y) and entities: a point or a rectangle with a
+  class, a rectangle a box as tall as its `height` property (2), with its properties; one
+  of class `light` is a point light (`color`, `candela`, `range`, `y`). The cook reads each
+  kit's glTF for its nodes and colliders, so a kit saved cooks the map again, and names the
+  kit's own cooked `.mok`. The map, its tilesets and its kits share a root, and the
+  colliders' layer names are read from the map's metadata: say them where both see them.
+  Parsed by `tilemap`'s parser, as the 2D runtime reads Tiled.
 - **`blend`**: a `*.blend` (type `blend`) through Blender's glTF exporter
   (`converters/blend_export.py`, fixed settings, custom properties as extras), then as `gltf`.
   Blender is `BLENDER`, else `blender` on `PATH`; it is run, never linked. Its backups

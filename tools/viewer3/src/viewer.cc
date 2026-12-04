@@ -26,9 +26,13 @@
 #include "korvid/core/time.h"
 #include "korvid/debug3/debug3.h"
 #include "korvid/frameloop/frameloop.h"
+#include "korvid/image/png.h"
+#include "korvid/image/ppm.h"
 #include "korvid/krome/krome.h"
 #include "korvid/light3/light3.h"
 #include "korvid/math/math3.h"
+#include "korvid/mesh3/mesh3.h"
+#include "korvid/scene/parent.h"
 #include "korvid/model3/model3.h"
 #include "korvid/mok/mok.h"
 #include "korvid/platform/io.h"
@@ -87,6 +91,12 @@ struct Viewer {
     Handle    points[kPoints];
     f32       spin = 0.0f;
     u32       shots = 0;
+    // --tileset: the kit's pieces laid out under a camera looking down, a picture, a .tsj.
+    bool      tileset = false;
+    f32       cell = 2.0f;        // a tile's size in meters (--cell)
+    u32       ts_stage = 0, ts_wait = 0, ts_count = 0;
+    PathBuf   src_dir, src_file, src_stem;
+    Array<Name> ts_names;
     // --shot
     const char* shot = nullptr;
     u32       shot_wait = 0;
@@ -400,6 +410,154 @@ void frame_model(Viewer& v, const Model3& m) {
     v.distance = v.radius / sin(0.5f * 0.7f) * 1.15f;
 }
 
+// ---- --tileset (3D slice 3) -------------------------------------------------------------------
+constexpr u32 kTilePixels = 64, kTileColumns = 16;
+
+// Whether node `n` is `root` or under it.
+bool under(const Model3& m, u32 n, u32 root) {
+    for (u32 steps = 0; n < m.nodes.len && steps <= m.nodes.len; n = m.nodes[n].parent, ++steps)
+        if (n == root) return true;
+    return false;
+}
+
+// A kit's Tiled tileset: its pieces (the top-level nodes with something to draw) each in a
+// cell of a grid under a camera looking straight down, map x to the right and map y down
+// the picture as Tiled has them; a screenshot, cut to the rows used, as <stem>.png; and
+// <stem>.tsj with a tile a piece, its `model` (the kit's file) and `node`. Then out.
+void tileset_tick(TickContext& ctx, Viewer& v) {
+    Engine& e = *ctx.engine;
+    drain_watch(v);
+    if (!v.asset.empty()) look(e, v);
+    const Model3Asset* a = v.loading ? model3_asset(e, v.model) : nullptr;
+    if (a && a->state == Model3State::Failed) { KV_ERROR("viewer3", "--tileset: the kit did not load"); engine_request_quit(e); return; }
+    if (!a || a->state != Model3State::Ready) return;
+    const Model3& m = a->model;
+    LocalPath ppm, png, tsj;
+    ppm.setf("%s.%s.tileset.ppm", v.src_dir.c_str(), v.src_stem.c_str());
+    png.setf("%s%s.png", v.src_dir.c_str(), v.src_stem.c_str());
+    tsj.setf("%s%s.tsj", v.src_dir.c_str(), v.src_stem.c_str());
+    if (v.ts_stage == 0) {
+        KTable& rows = *ctx.write_ktable("viewer3.model");
+        MemScope scope;
+        Array<Placement3> world = array_in<Placement3>(mem_scratch());
+        model3_node_placements(m, Placement3{}, world);
+        v.ts_names.alloc = mem_general();
+        for (u32 root : m.roots) {
+            bool drawn = false;
+            for (u32 n = 0; n < m.nodes.len && !drawn; ++n) drawn = m.nodes[n].primitive_count && under(m, n, root);
+            if (!drawn) continue; // a collider of the kit's own, an empty: no piece
+            if (v.ts_count == kTileColumns * kTileColumns) { KV_ERROR("viewer3", "--tileset: more than %u pieces", kTileColumns * kTileColumns); break; }
+            u32 col = v.ts_count % kTileColumns, row = v.ts_count / kTileColumns;
+            // Where the piece sits in the kit's own scene is not where it goes: its cell's center.
+            vec3 move = point3{((f32)col + 0.5f) * v.cell, 0.0f, ((f32)row + 0.5f) * v.cell} - world[root].position;
+            for (u32 n = 0; n < m.nodes.len; ++n) {
+                if (!under(m, n, root)) continue;
+                Placement3 at = world[n];
+                at.position += move;
+                for (u32 k = 0; k < m.nodes[n].primitive_count; ++k) {
+                    const Model3Primitive& pr = m.primitives[m.nodes[n].first_primitive + k];
+                    rows.spawn(Transform3{at}, local3_at(point3{}), Parent{}, mesh3_of(pr.mesh, pr.material));
+                }
+            }
+            v.ts_names.push(m.nodes[root].name);
+            ++v.ts_count;
+        }
+        if (!v.ts_count) { KV_ERROR("viewer3", "--tileset: the kit has no pieces (a piece is a top-level node with something to draw)"); engine_request_quit(e); return; }
+        if (Camera3* cam = ctx.resource<Camera3>("camera3.camera")) {
+            f32 span = (f32)kTileColumns * v.cell;
+            cam->follow = Handle{};
+            cam->projection = Projection3::Orthographic;
+            cam->height = span;
+            cam->near_z = 0.1f;
+            cam->far_z = 200.0f;
+            // Straight down, the picture's top toward -z: map y runs down it as world +z.
+            cam->placement = placement3_at(point3{span * 0.5f, 100.0f, span * 0.5f}, quat_look_rotation(vec3{0, -1, 0}, vec3{0, 0, -1}));
+            cam->tonemap = Tonemap3::Neutral;
+            cam->exposure = 1.0f;
+            cam->samples = 4;
+            cam->debug = Debug3View::None;
+            cam->clear = true;
+            cam->clear_color = color_rgba(0.05f, 0.05f, 0.06f);
+            Environment3& env = cam->env;
+            env = Environment3{};
+            env.hemisphere = true;
+            env.ambient = color_rgba(0.5f, 0.52f, 0.55f);
+            env.ambient_ground = color_rgba(0.2f, 0.2f, 0.2f);
+            env.sun_count = 1;
+            env.suns[0].direction = normalize(vec3{-0.35f, -1.0f, 0.25f}); // from above, a little off: walls show a side
+            env.suns[0].color = color_rgba(1.0f, 0.97f, 0.92f);
+            env.suns[0].lux = 2.5f;
+        }
+        v.ts_stage = 1;
+        return;
+    }
+    if (v.ts_stage == 1) {
+        if (++v.ts_wait < 30) return;
+        if (Renderer* r = renderer_get(e)) renderer_screenshot(r, ppm.c_str());
+        v.ts_stage = 2;
+        v.ts_wait = 0;
+        return;
+    }
+    if (v.ts_stage == 2 && ++v.ts_wait >= 10) {
+        v.ts_stage = 3; // the files are written on the way out, outside the tick: tileset_write
+        engine_request_quit(e);
+    }
+}
+
+// The picture cut to the rows used and written as <stem>.png, and <stem>.tsj: at shutdown,
+// where a file may be read and written in place.
+void tileset_write(Viewer& v) {
+    LocalPath ppm, png, tsj;
+    ppm.setf("%s.%s.tileset.ppm", v.src_dir.c_str(), v.src_stem.c_str());
+    png.setf("%s%s.png", v.src_dir.c_str(), v.src_stem.c_str());
+    tsj.setf("%s%s.tsj", v.src_dir.c_str(), v.src_stem.c_str());
+    IoBytes shot;
+    PpmImage img;
+    const char* why = "";
+    bool ok = io_read_file(ppm.c_str(), &shot, mem_general()) && ppm_decode(shot.data, shot.size, mem_general(), img, &why);
+    if (!ok) KV_ERROR("viewer3", "--tileset: the picture did not come back (%s)", why);
+    if (ok && img.width != kTileColumns * kTilePixels) {
+        KV_ERROR("viewer3", "--tileset: the picture is %u pixels wide, not %u: the window is not the size asked for (a scaled desktop?)", img.width, kTileColumns * kTilePixels);
+        ok = false;
+    }
+    u32 rows_used = (v.ts_count + kTileColumns - 1) / kTileColumns;
+    if (ok) {
+        Array<u8> out;
+        out.alloc = mem_general();
+        ok = png_encode(img.rgb, img.width, rows_used * kTilePixels, 3, out, &why) && io_write_file(png.c_str(), out.data, out.len);
+        out.free();
+        if (!ok) KV_ERROR("viewer3", "--tileset: cannot write %s (%s)", png.c_str(), why);
+    }
+    if (ok) {
+        // The tileset, a line a tile, the same text from the same kit anywhere.
+        Array<char> t;
+        t.alloc = mem_general();
+        auto add = [&](const char* fmt, ...) KV_PRINTF(2, 3) {
+            char line[700];
+            va_list ap;
+            va_start(ap, fmt);
+            i32 n = vformat(line, sizeof line, fmt, ap);
+            va_end(ap);
+            if (n > 0) memcpy(t.push_n((u32)n), line, (usize)n);
+        };
+        add("{ \"type\": \"tileset\", \"name\": \"%s\", \"tiledversion\": \"1.10\", \"version\": \"1.10\",\n", v.src_stem.c_str());
+        add("  \"tilewidth\": %u, \"tileheight\": %u, \"tilecount\": %u, \"columns\": %u, \"margin\": 0, \"spacing\": 0,\n", kTilePixels, kTilePixels, v.ts_count, kTileColumns);
+        add("  \"image\": \"%s.png\", \"imagewidth\": %u, \"imageheight\": %u,\n", v.src_stem.c_str(), kTileColumns * kTilePixels, rows_used * kTilePixels);
+        add("  \"tiles\": [\n");
+        for (u32 i = 0; i < v.ts_count; ++i)
+            add("    { \"id\": %u, \"properties\": [ { \"name\": \"model\", \"type\": \"string\", \"value\": \"%s\" }, { \"name\": \"node\", \"type\": \"string\", \"value\": \"%s\" } ] }%s\n",
+                i, v.src_file.c_str(), name_str(v.ts_names[i]), i + 1 < v.ts_count ? "," : "");
+        add("  ]\n}\n");
+        ok = io_write_file(tsj.c_str(), t.data, t.len);
+        t.free();
+        if (!ok) KV_ERROR("viewer3", "--tileset: cannot write %s", tsj.c_str());
+    }
+    if (img.rgb) free_in(mem_general(), img.rgb, (usize)img.width * img.height * 3);
+    shot.free();
+    io_remove(ppm.c_str());
+    if (ok) KV_INFO("viewer3", "tileset: %u pieces, %s and %s (a tile %u px, a cell %g m)", v.ts_count, tsj.c_str(), png.c_str(), kTilePixels, (f64)v.cell);
+}
+
 // The model's colliders over it (3D slice 3): each by its shape under its node, a mesh
 // collider by its triangles' edges. Hulls yellow, boxes orange, spheres and capsules green,
 // meshes blue; over the model, since a collider that follows a surface would fight it for
@@ -432,6 +590,7 @@ void draw_colliders(TickContext& ctx, const Model3& m) {
 void viewer_tick(TickContext& ctx) {
     Viewer& v = ctx.state_as<Viewer>();
     Engine& e = *ctx.engine;
+    if (v.tileset) { tileset_tick(ctx, v); return; }
     drain_watch(v);
     // The panel first: what is sent before its screen is built, its own model would replace.
     if (!krome_ready(e, v.screen)) return;
@@ -540,8 +699,12 @@ bool viewer_startup(Engine& engine, ModuleInstance& self) {
     self.set_state(v);
     v->out_tail.alloc = mem_general();
     v->shot = frameloop_option(engine, "--shot");
-    v->screen = krome_open(engine, "viewer3/ui/viewer.kimb", "viewer");
+    v->tileset = frameloop_flag(engine, "--tileset");
+    if (const char* cell = frameloop_option(engine, "--cell")) v->cell = (f32)strtod(cell, nullptr);
+    if (!(v->cell > 0.0f)) { KV_ERROR("viewer3", "--cell is a tile's size in meters, more than 0"); return false; }
+    if (!v->tileset) v->screen = krome_open(engine, "viewer3/ui/viewer.kimb", "viewer"); // no panel over a tileset's picture
     const char* src = g_viewer3_source;
+    if (v->tileset && (!src || !strcmp(ext_of(src), ".mok"))) { KV_ERROR("viewer3", "--tileset wants the kit's source: viewer3 KIT.glb --tileset"); return false; }
     const char* asset = frameloop_option(engine, "--asset");
     if (asset) {
         // A model in this program's own tree (<exe>.assets names it), read from it on disk too.
@@ -560,6 +723,9 @@ bool viewer_startup(Engine& engine, ModuleInstance& self) {
         LocalPath dir, stem;
         split(src, dir, stem);
         v->title.setf("%s%s", stem.c_str(), ext);
+        v->src_dir.setf("%s/", dir.c_str());
+        v->src_stem.set(stem.c_str());
+        v->src_file.setf("%s%s", stem.c_str(), ext);
         if (!strcmp(ext, ".mok")) {
             v->disk_root.set(dir.c_str());
             v->asset_root.set("view/");
@@ -594,6 +760,9 @@ void viewer_shutdown(Engine& engine, ModuleInstance& self) {
     Viewer* v = (Viewer*)self.state;
     if (!v) return;
     stop_watch(*v);
+    if (v->ts_stage == 3) tileset_write(*v);
+    v->ts_names.free();
+    v->src_dir.free(); v->src_file.free(); v->src_stem.free();
     v->out_tail.free();
     for (Watched& w : v->files) { w.disk.free(); w.asset.free(); }
     v->asset.free();

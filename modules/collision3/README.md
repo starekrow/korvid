@@ -180,8 +180,9 @@ Array<Handle> near = array_in<Handle>(mem_scratch());
 collision3_overlap(ctx, convex3_of(aabb3{lo, hi}), L_ACTOR, near);
 ```
 
-**Install static collision.** A baked block's bytes (a level's, once levels are built; a
-`Static3Writer`'s in a test), from the main thread outside the tick:
+**Install static collision.** `level3_spawn` does it for a level
+([level3](../level3/README.md)). By hand, a baked block's bytes (a `Static3Writer`'s in a
+test), from the main thread outside the tick:
 
 ```cpp
 u32 id = collision3_static_add(e, bytes, size, placement3_at(point3{100, 2, 0}), level_root);
@@ -330,14 +331,14 @@ doing so, and the resolve and the broadphase see them where it put them.
 
 Rigid bodies, ragdolls, anything with mass or a velocity of its own; kinematic boxes and
 hulls; hull colliders as rows; a body turned while it is swept; chains of pushes and of
-carriers; picking by a model's drawn triangles. The level cook that bakes a level's
-colliders into a block is planned in [3D slice 3](../../docs/PRDs/3D-Slice-3-PRD.md), not
-built. The block's format and its BVH are [lok](../lok/README.md)'s. 2D colliders are
+carriers; picking by a model's drawn triangles. Levels, which install their static world here, are
+[level3](../level3/README.md)'s; the block's format and its BVH are [lok](../lok/README.md)'s. 2D colliders are
 [collision](../collision/README.md)'s. The shapes and the tests between them are
 [math](../math/README.md#quick-reference)'s (`korvid/math/collide3.h`).
 
 ## Seen in
 
+- [warren](../../examples/warren/README.md): a character walking a level's static world.
 - [gallery](../../examples/gallery/README.md): its `collide3` scene draws the shapes a
   collider can be, a capsule cast at each and a ray onto each, from `math`'s tests.
 

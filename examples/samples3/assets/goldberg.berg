@@ -1,11 +1,13 @@
 {
-  "//": "The sample models cook to .mok and .ktex (goldberg's gltf converter); what they read beside them (a .gltf's .bin and images) and their licenses are inputs, not outputs.",
+  "//": "The sample models cook to .mok and .ktex (goldberg's gltf converter); what they read beside them (a .gltf's .bin and images) and their licenses are inputs, not outputs. Cellar is a level saved as a glTF scene (3D slice 3): the level cook makes its .lok and its .mok.",
   "rules": [
     { "match": "*.png",  "meta": { "cook": false } },
     { "match": "*.bin",  "meta": { "cook": false } },
     { "match": "*.md",   "meta": { "cook": false } },
     { "match": "*.json", "meta": { "cook": false } },
     { "match": "*.sh",   "meta": { "cook": false } },
-    { "match": "*.sha256", "meta": { "cook": false } }
+    { "match": "*.sha256", "meta": { "cook": false } },
+    { "match": "*.py",   "meta": { "cook": false } },
+    { "match": "Cellar/*.gltf", "meta": { "type": "level3.scene" } }
   ]
 }

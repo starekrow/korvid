@@ -8,6 +8,7 @@ The model viewer (3D slice 2): a model made elsewhere, shown lit, live as its so
 viewer3 FILE.blend | FILE.gltf | FILE.glb [--no-watch] [--shot OUT.ppm] [frameloop's options]
 viewer3 FILE.mok [--shot OUT.ppm]
 viewer3 --asset PATH.mok
+viewer3 KIT.glb --tileset [--cell METERS]
 ```
 
 Build it with `cd tools/viewer3 && kormake dev`; it runs from `build/<target>/bin/`, beside
@@ -45,6 +46,14 @@ sky; the node tree; each material's mode, factors and maps.
 
 **`--shot OUT.ppm`** renders the model under the panel's first settings, once it is built and
 the panel settled, and exits: for the notes and a gate.
+
+**`--tileset`** (3D slice 3) writes a kit's Tiled tileset beside it and exits: `<stem>.png`,
+a picture of each piece from above (map x to the right, map y down, as Tiled has them), 64
+pixels a tile and 16 tiles a row, and `<stem>.tsj`, a tile a piece with its `model` (the
+kit's file) and `node` (the piece's name), which is what the level cook reads. A piece is a
+top-level node with something to draw; `--cell` is a tile's size in meters (2). It draws on
+the CPU renderer at a pixel a pixel in a window of its own size, so the same kit gives the
+same bytes anywhere. Commit both beside the kit, and make them again when a piece is added.
 
 ## Not yet
 

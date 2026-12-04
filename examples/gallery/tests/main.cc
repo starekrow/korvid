@@ -101,7 +101,7 @@ int main() {
                                  "mips3", "pbr3", "lights3", "normal3", "fog3_linear", "fog3_exp", "fog3_exp2", "sky3_gradient",
                                  "sky3_cube", "msaa3_1x", "msaa3_4x", "models3_transform", "models3_settings", "models3_coords", "models3_orientation",
                                  "models3_alpha", "models3_spheres", "models3_unlit", "models3_normals", "models3_mirror",
-                                 "models3_emissive", "collide3"};
+                                 "models3_emissive", "level3", "collide3"};
     for (const char* s : all) KV_CHECK(c, compare(dir.c_str(), "cpu", s, 0, 0.0));
     for (const char* s : three) KV_CHECK(c, compare(dir.c_str(), "cpu", s, 0, 0.0));
     for (const char* s : all) KV_CHECK(c, compare(dir.c_str(), "vulkan", s, 8, 0.005));

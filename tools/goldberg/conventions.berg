@@ -19,7 +19,9 @@
     "blend":    { "runtime": false },
     "texture3": { "runtime": false },
     "model":    { "runtime": true },
-    "ktex":     { "runtime": true }
+    "ktex":     { "runtime": true },
+    "level3":   { "runtime": false },
+    "lok":      { "runtime": true }
   },
 
   "converters": {
@@ -27,7 +29,9 @@
     "svg": { "from": "svg", "to": "kshape", "builtin": "svg", "outputs": ["*.kshape"] },
     "gltf":  { "from": "gltf", "to": "model", "builtin": "gltf", "outputs": ["{stem}.mok", "?{stem}/*.ktex"] },
     "blend": { "from": "blend", "to": "model", "builtin": "blend", "outputs": ["{stem}.mok", "?{stem}/*.ktex"] },
-    "ktex":  { "from": "texture3", "to": "ktex", "builtin": "ktex", "outputs": ["{stem}.ktex"] }
+    "ktex":  { "from": "texture3", "to": "ktex", "builtin": "ktex", "outputs": ["{stem}.ktex"] },
+    "level3_map":   { "from": "level3.map", "to": "lok", "builtin": "level3", "outputs": ["{stem}.lok"] },
+    "level3_scene": { "from": "level3.scene", "to": "lok", "builtin": "level", "outputs": ["{stem}.lok", "{stem}.mok", "?{stem}/*.ktex"] }
   },
 
   "rules": [
@@ -61,6 +65,7 @@
     { "match": "*.blend@",        "meta": { "cook": false } },
     { "match": "*.mok",           "meta": { "type": "model" } },
     { "match": "*.ktex",          "meta": { "type": "ktex" } },
+    { "match": "*.lok",           "meta": { "type": "lok" } },
 
     { "match": "*.berg",          "meta": { "cook": false } },
     { "match": "*.sh",            "meta": { "cook": false } },

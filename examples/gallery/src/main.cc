@@ -30,6 +30,7 @@
 #include "korvid/mok/ktex.h"
 #include "korvid/platform/paths.h"
 #include "korvid/debug3/debug3.h"
+#include "korvid/lok/level.h"
 #include "korvid/math/math3.h"
 #include "korvid/patherizer/patherizer.h"
 #include "korvid/core/memory.h"
@@ -1048,6 +1049,59 @@ View3 scene_model3(Gallery& g, const char* name, f32 yaw = 0.0f, f32 pitch = 0.0
     return v;
 }
 
+// A cooked level (3D slice 3): examples/samples3's Cellar, a glTF scene the level cook made a
+// .lok and a .mok of. Its pieces drawn where the file has them, each a node of its model, as
+// level3 spawns them; its two torches the only light but a little ambient. Nothing here is
+// new to a backend: rows of meshes and point lights.
+View3 scene_level3(Gallery& g) {
+    View3 v = look(point3{-1.5f, 7.0f, 8.5f}, point3{0, 0.6f, -0.4f});
+    v.fov_y = 0.8f;
+    v.clear = true;
+    v.clear_color = color_rgba(0.02f, 0.02f, 0.03f);
+    v.env.hemisphere = true;
+    v.env.ambient = color_rgba(0.10f, 0.10f, 0.13f);
+    v.env.ambient_ground = color_rgba(0.04f, 0.035f, 0.03f);
+    LocalPath dir;
+    if (!platform_assets_dir(dir)) { KV_ERROR("gallery", "no asset tree: the level scene draws nothing"); ++g.failed; return v; }
+    char path[1024];
+    format(path, sizeof path, "%s/samples3/Cellar/Cellar.lok", dir.c_str());
+    IoBytes file;
+    if (!io_read_file(path, &file)) { KV_ERROR("gallery", "level '%s' would not read", path); ++g.failed; return v; }
+    u8* bytes = (u8*)alloc_in(mem_general(), file.size + 16, 16); // the reader wants them 16-aligned
+    memcpy(bytes, file.data, file.size);
+    LokView lok;
+    const char* why = "";
+    if (!lok_read(bytes, file.size, &lok, &why) || lok.models.len != 1) {
+        KV_ERROR("gallery", "level '%s': %s", path, lok.models.len == 1 ? why : "not one model");
+        ++g.failed;
+    } else {
+        format(path, sizeof path, "%s/%s", dir.c_str(), lok.str(lok.models[0]));
+        ModelRead mr{dir.c_str(), IoBytes{}};
+        IoBytes mok;
+        Model3 model;
+        why = "the file would not read";
+        if (!io_read_file(path, &mok) || !model3_build(g.r, mok.data, mok.size, read_cooked, &mr, model, &why)) {
+            KV_ERROR("gallery", "model '%s': %s", path, why);
+            ++g.failed;
+        } else {
+            for (const LokPiece& p : lok.pieces) {
+                if (p.node >= model.nodes.len) continue;
+                const Model3Node& nd = model.nodes[p.node];
+                Placement3 at = placement3_at(point3{p.translation[0], p.translation[1], p.translation[2]}, quat{p.rotation[0], p.rotation[1], p.rotation[2], p.rotation[3]},
+                                              vec3{p.scale[0], p.scale[1], p.scale[2]});
+                for (u32 k = 0; k < nd.primitive_count; ++k) put3(g, model.primitives[nd.first_primitive + k].mesh, model.primitives[nd.first_primitive + k].material, at);
+            }
+            for (const LokLight& l : lok.lights) light3(g, point3{l.position[0], l.position[1], l.position[2]}, color_rgba(l.color[0], l.color[1], l.color[2]), l.candela, l.range);
+            g.models.push(model); // freed once its picture is taken
+        }
+        mok.free();
+        mr.bytes.free();
+    }
+    free_in(mem_general(), bytes, file.size + 16);
+    file.free();
+    return v;
+}
+
 
 // ---- light, fog and sky (3D slice 2) ---------------------------------------------------------
 
@@ -1418,6 +1472,8 @@ int run(int argc, char** argv) {
             debug_of("debug3_emissive", Debug3View::Emissive, [](Gallery& gg) { return scene_model3(gg, "EmissiveStrengthTest", 0.0f, 0.0f); });
             debug_of("debug3_lights", Debug3View::Lights, scene_lights3);
             debug_of("debug3_mips", Debug3View::MipLevel, scene_mips3);
+            // 3D slice 3: a cooked level, its pieces as rows under its own lights.
+            scene3("level3", scene_level3);
 #if KV_DEV
             // 3D slice 3: collision shapes, a cast and a ray at each, drawn by debug3.
             scene3("collide3", scene_collide3);

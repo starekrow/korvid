@@ -6,12 +6,14 @@
 #include "korvid/core/name.h"
 #include "korvid/core/test.h"
 #include "korvid/kim/kim.h"
+#include "korvid/lok/level.h"
 #include "korvid/mok/mok.h"
 #include "korvid/platform/io.h"
 #include "korvid/core/time.h"
 #include "korvid/platform/module.h"
 #include "korvid/platform/net.h"
 #include "korvid/platform/process.h"
+#include <initializer_list>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -735,7 +737,7 @@ void test_kim(TestCtx& c) {
     // A built-in converter is goldberg's: a name it does not have, or args, are refused.
     t.put("assets/goldberg.berg", R"({ "types": { "low": { "runtime": false } },
   "converters": { "up": { "from": "low", "to": "text", "builtin": "nope" } } })");
-    KV_CHECK(c, COOK() == 1 && has(g_err.data, "\"builtin\" names one goldberg has (blend, gltf, kim, ktex, svg)"));
+    KV_CHECK(c, COOK() == 1 && has(g_err.data, "\"builtin\" names one goldberg has (blend, gltf, kim, ktex, level, level3, svg)"));
 #undef COOK
     t.free();
 }
@@ -834,6 +836,202 @@ void test_colliders(TestCtx& c) {
     // collider = false: a node named like one is an ordinary node again.
     t.put("assets/level/colliders.gltf", with("{\"name\":\"crate_col\",\"mesh\":1}", "{\"name\":\"crate_col\",\"mesh\":1,\"extras\":{\"collider\":false}}"));
     KV_CHECK(c, COOK() == 0);
+#undef COOK
+    t.free();
+}
+
+// A glTF scene as a level (3D slice 3): the same model, typed `level3.scene` by a rule, with its
+// ball made an entity and its pillar's collider a box, cooks to a .lok beside its .mok:
+// the drawn nodes as pieces where the scene has them, the colliders baked into the static
+// block in the world, the entity with its properties, the scene's own, the agent from the
+// rule; a second cook runs no step; and a sphere in a level's static world is refused.
+void test_level(TestCtx& c) {
+    c.begin("goldberg level");
+    Tree t;
+    KV_CHECK(c, t.make("kv-goldberg-level"));
+    char root[600], out[600], dump[600];
+    snprintf(root, sizeof root, "g=%s/assets", t.dir.c_str());
+    snprintf(out, sizeof out, "%s/out", t.dir.c_str());
+    snprintf(dump, sizeof dump, "%s/dump.txt", t.dir.c_str());
+#define COOK() gb("cook", "game", "--root", root, "--project", t.dir.c_str(), "--out", out, "--watch", "none", "--dump", dump)
+    t.put("assets/goldberg.berg", R"({ "rules": [ { "match": "level/*.gltf", "meta": { "type": "level3.scene", "layers": "ground=1, wall=2, prop=4", "surfaces": "stone=10, wood=11", "agent_radius": 0.4, "agent_slope": 30 } } ] })");
+    // The text with each `from` replaced by its `to`, in turn.
+    auto edit = [&](std::initializer_list<const char*> pairs) {
+        static Array<char> text, next;
+        text.len = 0;
+        memcpy(text.push_n((u32)sizeof k_colliders_gltf), k_colliders_gltf, sizeof k_colliders_gltf);
+        for (const char* const* p = pairs.begin(); p + 1 < pairs.end(); p += 2) {
+            const char* at = strstr(text.data, p[0]);
+            if (!at) return "";
+            next.len = 0;
+            usize head = (usize)(at - text.data);
+            memcpy(next.push_n((u32)head), text.data, head);
+            memcpy(next.push_n((u32)strlen(p[1])), p[1], strlen(p[1]));
+            const char* rest = at + strlen(p[0]);
+            memcpy(next.push_n((u32)strlen(rest) + 1), rest, strlen(rest) + 1);
+            Array<char> swap = text; text = next; next = swap;
+        }
+        return (const char*)text.data;
+    };
+    const char* ball_was = "{\"name\":\"ball\",\"mesh\":3,\"translation\":[-2,0.5,0],\"children\":[6]}";
+    const char* ball_is = "{\"name\":\"ball\",\"mesh\":3,\"translation\":[-2,0.5,0],\"children\":[6],\"extras\":{\"class\":\"pickup\",\"value\":5,\"weight\":1.5,\"shiny\":true,\"tint\":\"#ff8000\",\"note\":{\"a\":1}}}";
+    const char* scene_was = "\"scenes\":[{\"nodes\":[0,1,3,5,7,9,11]}]";
+    const char* scene_is = "\"scenes\":[{\"nodes\":[0,1,3,5,7,9,11],\"extras\":{\"music\":\"crypt\"}}]";
+    t.put("assets/level/cellar.gltf", edit({ball_was, ball_is, "\"collider\":\"capsule\"", "\"collider\":\"box\"", scene_was, scene_is}));
+    KV_CHECK(c, COOK() == 0); // (the nested `note` is said by the converter and left out; a step that passes prints nothing)
+    KV_CHECK(c, io_is_file(t.path("out/g/level/cellar.mok")));
+    IoBytes file;
+    KV_CHECK(c, io_read_file(t.path("out/g/level/cellar.lok"), &file));
+    u8* bytes = (u8*)alloc_in(mem_general(), file.size + 16, 16);
+    memcpy(bytes, file.data, file.size);
+    LokView v;
+    const char* why = "";
+    KV_CHECK(c, lok_read(bytes, file.size, &v, &why));
+    if (v.models.len) {
+        KV_CHECK(c, v.models.len == 1 && !strcmp(v.str(v.models[0]), "g/level/cellar.mok"));
+        // The pieces: the floor, the crate, the pillar, the wall, the ramp, each where the scene
+        // has it. Not the ball, which is the game's, nor any collider.
+        KV_CHECK(c, v.pieces.len == 5 && v.pieces[0].node == 0 && v.pieces[1].node == 1 && v.pieces[2].node == 3 && v.pieces[3].node == 7 && v.pieces[4].node == 9);
+        KV_CHECK(c, v.pieces[1].translation[1] == 0.5f && v.pieces[3].translation[2] == -3.0f && nearly(v.pieces[3].rotation[1], 0.70710678f, 1e-5f) && v.pieces[2].scale[0] == 1.0f);
+        // The static world, in the world: the floor's two triangles and the ramp's eight; the
+        // crate's hull, the pillar's box, the wall's box and the hull around it all.
+        KV_CHECK(c, v.statics.triangles.len == 10 && v.statics.hulls.len == 4);
+        Static3Hit hit;
+        // Down beside the crate, inside the big hull's top (y = 1.5): that hull first.
+        KV_CHECK(c, static3_ray(v.statics, ray3{point3{0, 3, 0}, vec3{0, -1, 0}}, 10.0f, 0xFFFFFFFFu, &hit) && nearly(hit.t, 1.5f, 1e-4f));
+        // Along z = -3, outside it: the wall's box, turned a quarter with its wall and half a
+        // meter off it, on two layers by name and a surface by number.
+        KV_CHECK(c, static3_ray(v.statics, ray3{point3{-3, 1, -3}, vec3{1, 0, 0}}, 10.0f, 2, &hit) && nearly(hit.t, 3.4f, 1e-4f) && hit.surface == 3 && hit.layer == 3);
+        // The pillar's box, as wide as the pillar: from the side at its middle height.
+        KV_CHECK(c, static3_ray(v.statics, ray3{point3{2, 2.9f, 5}, vec3{0, 0, -1}}, 10.0f, 2, &hit) && nearly(hit.t, 4.7f, 1e-4f));
+        // The entity: the ball, its class, where it is, its mesh's bounds as its size, and its
+        // properties each as its type.
+        KV_CHECK(c, v.entities.len == 1 && !strcmp(v.str(v.entities[0].name), "ball") && !strcmp(v.str(v.entities[0].cls), "pickup"));
+        if (v.entities.len == 1) {
+            const LokEntity& e = v.entities[0];
+            KV_CHECK(c, e.translation[0] == -2.0f && e.translation[1] == 0.5f && e.size[0] == 1.0f && e.size[2] == 1.0f);
+            Span<const LokProp> props = v.props_of(e);
+            KV_CHECK(c, props.len == 4 && lok_int(lok_prop(v, props, "value")) == 5 && lok_float(lok_prop(v, props, "weight")) == 1.5f);
+            KV_CHECK(c, lok_bool(lok_prop(v, props, "shiny")) && lok_color(lok_prop(v, props, "tint")) == 0xFFFF8000u && !lok_prop(v, props, "class"));
+        }
+        KV_CHECK(c, v.level_props.len == 1 && !strcmp(lok_string(v, lok_prop(v, v.level_props, "music")), "crypt"));
+        KV_CHECK(c, v.agent.radius == 0.4f && nearly(v.agent.slope_limit, 30.0f * 3.14159265f / 180.0f, 1e-5f) && v.agent.height == 1.8f);
+    }
+    free_in(mem_general(), bytes, file.size + 16);
+    file.free();
+    // Nothing changed: no step runs.
+    KV_CHECK(c, COOK() == 0 && !has(t.read("dump.txt"), "request run"));
+    // As it was, its pillar a capsule and its ball a sphere of no class: refused, each by name.
+    t.put("assets/level/cellar.gltf", k_colliders_gltf);
+    KV_CHECK(c, COOK() == 1 && has(g_err.data, "node 'pillar_shape': a sphere or a capsule collider is for a body") && has(g_err.data, "node 'ball_col.001': a sphere or a capsule"));
+#undef COOK
+    t.free();
+}
+
+// A Tiled map and a kit (3D slice 3): the collider model as a kit, a tileset written here
+// with a tile a piece, and a map of two tile layers and an object layer cook to a .lok: the
+// pieces at their cells' centers, turned by Tiled's rotations, a floor up at its layer's
+// `y`; the kit's colliders baked where the pieces are; a tile object placed freely; a
+// rectangle and a point with classes as entities; a light; the map's properties. The kit
+// saved cooks the map again. A mirrored tile and a round collider are refused by name.
+void test_level3_map(TestCtx& c) {
+    c.begin("goldberg level3");
+    Tree t;
+    KV_CHECK(c, t.make("kv-goldberg-level3"));
+    char root[600], out[600], dump[600];
+    snprintf(root, sizeof root, "g=%s/assets", t.dir.c_str());
+    snprintf(out, sizeof out, "%s/out", t.dir.c_str());
+    snprintf(dump, sizeof dump, "%s/dump.txt", t.dir.c_str());
+#define COOK() gb("cook", "game", "--root", root, "--project", t.dir.c_str(), "--out", out, "--watch", "none", "--dump", dump)
+    t.put("assets/goldberg.berg", R"({ "meta": { "layers": "ground=1, wall=2, prop=4", "surfaces": "stone=10, wood=11" },
+  "rules": [ { "match": "maps/*.tmj", "meta": { "type": "level3.map" } }, { "match": "*.tsj", "meta": { "cook": false } } ] })");
+    t.put("assets/kit/colliders.gltf", k_colliders_gltf);
+    auto tile = [](const char* id, const char* node) {
+        static char buf[5][300];
+        static u32 at = 0;
+        char* b = buf[at++ % 5];
+        snprintf(b, 300, R"({"id":%s,"properties":[{"name":"model","type":"string","value":"colliders.gltf"},{"name":"node","type":"string","value":"%s"}]})", id, node);
+        return (const char*)b;
+    };
+    char tsj[2400];
+    snprintf(tsj, sizeof tsj, R"({"type":"tileset","name":"kit","tilewidth":32,"tileheight":32,"tilecount":5,"columns":5,"margin":0,"spacing":0,
+"image":"kit.png","imagewidth":160,"imageheight":32,"tiles":[%s,%s,%s,%s,%s]})", tile("0", "floor"), tile("1", "crate"), tile("2", "wall"), tile("3", "ramp"), tile("4", "ball"));
+    t.put("assets/kit/kit.tsj", tsj);
+    // 3 x 2 cells of 32 px, 4 m each. Ground: four floors and, at (2, 1), a crate turned a
+    // quarter clockwise (Tiled's diagonal and horizontal bits). Upper, at y = 3: a crate at
+    // (0, 0). Things: a wall as a tile object, a trigger, a spawn point, a light.
+    const char* map_fmt = R"({"type":"map","orientation":"orthogonal","renderorder":"right-down","width":3,"height":2,"tilewidth":32,"tileheight":32,"infinite":false,
+"properties":[{"name":"cell","type":"float","value":4},{"name":"music","type":"string","value":"crypt"}],
+"tilesets":[{"firstgid":1,"source":"../kit/kit.tsj"}],
+"layers":[
+ {"type":"tilelayer","id":1,"name":"ground","width":3,"height":2,"visible":true,"opacity":1,"x":0,"y":0,"data":[1,1,1, 1,0,%s]},
+ {"type":"tilelayer","id":2,"name":"upper","width":3,"height":2,"visible":true,"opacity":1,"x":0,"y":0,"data":[2,0,0, 0,0,0],
+  "properties":[{"name":"y","type":"float","value":3}]},
+ {"type":"objectgroup","id":3,"name":"things","visible":true,"opacity":1,"x":0,"y":0,"objects":[
+  {"id":1,"name":"","type":"","gid":%s,"x":64,"y":96,"width":32,"height":32,"rotation":0,"visible":true},
+  {"id":2,"name":"exit","type":"trigger","x":0,"y":0,"width":64,"height":32,"rotation":0,"visible":true,
+   "properties":[{"name":"height","type":"float","value":3},{"name":"to","type":"string","value":"cellar"},{"name":"keys","type":"int","value":2}]},
+  {"id":3,"name":"start","type":"spawn","point":true,"x":16,"y":48,"width":0,"height":0,"rotation":0,"visible":true},
+  {"id":4,"name":"","type":"light","point":true,"x":48,"y":16,"width":0,"height":0,"rotation":0,"visible":true,
+   "properties":[{"name":"color","type":"color","value":"#ffff8000"},{"name":"candela","type":"float","value":50},{"name":"y","type":"float","value":2.5}]}
+ ]}]})";
+    char map[4000];
+    snprintf(map, sizeof map, map_fmt, "2684354562", "3"); // 0xA0000002: the crate, turned
+    t.put("assets/maps/hall.tmj", map);
+    KV_CHECK(c, COOK() == 0);
+    IoBytes file;
+    KV_CHECK(c, io_read_file(t.path("out/g/maps/hall.lok"), &file));
+    u8* bytes = (u8*)alloc_in(mem_general(), file.size + 16, 16);
+    memcpy(bytes, file.data, file.size);
+    LokView v;
+    const char* why = "";
+    KV_CHECK(c, lok_read(bytes, file.size, &v, &why));
+    if (v.models.len) {
+        auto at = [](const f32* f) { return point3{f[0], f[1], f[2]}; };
+        KV_CHECK(c, v.models.len == 1 && !strcmp(v.str(v.models[0]), "g/kit/colliders.mok")); // the kit's own cooked model
+        // Four floors, the turned crate, the crate upstairs, the wall: by the layers' order.
+        KV_CHECK(c, v.pieces.len == 7 && v.pieces[0].node == 0 && nearly(at(v.pieces[0].translation), point3{2, 0, 2}) && nearly(at(v.pieces[3].translation), point3{2, 0, 6}));
+        KV_CHECK(c, v.pieces[4].node == 1 && nearly(at(v.pieces[4].translation), point3{10, 0, 6}));
+        // A quarter clockwise from above is a quarter against +y's way: (0, -sin 45, 0, cos 45).
+        KV_CHECK(c, nearly(v.pieces[4].rotation[1], -0.70710678f, 1e-5f) && nearly(v.pieces[4].rotation[3], 0.70710678f, 1e-5f));
+        KV_CHECK(c, v.pieces[5].node == 1 && nearly(at(v.pieces[5].translation), point3{2, 3, 2}));
+        KV_CHECK(c, v.pieces[6].node == 7 && nearly(at(v.pieces[6].translation), point3{10, 0, 10})); // the tile object: its middle, not its corner
+        // The static world: each floor's two triangles; the crates' hulls and the wall's box.
+        KV_CHECK(c, v.statics.triangles.len == 8 && v.statics.hulls.len == 3);
+        Static3Hit hit;
+        KV_CHECK(c, static3_ray(v.statics, ray3{point3{10, 5, 6}, vec3{0, -1, 0}}, 10.0f, 0xFFFFFFFFu, &hit) && nearly(hit.t, 4.5f, 1e-4f)); // the crate on the ground
+        KV_CHECK(c, static3_ray(v.statics, ray3{point3{2, 5, 2}, vec3{0, -1, 0}}, 10.0f, 0xFFFFFFFFu, &hit) && nearly(hit.t, 1.5f, 1e-4f)); // the one upstairs
+        KV_CHECK(c, static3_ray(v.statics, ray3{point3{8, 0.5f, 10}, vec3{1, 0, 0}}, 10.0f, 2, &hit) && nearly(hit.t, 2.4f, 1e-4f) && hit.surface == 3); // the wall's box
+        KV_CHECK(c, static3_ray(v.statics, ray3{point3{6, 5, 2}, vec3{0, -1, 0}}, 10.0f, 1, &hit) && nearly(hit.t, 5.0f, 1e-4f) && hit.surface == 10); // a floor, by name
+        // The entities: the trigger a box as tall as its `height`, the spawn a point.
+        KV_CHECK(c, v.entities.len == 2);
+        if (v.entities.len == 2) {
+            const LokEntity& exit = v.entities[0];
+            KV_CHECK(c, !strcmp(v.str(exit.name), "exit") && !strcmp(v.str(exit.cls), "trigger") && nearly(at(exit.translation), point3{4, 1.5f, 2}) && nearly(at(exit.size), point3{8, 3, 4}));
+            KV_CHECK(c, !strcmp(lok_string(v, lok_prop(v, v.props_of(exit), "to")), "cellar") && lok_int(lok_prop(v, v.props_of(exit), "keys")) == 2);
+            const LokEntity& start = v.entities[1];
+            KV_CHECK(c, !strcmp(v.str(start.name), "start") && !strcmp(v.str(start.cls), "spawn") && nearly(at(start.translation), point3{2, 0, 6}) && start.size[0] == 0.0f && start.prop_count == 0);
+        }
+        KV_CHECK(c, v.lights.len == 1 && nearly(at(v.lights[0].position), point3{6, 2.5f, 2}) && v.lights[0].candela == 50.0f && v.lights[0].color[0] == 1.0f && v.lights[0].color[2] == 0.0f);
+        KV_CHECK(c, v.lights.len == 1 && v.lights[0].color[1] > 0.2f && v.lights[0].color[1] < 0.23f); // 128 of 255, in linear light
+        KV_CHECK(c, v.level_props.len == 1 && !strcmp(lok_string(v, lok_prop(v, v.level_props, "music")), "crypt"));
+    }
+    free_in(mem_general(), bytes, file.size + 16);
+    file.free();
+    // Nothing changed: no step. The kit saved: the map's step again (and the kit's own).
+    KV_CHECK(c, COOK() == 0 && !has(t.read("dump.txt"), "request run"));
+    char kit_again[sizeof k_colliders_gltf + 2];
+    snprintf(kit_again, sizeof kit_again, "%s ", k_colliders_gltf);
+    t.put("assets/kit/colliders.gltf", kit_again);
+    KV_CHECK(c, COOK() == 0 && has(t.read("dump.txt"), "request run g:maps/hall.tmj"));
+    // A tile flipped so that it mirrors (the horizontal bit alone): refused, with the layer and the cell.
+    snprintf(map, sizeof map, map_fmt, "2147483650", "3");
+    t.put("assets/maps/hall.tmj", map);
+    KV_CHECK(c, COOK() == 1 && has(g_err.data, "layer 'ground', cell (2, 1): flipped so that it mirrors"));
+    // The ball, whose collider is a sphere: no part of a static world, by kit and node.
+    snprintf(map, sizeof map, map_fmt, "2", "5");
+    t.put("assets/maps/hall.tmj", map);
+    KV_CHECK(c, COOK() == 1 && has(g_err.data, "node 'ball_col.001': a sphere or a capsule collider is for a body"));
 #undef COOK
     t.free();
 }
@@ -1337,6 +1535,8 @@ int main(int argc, char** argv) {
     test_exec(c);
     test_kim(c);
     test_colliders(c);
+    test_level(c);
+    test_level3_map(c);
     test_learn(c);
     test_watch(c);
     test_programs(c);

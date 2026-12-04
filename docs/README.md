@@ -82,6 +82,7 @@ most.
 | [camera3](../modules/camera3/README.md) | The 3D camera: following, orbiting, resolved at the frame's alpha; a free camera in dev builds. |
 | [debug3](../modules/debug3/README.md) | Lines, boxes, spheres and the rest in 3D, in dev and debug builds only. |
 | [collision3](../modules/collision3/README.md) | Colliders in 3D: overlaps delivered as events, and rays, casts and overlap queries against them. |
+| [level3](../modules/level3/README.md) | Levels in 3D: a cooked level loaded by `level`, its pieces drawn, its colliders in the way, its entities handed to the game. |
 | [lok](../modules/lok/README.md) | The engine's cooked level formats, as plain functions over bytes. |
 
 **Words, UI and pictures**
@@ -146,6 +147,7 @@ them for the target.
 | [rocks](../examples/rocks/README.md) | an asteroids-like written the way the engine likes: declared sets, handlers, timers, a trigger |
 | [stones](../examples/stones/README.md) | the same game written the other way round, as you might on another engine |
 | [arcanum](../examples/arcanum/README.md) | a small JRPG: Tiled maps, levels, dialogue, more than one screen |
+| [warren](../examples/warren/README.md) | a small 3D dungeon: a level laid out in Tiled from a Blender kit, walked by a character controller; a save of the map reloads it |
 | [arcfire](../examples/arcfire/README.md) | a bullet-hell shooter, and the engine's stress test |
 | [kromedemo](../examples/kromedemo/README.md) | Krome's demo screen, paced on demand; `--work` runs a Work cycle behind it |
 | [kromescreens](../examples/kromescreens/README.md) | goldberg's screens in Krome |

@@ -8,6 +8,6 @@ module "goldberg" {
   publish       = true, -- on the path through kormake link tools
   deps          = { "core", "platform", "cli", "tool", "lua", "script", "math", "kimb", "kim", "svg",
                     "platform_hid", "render", "asset", "asset_live", "krome", "frameloop", -- the window (--window)
-                    "mok", "cgltf", "meshopt", "mikktspace", "image" }, -- the model cook (src/model_cook.cc)
+                    "mok", "lok", "tilemap", "cgltf", "meshopt", "mikktspace", "image" }, -- the model and level cooks (src/model_cook.cc)
   engine_module = true,
 }

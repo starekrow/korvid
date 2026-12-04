@@ -933,6 +933,16 @@ i32 run_model_cook(Proc& pr, const Array<const char*>& argv, const Array<const c
     const char* asset = argv[2];
     CookNames names{meta("GOLDBERG_META_LAYERS"), meta("GOLDBERG_META_SURFACES")};
     if (!strcmp(pr.builtin, "gltf")) return cook_gltf(in, asset, pr.run_dir.c_str(), names, o);
+    if (!strcmp(pr.builtin, "level") || !strcmp(pr.builtin, "level3")) {
+        CookLevel level;
+        level.names = names;
+        auto number = [&](const char* key, f32* out) { if (const char* v = meta(key)) *out = (f32)strtod(v, nullptr); };
+        number("GOLDBERG_META_AGENT_RADIUS", &level.agent_radius);
+        number("GOLDBERG_META_AGENT_HEIGHT", &level.agent_height);
+        number("GOLDBERG_META_AGENT_STEP", &level.agent_step);
+        number("GOLDBERG_META_AGENT_SLOPE", &level.agent_slope);
+        return !strcmp(pr.builtin, "level") ? cook_level(in, asset, pr.run_dir.c_str(), level, o) : cook_level3(in, asset, pr.run_dir.c_str(), level, o);
+    }
     if (!strcmp(pr.builtin, "ktex")) {
         const char* mips = meta("GOLDBERG_META_MIPS");
         return cook_ktex(in, pr.run_dir.c_str(), meta("GOLDBERG_META_SLOT"), !(mips && !strcmp(mips, "false")), o);
@@ -949,7 +959,7 @@ i32 run_builtin(Proc& pr, const Array<const char*>& argv, const Array<const char
         u32 n = (u32)strlen(text);
         memcpy(pr.err.push_n(n), text, n);
     };
-    if (argv.len >= 3 && (!strcmp(pr.builtin, "gltf") || !strcmp(pr.builtin, "ktex") || !strcmp(pr.builtin, "blend"))) return run_model_cook(pr, argv, env);
+    if (argv.len >= 3 && (!strcmp(pr.builtin, "gltf") || !strcmp(pr.builtin, "ktex") || !strcmp(pr.builtin, "blend") || !strcmp(pr.builtin, "level") || !strcmp(pr.builtin, "level3"))) return run_model_cook(pr, argv, env);
     if (!strcmp(pr.builtin, "svg") && argv.len >= 3) return run_svg(pr, argv);
     if (strcmp(pr.builtin, "kim") || argv.len < 3) { say("no such built-in converter\n"); return 1; }
     const char* in = argv[1];
@@ -1800,6 +1810,10 @@ bool load_app(GoldbergState& s, Engine& e) {
     lua_setfield(L, -2, "ktex");
     lua_pushfstring(L, "%d.%d", (int)KV_BLEND_COOK_VERSION, (int)KV_GLTF_COOK_VERSION);
     lua_setfield(L, -2, "blend");
+    lua_pushfstring(L, "%d.%d", (int)KV_LEVEL_COOK_VERSION, (int)KV_GLTF_COOK_VERSION);
+    lua_setfield(L, -2, "level");
+    lua_pushfstring(L, "%d.%d", (int)KV_LEVEL_COOK_VERSION, (int)KV_GLTF_COOK_VERSION);
+    lua_setfield(L, -2, "level3");
     lua_setfield(L, -2, "builtins");
     lua_newtable(L);
     for (u32 i = 0; i < EvCount; ++i) { lua_pushstring(L, kEvNames[i]); lua_rawseti(L, -2, (lua_Integer)i); }

@@ -1,0 +1,11 @@
+{
+  "//": "The kit's folder cooks on its own under viewer3 (viewer3 kit.glb, and --tileset), so what its colliders' layer names mean is said here as well as in the folder above, where the maps' cook reads them. The .glb cooks; the .blend it came from, its script and the tileset Tiled reads do not.",
+  "meta": { "layers": "world=1, body=2" },
+  "rules": [
+    { "match": "*.blend",  "meta": { "cook": false } },
+    { "match": "*.blend1", "meta": { "cook": false } },
+    { "match": "*.py",     "meta": { "cook": false } },
+    { "match": "*.tsj",    "meta": { "cook": false } },
+    { "match": "*.png",    "meta": { "cook": false } }
+  ]
+}

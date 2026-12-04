@@ -125,5 +125,9 @@ the [module catalog](README.md#modules) has everything.
 - **Move a body in 3D and have walls stop it:** [collision3](../modules/collision3/README.md#how-it-works), `Move3`, `MoveResult3`
 - **Walk a character up stairs and ramps:** [collision3](../modules/collision3/README.md#using-it), `Character3`, `character3_of`
 - **Make a lift or a moving platform:** [collision3](../modules/collision3/README.md#using-it), `Collider3Carrier`
-- **Levels in 3D, navigation, sounds placed in the world:** not built; planned in [3D slice 3](PRDs/3D-Slice-3-PRD.md)
+- **Lay out a 3D level in Tiled from pieces made in Blender:** [warren](../examples/warren/README.md#from-blender-and-tiled-to-the-game); [goldberg](../tools/goldberg/README.md#converters), the type `level3.map`; [viewer3](../tools/viewer3/README.md), `--tileset`
+- **Save a whole level from Blender as one scene:** [goldberg](../tools/goldberg/README.md#converters), the type `level3.scene`, a node's `class`
+- **Load a 3D level and build it:** [level3](../modules/level3/README.md#using-it), `level3_load`, `level3_spawn`, `level3_entities`
+- **See a saved map in the running game:** [level3](../modules/level3/README.md#how-it-works), `goldberg watch`, `LevelBuild::entry == "reload"`
+- **Navigation, sounds placed in the world:** not built; planned in [3D slice 3](PRDs/3D-Slice-3-PRD.md)
 - **Skins, particles, shadows:** planned in [the 3D roadmap](PRDs/3D-Roadmap.md); physics and more animation types are on the roadmap in [the project README](../README.md)

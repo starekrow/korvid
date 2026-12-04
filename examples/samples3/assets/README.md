@@ -14,3 +14,9 @@ publishes them; every model here is CC0-1.0 or CC-BY-4.0.
 
 Left out: DamagedHelmet (part of it is CC-BY-NC-4.0, not for a repository under Apache 2.0)
 and BoxTextured (its texture is a trademark its license excludes).
+
+`Cellar` is not Khronos's: a small level saved whole as a glTF scene, made by its script
+(`Cellar/make_cellar.py`; Apache 2.0, as the repository is), for 3D slice 3
+(`docs/PRDs/3D-Slice-3-PRD.md`). A rule types it `level3.scene`, so goldberg's level cook
+makes `Cellar.lok` beside `Cellar.mok`; the gallery's `level3` scene draws it, and
+`cooked.sha256` holds both to Linux's bytes.

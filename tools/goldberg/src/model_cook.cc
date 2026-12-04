@@ -1,11 +1,13 @@
 // goldberg's model cook (model_cook.h).
 #include "model_cook.h"
 #include "korvid/cgltf/cgltf.h"
+#include "korvid/core/arena.h"
 #include "korvid/core/format.h"
 #include "korvid/core/json.h"
 #include "korvid/core/memory.h"
 #include "korvid/core/path.h"
 #include "korvid/image/png.h"
+#include "korvid/lok/level.h"
 #include "korvid/math/math3.h"
 #include "korvid/meshopt/meshoptimizer.h"
 #include "korvid/mikktspace/mikktspace.h"
@@ -13,6 +15,8 @@
 #include "korvid/mok/mok.h"
 #include "korvid/platform/io.h"
 #include "korvid/platform/process.h"
+#include "korvid/tilemap/tilemap.h"
+#include <new>
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
@@ -708,10 +712,11 @@ void cook_nodes(GltfCook& c) {
     }
 }
 
-} // namespace
 
-i32 cook_gltf(const char* in, const char* asset, const char* out_dir, const CookNames& names, const CookOut& o) {
-    GltfCook c(o);
+// The glTF cook in its steps, so that the level cooks can stop between them: the file
+// parsed and its buffers in; its materials, meshes, nodes and colliders into the writer; the
+// .mok written and read back; everything let go.
+bool gltf_open(GltfCook& c, const char* in, const char* asset, const char* out_dir, const CookNames& names) {
     c.names = names;
     c.in = in;
     c.asset = asset;
@@ -723,22 +728,28 @@ i32 cook_gltf(const char* in, const char* asset, const char* out_dir, const Cook
     c.textures.alloc = c.texture_path.alloc = mem_general();
     cgltf_options opts{};
     cgltf_result r = cgltf_parse_file(&opts, in, &c.data);
-    if (r != cgltf_result_success) { sayf(o, "not glTF that cgltf reads (cgltf result %d)", (int)r); return 1; }
+    if (r != cgltf_result_success) { sayf(c.o, "not glTF that cgltf reads (cgltf result %d)", (int)r); c.data = nullptr; return false; }
     // What it names beside it: its inputs, so a save of one cooks this again.
     for (cgltf_size i = 0; i < c.data->buffers_count; ++i) use_uri(c, c.data->buffers[i].uri);
     for (cgltf_size i = 0; i < c.data->images_count; ++i) use_uri(c, c.data->images[i].uri);
     r = cgltf_load_buffers(&opts, c.data, in);
     if (r == cgltf_result_success) r = cgltf_validate(c.data);
-    if (r != cgltf_result_success) { sayf(o, "its buffers would not load or it is not valid glTF (cgltf result %d)", (int)r); cgltf_free(c.data); c.w.free(); return 1; }
+    if (r != cgltf_result_success) { sayf(c.o, "its buffers would not load or it is not valid glTF (cgltf result %d)", (int)r); return false; }
     static const char* const known[] = {"KHR_materials_unlit", "KHR_materials_emissive_strength", "KHR_texture_transform", "KHR_lights_punctual", "KHR_mesh_quantization"};
     for (cgltf_size i = 0; i < c.data->extensions_used_count; ++i) {
         bool ok = false;
         for (const char* k : known) ok |= !strcmp(c.data->extensions_used[i], k);
-        if (!ok) sayf(o, "extension %s is not read: drawn without it", c.data->extensions_used[i]);
+        if (!ok) sayf(c.o, "extension %s is not read: drawn without it", c.data->extensions_used[i]);
     }
-    cook_materials(c);
+    return true;
+}
+
+// `textures`: whether its materials' textures are cooked beside it (a level cook that only
+// wants a kit's colliders says no).
+bool gltf_build(GltfCook& c, bool textures = true) {
+    if (textures) cook_materials(c);
     find_colliders(c);
-    for (cgltf_size m = 0; m < c.data->meshes_count && !c.failed; ++m) {
+    for (cgltf_size m = 0; m < c.data->meshes_count && !c.failed && textures; ++m) {
         const cgltf_mesh& mesh = c.data->meshes[m];
         MokMesh mm{};
         mm.name = mesh.name ? c.w.add_string(mesh.name) : kMokNone;
@@ -752,25 +763,552 @@ i32 cook_gltf(const char* in, const char* asset, const char* out_dir, const Cook
         mm.primitive_count = c.w.primitives.len - mm.first_primitive;
         c.w.meshes.push(mm);
     }
-    cook_nodes(c);
+    if (!c.failed && textures) cook_nodes(c);
     if (!c.failed) cook_colliders(c);
-    cgltf_free(c.data);
-    c.col.free();
-    if (c.failed) { c.w.free(); c.textures.free(); c.texture_path.free(); return 1; }
+    return !c.failed;
+}
+
+bool gltf_write_mok(GltfCook& c) {
     Array<u8> out;
     out.alloc = mem_general();
     c.w.write(out);
     const char* why = nullptr;
-    if (!check_back(out, true, &why)) { sayf(o, "the cook made a .mok its reader refuses (%s)", why); out.free(); c.w.free(); c.textures.free(); c.texture_path.free(); return 1; }
+    if (!check_back(out, true, &why)) { sayf(c.o, "the cook made a .mok its reader refuses (%s)", why); out.free(); return false; }
     char path[800];
-    format(path, sizeof path, "%s/%s.mok", out_dir, c.stem.c_str());
+    format(path, sizeof path, "%s/%s.mok", c.out_dir, c.stem.c_str());
     bool wrote = write_bytes(path, out);
     out.free();
+    if (!wrote) sayf(c.o, "cannot write '%s'", path);
+    return wrote;
+}
+
+void gltf_close(GltfCook& c) {
+    if (c.data) cgltf_free(c.data);
+    c.data = nullptr;
+    c.col.free();
     c.w.free();
     c.textures.free();
     c.texture_path.free();
-    if (!wrote) { sayf(o, "cannot write '%s'", path); return 1; }
-    return 0;
+}
+
+} // namespace
+
+i32 cook_gltf(const char* in, const char* asset, const char* out_dir, const CookNames& names, const CookOut& o) {
+    GltfCook c(o);
+    bool ok = gltf_open(c, in, asset, out_dir, names) && gltf_build(c) && gltf_write_mok(c);
+    gltf_close(c);
+    return ok ? 0 : 1;
+}
+
+// ---- levels (3D slice 3) ------------------------------------------------------------------------
+
+namespace {
+
+mat4 node_world(const cgltf_node& nd) {
+    f32 m[16];
+    cgltf_node_transform_world(&nd, m);
+    return mat4{vec4{m[0], m[1], m[2], m[3]}, vec4{m[4], m[5], m[6], m[7]}, vec4{m[8], m[9], m[10], m[11]}, vec4{m[12], m[13], m[14], m[15]}};
+}
+
+// One of a model's colliders into a level's static block, its node's space placed by
+// `world`. A hull and a box become hulls of their corners where the level has them; a mesh
+// its triangles, turned over if the placement mirrors. A sphere or a capsule is no part of
+// a static world: false, said with `who`.
+bool static_add(Static3Writer& sw, const MokWriter& w, const MokCollider& col, const affine3& world, const char* who, const CookOut& o) {
+    if (col.shape == (u32)MokColliderShape::Sphere || col.shape == (u32)MokColliderShape::Capsule) {
+        sayf(o, "%s: a sphere or a capsule collider is for a body, not for a level's static world: make it a hull, a box or a mesh, or give its node a class so that the game spawns it", who);
+        return false;
+    }
+    if (col.shape == (u32)MokColliderShape::Mesh) {
+        u32 base = sw.vertices.len;
+        for (u32 i = 0; i < col.point_count; ++i) sw.add_vertex(world * w.collider_points[col.first_point + i]);
+        bool mirrored = determinant(world.m) < 0.0f;
+        for (u32 i = 0; i + 2 < col.index_count; i += 3) {
+            u32 a = base + w.collider_indices[col.first_index + i], b = base + w.collider_indices[col.first_index + i + 1], c = base + w.collider_indices[col.first_index + i + 2];
+            sw.add_triangle(a, mirrored ? c : b, mirrored ? b : c, col.layer, col.surface); // one with no area is left out
+        }
+        return true;
+    }
+    point3 pts[k_hull3_max_points];
+    u32 n = 0;
+    if (col.shape == (u32)MokColliderShape::Hull) {
+        for (u32 i = 0; i < col.point_count && n < k_hull3_max_points; ++i) pts[n++] = world * w.collider_points[col.first_point + i];
+    } else {
+        quat r{col.rotation[0], col.rotation[1], col.rotation[2], col.rotation[3]};
+        for (u32 i = 0; i < 8; ++i) {
+            vec3 corner{i & 1 ? col.half[0] : -col.half[0], i & 2 ? col.half[1] : -col.half[1], i & 4 ? col.half[2] : -col.half[2]};
+            pts[n++] = world * (point3{col.a[0], col.a[1], col.a[2]} + rotate(r, corner));
+        }
+    }
+    Hull3Storage hs;
+    if (!hull3_build(pts, n, &hs)) { sayf(o, "%s: its collider is flat where the level has it (a scale of zero?)", who); return false; }
+    hull3 h = hull3_of(hs);
+    return sw.add_hull(h, Placement3{}, col.layer, col.surface);
+}
+
+void put3(f32* d, vec3 v) { d[0] = v.x; d[1] = v.y; d[2] = v.z; }
+void put_placement(const Placement3& p, f32* t, f32* r, f32* s) {
+    put3(t, as_vec(p.position));
+    r[0] = p.rotation.x; r[1] = p.rotation.y; r[2] = p.rotation.z; r[3] = p.rotation.w;
+    if (s) put3(s, p.scale);
+}
+
+// "#rrggbb" or "#aarrggbb" as 0xAARRGGBB. False for anything else.
+bool parse_color(const char* text, u32* out) {
+    if (text[0] != '#') return false;
+    usize n = strlen(text + 1);
+    if (n != 6 && n != 8) return false;
+    u32 v = 0;
+    for (usize i = 0; i < n; ++i) {
+        char ch = text[1 + i];
+        u32 d = ch >= '0' && ch <= '9' ? (u32)(ch - '0') : ch >= 'a' && ch <= 'f' ? (u32)(ch - 'a' + 10) : ch >= 'A' && ch <= 'F' ? (u32)(ch - 'A' + 10) : 16;
+        if (d == 16) return false;
+        v = v << 4 | d;
+    }
+    *out = n == 6 ? 0xFF000000u | v : v;
+    return true;
+}
+
+// An object's scalar members as properties, but for those named in `skip`; what is nested
+// is said (with `who`) and dropped. Returns how many it added.
+u32 props_from_json(LokWriter& lw, const char* json, const char* const* skip, u32 skips, const char* who, const CookOut& o) {
+    if (!json) return 0;
+    MemScope scope;
+    JsonDoc doc;
+    if (!json_parse(json, strlen(json), mem_scratch(), doc) || doc.root().type != JsonType::Object) return 0;
+    u32 n = 0;
+    for (const JsonValue* m = json_first(doc, doc.root()); m; m = json_next(doc, *m)) {
+        bool skipped = false;
+        for (u32 i = 0; i < skips; ++i) skipped = skipped || !strcmp(m->key, skip[i]);
+        if (skipped) continue;
+        LokProp p{};
+        if (m->type == JsonType::String) {
+            u32 rgba = 0;
+            const char* text = json_string(m, "");
+            if (parse_color(text, &rgba)) { p.type = (u32)LokPropType::Color; p.value = rgba; }
+            else { p.type = (u32)LokPropType::String; p.value = lw.add_string(text); }
+        } else if (m->type == JsonType::Bool) {
+            p.type = (u32)LokPropType::Bool;
+            p.value = json_bool(m, false);
+        } else if (m->type == JsonType::Number) {
+            f64 v = json_number(m, 0.0);
+            if (v == (f64)(i32)v) { p.type = (u32)LokPropType::Int; p.value = (u32)(i32)v; }
+            else { p.type = (u32)LokPropType::Float; p.value = math_bits::of((f32)v); }
+        } else {
+            if (m->type != JsonType::Null) sayf(o, "%s: its property '%s' is not a single value: left out", who, m->key);
+            continue;
+        }
+        p.key = lw.add_string(m->key);
+        lw.props.push(p);
+        ++n;
+    }
+    return n;
+}
+
+LokAgent agent_of(const CookLevel& level) {
+    LokAgent a;
+    a.radius = level.agent_radius; a.height = level.agent_height; a.step_height = level.agent_step;
+    a.slope_limit = level.agent_slope * (KV_PI / 180.0f);
+    return a;
+}
+
+// The .lok, checked by its own reader and written as <stem>.lok.
+bool lok_write(LokWriter& lw, const char* out_dir, const char* stem, const CookOut& o) {
+    Array<u8> out;
+    out.alloc = mem_general();
+    lw.write(out);
+    u8* copy = (u8*)alloc_in(mem_general(), out.len ? out.len : 16, 16);
+    memcpy(copy, out.data, out.len);
+    LokView v;
+    const char* why = nullptr;
+    bool ok = lok_read(copy, out.len, &v, &why);
+    free_in(mem_general(), copy, out.len ? out.len : 16);
+    if (!ok) { sayf(o, "the cook made a .lok its reader refuses (%s)", why); out.free(); return false; }
+    char path[800];
+    format(path, sizeof path, "%s/%s.lok", out_dir, stem);
+    bool wrote = write_bytes(path, out);
+    out.free();
+    if (!wrote) sayf(o, "cannot write '%s'", path);
+    return wrote;
+}
+
+// Whether a node says it is an entity: a `class` among its custom properties.
+bool node_class(const cgltf_node& nd, char* out, usize cap) {
+    if (!nd.extras.data) return false;
+    MemScope scope;
+    JsonDoc doc;
+    if (!json_parse(nd.extras.data, strlen(nd.extras.data), mem_scratch(), doc)) return false;
+    const char* cls = json_string(json_get(doc, doc.root(), "class"), nullptr);
+    if (!cls || !*cls) return false;
+    format(out, cap, "%s", cls);
+    return true;
+}
+
+} // namespace
+
+i32 cook_level(const char* in, const char* asset, const char* out_dir, const CookLevel& level, const CookOut& o) {
+    GltfCook c(o);
+    if (!(gltf_open(c, in, asset, out_dir, level.names) && gltf_build(c) && gltf_write_mok(c))) { gltf_close(c); return 1; }
+    LokWriter lw;
+    lw.init(mem_general());
+    lw.agent = agent_of(level);
+    char model_path[800];
+    format(model_path, sizeof model_path, "%s%s%s.mok", c.asset_dir.c_str(), c.asset_dir.empty() ? "" : "/", c.stem.c_str());
+    u32 model = lw.add_model(model_path);
+
+    // Which nodes are entities, and which are under one: those are the game's to make.
+    u32 count = (u32)c.data->nodes_count;
+    Array<u8> entity = array_in<u8>(mem_general()), under = array_in<u8>(mem_general());
+    entity.resize_fill(count, 0);
+    under.resize_fill(count, 0);
+    char cls[128];
+    for (u32 i = 0; i < count; ++i) entity[i] = node_class(c.data->nodes[i], cls, sizeof cls);
+    for (u32 i = 0; i < count; ++i)
+        for (const cgltf_node* p = &c.data->nodes[i]; p; p = p->parent) under[i] = under[i] || entity[(u32)(p - c.data->nodes)];
+
+    // The level's own properties: the scene's.
+    const cgltf_scene* scene = c.data->scene ? c.data->scene : c.data->scenes_count ? &c.data->scenes[0] : nullptr;
+    lw.first_prop = lw.props.len;
+    lw.prop_count = scene ? props_from_json(lw, scene->extras.data, nullptr, 0, "the scene", o) : 0;
+
+    bool ok = true;
+    for (u32 i = 0; i < count; ++i) {
+        const cgltf_node& nd = c.data->nodes[i];
+        mat4 world = node_world(nd);
+        Placement3 at = placement3_decompose(world);
+        if (entity[i]) {
+            node_class(nd, cls, sizeof cls);
+            LokEntity e{};
+            e.name = nd.name ? lw.add_string(nd.name) : kLokNone;
+            e.cls = lw.add_string(cls);
+            // With a mesh, its bounds are the entity's box: a trigger modeled as a cube.
+            if (nd.mesh) {
+                aabb3 box = aabb3_empty();
+                for (cgltf_size p = 0; p < nd.mesh->primitives_count; ++p) {
+                    const cgltf_accessor* pos = attr(nd.mesh->primitives[p], cgltf_attribute_type_position, 0);
+                    for (cgltf_size v = 0; pos && v < pos->count; ++v) {
+                        f32 f[3] = {0, 0, 0};
+                        cgltf_accessor_read_float(pos, v, f, 3);
+                        box = aabb3_grow(box, point3{f[0], f[1], f[2]});
+                    }
+                }
+                if (aabb3_valid(box)) {
+                    at.position = affine3_of(world) * aabb3_center(box);
+                    put3(e.size, aabb3_extents(box) * 2.0f * vabs(at.scale));
+                }
+            }
+            put_placement(at, e.translation, e.rotation, nullptr);
+            static const char* const skip[] = {"class", "collider", "layer", "surface"};
+            e.first_prop = lw.props.len;
+            e.prop_count = props_from_json(lw, nd.extras.data, skip, 4, node_name(nd), o);
+            lw.entities.push(e);
+        }
+        if (under[i]) continue;
+        if (nd.mesh && node_drawn(c, i) && c.w.meshes[(u32)(nd.mesh - c.data->meshes)].primitive_count) {
+            LokPiece pc{};
+            pc.model = model;
+            pc.node = i;
+            put_placement(at, pc.translation, pc.rotation, pc.scale);
+            lw.pieces.push(pc);
+        }
+        if (nd.light) {
+            if (nd.light->type != cgltf_light_type_point) sayf(o, "node '%s': a light that is not a point light, left out (a level's sun is the game's)", node_name(nd));
+            else {
+                LokLight l{};
+                put3(l.position, as_vec(at.position));
+                l.color[0] = nd.light->color[0]; l.color[1] = nd.light->color[1]; l.color[2] = nd.light->color[2];
+                l.candela = nd.light->intensity;
+                l.range = nd.light->range;
+                lw.lights.push(l);
+            }
+        }
+    }
+    // The static world: every collider whose node is not an entity's.
+    Static3Writer sw;
+    sw.init(mem_general());
+    for (const MokCollider& col : c.w.colliders) {
+        if (col.node != kMokNone && under[col.node]) continue;
+        affine3 world = col.node != kMokNone ? affine3_of(node_world(c.data->nodes[col.node])) : affine3{};
+        char who[200];
+        format(who, sizeof who, "node '%s'", col.name != kMokNone ? c.w.strings.data + col.name : "(unnamed)");
+        ok = static_add(sw, c.w, col, world, who, o) && ok;
+    }
+    sw.write(lw.static_block);
+    sw.free();
+    ok = ok && lok_write(lw, out_dir, c.stem.c_str(), o);
+    entity.free();
+    under.free();
+    lw.free();
+    gltf_close(c);
+    return ok ? 0 : 1;
+}
+
+// ---- a Tiled map and a kit ---------------------------------------------------------------------
+
+namespace {
+
+// A kit a map names: its glTF read for its nodes and colliders (nothing drawn is cooked
+// here: the kit's own step does that), and its model's place in the level.
+struct Kit {
+    char     asset[400];
+    GltfCook cook;
+    u32      model = 0;
+    explicit Kit(const CookOut& o) : cook(o) { asset[0] = 0; }
+};
+
+u32 linear_to_srgb8(f32 c) {
+    c = c < 0.0f ? 0.0f : c > 1.0f ? 1.0f : c;
+    f32 s = c <= 0.0031308f ? 12.92f * c : 1.055f * pow(c, 1.0f / 2.4f) - 0.055f;
+    return (u32)(s * 255.0f + 0.5f);
+}
+
+// A Tiled object's or map's properties as the level's, but for those named in `skip`.
+u32 props_from_map(LokWriter& lw, const TilemapAsset& m, MapRange range, const char* const* skip, u32 skips) {
+    u32 n = 0;
+    for (u32 i = 0; i < range.count; ++i) {
+        const MapProperty& mp = m.props[range.first + i];
+        bool skipped = false;
+        for (u32 k = 0; k < skips; ++k) skipped = skipped || !strcmp(mp.name, skip[k]);
+        if (skipped) continue;
+        LokProp p{};
+        switch (mp.type) {
+        case MapPropType::String:
+        case MapPropType::File: p.type = (u32)LokPropType::String; p.value = lw.add_string(mp.str); break;
+        case MapPropType::Int:
+        case MapPropType::Object: p.type = (u32)LokPropType::Int; p.value = (u32)(i32)mp.num; break;
+        case MapPropType::Float: p.type = (u32)LokPropType::Float; p.value = math_bits::of((f32)mp.num); break;
+        case MapPropType::Bool: p.type = (u32)LokPropType::Bool; p.value = mp.num != 0.0; break;
+        case MapPropType::Color:
+            p.type = (u32)LokPropType::Color;
+            p.value = (u32)(mp.col.a * 255.0f + 0.5f) << 24 | linear_to_srgb8(mp.col.r) << 16 | linear_to_srgb8(mp.col.g) << 8 | linear_to_srgb8(mp.col.b);
+            break;
+        }
+        p.key = lw.add_string(mp.name);
+        lw.props.push(p);
+        ++n;
+    }
+    return n;
+}
+
+f32 map_number(const TilemapAsset& m, MapRange props, const char* name, f32 fallback) {
+    const MapProperty* p = tilemap_property(m, props, name);
+    return p && (p->type == MapPropType::Float || p->type == MapPropType::Int) ? (f32)p->num : fallback;
+}
+
+// Tiled's three flip bits as quarter turns clockwise seen from above. False for the four of
+// the eight that mirror.
+bool flips_to_turns(u32 gid, u32* turns) {
+    bool h = gid & KV_TILE_FLIP_H, v = gid & KV_TILE_FLIP_V, d = gid & KV_TILE_FLIP_D;
+    if (!h && !v && !d) { *turns = 0; return true; }
+    if (h && !v && d) { *turns = 1; return true; }
+    if (h && v && !d) { *turns = 2; return true; }
+    if (!h && v && d) { *turns = 3; return true; }
+    return false;
+}
+
+} // namespace
+
+i32 cook_level3(const char* in, const char* asset, const char* out_dir, const CookLevel& level, const CookOut& o) {
+    MemScope scope; // the parsed map and its tilesets
+    LocalPath stem, in_dir;
+    stem_of(in, stem);
+    dir_of(in, in_dir);
+    // Where the root's files are on disk: this file's path less its path in the root.
+    const char* slash = strchr(asset, '/');
+    const char* rel = slash ? slash + 1 : asset;
+    usize in_len = strlen(in), rel_len = strlen(rel), root_len = slash ? (usize)(slash - asset) : 0;
+    if (in_len < rel_len || strcmp(in + in_len - rel_len, rel)) { sayf(o, "cannot tell the root's folder from '%s' and '%s'", in, asset); return 1; }
+    char root_disk[800];
+    format(root_disk, sizeof root_disk, "%.*s", (int)(in_len - rel_len), in);
+    // An asset path of this root as a path on disk; false for one of another root.
+    auto disk_of = [&](const char* asset_path, char* out, usize cap) {
+        if (strncmp(asset_path, asset, root_len) || asset_path[root_len] != '/') return false;
+        format(out, cap, "%s%s", root_disk, asset_path + root_len + 1);
+        return true;
+    };
+
+    // The map's own arena: the parser takes scratch for itself and lets it go, so what it
+    // keeps cannot be there. Everything from here on leaves through `done`.
+    Arena map_arena;
+    if (!arena_create(map_arena, (usize)256 << 20, "goldberg.level3", mem_general()->tag)) { sayf(o, "no memory for the map"); return 1; }
+    Allocator* map_alloc = &map_arena.a;
+    struct Done { Arena& a; ~Done() { arena_destroy(a); } } done{map_arena};
+    // The files' text stays for as long as the map does: what is parsed points into it.
+    IoBytes text;
+    if (!io_read_file(in, &text, mem_scratch())) { sayf(o, "cannot read it"); return 1; }
+    TilemapAsset m;
+    char why[200];
+    if (!tilemap_parse_map((const char*)text.data, text.size, asset, map_alloc, m, why, sizeof why)) { sayf(o, "not a Tiled map this reads: %s", why); return 1; }
+    // Its external tilesets, each an input. Where each tileset's own file is, for what its
+    // tiles name beside it: the map itself, for one the map holds.
+    constexpr u32 kTilesets = 32;
+    char (*tileset_file)[400] = (char (*)[400])alloc_in(mem_scratch(), kTilesets * 400, 1);
+    if (m.tileset_count > kTilesets) { sayf(o, "more than %u tilesets", kTilesets); return 1; }
+    for (u32 i = 0; i < m.tileset_count; ++i) {
+        format(tileset_file[i], 400, "%s", m.tilesets[i].image ? asset : m.tilesets[i].name);
+        if (m.tilesets[i].image) continue;
+        char tsj[400], disk[900];
+        format(tsj, sizeof tsj, "%s", m.tilesets[i].name);
+        if (!disk_of(tsj, disk, sizeof disk)) { sayf(o, "tileset '%s' is in another root than the map: a map and its kits share a root", tsj); return 1; }
+        if (o.use) o.use(o.user, tsj);
+        IoBytes ts;
+        if (!io_read_file(disk, &ts, mem_scratch())) { sayf(o, "cannot read tileset '%s'", tsj); return 1; }
+        if (!tilemap_parse_tileset((const char*)ts.data, ts.size, tsj, map_alloc, m, i, why, sizeof why)) { sayf(o, "tileset '%s': %s", tsj, why); return 1; }
+    }
+
+    LokWriter lw;
+    lw.init(mem_general());
+    lw.agent = agent_of(level);
+    Static3Writer sw;
+    sw.init(mem_general());
+    Array<Kit*> kits = array_in<Kit*>(mem_general());
+    bool ok = true;
+    f32 cell = map_number(m, m.map_props, "cell", 2.0f);
+    if (!(cell > 0.0f)) { sayf(o, "the map's `cell` is %g: a tile's size in meters, more than 0", (f64)cell); ok = false; cell = 2.0f; }
+    f32 per_pixel = m.tile_w ? cell / (f32)m.tile_w : 0.0f; // meters a Tiled pixel
+
+    // The kit a tile names, read once; null, said, when it cannot be.
+    auto kit_of = [&](const char* kit_asset) -> Kit* {
+        for (Kit* k : kits)
+            if (!strcmp(k->asset, kit_asset)) return k;
+        char disk[900];
+        if (!disk_of(kit_asset, disk, sizeof disk)) { sayf(o, "kit '%s' is in another root than the map: a map and its kits share a root", kit_asset); return nullptr; }
+        Kit* k = new (alloc_in(mem_general(), sizeof(Kit), alignof(Kit))) Kit(o);
+        format(k->asset, sizeof k->asset, "%s", kit_asset);
+        kits.push(k);
+        if (o.use) o.use(o.user, kit_asset);
+        if (!(gltf_open(k->cook, disk, k->asset, out_dir, level.names) && gltf_build(k->cook, false))) { sayf(o, "kit '%s' would not read", kit_asset); k->asset[0] = 0; return nullptr; }
+        char model_path[800];
+        format(model_path, sizeof model_path, "%s%s%s.mok", k->cook.asset_dir.c_str(), k->cook.asset_dir.empty() ? "" : "/", k->cook.stem.c_str());
+        k->model = lw.add_model(model_path);
+        return k;
+    };
+
+    // One piece of a kit placed: the tile's node and what is under it, drawn and solid.
+    auto place = [&](u32 gid, const Placement3& at, const char* where) {
+        u32 turns = 0;
+        if (!flips_to_turns(gid, &turns)) { sayf(o, "%s: flipped so that it mirrors; a mirrored piece is another piece (model it, or turn this one)", where); return false; }
+        u32 id = gid & KV_TILE_GID_MASK;
+        const MapProperty* model = tilemap_tile_property(m, id, "model");
+        const MapProperty* node = tilemap_tile_property(m, id, "node");
+        u32 local = 0;
+        const MapTileset* ts = tilemap_tileset_of(m, id, &local);
+        if (!model || !node || !ts) { sayf(o, "%s: its tile has no `model` and `node`: not a kit's tile (viewer3 --tileset makes a kit's tileset)", where); return false; }
+        // The kit's path is from the tileset's file.
+        PathBuf kit_path;
+        bool resolved = tilemap_resolve(tileset_file[(u32)(ts - m.tilesets)], model->str, kit_path);
+        Kit* kit = resolved ? kit_of(kit_path.c_str()) : nullptr;
+        if (!resolved) sayf(o, "%s: its tile's model '%s' is outside the root", where, model->str);
+        kit_path.free();
+        if (!kit) return false;
+        GltfCook& c = kit->cook;
+        const cgltf_scene* scene = c.data->scene ? c.data->scene : c.data->scenes_count ? &c.data->scenes[0] : nullptr;
+        const cgltf_node* top = nullptr;
+        for (cgltf_size i = 0; scene && i < scene->nodes_count && !top; ++i)
+            if (scene->nodes[i]->name && !strcmp(scene->nodes[i]->name, node->str)) top = scene->nodes[i];
+        if (!top) { sayf(o, "%s: kit '%s' has no piece '%s' (a piece is a top-level node)", where, kit->asset, node->str); return false; }
+        // Turned by the tile's quarter turns (clockwise from above is against +y's own way),
+        // then placed; the piece is taken from where it sits in the kit's scene.
+        Placement3 turned = at;
+        turned.rotation = normalize(at.rotation * quat_axis_angle(vec3_y(), -(f32)turns * KV_PI * 0.5f));
+        mat4 top_world = node_world(*top);
+        affine3 cell_xf = affine3_trs(turned) * affine3{mat3{}, -xyz(top_world.w)};
+        bool fine = true;
+        for (cgltf_size i = 0; i < c.data->nodes_count; ++i) {
+            const cgltf_node& nd = c.data->nodes[i];
+            bool under = false;
+            for (const cgltf_node* p = &nd; p && !under; p = p->parent) under = p == top;
+            if (!under) continue;
+            affine3 world = cell_xf * affine3_of(node_world(nd));
+            if (nd.mesh && node_drawn(c, (u32)i)) {
+                LokPiece pc{};
+                pc.model = kit->model;
+                pc.node = (u32)i;
+                put_placement(placement3_decompose(mat4_of(world)), pc.translation, pc.rotation, pc.scale);
+                lw.pieces.push(pc);
+            }
+            for (const MokCollider& col : c.w.colliders) {
+                if (col.node != (u32)i) continue;
+                char who[300];
+                format(who, sizeof who, "kit '%s', node '%s'", kit->asset, col.name != kMokNone ? c.w.strings.data + col.name : "(unnamed)");
+                fine = static_add(sw, c.w, col, world, who, o) && fine;
+            }
+        }
+        return fine;
+    };
+
+    lw.first_prop = lw.props.len;
+    static const char* const map_skip[] = {"cell"};
+    lw.prop_count = props_from_map(lw, m, m.map_props, map_skip, 1);
+    u32 failed_places = 0;
+    for (u32 li = 0; li < m.layer_count; ++li) {
+        const MapLayer& layer = m.layers[li];
+        f32 y = map_number(m, layer.props, "y", 0.0f);
+        if (layer.kind == MapLayerKind::Tiles) {
+            for (u32 cz = 0; cz < layer.height; ++cz)
+                for (u32 cx = 0; cx < layer.width; ++cx) {
+                    u32 gid = layer.gids[cz * layer.width + cx];
+                    if (!(gid & KV_TILE_GID_MASK)) continue;
+                    char where[200];
+                    format(where, sizeof where, "layer '%s', cell (%u, %u)", layer.name, cx, cz);
+                    bool placed = place(gid, placement3_at(point3{((f32)cx + 0.5f) * cell, y, ((f32)cz + 0.5f) * cell}), where);
+                    // One reason a kind of mistake is enough: a map of a mirrored tile says so once a cell, up to a few.
+                    if (!placed && ++failed_places >= 8) { sayf(o, "(and more: stopping at eight)"); break; }
+                    ok = ok && placed;
+                }
+            continue;
+        }
+        if (layer.kind != MapLayerKind::Objects) continue;
+        for (u32 oi = 0; oi < layer.objects.count; ++oi) {
+            const MapObject& ob = m.objects[layer.objects.first + oi];
+            char where[200];
+            format(where, sizeof where, "layer '%s', object %u%s%s%s", layer.name, ob.id, ob.name[0] ? " '" : "", ob.name, ob.name[0] ? "'" : "");
+            // Tiled turns clockwise in degrees, about the object's own corner: +y's way is the other.
+            f32 turn = -ob.rotation * (KV_PI / 180.0f);
+            quat rot = quat_axis_angle(vec3_y(), turn);
+            if (ob.gid) {
+                // A tile object's corner is its bottom left: its middle is half its size right and up of that.
+                vec3 mid = rotate(rot, vec3{ob.width * 0.5f * per_pixel, 0.0f, -ob.height * 0.5f * per_pixel});
+                ok = place(ob.gid, placement3_at(point3{ob.x * per_pixel, y, ob.y * per_pixel} + mid, rot), where) && ok;
+                continue;
+            }
+            if (!ob.cls[0] || ob.ellipse) continue; // a shape of no class is a note of the mapper's
+            f32 tall = ob.point ? 0.0f : map_number(m, ob.props, "height", 2.0f);
+            // A rectangle's corner is its top left.
+            vec3 mid = ob.point ? vec3{} : rotate(rot, vec3{ob.width * 0.5f * per_pixel, 0.0f, ob.height * 0.5f * per_pixel});
+            point3 at = point3{ob.x * per_pixel, y + tall * 0.5f, ob.y * per_pixel} + mid;
+            if (!strcmp(ob.cls, "light")) {
+                LokLight l{};
+                put3(l.position, as_vec(at) + vec3{0.0f, map_number(m, ob.props, "y", 2.0f) - tall * 0.5f, 0.0f});
+                const MapProperty* tint = tilemap_property(m, ob.props, "color");
+                color cl = tint && tint->type == MapPropType::Color ? tint->col : color_white();
+                l.color[0] = cl.r; l.color[1] = cl.g; l.color[2] = cl.b;
+                l.candela = map_number(m, ob.props, "candela", 100.0f);
+                l.range = map_number(m, ob.props, "range", 0.0f);
+                lw.lights.push(l);
+                continue;
+            }
+            LokEntity e{};
+            e.name = ob.name[0] ? lw.add_string(ob.name) : kLokNone;
+            e.cls = lw.add_string(ob.cls);
+            put_placement(placement3_at(at, rot), e.translation, e.rotation, nullptr);
+            if (!ob.point) put3(e.size, vec3{ob.width * per_pixel, tall, ob.height * per_pixel});
+            e.first_prop = lw.props.len;
+            e.prop_count = props_from_map(lw, m, ob.props, nullptr, 0);
+            lw.entities.push(e);
+        }
+    }
+    sw.write(lw.static_block);
+    sw.free();
+    ok = ok && lok_write(lw, out_dir, stem.c_str(), o);
+    for (Kit* k : kits) {
+        gltf_close(k->cook);
+        k->~Kit();
+        free_in(mem_general(), k, sizeof(Kit));
+    }
+    kits.free();
+    lw.free();
+    return ok ? 0 : 1;
 }
 
 i32 cook_ktex(const char* in, const char* out_dir, const char* slot, bool mips, const CookOut& o) {

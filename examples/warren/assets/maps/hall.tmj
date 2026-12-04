@@ -1,0 +1,440 @@
+{
+ "type": "map",
+ "version": "1.10",
+ "tiledversion": "1.10.2",
+ "orientation": "orthogonal",
+ "renderorder": "right-down",
+ "infinite": false,
+ "compressionlevel": -1,
+ "width": 10,
+ "height": 8,
+ "tilewidth": 64,
+ "tileheight": 64,
+ "nextlayerid": 4,
+ "nextobjectid": 8,
+ "properties": [
+  {
+   "name": "cell",
+   "type": "float",
+   "value": 2
+  }
+ ],
+ "tilesets": [
+  {
+   "firstgid": 1,
+   "source": "../kit/kit.tsj"
+  }
+ ],
+ "layers": [
+  {
+   "id": 1,
+   "name": "ground",
+   "type": "tilelayer",
+   "x": 0,
+   "y": 0,
+   "width": 10,
+   "height": 8,
+   "opacity": 1,
+   "visible": true,
+   "data": [
+    1,
+    8,
+    8,
+    8,
+    3,
+    8,
+    8,
+    8,
+    8,
+    2684354561,
+    1610612744,
+    4,
+    4,
+    4,
+    4,
+    4,
+    2,
+    2,
+    2,
+    2684354568,
+    1610612744,
+    4,
+    4,
+    4,
+    4,
+    4,
+    2,
+    2,
+    2,
+    2684354568,
+    1610612744,
+    4,
+    5,
+    4,
+    4,
+    4,
+    4,
+    7,
+    6,
+    2684354568,
+    1610612744,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4,
+    2684354568,
+    1610612744,
+    4,
+    4,
+    4,
+    5,
+    4,
+    4,
+    4,
+    4,
+    2684354568,
+    1610612744,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4,
+    2684354568,
+    1610612737,
+    3221225480,
+    3221225480,
+    3221225480,
+    3221225480,
+    3221225480,
+    3221225480,
+    3221225480,
+    3221225480,
+    3221225473
+   ]
+  },
+  {
+   "id": 2,
+   "name": "upper",
+   "type": "tilelayer",
+   "x": 0,
+   "y": 0,
+   "width": 10,
+   "height": 8,
+   "opacity": 1,
+   "visible": true,
+   "data": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    5,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "properties": [
+    {
+     "name": "y",
+     "type": "float",
+     "value": 1
+    }
+   ]
+  },
+  {
+   "id": 3,
+   "name": "things",
+   "type": "objectgroup",
+   "draworder": "topdown",
+   "x": 0,
+   "y": 0,
+   "opacity": 1,
+   "visible": true,
+   "objects": [
+    {
+     "id": 1,
+     "name": "start",
+     "type": "spawn",
+     "x": 160.0,
+     "y": 352.0,
+     "width": 0,
+     "height": 0,
+     "rotation": 0,
+     "visible": true,
+     "point": true
+    },
+    {
+     "id": 2,
+     "name": "exit",
+     "type": "trigger",
+     "x": 256,
+     "y": 64,
+     "width": 64,
+     "height": 64,
+     "rotation": 0,
+     "visible": true,
+     "properties": [
+      {
+       "name": "height",
+       "type": "float",
+       "value": 2.2
+      },
+      {
+       "name": "to",
+       "type": "string",
+       "value": "hall"
+      }
+     ]
+    },
+    {
+     "id": 3,
+     "name": "",
+     "type": "light",
+     "x": 96.0,
+     "y": 96.0,
+     "width": 0,
+     "height": 0,
+     "rotation": 0,
+     "visible": true,
+     "point": true,
+     "properties": [
+      {
+       "name": "candela",
+       "type": "float",
+       "value": 60
+      },
+      {
+       "name": "color",
+       "type": "color",
+       "value": "#ffffb070"
+      },
+      {
+       "name": "range",
+       "type": "float",
+       "value": 9
+      },
+      {
+       "name": "y",
+       "type": "float",
+       "value": 2.0
+      }
+     ]
+    },
+    {
+     "id": 4,
+     "name": "",
+     "type": "light",
+     "x": 288.0,
+     "y": 224.0,
+     "width": 0,
+     "height": 0,
+     "rotation": 0,
+     "visible": true,
+     "point": true,
+     "properties": [
+      {
+       "name": "candela",
+       "type": "float",
+       "value": 60
+      },
+      {
+       "name": "color",
+       "type": "color",
+       "value": "#ffffb070"
+      },
+      {
+       "name": "range",
+       "type": "float",
+       "value": 9
+      },
+      {
+       "name": "y",
+       "type": "float",
+       "value": 2.0
+      }
+     ]
+    },
+    {
+     "id": 5,
+     "name": "",
+     "type": "light",
+     "x": 544.0,
+     "y": 352.0,
+     "width": 0,
+     "height": 0,
+     "rotation": 0,
+     "visible": true,
+     "point": true,
+     "properties": [
+      {
+       "name": "candela",
+       "type": "float",
+       "value": 60
+      },
+      {
+       "name": "color",
+       "type": "color",
+       "value": "#ffffb070"
+      },
+      {
+       "name": "range",
+       "type": "float",
+       "value": 9
+      },
+      {
+       "name": "y",
+       "type": "float",
+       "value": 2.0
+      }
+     ]
+    },
+    {
+     "id": 6,
+     "name": "",
+     "type": "light",
+     "x": 480.0,
+     "y": 128.0,
+     "width": 0,
+     "height": 0,
+     "rotation": 0,
+     "visible": true,
+     "point": true,
+     "properties": [
+      {
+       "name": "candela",
+       "type": "float",
+       "value": 60
+      },
+      {
+       "name": "color",
+       "type": "color",
+       "value": "#ffffb070"
+      },
+      {
+       "name": "range",
+       "type": "float",
+       "value": 9
+      },
+      {
+       "name": "y",
+       "type": "float",
+       "value": 2.0
+      }
+     ]
+    },
+    {
+     "id": 7,
+     "name": "",
+     "type": "light",
+     "x": 160.0,
+     "y": 416.0,
+     "width": 0,
+     "height": 0,
+     "rotation": 0,
+     "visible": true,
+     "point": true,
+     "properties": [
+      {
+       "name": "candela",
+       "type": "float",
+       "value": 60
+      },
+      {
+       "name": "color",
+       "type": "color",
+       "value": "#ffffb070"
+      },
+      {
+       "name": "range",
+       "type": "float",
+       "value": 9
+      },
+      {
+       "name": "y",
+       "type": "float",
+       "value": 2.0
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}
