@@ -64,7 +64,9 @@ primitives can do. `--compare` prints both in one table with a mode column.
 
 Each row reports throughput, latency, what was verified, and the frame (or pump) time at
 average, p99 and worst. The run fails, with a non-zero exit, on any data error, dropped
-byte, or allocation left live.
+byte, or allocation left live: after each scenario, any block its jobs took and did not
+give back (they allocate through a counting allocator of the program's own), and at the
+exit, with the engine shut down, anything at all.
 
 ## What it found
 
@@ -113,9 +115,11 @@ first round lost 7,332 of them every time, in both modes: the echo socket's buff
 and nothing queues. A netcode on `NetDatagram` paces what it sends by what comes back, or
 loses it.
 
-The run's exit is non-zero on this machine before and after net slice 1: every engine-mode
-scenario reports the same 5 allocations (84 KB) live against its baseline. They are freed
-by the exit, and are not the scenarios'.
+The leak check once compared the whole process against a baseline taken after startup,
+and failed every engine-mode scenario by the same 5 allocations (84 KB): the platform's
+D-Bus connection growing its buffers on its own thread after the baseline. Memory the
+engine's threads take in their own time is not a scenario's, so each scenario now answers
+for its jobs' memory and the exit for the whole.
 
 The findings that changed the engine: a pump's cost is proportional to the bytes it
 admits, hence the queue's byte budget; sockets served from a tick system are bound by

@@ -538,11 +538,14 @@ none lost or wrong; TCP over `::1` equal to `127.0.0.1` in engine mode.
     the engine's in another process each heard one datagram sent to the group, and the
     engine's open was refused (`Err::AddrInUse`) against a holder that had not asked,
     and when it had not asked itself.
+13. **sockit2m's leak check passes** (after the slice's milestones). The five allocations
+    it reported after every engine scenario were the platform's D-Bus connection's, made
+    on its thread after the program's baseline, and freed at shutdown: no leak. A
+    scenario now answers for its jobs' memory, counted through an allocator of the
+    program's, and the exit for everything. A leak planted in the socket job is reported.
 
 **Left open.**
 
 - **The Win32 halves**: `net_win32.cc`, `net_lookup_win32.cc`, the `iphlpapi` delay load.
   Not built.
 - **`getifaddrs` on Android** against the toolchain's API level: with the Android catch-up.
-- **sockit2m's leak check fails**, as it does on `main`: five allocations live at the end
-  of every engine scenario.

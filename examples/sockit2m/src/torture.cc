@@ -90,6 +90,7 @@ bool FsJob::begin(IoQueue* queue, IoBackend backend, Allocator* data_alloc, u32 
     alloc = data_alloc;
     inflight_max = inflight;
     priority = prio;
+    if (data_alloc) submitted_at.alloc = data_alloc;
     submitted_at.resize_fill(q->capacity(), 0.0);
     t0 = time_now();
     return true;
