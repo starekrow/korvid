@@ -10,7 +10,9 @@ can hang at a joint: a sword in a hand. No renderer: drawing a skin is the rende
 
 **`Animator3`** is sim state beside a model: the model (`model3_load`'s handle), the clip
 playing and its time, rate and loop, and while a fade runs the clip it fades from, with its
-own time. `anim3_play(a, clip, fade)` starts a clip from its start, at once or fading over
+own time. The clips are the model's own, or another file's (`Animator3::clips`, a second
+`model3_load` handle: a skeleton and clips with no mesh), whose tracks are bound to the
+model's nodes by name (below). `anim3_play(a, clip, fade)` starts a clip from its start, at once or fading over
 `fade` seconds from whatever played. `anim3.advance` (Sim) moves every animator's times by
 the tick; a looping clip wraps, one that does not holds its last key and emits
 `Anim3Finished` once. A fade ends when its time is up, and the clip faded from is dropped.
@@ -21,6 +23,15 @@ the cook has put each key in the hemisphere of the one before); while a fade run
 faded from is sampled the same way and the two blended node by node, translation and scale
 linearly and rotation by nlerp the short way. A node's placement in the model's space
 (`anim3_model_space`) is its chain of locals composed from its root, as `scene3` composes.
+
+**Bound by name.** A clip file's tracks name their nodes; `anim3_bind` finds each in the
+model, by name, and a track whose joint the model has not is skipped. The module binds a
+pair (model, clip file) once, the first time an animator plays one on the other, and again
+when either is built again from a changed file; it says how many tracks found their node,
+and warns when none did. So a walk made for one character plays on another whose joints
+are named alike (Mixamo's `mixamorig:` names, say), whatever order its skeleton lists them
+in. Nothing is retargeted: the clip's translations are the clip's, so a skeleton of other
+proportions is moved to the clip's lengths where the clip moves a joint's position.
 
 **`Pose3`** holds the joints the game asked for, at most eight, by node (`pose3_of(model,
 names)`): `anim3.pose` (Sim, after the advance) places each in the model's space every tick.
@@ -63,9 +74,10 @@ Header `korvid/anim3/anim3.h` (and `korvid/anim3/module.h` for the module record
 | `Pose3` | component | `node[8]`, `position[8]`, `rotation[8]`, `scale[8]`, `count`; `at(slot)` |
 | `Socket3` | component | `posed`, `slot`, `offset_position`, `offset_rotation`, `offset_scale` |
 | `Anim3Finished` | event | `entity`, `clip`: a clip that does not loop reached its end |
-| `animator3_of`, `anim3_play` | functions | make an animator; play a clip, fading or not |
+| `animator3_of(model, clips)`, `anim3_play` | functions | make an animator (its own clips, or another file's); play a clip, fading or not |
 | `pose3_of`, `socket3_of` | functions | a Pose3 of nodes by name; a Socket3 at a slot with an offset |
 | `anim3_rest`, `anim3_sample`, `anim3_blend`, `anim3_locals`, `anim3_model_space`, `anim3_advance_time` | functions | the sampling, with no engine |
+| `anim3_bind`, `anim3_bound_count`, `anim3_sample_bound` | functions | another file's clips bound to a model's nodes by name, and sampled by that binding |
 | `kAnim3None`, `kPose3Slots` | constants | no clip; eight joints a Pose3 |
 | `anim3.advance`, `anim3.pose` (Sim), `anim3.socket` (PostSim) | systems | the times; the poses; the sockets |
 
@@ -87,7 +99,7 @@ Header `korvid/anim3/anim3.h` (and `korvid/anim3/module.h` for the module record
 ## Not in this module
 
 Drawing a skinned mesh, and the pose the renderer draws every frame (3D slice 4's milestone
-3); clips bound to another model by joint names; clips on a joint mask, additive clips,
+3); retargeting between skeletons of other proportions; clips on a joint mask, additive clips,
 cubic interpolation, more than two clips at once, events inside clips, state machines.
 
 ## Seen in

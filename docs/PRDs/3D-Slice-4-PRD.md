@@ -398,9 +398,11 @@ Turned while it was built (milestone 2):
 - **The sim's composition is `scene3`'s** (`placement3_compose`), not matrices: a socket's
   `Local3` is a placement, and under non-uniform scale both keep the parent's scale along
   the child's axes. The joint matrices the renderer skins by are milestone 3's.
-- **Clips bound by name to another model (TA4) wait**: the hero's clips will be its own
-  actions (the import script makes Mixamo's clips actions of the character's armature), so
-  nothing yet needs a library. The format carries the names.
+- **Clips bound by name to another model (TA4)** came after the milestone's commit, asked
+  for: `Animator3::clips` names another file, and anim3 binds its tracks to the model's
+  nodes by name once a pair (and again when either is rebuilt), caching the binding in its
+  state, which is content, not sim state. A track whose joint the model lacks is skipped;
+  a pair that shares no name is warned of.
 - **The numbers**: 1,000 poses of a 65-joint skeleton mid-fade (two clips of 130 tracks of
   30 keys, a hand's chain composed) take 2.4 ms in dev and in ship, about 2.4 µs a
   character (`modules/anim3/tests`). 1 and 100 were not measured apart: the work is per

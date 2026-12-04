@@ -2,6 +2,7 @@
 #include "korvid/anim3/module.h"
 #include "korvid/core/arena.h"
 #include "korvid/core/engine.h"
+#include "korvid/core/log.h"
 #include "korvid/core/profile.h"
 #include "korvid/core/sort.h"
 #include "korvid/math/fields3.h"
@@ -12,10 +13,54 @@ namespace kv {
 
 namespace {
 
+// A clip file's tracks bound to a model's nodes by name: made once a pair, made again when
+// either is built again from a changed file.
+struct Binding {
+    Handle     model, clips;
+    u32        model_gen = 0, clips_gen = 0;
+    Array<u32> bind; // a node of the model a track of the clips, or none
+};
+
+struct Anim3State {
+    Array<Binding> binds;
+    Allocator*     general = nullptr;
+};
+
 // The model an animator plays, once it is built.
 const Model3* model_of(Engine& e, Handle h) {
     const Model3Asset* a = model3_asset(e, h);
     return a && a->state == Model3State::Ready && a->model.ok ? &a->model : nullptr;
+}
+
+// Where an animator's clips are: another file once it is built, or the model.
+const Model3* clips_of(Engine& e, const Animator3& a, const Model3* m) { return a.clips.is_null() ? m : model_of(e, a.clips); }
+
+// The binding of `clips` on `model`, made or remade here; the first time a pair meets, how
+// many tracks found their node is said, and a pair that shares no name is warned of.
+const u32* binding(Engine& e, Anim3State& s, Handle model, Handle clips) {
+    const Model3Asset* ma = model3_asset(e, model);
+    const Model3Asset* ca = model3_asset(e, clips);
+    if (!ma || !ca) return nullptr;
+    Binding* b = nullptr;
+    for (Binding& x : s.binds)
+        if (x.model == model && x.clips == clips) { b = &x; break; }
+    bool fresh = !b;
+    if (!b) {
+        b = s.binds.push_n(1);
+        *b = Binding{};
+        b->model = model; b->clips = clips; b->bind.alloc = s.general;
+        b->model_gen = ma->generation + 1; // made below
+    }
+    if (fresh || b->model_gen != ma->generation || b->clips_gen != ca->generation) {
+        b->bind.resize_fill(ca->model.tracks.len, kAnim3None);
+        anim3_bind(ma->model, ca->model, b->bind.data);
+        b->model_gen = ma->generation;
+        b->clips_gen = ca->generation;
+        u32 found = anim3_bound_count(b->bind.data, b->bind.len);
+        if (b->bind.len && !found) KV_WARN("anim3", "a model and a clip file share no node name: its clips move nothing");
+        else if (fresh) KV_INFO("anim3", "clips bound by name: %u of %u tracks found their node", found, b->bind.len);
+    }
+    return b->bind.data;
 }
 
 // Phase Sim: every animator's clip times moved by the tick at their rates, its fade along,
@@ -28,7 +73,7 @@ void anim3_advance(TickContext& ctx) {
         for (u32 i = 0; i < k.rows(); ++i) {
             if (!k.alive(i)) continue;
             Animator3& a = as[i];
-            const Model3* m = model_of(*ctx.engine, a.model);
+            const Model3* m = clips_of(*ctx.engine, a, model_of(*ctx.engine, a.model));
             if (!m) continue;
             bool ended = false;
             if (a.clip < m->clips.len) {
@@ -49,6 +94,7 @@ void anim3_advance(TickContext& ctx) {
 // into the model's space.
 void anim3_pose(TickContext& ctx) {
     KV_ZONE("anim3.pose");
+    Anim3State& st = ctx.state_as<Anim3State>();
     MemScope scope;
     for (KTableRows k : ctx.view<const Animator3, Pose3>()) {
         Span<const Animator3> as = k.col<const Animator3>();
@@ -57,9 +103,17 @@ void anim3_pose(TickContext& ctx) {
             if (!k.alive(i) || !ps[i].count) continue;
             const Model3* m = model_of(*ctx.engine, as[i].model);
             if (!m || !m->nodes.len) continue;
+            const Model3* clips = nullptr;
+            const u32* bind = nullptr;
+            if (!as[i].clips.is_null()) {
+                clips = model_of(*ctx.engine, as[i].clips);
+                if (!clips) continue; // not in yet
+                bind = binding(*ctx.engine, st, as[i].model, as[i].clips);
+                if (!bind && clips->tracks.len) continue;
+            }
             Placement3* locals = arena_push_n<Placement3>(*scope.arena, m->nodes.len);
             Placement3* scratch = arena_push_n<Placement3>(*scope.arena, m->nodes.len);
-            anim3_locals(*m, as[i], locals, scratch);
+            anim3_locals(*m, as[i], locals, scratch, clips, bind);
             Pose3& p = ps[i];
             for (u32 s = 0; s < p.count; ++s) {
                 if (p.node[s] >= m->nodes.len) continue;
@@ -102,7 +156,23 @@ void anim3_socket(TickContext& ctx) {
     }
 }
 
-constinit const FieldDesc k_animator_fields[] = {KV_FIELDS(Animator3, model, clip, time, rate, from, from_time, from_rate, fade, fade_at, loop, from_loop, finished, pad)};
+bool anim3_startup(Engine&, ModuleInstance& self) {
+    Anim3State* s = arena_push<Anim3State>(self.arena);
+    if (!s) return false;
+    s->general = &self.general;
+    s->binds.alloc = &self.general;
+    self.set_state(s);
+    return true;
+}
+
+void anim3_shutdown(Engine&, ModuleInstance& self) {
+    if (Anim3State* s = self.state_as<Anim3State>()) {
+        for (Binding& b : s->binds) b.bind.free();
+        s->binds.free();
+    }
+}
+
+constinit const FieldDesc k_animator_fields[] = {KV_FIELDS(Animator3, model, clips, clip, time, rate, from, from_time, from_rate, fade, fade_at, loop, from_loop, finished, pad)};
 constinit const FieldDesc k_pose_fields[] = {KV_FIELDS(Pose3, node, position, rotation, scale, count, pad)};
 constinit const FieldDesc k_socket_fields[] = {KV_FIELDS(Socket3, posed, offset_position, offset_rotation, offset_scale, slot, pad)};
 constinit const ComponentDesc k_components[] = {
@@ -114,7 +184,8 @@ constinit const EventTypeDesc k_events[] = {KV_EVENT_EX(Anim3Finished, k_finishe
 
 constinit const SystemDesc k_systems[] = {
     {.name = ".advance", .phase = Phase::Sim, .fn = anim3_advance, .writes = "*[Animator3].Animator3", .emits = "Anim3Finished", .state = StateUse::None},
-    {.name = ".pose", .phase = Phase::Sim, .fn = anim3_pose, .reads = "*[Animator3].Animator3", .writes = "*[Pose3].Pose3", .after = ".advance", .state = StateUse::None},
+    // Its state is the bindings it makes as pairs meet: content, not sim state.
+    {.name = ".pose", .phase = Phase::Sim, .fn = anim3_pose, .reads = "*[Animator3].Animator3", .writes = "*[Pose3].Pose3", .after = ".advance"},
     {.name = ".socket", .phase = Phase::PostSim, .fn = anim3_socket, .reads = "*[Pose3].Pose3, *[Socket3].Socket3", .writes = "*[Socket3].Local3",
      .before = "scene3.compose", .state = StateUse::None},
 };
@@ -126,6 +197,9 @@ KV_MODULE_DEFINE(anim3_module) = {
     .events     = k_events,
     .components = k_components,
     .systems    = k_systems,
+    .startup    = anim3_startup,
+    .shutdown   = anim3_shutdown,
+    .memory     = {.reserve = 64 * 1024},
 };
 
 } // namespace kv

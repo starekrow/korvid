@@ -5,7 +5,10 @@
 // everywhere.
 //
 //   Animator3  sim state beside a model: the clip playing and its time, and while a fade runs
-//              the clip it fades from. anim3.advance moves the times each tick; a clip that
+//              the clip it fades from. The clips are the model's own, or another file's
+//              (`clips`: a skeleton and clips with no mesh, say), whose tracks are bound to
+//              the model's nodes by name: a clip made for one character plays on another
+//              whose joints are named alike. anim3.advance moves the times each tick; a clip that
 //              does not loop emits Anim3Finished once, at its end.
 //   Pose3      the joints the game asked for (at most kPose3Slots), placed in the model's
 //              space by anim3.pose each tick after the advance: what the sim reads (a hand,
@@ -35,8 +38,9 @@ constexpr u32 kPose3Slots = 8;
 
 // The player. Plain data; anim3_play and the advance write it.
 struct Animator3 {
-    Handle model;                 // model3_load's: the model whose clips these are
-    u32    clip = kAnim3None;     // playing, a clip index of the model
+    Handle model;                 // model3_load's: the model posed
+    Handle clips;                 // model3_load's: whose clips these are; null: the model's own
+    u32    clip = kAnim3None;     // playing, a clip index of those clips
     f32    time = 0.0f;           // seconds into it
     f32    rate = 1.0f;           // 1: as authored
     u32    from = kAnim3None;     // fading from, while `fade_at` < `fade`
@@ -76,7 +80,8 @@ struct Anim3Finished { Handle entity; u32 clip; };
 
 // ---- making and playing ---------------------------------------------------------------------
 
-inline Animator3 animator3_of(Handle model) { Animator3 a; a.model = model; return a; }
+// An animator of `model`, playing its own clips or, with `clips`, another file's.
+inline Animator3 animator3_of(Handle model, Handle clips = Handle{}) { Animator3 a; a.model = model; a.clips = clips; return a; }
 
 // Plays `clip` from its start: at once (fade 0), or fading over `fade` seconds from what was
 // playing, at the time it had reached. A clip index none stops it (the rest pose).
@@ -101,12 +106,21 @@ void anim3_rest(const Model3& m, Placement3* locals);
 // step or linear (rotation by nlerp, the cook having put each key in the hemisphere of the
 // one before); the rest keep what they had.
 void anim3_sample(const Model3& m, u32 clip, f32 time, Placement3* locals);
+
+// Another file's clips on `m`: `bind` (anim3_bind's) gives each of `clips`' tracks a node of
+// `m`, or none (a joint `m` has not, which is skipped).
+void anim3_bind(const Model3& m, const Model3& clips, u32* bind); // clips.tracks.len entries
+// How many of `clips`' tracks found a node of `m`, of how many: to say when a library and a
+// model do not meet.
+u32  anim3_bound_count(const u32* bind, u32 tracks);
+void anim3_sample_bound(const Model3& m, const Model3& clips, const u32* bind, u32 clip, f32 time, Placement3* locals);
 // `a` toward `b` by `w` (0 is a, 1 is b), node by node: translation and scale linearly,
 // rotation by nlerp the short way.
 void anim3_blend(const Placement3* a, const Placement3* b, f32 w, u32 n, Placement3* out);
 // The animator's pose in locals: rest, its clip, and the clip it fades from blended in.
-// `scratch` is another m.nodes.len placements, used while a fade runs.
-void anim3_locals(const Model3& m, const Animator3& a, Placement3* locals, Placement3* scratch);
+// `scratch` is another m.nodes.len placements, used while a fade runs. `clips` and `bind`:
+// another file's clips and their binding, or null for the model's own.
+void anim3_locals(const Model3& m, const Animator3& a, Placement3* locals, Placement3* scratch, const Model3* clips = nullptr, const u32* bind = nullptr);
 // A node's placement in the model's space: its chain of locals composed from its root.
 Placement3 anim3_model_space(const Model3& m, const Placement3* locals, u32 node);
 

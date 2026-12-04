@@ -62,14 +62,27 @@ void anim3_rest(const Model3& m, Placement3* locals) {
     for (u32 i = 0; i < m.nodes.len; ++i) locals[i] = m.nodes[i].local;
 }
 
-void anim3_sample(const Model3& m, u32 clip, f32 time, Placement3* locals) {
-    if (clip >= m.clips.len) return;
-    const Model3Clip& c = m.clips[clip];
+void anim3_bind(const Model3& m, const Model3& clips, u32* bind) {
+    for (u32 i = 0; i < clips.tracks.len; ++i) bind[i] = model3_node_find(m, clips.tracks[i].node_name);
+}
+
+u32 anim3_bound_count(const u32* bind, u32 tracks) {
+    u32 n = 0;
+    for (u32 i = 0; i < tracks; ++i) n += bind[i] != kAnim3None;
+    return n;
+}
+
+void anim3_sample(const Model3& m, u32 clip, f32 time, Placement3* locals) { anim3_sample_bound(m, m, nullptr, clip, time, locals); }
+
+void anim3_sample_bound(const Model3& m, const Model3& clips, const u32* bind, u32 clip, f32 time, Placement3* locals) {
+    if (clip >= clips.clips.len) return;
+    const Model3Clip& c = clips.clips[clip];
     for (u32 k = 0; k < c.track_count; ++k) {
-        const Model3Track& t = m.tracks[c.first_track + k];
-        if (t.node >= m.nodes.len || !t.key_count) continue;
-        const f32* times = m.key_times.data + t.first_key;
-        const f32* values = m.key_values.data + t.first_value;
+        const Model3Track& t = clips.tracks[c.first_track + k];
+        u32 node = bind ? bind[c.first_track + k] : t.node;
+        if (node >= m.nodes.len || !t.key_count) continue;
+        const f32* times = clips.key_times.data + t.first_key;
+        const f32* values = clips.key_values.data + t.first_value;
         u32 width = t.channel == Model3Channel::Rotation ? 4 : 3;
         u32 i = key_at(times, t.key_count, time);
         u32 j = i + 1 < t.key_count ? i + 1 : i;
@@ -80,7 +93,7 @@ void anim3_sample(const Model3& m, u32 clip, f32 time, Placement3* locals) {
         }
         const f32* a = values + i * width;
         const f32* b = values + j * width;
-        Placement3& l = locals[t.node];
+        Placement3& l = locals[node];
         switch (t.channel) {
             case Model3Channel::Translation: l.position = lerp(point3{a[0], a[1], a[2]}, point3{b[0], b[1], b[2]}, w); break;
             case Model3Channel::Scale: l.scale = lerp(vec3{a[0], a[1], a[2]}, vec3{b[0], b[1], b[2]}, w); break;
@@ -97,12 +110,14 @@ void anim3_blend(const Placement3* a, const Placement3* b, f32 w, u32 n, Placeme
     }
 }
 
-void anim3_locals(const Model3& m, const Animator3& a, Placement3* locals, Placement3* scratch) {
+void anim3_locals(const Model3& m, const Animator3& a, Placement3* locals, Placement3* scratch, const Model3* clips, const u32* bind) {
+    const Model3& from = clips ? *clips : m;
+    if (!clips) bind = nullptr;
     anim3_rest(m, locals);
-    anim3_sample(m, a.clip, a.time, locals);
+    anim3_sample_bound(m, from, bind, a.clip, a.time, locals);
     if (a.from == kAnim3None || !(a.fade > 0.0f) || a.fade_at >= a.fade) return;
     anim3_rest(m, scratch);
-    anim3_sample(m, a.from, a.from_time, scratch);
+    anim3_sample_bound(m, from, bind, a.from, a.from_time, scratch);
     anim3_blend(scratch, locals, a.fade_at / a.fade, m.nodes.len, locals);
 }
 

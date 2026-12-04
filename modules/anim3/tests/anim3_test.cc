@@ -67,6 +67,36 @@ void arm(Array<u8>& out) {
     w.free();
 }
 
+// A file of clips and no mesh: a skeleton named as the arm's but in another order, with a
+// tail the arm has not, and one clip, "swing" again, on the elbow (by name) and the tail.
+void library(Array<u8>& out) {
+    MokWriter w;
+    w.init(mem_general());
+    const char* names[5] = {"tail", "hand", "elbow", "shoulder", "root"};
+    const u32 parents[5] = {4, 2, 3, 4, kMokNone};
+    for (u32 i = 0; i < 5; ++i) {
+        MokNode n{};
+        n.name = w.add_string(names[i]); n.parent = parents[i]; n.mesh = kMokNone; n.extras = kMokNone;
+        n.translation[1] = i == 4 ? 0.0f : 1.0f; n.rotation[3] = 1; n.scale[0] = n.scale[1] = n.scale[2] = 1;
+        w.nodes.push(n);
+    }
+    w.roots.push(4);
+    const f32 st[2] = {0.0f, 1.0f};
+    const f32 sv[8] = {0, 0, 0, 1, 0, 0, 0.70710678f, 0.70710678f};
+    const u32 moved[2] = {2, 0};
+    for (u32 node : moved) {
+        MokTrack t{};
+        t.node = node; t.node_name = w.add_string(names[node]); t.channel = (u32)MokChannel::Rotation; t.interp = (u32)MokInterp::Linear;
+        t.first_key = w.key_times.len; t.key_count = 2; t.first_value = w.key_values.len;
+        for (f32 x : st) w.key_times.push(x);
+        for (f32 x : sv) w.key_values.push(x);
+        w.tracks.push(t);
+    }
+    w.clips.push(MokClip{w.add_string("swing"), 1.0f, 0, 2});
+    w.write(out);
+    w.free();
+}
+
 constinit const KTableDesc k_ktables[] = {
     {.name = ".hero", .components = "Transform3, Animator3, Pose3", .capacity = 4},
     {.name = ".sword", .components = "Transform3, Local3, Parent, Socket3", .capacity = 4},
@@ -154,6 +184,31 @@ void test_anim3(kv::TestCtx& c) {
     a.time = 0.5f; a.fade_at = 0.5f;
     anim3_locals(m, a, locals, scratch);
     KV_CHECK(c, near3(locals[1].position, point3{0, 1.25f, 0}) && near3(anim3_model_space(m, locals, 3).position, point3{-r, 2.25f + r, 0}));
+    // Clips from another file, bound by name: the library's elbow track is the arm's node 2,
+    // its tail none; sampled on the arm, it is the arm's own swing.
+    {
+        Array<u8> lf;
+        lf.alloc = mem_general();
+        library(lf);
+        u8* lb = (u8*)alloc_in(mem_general(), lf.len, 16);
+        memcpy(lb, lf.data, lf.len);
+        Model3 lib;
+        KV_CHECK(c, model3_build(nullptr, lb, lf.len, nullptr, nullptr, lib, &why) && lib.tracks.len == 2);
+        u32 bind[2];
+        anim3_bind(m, lib, bind);
+        KV_CHECK(c, bind[0] == 2 && bind[1] == kAnim3None && anim3_bound_count(bind, 2) == 1);
+        Placement3 own[4];
+        anim3_rest(m, own);
+        anim3_sample(m, 0, 0.5f, own);
+        anim3_rest(m, locals);
+        anim3_sample_bound(m, lib, bind, 0, 0.5f, locals);
+        bool same = true;
+        for (u32 n = 0; n < 4; ++n) same = same && near3(locals[n].position, own[n].position) && nearly(dot(locals[n].rotation, own[n].rotation), 1.0f);
+        KV_CHECK(c, same);
+        model3_free(nullptr, lib);
+        free_in(mem_general(), lb, lf.len);
+        lf.free();
+    }
     // Times: wrapped when looping, held and said when not.
     bool ended = false;
     KV_CHECK(c, nearly(anim3_advance_time(0.9f, 0.25f, 1.0f, true, &ended), 0.15f) && !ended);
@@ -221,9 +276,16 @@ void test_anim3(kv::TestCtx& c) {
     io_make_dirs(dir);
     format(path, sizeof path, "%s/arm.mok", dir);
     KV_CHECK(c, io_write_file(path, file.data, file.len));
+    Array<u8> libfile;
+    libfile.alloc = mem_general();
+    library(libfile);
+    format(path, sizeof path, "%s/moves.mok", dir);
+    KV_CHECK(c, io_write_file(path, libfile.data, libfile.len));
     Handle model = model3_load(e, "anim3_test/arm.mok");
+    Handle moves = model3_load(e, "anim3_test/moves.mok");
     // model3 builds in Frame: a frame's cycle as well as a tick, until it is in.
-    for (u32 i = 0; i < 2000 && model3_asset(e, model) && model3_asset(e, model)->state == Model3State::Pending; ++i) {
+    auto pending = [&](Handle which) { return model3_asset(e, which) && model3_asset(e, which)->state == Model3State::Pending; };
+    for (u32 i = 0; i < 2000 && (pending(model) || pending(moves)); ++i) {
         run();
         e.phases.run_cycle(e, e.events, Phase::Frame, 1.0 / 60.0);
         time_sleep(0.001);
@@ -240,12 +302,18 @@ void test_anim3(kv::TestCtx& c) {
         Parent on;
         on.parent = hero;
         Handle sword = swords->spawn(Transform3{}, Local3{}, on, socket3_of(hero, 0, placement3_at(point3{0, 0.5f, 0})));
+        // A second arm playing the library's swing, bound by name.
+        Animator3 bound = animator3_of(model, moves);
+        anim3_play(bound, 0, 0.0f);
+        Handle other = heroes->spawn(transform3_at(point3{-10, 0, 0}), bound, pose3_of(ma->model, Span<const Name>(hand, 1)));
         // Half a second in: the pose's hand, and the sword half a meter along the hand's up.
         run(30);
         const Animator3* at = heroes->get<Animator3>(hero);
         const Pose3* pose = heroes->get<Pose3>(hero);
         KV_CHECK(c, at && nearly(at->time, 0.5f, 1e-4f) && pose && pose->count == 1 && pose->node[0] == 3);
         KV_CHECK(c, pose && near3(pose->position[0], point3{-r, 2 + r, 0}));
+        const Pose3* bp = heroes->get<Pose3>(other);
+        KV_CHECK(c, bp && near3(bp->position[0], point3{-r, 2 + r, 0})); // the library's swing, on the arm
         const Transform3* st = swords->get<Transform3>(sword);
         KV_CHECK(c, st && near3(st->position, point3{10 - r - 0.5f * r, 2 + r + 0.5f * r, 0}, 1e-3f));
         // A fade to lift, not looping: the sword follows the hand through it; lift ends once.
@@ -263,6 +331,7 @@ void test_anim3(kv::TestCtx& c) {
         KV_CHECK(c, pose && near3(pose->position[0], point3{0, 3.5f, 0})); // lift's end, straight up, half a meter higher
     }
     engine_shutdown(e);
+    libfile.free();
     io_remove_tree(scratch_dir.c_str());
     model3_free(nullptr, m);
     free_in(mem_general(), bytes, file.len);
