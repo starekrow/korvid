@@ -1,0 +1,559 @@
+# Net Slice 2 — The net thread, on the I/O queue
+
+Dec 3, 2026 · reviewed Dec 3 (see Decided) · nothing built
+
+## Goal and exit criteria
+
+The second slice of the networking design ([docs/design/net.md](../design/net.md), slice 2
+of its six), and a change to that design: **there is no `NetQueue`.** The I/O queue is the
+one queue. It gains a seam through which another module supplies a kind of request, and
+a **stream**: a handle with two bounded byte queues that its holder reads and writes
+without waiting, whatever is at the far end. A new module, `net`, plugs into both with
+one thread that does everything about a connection that takes time: lookups, connects,
+accepts, every send and receive.
+
+A program asks for a connection by name and gets a completion on the list it already
+reaps for files; the completion has a stream. It listens, and each connection arrives the
+same way. Then the three things in the engine that poll a socket from a tick today (the
+CLI, `asset_live`, goldberg) move onto it, with the cost of that measured first.
+
+No TLS and no HTTP: slices 3 and 4, both written on this. No external dependency.
+[Net Slice 1](Net-Slice-1-PRD.md) is what this stands on.
+
+It is done when:
+
+- Every test `IoQueue` has passes unchanged, and a provider written in a test (requests
+  that complete from another thread) completes onto owners' lists, is cancelled, and is
+  drained, as a task is (Q1).
+- A stream served by a test's own backend moves 64 MB each way, every byte checked,
+  with neither queue past its limit, under `--sanitize thread` (Q2).
+- A program that links `net` and never makes a request has no net thread (N13).
+- With a connection streaming at loopback's rate, **the main thread makes no system call
+  for it but the wake** (Main thread, below), shown by a count and once by `strace`.
+- `net_lookup` of a real name completes with its addresses without the tick having
+  waited; a name that is not ASCII goes through `idna`, and one the linked tables refuse
+  fails with `idna`'s words in the log (N15).
+- `net_connect` to `localhost` reaches a listener on `::1`, and on `127.0.0.1` when
+  nothing holds `::1`. With the first address silent, the connection is made on the
+  second about 250 ms later. With every address silent, it fails at `seconds` with
+  `Err::TimedOut` and one log line naming each address and what it said (N16).
+- A peer that stops reading stops the sender at `out_limit`; a tick that stops reading
+  stops the peer through TCP's window; nothing is dropped. A peer's half-close is read
+  as the end and still answered (N17).
+- A listener hands each connection to its owner as a completion, from both families, and
+  stops accepting while its owner is not taking them (N18).
+- `splice(a, b)` moves a stream to another with no tick involved (N19).
+- The scripted peer sends a given answer in every split of its bytes and with each
+  fault, and every request still completes exactly once (N20).
+- `ls /net` lists connections, listeners and requests (N21).
+- The cost of `cli` depending on `net` is in Status (W3); and, within the numbers
+  agreed (Decided 8), the CLI, then `asset_live` and goldberg, are on the queue (W3, W4).
+- sockit2m has the stream scenarios, and its README their numbers (W5).
+
+## What the code has
+
+Checked Dec 3 on `network` (797ab52b).
+
+| ID | Where | What is there now |
+|---|---|---|
+| Q1 | platform `io.cc`, `io_task.cc`, `io_internal.h` | The seam exists and is private. A task shows its whole shape: `run_task` makes an `IoEntry` (a name, owner, user, priority; `in_flight`), counts it with `io_owner_took`; workers finish on their own threads onto a list under a lock; `pump()` calls `io_tasks_complete`, which ends each with `io_complete(q, c)` ("every backend ends a request here"); `cancel` branches on `e->task`; `set_wake` wakes a sleeping loop. The pool of entries is touched by the main thread only. `take` and `reap` find a completion by its request's entry: one completion a request |
+| Q1 | `IoQueue::init(storage, max_in_flight, backend)` | One pool, sized at init, for reads, writes, stats and tasks together: "queue full" is one limit for all of them |
+| Q1 | `IoQueue::drain(owner)` | Cancels the owner's requests and pumps, sleeping 0.2 ms a turn, until none is out |
+| Q2 | — | No stream. `NetSocket` is the only thing read and written without waiting, and its owner makes the system calls |
+| N12 | platform `net.h` | `net_wait(sock, want_write, waker, seconds)`: one socket and one waker. Nothing waits on many sockets but the platform's watch thread, which is the loop's |
+| N13 | — | No `net` module |
+| N15 | platform `net_lookup.cc` | `net_lookup_now`: blocking, a helper thread a call, 8 left behind at most. The task workers exist only once something calls `start_tasks` (krome does; the platform does not) |
+| N16 | platform `net_tcp.cc`, `net_now.cc` | `net_connect(addr, &sock)` without waiting, `link()`, `net_connect_now(addr, ...)`. One address at a time; nothing takes a name |
+| N17 | platform `NetSocket` | Polled by its owner: `recv`, `send` and `flush` are the owner's system calls, from a tick. sockit2m: 120 MB/s each way for 8 connections at 60 Hz, exactly the flow mark times the rate |
+| N18 | platform `NetListener` | `accept()` asked by the owner each tick: a system call a family, every tick, whether or not anyone came. Backlog 8 |
+| N22 | platform `alert.h` | `Alertable::source` is an OS handle |
+| W3 | cli `module.cc` | A `NetListener`, 16 `Session`s each with a `NetSocket`; phase Input accepts, reads, runs, flushes, then restates its watch (`watch_sockets`) every pump. `deps = { "core", "platform" }` |
+| W4 | asset_live `module.cc`; goldberg `goldberg.cc` | One polled `NetSocket`; a `NetListener` and a `NetSocket` a program |
+| W5 | sockit2m | `sockets bulk`, `sockets lines`, `datagrams`: all polled |
+
+## The main thread
+
+The rule for this slice, from the review: **the main thread does only what cannot be
+done anywhere else.** For a connection that is three things: saying what is wanted,
+copying its own bytes in and out, and learning what finished. Everything else is the
+net thread's.
+
+**What stays, and what each costs.**
+
+| on the main thread | what it is | cost |
+|---|---|---|
+| submitting a request | an entry in the queue's pool (which only the main thread may touch), a copy of the request and its host name, a push onto the thread's inbox | no system call but the wake; no allocation past the name's copy |
+| `read`, `write` on a stream | a `memcpy` between the caller's buffer and the stream's queue, and two atomics | the bytes copied. No lock, no system call but the wake, never an allocation |
+| the wake | one write to the thread's `NetWaker` | **at most one a time the thread sleeps**: the thread says when it is going to sleep, and only the first submit or write after that makes the call. A tick that writes 100 pieces to 16 streams makes one |
+| the pump's collection | what the thread finished since the last pump, moved onto owners' lists: one short lock to take the list, then a push each | proportional to completions, not to bytes or to connections. With nothing finished: one atomic read |
+| a handle for a new stream | a slot in the stream pool, made at the pump with the completion | one slot |
+| `close`, `shut_write`, `cancel` | a flag and a post to the thread | the handle is stale at once; the flush and the OS's close are the thread's |
+| `info`, `/net`, a handle's description | a copy of counters the thread keeps as atomics | only when asked |
+| an alert | one atomic read for each `Alertable` that names a stream, in phase Input | as an OS handle's today |
+
+**What leaves the main thread**, against the polled sockets of today:
+
+- every `recv`, `send`, `accept`, `connect`, `shutdown` and `close`;
+- asking how a connect went (`link()`), and the retry of one that failed;
+- restating a watch every pump (`watch_sockets`), which goes altogether;
+- a listener's `socket`, `bind` and `listen`: `net_listen` is a request;
+- **`idna_to_ascii`**: the name is converted on the net thread, and a refusal is a
+  completion. It is table lookups and a normalization, microseconds, but it does not
+  need the tick;
+- every allocation for a connection: both queues are made by the thread before the
+  connect completes, and freed by it after the close;
+- a lookup's answer: its addresses are written into the completion's `bytes` by the
+  thread;
+- every log line about a connection's life (connected, failed and why, closed): written
+  by the thread;
+- splice, entire.
+
+**What must be decided to keep it so.**
+
+- **A stream's queues never grow from the tick.** A queue that grew on `write` would
+  allocate on the main thread and would have to be resized under the thread's feet.
+  They are allocated by the thread: whole at their limits, or the inbound one in steps
+  as it fills. Which is the slice's to measure (memory held by 16 idle CLI sessions,
+  each way), decide, and write into Status (Decided 6).
+- **The pump takes one lock, briefly**, as it does for tasks: the thread appends
+  finished records to a list, the pump swaps the list out. If that lock ever shows in
+  a frame it becomes a lock-free list; a few completions a frame should not.
+- **`drain(owner)` is the exception, and it is a shutdown's.** It waits on the main
+  thread, as it does for files. For the net thread it is short: a cancel closes the
+  attempts at once, and the owner's streams are closed without waiting for their
+  flush.
+- **`Inline` is all of it on the main thread**, by definition: the pump does the
+  thread's pass. It is for tests that want an order. A dev or debug build says so,
+  once, if an engine's queue is given it.
+- **A blocking call on the net thread is a bug of the same kind**: one slow call there
+  stalls every connection. The thread carries the tick's `BlockingCall` warning.
+
+**What stays on the main thread because it is the main thread's**: a CLI command reads
+and writes engine state, so it runs in phase Input as now, and so does cutting a
+session's bytes into lines. `IoQueue`'s own pump (the ring's submit, the budget) is
+not changed by this slice.
+
+**Measured** (W5, and by hand): the main thread's time in the queue's calls per frame
+with 16 streams busy, against the polled sockets; the wakes a second; and one run of a
+streaming scenario under `strace -f -c`, the main thread's column showing the wake and
+nothing else of the network's.
+
+## What is built
+
+### A provider on the queue (Q1, platform)
+
+What `io_task.cc` does from inside, another module may do from outside. A new header,
+`korvid/platform/io_provider.h`.
+
+```cpp
+struct IoProvider {
+    const char* name = "";                                   // "net": logs, a request's description
+    void*       user = nullptr;
+    u32         requests = 64;                               // how many it may have out: the pool grows by this
+    void (*pump)(void* user, IoQueue& q) = nullptr;          // main thread, each pump: call io_provider_complete for what finished
+    bool (*cancel)(void* user, Handle request) = nullptr;    // main thread: it completes Cancelled at a later pump
+    void (*owner_gone)(void* user, const void* owner) = nullptr; // drain's: close what it holds for the owner
+    void (*stop)(void* user) = nullptr;                      // IoQueue::free's: before the pool goes
+};
+u32    io_provider_add(IoQueue& q, const IoProvider& p);     // an id; 0: no room (8 at most)
+Handle io_provider_begin(IoQueue& q, u32 provider, const char* what, IoPriority priority, u64 user, const void* owner);
+void   io_provider_complete(IoQueue& q, const IoCompletion& c); // main thread only: from `pump`
+```
+
+- **Everything else is the queue's as it stands**: the handle, the owner's list, `take`,
+  `completions`, `reap`, `pending(owner)`, `is_pending`, `cancel`, `drain`. A caller
+  cannot tell a provider's request from a task.
+- **The byte budget, `max_in_flight`'s admission and the idle pump do not apply**, as
+  they do not to tasks. A provider's requests have their own count in the pool, so a
+  burst of file reads cannot refuse a connect and a storm of connects cannot refuse a
+  read.
+- **One completion a request.** A listener's connections each get a request of their
+  own, begun by the provider's `pump` as it reports them.
+- **`IoCompletion` gains one field**, `Handle made`: what the request brought into
+  being (a stream, a listener). A lookup's addresses are its `bytes`. A file's
+  completion is 8 bytes larger and otherwise as it was.
+- **`IoQueue::pending()`** counts providers' requests, so a tool's loop that asks
+  whether anything is out still gets the truth.
+- **The wake** is `set_wake`'s: a provider calls the same function a worker does.
+- `IoTasks` is not rewritten as a provider in this slice. It could be, and whether it
+  should is a note for Status once the seam has two users.
+
+### Streams (Q2, platform)
+
+A stream is a handle of the queue's (`platform.stream`) over two byte queues, each with
+one writer and one reader: the holder on one side, a backend on the other.
+
+```cpp
+i32  IoQueue::read(Handle stream, void* buf, u32 cap);          // bytes; 0 none yet; -1 no more will come
+bool IoQueue::write(Handle stream, const void* data, u32 size); // queued whole, or false: no room, or over
+u32  IoQueue::room(Handle stream) const;      u32 IoQueue::unsent(Handle stream) const;
+void IoQueue::shut_write(Handle stream);      void IoQueue::close(Handle stream);
+bool IoQueue::stream_info(Handle stream, IoStreamInfo* out) const;
+Handle IoQueue::splice(const IoSpliceRequest& req);             // N19
+```
+
+- **`NetSocket`'s contract, word for word**, slice 1's finding 11 included: `read` says
+  -1 at the far end's end and the stream still takes writes; it is over once both ends
+  have said theirs, or on a failure. Code moves from a `NetSocket` to a stream by
+  changing a type.
+- **`write` is all or nothing.** False is a refusal the caller sees, counted
+  (`refused`). Nothing is dropped in silence and nothing is queued past `out_limit`.
+- **Backpressure both ways.** At `in_limit` the backend stops filling, and for a socket
+  TCP's window tells the peer. At `out_limit` `write` says false and `room()` says what
+  will fit.
+- **`close` gives the backend what is queued**, to send for at most 5 seconds; the
+  handle is stale at once.
+- **`IoStreamInfo`** is what any stream can say: open, ended, closed, the error, bytes
+  each way, both limits and high-water marks, `refused`. What only a socket can say is
+  `net`'s (`net_conn_info`, N17).
+- **It does not matter to the holder what is at the far end.** This slice has one
+  backend, `net`'s sockets. TLS in slice 3 is a filter behind the same handle. A
+  child's pipes and a file read front to back are streams when something asks for
+  them; neither is built here.
+- **Not a stream**: a datagram socket (it has boundaries), a file that is sought in.
+- **A backend's side** is in `io_provider.h`: make a stream's object with its limits,
+  fill and drain its queues from the backend's thread, mark it ended or failed, and
+  release it after the holder closes. `platform` starts no thread for any of it.
+- **A sim system may not hold one.** Stream handles are not hashed and a component that
+  holds one is cosmetic, as the design's Replay section has it. What `engine_init` can
+  check is the slice's to find.
+
+### A wait on many sockets (N12, platform)
+
+```cpp
+struct NetWaitItem { Handle fd; bool want_read, want_write; u8 got; }; // got: kNetReadable | kNetWritable
+i32 net_wait_many(NetWaitItem* items, u32 count, NetWaker* waker, f64 seconds, bool* woken = nullptr);
+```
+
+`poll` on POSIX, `WSAPoll` on Windows, over the array as given; `net_wait` becomes a
+call of it with one item. Measured at 16, 256 and 1,024 connections with one busy (W5).
+`epoll` and `kqueue` are the answer if 256 idle connections show in the thread's time.
+
+### The module and its thread (N13)
+
+A new engine module, `modules/net`, `deps = { "core", "platform", "idna" }`. Header
+`korvid/net/net.h`. Its init adds a provider to the platform's queue; nothing else
+happens until a request.
+
+```cpp
+enum class NetBackend : u8 { Auto, Thread, Inline };
+bool net_attach(IoQueue& q, Allocator* storage, u32 max_conns = 64, NetBackend b = NetBackend::Auto); // a tool's own queue
+void net_detach(IoQueue& q);
+```
+
+- **The thread starts at the first request** and ends at detach or the queue's `free`.
+- **It sleeps in `net_wait_many`** on every socket it has, its waker, and the nearest
+  deadline; it is woken by the main thread only as [The main thread](#the-main-thread)
+  says.
+- **It wakes the loop** when a request finishes or the first bytes land in an empty
+  inbound queue. A stream that keeps arriving wakes once, not a segment.
+- **`Inline`**: no thread; the provider's `pump` does one pass, never waiting. The whole
+  suite runs under both.
+
+### Lookup (N15)
+
+```cpp
+struct NetLookupRequest {
+    const char* host = nullptr;  u16 port = 0;        // copied
+    NetFamily   only = NetFamily::None;
+    f64         seconds = 10.0;
+    Allocator*  alloc = nullptr;                      // the answer's bytes
+    IoPriority  priority = IoPriority::Normal;  u64 user = 0;  const void* owner = nullptr;
+};
+Handle net_lookup(IoQueue& q, const NetLookupRequest& req);
+bool   net_lookup_result(const IoCompletion& c, NetAddrs* out);
+```
+
+- **The name is converted by `idna` on the net thread.** The ASCII form is what is
+  kept, logged and looked up. A refusal is a completion (Failed, `idna`'s error) with a
+  log line in `idna`'s words: one path for every failure.
+- **A literal and `localhost`** never reach a resolver.
+- **A cancelled lookup completes Cancelled** at the next pump; its answer is dropped
+  when it comes.
+- **At most 4 at once**; the rest wait in priority order. No cache.
+- **The blocking `getaddrinfo` runs on a helper thread of the platform's**, not on the
+  net thread and not on a task worker. The platform gains `net_lookup_start` (answered
+  on the helper, cancellable), which `net_lookup_now` becomes a call of; on Windows it
+  is `GetAddrInfoExW` (Decided 5).
+
+### Connect by name (N16)
+
+```cpp
+struct NetConnectRequest {
+    const char* host     = nullptr;   // a name or a literal address; copied
+    u16         port     = 0;
+    NetAddr     to;                   // or an address, when its family is set
+    f64         seconds  = 30.0;      // the lookup and every attempt, together
+    u32         in_limit = 256 * 1024, out_limit = 256 * 1024;
+    bool        nodelay  = true;
+    IoPriority  priority = IoPriority::Normal;  u64 user = 0;  const void* owner = nullptr;
+};
+Handle net_connect(IoQueue& q, const NetConnectRequest& req);  // the completion's `made` is the stream
+```
+
+No `tls` field yet: slice 3 adds it with a default.
+
+- **One deadline** for the whole of it. The OS's own is never what ends a connect.
+- **The race is RFC 8305's**: addresses interleaved by family, IPv6 first; the first
+  attempt at once, another every 250 ms while the earlier ones are silent; an attempt
+  that fails outright starts the next at once; the first to connect wins and the rest
+  are closed. At most 8 addresses.
+- **A failure names everything**: one log line with each address and what it said. The
+  completion's `error` is the last attempt's, `Err::TimedOut` at the deadline, or the
+  lookup's.
+- **Cancel** closes every attempt.
+
+**The blocking twin**, for straight-line code and tools: the same `idna`, lookup and
+race on the caller's thread, with no queue and no net thread, giving a blocking stream.
+
+```cpp
+struct NetStream {                    // a connection for code that waits; plain TCP in this slice
+    bool is_open() const;  bool ended() const;  i32 error() const;
+    i32  read(void* buf, u32 cap, f64 seconds = -1.0);          // bytes; 0 the time ran out; -1 no more will come
+    bool write_now(const void* data, u32 size, f64 seconds = -1.0);
+    void shut_write();  void close();
+    NetAddr peer() const, local() const;
+};
+bool net_connect_now(const char* host, u16 port, NetStream* out, f64 seconds, i32* err = nullptr);
+```
+
+`NetStream` means what `NetSocket`'s blocking calls mean, `ended` included, and holds a
+`NetSocket` today. It is its own type so that slice 3 puts TLS behind it and no caller's
+code changes (Decided 4). It is not an `IoQueue` stream: it has no queue and no thread,
+and is read by the thread that waits on it.
+
+### Connections (N17)
+
+A connection is a stream. What `net` adds:
+
+- `bool net_conn_info(IoQueue& q, Handle stream, NetConnInfo* out)`: the address that
+  won and this end's, and how long the lookup and the connect each took. TLS's fields
+  come with TLS.
+- **The handle describes itself**: `platform.stream#4:2 net example.com:443
+  [2606:4700::1], opened by updater`.
+- `net_set_nodelay(q, stream, on)`.
+
+### Listeners (N18)
+
+```cpp
+struct NetListenRequest {
+    u16 port = 0;  NetScope scope = NetScope::Loopback;   // or `at`, when its family is set
+    NetAddr at;
+    u32 backlog = 64, waiting = 16;   // the OS's; accepted and not yet taken, at which the thread stops accepting
+    u32 in_limit = 256 * 1024, out_limit = 256 * 1024;
+    u64 user = 0;  const void* owner = nullptr;
+};
+Handle net_listen(IoQueue& q, const NetListenRequest& req);   // completes with the listener and its port
+bool   net_listener_info(IoQueue& q, Handle listener, NetListenerInfo* out);
+void   net_close_listener(IoQueue& q, Handle listener);
+```
+
+- **A request, bound on the net thread.** The completion says the port (`made` is the
+  listener; its info has the port and the families) or the error: a port in use is
+  known a pump later, not at the call (Decided 7).
+- **Each connection arrives as a completion** on the listener's owner's list, `made`
+  its stream, `user` the listener's.
+- **Bounded**: with `waiting` connections accepted and untaken the thread stops
+  accepting, and the OS's backlog holds the rest.
+- `NetListener::open` takes a backlog (default 8, as now): what slice 1 left for this.
+
+### Splice (N19)
+
+`splice({from, to, shut_after = true, owner, user})`: everything `from` receives is
+written to `to`, by their backend, until `from` ends; then the request completes with
+the count in `written`. `from`'s `read` and `to`'s `write` are refused from the holder
+while it runs. The pace is `to`'s. `splice(c, c)` is an echo. In this slice both must
+be `net`'s; two backends meeting is for the slice that has two.
+
+### The scripted peer, and faults (N20)
+
+A header for tests, `korvid/net/peer.h` (Decided 9), used here and by the TLS and HTTP
+slices.
+
+- **A peer in the process** on a loopback port, run from a script: `expect` these
+  bytes, `send` these in pieces of these sizes, `wait`, `close`, `reset`, `shut`.
+  `send_every_split(bytes)` runs a case once for each place the bytes can be cut in
+  two, and once a byte at a time.
+- **Faults**: a delay before accepting, a cut after byte N either way, a reset in place
+  of a close, a peer that never reads.
+- **Seams the thread has for tests alone**: a lookup's answer given by the test, "this
+  address is silent", "this one refuses after t". Loopback cannot drop packets.
+- **A soak** as a heavy test (`KV_FUZZ_SECONDS`): random scripts and faults against
+  random connects, writes, cancels, closes and drains. Every request completes exactly
+  once, every byte that arrives is the next byte sent, no queue passes its limit,
+  nothing is left allocated.
+- **A stream backend of the test's own** (two threads and no socket) is what tests Q2
+  before `net` exists, and stays as the platform's test of it.
+
+### Visible (N21)
+
+A mount, `/net`, in the `net` module:
+
+```
+/net/conns/4       example.com:443 [2606:4700::1]  up 12.4 s  in 1.2 MB  out 340 B  opened by updater
+/net/listeners/1   127.0.0.1 and ::1 port 4000  3 accepted, 0 waiting  opened by cli
+/net/requests/9    connect api.example.com:443  0.31 s of 30  trying 2 of 4
+/net/stats         the thread's wakes, passes and time; the main thread's wakes of it; lookups, connects, bytes; refusals
+```
+
+Nothing is writable. No wire log: `--net-log` comes with HTTP.
+
+### A stream that alerts (N22)
+
+`Alertable::source` may name a stream; its entity gets `Alerted` while the stream has
+something unread. The stream is the platform's own kind, so nothing crosses a module
+to do it.
+
+### The CLI on the queue (W3)
+
+The design left this "almost certainly", the almost being a number. Two steps.
+
+**Measured first**, by a branch of `cli` not merged until the numbers are in:
+
+| what | how |
+|---|---|
+| bytes | `hello`, ship, with `cli` as it is and with `cli` on `net`: text and data. Today 1,454,109 and 27,992 |
+| threads | a running `hello --cli-port N`, and one without the flag, each way |
+| the main thread's time | the CLI system's, with 16 sessions quiet and with one streaming, each way |
+| system calls on the main thread | the same two cases, counted, each way |
+| idle wakeups | a tool asleep with the listener open and one session connected, each way |
+| a line's round trip | sockit2m `sockets lines` against `stream lines`. Today one tick |
+| memory | 16 sessions connected and idle |
+
+**The move goes ahead if** (Decided 8) the ship build grows by no more than 40 KB, there
+is no net thread without `--cli-port`, the idle wakeups are no more, a line's round trip
+is no worse than a tick, and the main thread's time with a session streaming is less.
+Any one missed and it comes back to review with the table.
+
+**Then** `cli.pump` keeps its shape (phase Input: take what was accepted,
+read, run, write):
+
+- The listener is `net_listen`, `waiting` 16; a session holds a stream where it held a
+  `NetSocket`. `in_limit` 128 KiB (a line is 64 KiB at most), `out_limit` 64 KiB as
+  now. A dropped line is `write` saying false, counted and said (`!dropped`) as now.
+- `watch_sockets` goes. Stdin's session and its watch are unchanged.
+- The port is logged when the listen completes, at the first pump, not in `init`.
+- With no `--cli-port`: no request, no thread.
+- `module.lua` gains `net`: every program with a CLI links `net` and `idna` (13.8 KB of
+  code for `idna`, measured in slice 1) and no table.
+
+### asset_live and goldberg (W4)
+
+After the CLI, and only if it moved. asset_live's connect becomes `net_connect` to
+`127.0.0.1` and its watched waker goes. goldberg's `host.listen` is `net_listen`, with
+the port file written when it completes. The D-Bus client and `tool`'s straight-line
+calls do not move: they are why `NetSocket` stays public.
+
+### sockit2m (W5)
+
+- `stream bulk`, `stream lines`: the socket scenarios on streams, beside the polled
+  ones. What a tick moves is still its queues' limits times the tick rate; what should
+  change is the frame's cost. Frame p99 and worst, **and the main thread's time and
+  system calls in the network's calls**, are the numbers.
+- `stream splice`: the echo server is `splice(c, c)`. Throughput against direct mode's.
+- `stream conns`: 16, 256 and 1,024 open and one busy, the thread's time a pass.
+- `stream connect`: connects a second.
+- `--compare` prints the polled and the stream rows together.
+
+## Out of scope
+
+- **TLS** (slice 3) and **HTTP** (slice 4).
+- **Streams over anything but `net`'s sockets**: files, a child's pipes, splice across
+  two backends.
+- **`IoTasks` rewritten as a provider.**
+- **Datagrams on the queue**; **Unix-domain sockets on the queue**.
+- **Reachability, proxies, WebSocket, the wire log, a lookup cache.**
+- **More than one net thread.**
+- **The I/O queue's own main-thread work** (the ring's submit, the mounts' watch): as
+  it is.
+- **macOS, iOS and Android**: the catch-up, as slice 1's.
+
+## Requirements
+
+| ID | Requirement | Priority |
+|---|---|---|
+| Q1 | `io_provider.h`: a provider's requests complete, cancel and drain as a task's; their own count in the pool; `IoCompletion::made`; every existing `IoQueue` test unchanged | P0 |
+| Q2 | Streams: `read`, `write`, `room`, `shut_write`, `close`, `stream_info`; bounded both ways; `NetSocket`'s contract; one writer and one reader a queue with no lock | P0 |
+| M1 | The main thread's part is the table's and no more: no system call but the wake, at most one wake a sleep, no allocation on `read` or `write`, a pump proportional to completions; counted in dev and debug and shown in `/net/stats` | P0 |
+| N12 | `net_wait_many`; `net_wait` a call of it; measured at 16, 256 and 1,024 | P0 |
+| N13 | Module `net`; a provider on the platform's queue; the thread started at the first request; `Inline`; `net_attach` for a tool's queue | P0 |
+| N15 | `net_lookup`: `idna` on the thread, cancellable, 4 at once; `net_lookup_start` in the platform, `net_lookup_now` a call of it | P0 |
+| N16 | `net_connect` by name: one deadline, RFC 8305's race, a failure that names every address; `net_connect_now(host, ...)` giving a `NetStream` | P0 |
+| N17 | A connection is a stream; `net_conn_info`; a description that names the peer | P0 |
+| N18 | `net_listen`: connections as completions, bounded; a backlog on `NetListener::open` | P0 |
+| N20 | The scripted peer, the faults, the seams, the soak, the test's own stream backend | P0 |
+| N21 | `/net`; counters | P1 |
+| N19 | `splice` | P1 |
+| N22 | A stream as an `Alertable` source | P1 |
+| W3 | The CLI's cost on the queue measured; then, within Decided 8's numbers, the CLI on it with every test passing | P0, P1 |
+| W4 | asset_live and goldberg on the queue | P2 |
+| W5 | sockit2m's stream scenarios and their numbers | P1 |
+| W1 | Every game's demo hashes and render-gate's pictures as they were | P0 |
+| R14 | Module pages and quick references change with their headers (platform's, cli's; a new page for `net`); `docs/tasks.md` gains its lines; `docs/design/net.md` is brought in line with Decided below; `tools/doccheck.sh` reports nothing new | P0 |
+
+## Milestones
+
+1. **The seam and the stream** (Q1, Q2, N12): in `platform` alone, with no `net`. A
+   provider and a stream backend written in the tests prove both. Every existing I/O
+   test passes untouched. `net_wait_many`.
+2. **The thread and lookups** (N13, N15, M1's counters): the module, the provider, the
+   thread, `Inline`, the seam for a lookup's answer.
+3. **Connections** (N17, N16 by address, N20's peer): connect to an address, the
+   stream's two ends on the thread, backpressure, half-close, close.
+4. **Connect by name** (N16): the race, the deadline, the log line, the blocking twin.
+5. **Listeners, splice, alerts** (N18, N19, N22); then the soak, which wants all of it.
+6. **Visible and measured** (N21, W5, M1, W3's table). The numbers decide milestone 7
+   (Decided 8): within them, go on; outside, **stop for review**.
+7. **The CLI moves** (W3).
+8. **asset_live and goldberg move** (W4).
+
+**Verification.** `kormake test` on linux-debug, linux-dev and linux-ship after every
+milestone, every suite (`ninja -k 0`). `platform`, `net` and `cli` under `--sanitize
+address,undefined` and under `--sanitize thread` after every milestone from the first:
+this slice is a thread and lock-free queues. The soak ten minutes under each after
+milestone 5 and again after 7. `--no-unity` in all three configurations.
+`tools/determinism-check.sh` and `tools/render-gate.sh linux` after milestone 1 (it
+changes `io.cc`, which every game links) and after 7 and 8.
+
+By hand, once, into Status: a connect by name to a real host of both families; the
+same with IPv6 routed to nowhere, to see the quarter second; `strace -f -c` of a
+streaming run, the main thread's calls; `nc` and `nc -N` against a CLI on the queue
+over both loopback addresses; goldberg's watch and a dev build reloading through it.
+
+The Win32 half of `net_wait_many` is written and not built. Nothing else in this slice
+has an OS half of its own.
+
+## Decided
+
+Dec 3, 2026, at review. The first three in the first pass, the rest in the second.
+
+1. **One queue.** No `NetQueue`: `IoQueue` is the abstraction, and the network is a
+   provider under it. The design's "a thread per queue" becomes "a net thread on the
+   queue".
+2. **A stream is the queue's, not `net`'s.** The holder of a handle does not care
+   whether a socket, a TLS session or a pipe is behind it.
+3. **Nothing on the main thread that does not have to be there.** [The main
+   thread](#the-main-thread) is the list, and M1 holds the slice to it.
+4. **`net_connect_now(host, ...)` gives a blocking stream**, `NetStream`, not a
+   `NetSocket`: TLS goes behind it in slice 3 with no signature changed. The draft had
+   a `NetSocket`.
+5. **A queued lookup's `getaddrinfo` runs on a helper thread of the platform's**,
+   through a `net_lookup_start` that does not wait. Not a lane on the task workers, as
+   the design had it: the platform starts no workers unless asked, and a lookup would
+   have held a worker and a helper both.
+6. **How a stream's queues are allocated is measured, then decided**: whole at their
+   limits, or the inbound one in steps. By the net thread either way.
+7. **`net_listen` is a request.** The bind is off the main thread and the port is known
+   a pump later; the CLI's log line and goldberg's port file wait for the completion.
+8. **The CLI moves if the numbers hold**: no more than 40 KB in ship, no thread without
+   `--cli-port`, no more idle wakeups, a round trip no worse than a tick, less
+   main-thread time with a session streaming. Otherwise back to review.
+9. **The scripted peer is a public header of `net`'s** that only tests include.
+10. **`drain(owner)` closes the owner's streams and listeners**, through the provider's
+    `owner_gone`. An owner that drains is going away.
+11. **A Windows catch-up comes before slice 3.** After this slice two slices of Win32
+    code are written and never compiled, and SChannel cannot be written blind.
+
+## Status
+
+Not started.
