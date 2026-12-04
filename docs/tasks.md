@@ -137,4 +137,5 @@ the [module catalog](README.md#modules) has everything.
 - **Bring a Mixamo character and its clips into a game:** `tools/mixamo-import.py` (run in Blender), then [goldberg](../tools/goldberg/README.md#converters)'s `.blend` or a committed `.glb`; warren's `assets/hero/make_hero.sh`
 - **Look at a model's clips and its skeleton:** [viewer3](../tools/viewer3/README.md), N, C, B, Space and the arrows; the panel's Skeleton
 - **Find the row of a model's node by name:** [model3](../modules/model3/README.md), `model3_spawn`'s `nodes`, `model3_node`
-- **Skinned drawing, particles, shadows:** planned in [the 3D roadmap](PRDs/3D-Roadmap.md); physics and more animation types are on the roadmap in [the project README](../README.md)
+- **Draw a skinned character, posed by its clips:** [anim3](../modules/anim3/README.md#how-it-works), an `Animator3` on the row `Skin3` names; [model3](../modules/model3/README.md), `model3_spawn`; [warren](../examples/warren/README.md) for a character with a sword, idling, walking, running and swinging
+- **Particles, shadows:** planned in [the 3D roadmap](PRDs/3D-Roadmap.md); physics and more animation types are on the roadmap in [the project README](../README.md)

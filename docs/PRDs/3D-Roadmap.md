@@ -259,7 +259,8 @@ clustered light list).
   **Rigid** parts are joints with a weight of one, or nodes animated directly with no
   skin.
 - **Clips** are glTF's: translation, rotation (quaternions) and scale tracks, step or
-  linear (slerp for rotation). Cubic later.
+  linear (nlerp for rotation: keys a frame apart are within a fraction of a degree of
+  slerp). Cubic later.
 - **A player** blends at least two clips: crossfades between states, and a clip over
   another on a mask of joints later.
 - **Sockets**: a named joint another entity can be parented to, so a sword stays in a hand.
@@ -445,7 +446,8 @@ surprises, the next slice starts on Linux when one closes there, and the ports c
    in Tiled from a Blender kit, a click on the ground walks it there around the walls by
    the navmesh, a ray picks what's under the mouse, and a replay of it hashes the same on
    Linux, Windows and macOS.
-4. **Skins** ([3D-Slice-4-PRD.md](3D-Slice-4-PRD.md); draft). Skins, clips, the player with crossfades, sockets, GPU and CPU skinning, poses
+4. **Skins** ([3D-Slice-4-PRD.md](3D-Slice-4-PRD.md); closed on Linux Dec 4, D3D12, Metal,
+   Windows and macOS to come). Skins, clips, the player with crossfades, sockets, GPU and CPU skinning, poses
    in the sim when asked.
    *Done when* a Mixamo character, through Blender, walks and runs with a crossfade and
    carries a sword in its hand, the same on every backend.
@@ -564,6 +566,25 @@ Dec 3, 2026, at slice 3's close on Linux (`3D-Slice-3-PRD.md`, `docs/design/coll
   by ear.
 - **1,000 character controllers are 3.9 ms a tick** against a level of 3,540 triangles; the
   casts against the static world are most of it.
+
+## Found in slice 4
+
+Dec 4, 2026, at slice 4's close on Linux (`3D-Slice-4-PRD.md`, `docs/design/anim3-notes.md`):
+
+- **Animation is a module of its own** (`anim3`), not `anim` grown; clips live in `.mok`,
+  and a file of clips with no mesh is a library bound to a model by joint name.
+- **A skinned mesh is drawn at its model's root**, as glTF has it, whatever node it hangs
+  from; its vertices and its palette are in the model's space.
+- **Skinning is a flag on the quantized pipeline**, not pipelines of its own: a second
+  vertex stream of 8 bytes and a palette of joint matrices a frame. On Vulkan it costs the
+  GPU about 2 ms for 1,000 characters of 32,000 triangles; the triangles are the frame.
+- **The pose drawn is the CPU's largest cost after collision** at 1,000 characters (8 ms a
+  frame, on the main thread, one after another). Spreading it over the workers is where
+  a crowd would go next.
+- **A socket from the sim's pose is drawn along the chord** between ticks: a fast swing
+  strays a few pixels from the drawn hand. A cosmetic socket is the fix where it shows.
+- **A Mixamo character comes in through Blender by a script**, which also takes the root
+  motion out and makes the material plain; the engine never reads FBX.
 
 ## Open
 

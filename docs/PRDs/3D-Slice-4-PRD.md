@@ -529,14 +529,34 @@ Turned while it was built (milestone 5):
   swings) and must match those. (arcfire's replays are matched the old way: whether they say they ended
   was not looked at.)
 
+At the close on Linux (milestone 6; the numbers are in `docs/design/anim3-notes.md`):
+
+- **The clips are larger in the `.mok` than in the glTF** (604 KB against 450 KB for the
+  hero's four): each track keeps its own key times, where glTF shares a clip's, and Blender
+  writes every channel of every joint, 272 of the 624 tracks never moving. Folding those
+  and sharing the times would make 288 KB. Measured, not built (decision 10).
+- **nlerp between keys is enough** (decision 5): over every span of the hero's clips it is
+  within 0.13° of slerp.
+- **The socket is not a tick behind; it cuts the curve.** The sword is drawn between the
+  sim's poses along the chord, the hand on the clip's curve at the frame's time: in the
+  swing the grip strays up to 25 mm and the blade's tip 64 mm, two and four pixels at
+  warren's camera, for a frame or two. A cosmetic socket (decision 8) waits for a game
+  where it shows.
+- **A pose in the sim is about 3 µs** (65 joints, mid-fade, a hand placed; 1,000 in 2.4 to
+  3.5 ms, dev and ship); **a pose drawn about 8 to 11 µs** (every joint, and the palette).
+- **The hero cooks in 0.31 s cold and 3 ms warm**; its import from Mixamo's FBX files
+  through Blender takes 3.1 s and makes the same `.glb` twice.
+
 - [ ] Blender's exporter's bytes for armatures and actions from one Blender version to the
       next: measured in milestone 1 and again at the next Blender; if they differ, the committed
       `.glb` (as the kit's) is what the build cooks, and the `.blend` is the source by hand.
 - [x] Mixamo's files committed (Dec 3): yes, with a license note beside them; attribution
       not required.
-- [ ] Whether nlerp between keys is enough (above, 5).
-- [ ] How far the socket lags the drawn hand at 60 Hz, and whether that wants a cosmetic
-      socket (above, 8).
-- [ ] The gallery's measure for skinned triangles: the CPU's float blend against the GPU's
-      may differ more at the joints than slice 2's shading did; found by trying, as the
-      measure always has been.
+- [x] Whether nlerp between keys is enough (above, 5): yes, within 0.13° of slerp on the
+      hero's clips (Dec 4, milestone 6).
+- [x] How far the socket lags the drawn hand at 60 Hz (above, 8): it does not lag; it cuts
+      the curve, by up to 25 mm at the grip in the swing. No cosmetic socket yet (Dec 4,
+      milestone 6).
+- [x] The gallery's measure for skinned triangles: `skin3` is within it, Vulkan's and the
+      CPU's pictures of the rig, and the hero's on both by eye and by the pixel (Dec 4,
+      milestones 3 and 4).

@@ -103,7 +103,11 @@ Header `korvid/anim3/anim3.h` (and `korvid/anim3/module.h` for the module record
 - **Composition is `scene3`'s**: under a non-uniform scale the child keeps its parent's
   scale along its own axes, as `placement3_compose` does.
 - **A pose costs about 2.4 µs** for a 65-joint skeleton mid-fade (two clips of 130 tracks
-  of 30 keys each, a hand placed), on the slice's laptop.
+  of 30 keys each, a hand placed), on the slice's laptop; **a pose drawn** (every joint,
+  and the palette) 8 to 11 µs, on the main thread.
+- **A socket is drawn along the chord between ticks**, the skin at the frame's own time: in
+  a fast swing the socketed row strays from the drawn joint by a few centimeters for a
+  frame or two.
 
 ## Not in this module
 
@@ -117,4 +121,4 @@ cubic interpolation, more than two clips at once, events inside clips, state mac
 ## See also
 
 [model3](../model3/README.md) (the clips' records), [mok](../mok/README.md) (the file),
-`docs/PRDs/3D-Slice-4-PRD.md`.
+`docs/PRDs/3D-Slice-4-PRD.md`, [the slice's notes and numbers](../../docs/design/anim3-notes.md).
