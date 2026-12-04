@@ -367,7 +367,7 @@ be `net`'s; two backends meeting is for the slice that has two.
 
 ### The scripted peer, and faults (N20)
 
-A header for tests, `korvid/net/peer.h` (Decided 9), used here and by the TLS and HTTP
+A header for tests, `korvid/net_peer/peer.h` (Decided 9), used here and by the TLS and HTTP
 slices.
 
 - **A peer in the process** on a loopback port, run from a script: `expect` these
@@ -654,7 +654,7 @@ Dec 3, 2026, at review. The first three in the first pass, the rest in the secon
   closed and the stream stays the holder's until it closes. A failure is the stream's
   error (`Err::Reset` for a reset). `close` hands what is queued to the thread, which
   sends it for 5 seconds at most, then closes and releases.
-- **The scripted peer**, `korvid/net/peer.h` (Decided 9): expect, send (in pieces, or cut
+- **The scripted peer**, `korvid/net_peer/peer.h` (Decided 9): expect, send (in pieces, or cut
   at a point), source and sink of a pattern, echo, wait, shut, close, reset, expect the
   end; faults `accept_after`, `cut_after`, `reset`, `never_reads`;
   `net_peer_every_split`. `NetSocket::close_reset` is new in `platform` for it. It is in

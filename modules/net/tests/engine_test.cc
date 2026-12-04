@@ -3,7 +3,7 @@
 // its entity while it has something unread, and a loop asleep in platform_wait is woken by
 // the thread when the bytes come.
 #include "korvid/net/net.h"
-#include "korvid/net/peer.h"
+#include "korvid/net_peer/peer.h"
 #include "korvid/platform/alert.h"
 #include "korvid/platform/module.h"
 #include "korvid/core/atomic.h"
