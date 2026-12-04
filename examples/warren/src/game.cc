@@ -276,12 +276,17 @@ void warren_walk(TickContext& ctx) {
 
     // The click: a ray in the world, cast here against the colliders. A prop is picked; the
     // lift is somewhere to walk onto (the navmesh has a hole where it is: the way goes to
-    // the edge, then straight on); the ground is somewhere to walk to.
+    // the edge, then straight on, or from on it straight across); the ground is somewhere to
+    // walk to.
     const Pointer3* pointer = ctx.resource<const Pointer3>("camera3.pointer");
     if (actions && pointer && pointer->over > 0.0f && action_pressed(*actions, actions->find("click"))) {
         Hit3 hit = collision3_ray(ctx, pointer->ray, 200.0f, L_WORLD | L_PROP | L_LIFT, g.player);
         if (hit.hit && !hit.world && hit.entity == g.lift) {
-            route_to(ctx, g, feet, hit.point, &g.route);
+            // Already on it: straight across. The navmesh has no lift, so a way from here
+            // would start at its edge, off the lift, and come back on.
+            const Character3* legs = players.get<Character3>(g.player);
+            if (legs && legs->ground == g.lift) g.route.count = 0, g.route.next = 0;
+            else route_to(ctx, g, feet, hit.point, &g.route);
             if (g.route.count < kCorners) g.route.corners[g.route.count++] = hit.point;
         } else if (hit.hit && !hit.world) {
             for (u32 i = 0; i < g.prop_count; ++i)
