@@ -7,6 +7,7 @@
 #include "korvid/platform_hid/host_window.h"
 #include "korvid/platform_hid/input.h"
 #include "korvid/platform_hid/module.h"
+#include "korvid/platform_hid/values.h"
 #include "korvid/render/renderer.h"
 #include "korvid/render3/render3.h"
 #include "korvid/scene3/transform3.h"
@@ -31,6 +32,7 @@ struct Camera3State {
     Camera3    camera;
     Pointer3   pointer;
     FreeCamera free;
+    u32        pointer_value = KV_INPUT_VALUE_NONE; // the pointer as an input value: a replay's stands in
     View3      last;  // the view the last frame drew, where the free camera starts
     Debug3View debug = Debug3View::None; // F7's, over the camera's
     bool       f7_was = false;
@@ -145,17 +147,25 @@ void camera3_view(TickContext& ctx) {
 }
 
 // Phase Input, after the sample: the pointer as a ray in the world, from the mouse the sim
-// sampled and the view the last frame drew.
-void camera3_pointer(TickContext& ctx) {
+// sampled and the view the last frame drew. It goes through platform_hid's input values,
+// which makes it input: a recording keeps it, and a replay's value comes back in its place.
+void pointer_sample(TickContext& ctx) {
     Camera3State& s = ctx.state_as<Camera3State>();
     const Input* in = ctx.resource<const Input>("input.state");
     HostWindow* w = platform_window_by_id(*ctx.engine, 0);
-    s.pointer.over = 0.0f;
-    if (!in || !w || !w->width() || !w->height()) return;
-    const MouseState& m = in->sampled.mouse;
-    if (m.window != 0 || m.x < 0.0f || m.y < 0.0f || m.x >= (f32)w->width() || m.y >= (f32)w->height()) return;
-    s.pointer.ray = camera3_ray(s.last, m.x, m.y, (f32)w->width(), (f32)w->height());
-    s.pointer.over = 1.0f;
+    Pointer3 p = s.pointer; // away from the view, the ray stays the last one that was
+    p.over = 0.0f;
+    if (in && w && w->width() && w->height()) {
+        const MouseState& m = in->sampled.mouse;
+        if (m.window == 0 && m.x >= 0.0f && m.y >= 0.0f && m.x < (f32)w->width() && m.y < (f32)w->height()) {
+            p.ray = camera3_ray(s.last, m.x, m.y, (f32)w->width(), (f32)w->height());
+            p.over = 1.0f;
+        }
+    }
+    f32 v[7] = {p.ray.origin.x, p.ray.origin.y, p.ray.origin.z, p.ray.dir.x, p.ray.dir.y, p.ray.dir.z, p.over};
+    if (InputValues* values = ctx.resource<InputValues>("input.values")) input_value_sample(*values, s.pointer_value, v);
+    s.pointer.ray = ray3{point3{v[0], v[1], v[2]}, vec3{v[3], v[4], v[5]}};
+    s.pointer.over = v[6];
 }
 
 bool camera3_startup(Engine& engine, ModuleInstance& self) {
@@ -163,13 +173,14 @@ bool camera3_startup(Engine& engine, ModuleInstance& self) {
     if (!s) return false;
     if (!engine_publish(engine, self, ".camera", &s->camera)) return false;
     if (!engine_publish(engine, self, ".pointer", &s->pointer)) return false;
+    s->pointer_value = input_value(engine, "camera3.pointer", 7);
     self.set_state(s);
     return true;
 }
 
 constinit const ResourceDesc k_resources[] = {{".camera"}, {".pointer"}}; // the pointer is input: no field table, so not hashed
 constinit const SystemDesc   k_systems[]   = {
-    {.name = ".pointer", .phase = Phase::Input, .fn = camera3_pointer, .reads = "input.state", .writes = ".pointer", .after = "input.sample", .main_thread = true},
+    {.name = ".pointer", .phase = Phase::Input, .fn = pointer_sample, .reads = "input.state", .writes = ".pointer, input.values", .after = "input.sample", .main_thread = true},
     {.name = ".view", .phase = Phase::Frame, .fn = camera3_view, .reads = ".camera, *[Transform3].Transform3, input.state", .main_thread = true},
 };
 
@@ -228,6 +239,11 @@ View3 camera3_resolve(Engine& e, const Camera3& cam, f32 alpha) {
 Camera3* camera3_camera(Engine& e) {
     Camera3State* s = engine_module_state_as<Camera3State>(e, "camera3");
     return s ? &s->camera : nullptr;
+}
+
+const Pointer3* camera3_pointer(Engine& e) {
+    Camera3State* s = engine_module_state_as<Camera3State>(e, "camera3");
+    return s ? &s->pointer : nullptr;
 }
 
 Debug3View camera3_debug(Engine& e) {

@@ -76,6 +76,7 @@ struct FrameLoopConfig {
     Span<const char* const> flags = {};   // boolean flags the game accepts ("--demo"); frameloop_flag says which were given
     Span<const char* const> options = {}; // flags the game accepts that take a value ("--dial"), each as often as it likes; frameloop_option
     Span<const char* const> recorded_actions = {}; // the actions --record keeps and --replay drives: the gameplay ones, not pause or quit
+    Span<const char* const> recorded_values = {};  // the input values (korvid/platform_hid/values.h) it keeps and drives beside them: "camera3.pointer"
     EngineConfig engine = {};             // heaps and which module lives in which
     Pacing      pacing = Pacing::Continuous;  // --pacing demand|continuous|decoupled
 };

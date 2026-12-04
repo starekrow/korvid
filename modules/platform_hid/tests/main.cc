@@ -4,6 +4,7 @@
 
 void test_keymap(kv::TestCtx&);
 void test_actions(kv::TestCtx&);
+void test_values(kv::TestCtx&);
 void test_text_events(kv::TestCtx&);
 void test_window_parts(kv::TestCtx&);
 void test_popups(kv::TestCtx&);
@@ -14,6 +15,7 @@ int main() {
     kv::TestCtx c;
     test_keymap(c);
     test_actions(c);
+    test_values(c);
     test_text_events(c);
     test_window_parts(c);
     test_popups(c);

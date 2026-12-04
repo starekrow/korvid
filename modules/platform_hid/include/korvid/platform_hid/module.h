@@ -11,6 +11,7 @@
 #pragma once
 #include "korvid/core/module.h"
 #include "korvid/platform_hid/actions.h"
+#include "korvid/platform_hid/values.h"
 #include "korvid/platform_hid/events.h"
 #include "korvid/platform_hid/host_window.h"
 #include "korvid/platform_hid/input.h"
@@ -35,6 +36,7 @@ struct HidState {
     Input        input;    // raw at frame rate, sampled per tick
     HostWindow   windows[KV_WINDOWS]; // by id; [0] is the main one. Each closed at module shutdown
     InputActions actions;  // what the game named, from the sampled input each tick
+    InputValues  values;   // input that is not an action (korvid/platform_hid/values.h)
     u32          text_requests = 0; // platform_text_input's count
     char         text_override[KV_INPUT_TEXT_MAX] = {}; // input_text_override's, for the next sample
     u32          text_override_len = 0, text_override_backspaces = 0;

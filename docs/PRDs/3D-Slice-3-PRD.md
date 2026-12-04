@@ -211,9 +211,9 @@ sees a pixel or a window: a Sim system casts the ray when the click's action goe
 recording carries the ray beside the actions, and a replay writes it back, so it hashes the
 same at any window size, on any renderer, or with none.
 
-For that, a recording gains values: `FrameLoopConfig::recorded_values` names resources of
-plain floats (here `camera3.pointer`), written to the file on the ticks they change, as an
-action's state is. `frameloop` learns nothing of 3D by it.
+For that, a recording gains values: `FrameLoopConfig::recorded_values` names input values
+(`platform_hid`'s, a few floats each; here `camera3.pointer`), written to the file on the
+ticks they change, as an action's state is. `frameloop` learns nothing of 3D by it.
 
 Picking by a model's drawn triangles is not built: what can be clicked has a collider.
 
@@ -455,16 +455,14 @@ Choices the draft made that the slice can still turn:
 
 - [x] What the sim casts a pick from: a ray in world space, made at the frame and recorded
       as input (Dec 3; "Queries", above).
-- [ ] How a recording carries `camera3.pointer` (TW7a's second half; milestone 2 built the
-      ray and the resource, not this). `frameloop` cannot do it as drafted without core
-      changing: a system's reads and writes are declared at compile time and it reaches a
-      resource by its type, and `frameloop` knows neither the name (it is the game's
-      config) nor the type (it is `camera3`'s). Three ways, none taken: `frameloop` adds a
-      module record it builds at start from `recorded_values`, with a PreSim system that
-      core lets reach a resource as bytes; a resource declares itself recorded input
-      (`ResourceDesc`) and core hands `frameloop` the list between Input and PreSim; or
-      values go beside the actions in `platform_hid`, overridden on a replay as actions
-      are. Until then a replay of a game that casts the pointer casts the live mouse's ray.
+- [x] How a recording carries `camera3.pointer`: as an input value in `platform_hid`
+      (Dec 3). As first drafted, `frameloop` would have read and written a resource whose
+      name is the game's config and whose type is `camera3`'s, and a system's sets are
+      declared at compile time and its resources reached by type. So values sit beside the
+      actions instead (`korvid/platform_hid/values.h`, the resource `input.values`):
+      `camera3` samples the ray through it each tick and keeps the value in effect in
+      `camera3.pointer`, which is what the sim reads; `frameloop` records `input.values`
+      by name (`recorded_values`) and a replay overrides them as it does actions.
 - [ ] Recast's bake on three platforms: assumed to give the same bytes once its math is the
       engine's (Dec 3), and not looked into until milestone 8 compares the hashes. If it
       does not, that milestone finds it.

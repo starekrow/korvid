@@ -8,6 +8,7 @@
 #include "korvid/core/engine.h"
 #include "korvid/platform/module.h"
 #include "korvid/platform_hid/module.h"
+#include "korvid/platform_hid/values.h"
 #include "korvid/core/test.h"
 
 namespace {
@@ -73,7 +74,17 @@ void test_camera3(kv::TestCtx& c) {
     cam.placement = placement3_at(point3{7, 7, 7});
     KV_CHECK(c, camera3_resolve(e, cam, 0.5f).position == (point3{7, 7, 7}));
     KV_CHECK(c, camera3_camera(e) && !camera3_free(e));
-    // With no window the pointer is over nothing.
+    // The pointer. With no window it is over nothing. It is an input value, so what a replay
+    // overrides it with is what the sim reads next tick, in place of the devices'.
     KV_CHECK(c, engine_resource_id(e, "camera3.pointer") != 0);
+    const Pointer3* ptr = camera3_pointer(e);
+    engine_frame(e, e.clock.tick_dt);
+    KV_CHECK(c, ptr->over == 0.0f);
+    const f32 recorded[7] = {1, 2, 3, 0, -1, 0, 1};
+    input_value_override(e, "camera3.pointer", recorded, 7);
+    engine_frame(e, e.clock.tick_dt);
+    KV_CHECK(c, ptr->over == 1.0f && ptr->ray.origin == (point3{1, 2, 3}) && ptr->ray.dir == (vec3{0, -1, 0}));
+    engine_frame(e, e.clock.tick_dt); // the override was for one tick: the devices' again, the ray the last that was
+    KV_CHECK(c, ptr->over == 0.0f && ptr->ray.origin == (point3{1, 2, 3}));
     engine_shutdown(e);
 }

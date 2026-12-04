@@ -8,15 +8,21 @@
 // options as given, and what the game adds (frameloop_record_note: the flags that start
 // the run it chose from a menu), so a replay starts the same run.
 //
+// Beside the actions it writes the input values the game names in recorded_values
+// (korvid/platform_hid/values.h: input that is floats, such as the pointer as a ray in the
+// world), as changes too, taken after the systems that sample them.
+//
 // `--replay FILE` takes the header's game arguments as if given, sets the named actions
-// from the file before each sim tick's sample (the game's pilots, asked
+// and values from the file before each sim tick's sample (the game's pilots, asked
 // frameloop_replaying, stand down), leaves the rest live so a viewer can pause and quit,
 // compares the hash every 60 ticks, logs the first tick that differs, and at the file's
 // end says whether every hash matched.
 //
 // The file (.kvr): "KVR1", a u32 header length, the header (lines: `exe NAME`, `arg TOKEN`,
 // `action NAME`), then records, each a varint of ticks since the last and a byte: 1, an
-// action (u8 index, u8 down, f32 x, f32 y); 2, a hash (u64); 3, the end. Little-endian.
+// action (u8 index, u8 down, f32 x, f32 y); 2, a hash (u64); 3, the end; 4, a value (u8
+// index, u8 count, count f32). The header also has `value NAME` lines. Little-endian. A
+// file from before values has none and reads as it did.
 // The frame loop reads and writes it with the platform's blocking I/O, at startup and at
 // shutdown: it is a developer's file, outside the run's I/O queue.
 #include "frameloop_internal.h"
@@ -26,6 +32,7 @@
 #include "korvid/core/memory.h"
 #include "korvid/platform/io.h"
 #include "korvid/platform_hid/actions.h"
+#include "korvid/platform_hid/values.h"
 #include <string.h>
 
 namespace kv {
@@ -34,7 +41,7 @@ namespace {
 
 constexpr u32 kHashEvery = 60;
 constexpr u32 kMaxArgs = 64, kMaxRecorded = 16;
-enum : u8 { kRecAction = 1, kRecHash = 2, kRecEnd = 3 };
+enum : u8 { kRecAction = 1, kRecHash = 2, kRecEnd = 3, kRecValue = 4 };
 
 struct ActionValue { bool down; vec2 axis; };
 
@@ -50,6 +57,9 @@ struct Replay {
     u32         action_count = 0;
     bool        resolved = false;
     ActionValue last[kMaxRecorded] = {};
+    // The values, by the config's names: what was last written or read, and whether any was.
+    f32         value[KV_INPUT_VALUES][KV_INPUT_VALUE_FLOATS] = {};
+    u8          value_count[KV_INPUT_VALUES] = {}; // floats; 0: none yet
     // The records: being written, or read.
     u8*         data = nullptr;
     usize       len = 0, cap = 0, at = 0;
@@ -111,7 +121,7 @@ bool resolve(Engine& e) {
     if (g_rep.resolved) return true;
     const InputActions* a = input_actions_get(e);
     Span<const char* const> names = frameloop_config(e).recorded_actions;
-    if (!a || !names.len) return false;
+    if (!a || (!names.len && !frameloop_config(e).recorded_values.len)) return false;
     g_rep.action_count = names.len < kMaxRecorded ? names.len : kMaxRecorded;
     for (u32 i = 0; i < g_rep.action_count; ++i) {
         g_rep.ids[i] = a->find(names[i]);
@@ -221,6 +231,22 @@ void replay_record(TickContext& ctx) {
         put(&down, 1);
         put(&v.axis.x, 4);
         put(&v.axis.y, 4);
+    }    // The values, as their systems sampled them this tick: by their bits, so a NaN or a
+    // negative zero is a change like any other.
+    const InputValues& vals = *ctx.resource<const InputValues>("input.values");
+    Span<const char* const> names = frameloop_config(*ctx.engine).recorded_values;
+    for (u32 i = 0; i < names.len && i < KV_INPUT_VALUES; ++i) {
+        u32 id = vals.find(names[i]);
+        if (id == KV_INPUT_VALUE_NONE) continue;
+        const InputValue& v = vals.values[id];
+        if (g_rep.value_count[i] == v.count && !memcmp(g_rep.value[i], v.v, v.count * sizeof(f32))) continue;
+        memcpy(g_rep.value[i], v.v, v.count * sizeof(f32));
+        g_rep.value_count[i] = (u8)v.count;
+        put_record(t, kRecValue);
+        u8 idx = (u8)i, count = (u8)v.count;
+        put(&idx, 1);
+        put(&count, 1);
+        put(v.v, v.count * sizeof(f32));
     }
 }
 
@@ -244,6 +270,11 @@ void replay_play(TickContext& ctx) {
             vec2 axis{0, 0};
             if (!get(&idx, 1) || !get(&down, 1) || !get(&axis.x, 4) || !get(&axis.y, 4)) { g_rep.ended = true; break; }
             if (idx < g_rep.action_count) g_rep.last[idx] = ActionValue{down != 0, axis};
+        } else if (type == kRecValue) {
+            u8 idx = 0, count = 0;
+            f32 v[KV_INPUT_VALUE_FLOATS] = {};
+            if (!get(&idx, 1) || !get(&count, 1) || count > KV_INPUT_VALUE_FLOATS || !get(v, count * sizeof(f32))) { g_rep.ended = true; break; }
+            if (idx < KV_INPUT_VALUES) { memcpy(g_rep.value[idx], v, sizeof v); g_rep.value_count[idx] = count; }
         } else if (type == kRecHash) {
             u64 want = 0;
             if (!get(&want, 8)) { g_rep.ended = true; break; }
@@ -266,6 +297,9 @@ void replay_play(TickContext& ctx) {
     Span<const char* const> names = frameloop_config(e).recorded_actions;
     for (u32 i = 0; i < g_rep.action_count; ++i)
         if (g_rep.ids[i] != KV_ACTION_NONE) input_action_override_exact(e, names[i], g_rep.last[i].down, g_rep.last[i].axis);
+    Span<const char* const> values = frameloop_config(e).recorded_values;
+    for (u32 i = 0; i < values.len && i < KV_INPUT_VALUES; ++i)
+        if (g_rep.value_count[i]) input_value_override(e, values[i], g_rep.value[i], g_rep.value_count[i]);
 }
 
 // A fresh sim: the recording is of the run that begins now.
@@ -274,6 +308,7 @@ void replay_on_sim_reset(TickContext&, Span<const SimReset>) {
     g_rep.len = 0;
     g_rep.last_tick = 0;
     for (ActionValue& v : g_rep.last) v = ActionValue{};
+    memset(g_rep.value_count, 0, sizeof g_rep.value_count);
 }
 
 void replay_finish(Engine& e) {
@@ -284,6 +319,8 @@ void replay_finish(Engine& e) {
         for (u32 i = 0; i < g_rep.arg_count && n < sizeof header; ++i) n += (usize)format(header + n, sizeof header - n, "arg %s\n", g_rep.args[i]);
         Span<const char* const> names = frameloop_config(e).recorded_actions;
         for (u32 i = 0; i < names.len && n < sizeof header; ++i) n += (usize)format(header + n, sizeof header - n, "action %s\n", names[i]);
+        Span<const char* const> values = frameloop_config(e).recorded_values;
+        for (u32 i = 0; i < values.len && n < sizeof header; ++i) n += (usize)format(header + n, sizeof header - n, "value %s\n", values[i]);
         if (n > sizeof header) n = sizeof header;
         IoFileWriter w;
         u32 hl = (u32)n;

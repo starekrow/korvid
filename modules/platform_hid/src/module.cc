@@ -87,6 +87,7 @@ bool hid_startup(Engine& engine, ModuleInstance& self) {
     // outside the schedule (the frame loop, startup).
     if (!engine_publish(engine, self, "input.state", &s->input) ||
         !engine_publish(engine, self, "input.actions", &s->actions) ||
+        !engine_publish(engine, self, "input.values", &s->values) ||
         !engine_publish(engine, self, ".window", &s->windows[0])) return false;
     PlatformWaiter w{hid_wait, hid_wake, s};
     platform_set_waiter(engine, &w);
@@ -203,7 +204,7 @@ constinit const EventTypeDesc k_events[] = {
     KV_EVENT(PadButtonDown),
     KV_EVENT(PadButtonUp),
 };
-constinit const ResourceDesc k_resources[] = {{"input.state"}, {"input.actions"}, {".window"}};
+constinit const ResourceDesc k_resources[] = {{"input.state"}, {"input.actions"}, {"input.values"}, {".window"}};
 // `type TEXT...`: typed text for the next sample, the words joined by spaces; `\n` ends a
 // line (a field submits).
 void cli_type(CliContext& ctx, Span<const char* const> args) {

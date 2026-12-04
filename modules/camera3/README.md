@@ -63,7 +63,7 @@ Header `korvid/camera3/camera3.h`:
 | `camera3_resolve(engine, cam, alpha)` | function | the `View3` a frame draws |
 | `camera3_ray(view, x, y, width, height)` | function | the world ray through a pixel of a view |
 | `Pointer3` | record | `ray`, `over`: the pointer for the sim, the resource `camera3.pointer` |
-| `camera3_camera(engine)`, `camera3_free(engine)` | functions | the resource outside the schedule; whether the free camera has the view |
+| `camera3_camera(engine)`, `camera3_pointer(engine)`, `camera3_free(engine)` | functions | the resources outside the schedule; whether the free camera has the view |
 | `camera3_debug(engine)` | function | the debug view F7 chose (None: the camera's own) |
 
 Header `korvid/camera3/module.h`: `camera3_module`.
@@ -71,16 +71,17 @@ Header `korvid/camera3/module.h`: `camera3_module`.
 What the module registers with the engine: resources `camera3.camera` and `camera3.pointer`;
 systems `camera3.view` (Frame, main thread; reads `camera3.camera`,
 `*[Transform3].Transform3`, `input.state`) and `camera3.pointer` (Input, main thread, after
-`input.sample`; reads `input.state`, writes `camera3.pointer`).
+`input.sample`; reads `input.state`, writes `camera3.pointer` and `input.values`).
 
 ## Behaviour worth knowing
 
 - **The camera is not hashed.** It is presentation; a game that steers the sim by it keeps
   what it needs in its own state.
-- **The pointer is input, and is not recorded yet.** It is not hashed, as the actions are
-  not. A recording (`--record`) does not carry it: a replay of a game that casts it would
-  cast the live mouse's ray. Recorded values are planned
-  ([3D slice 3](../../docs/PRDs/3D-Slice-3-PRD.md), TW7a) and not built.
+- **The pointer is input.** It is not hashed, as the actions are not, and it is sampled
+  through `platform_hid`'s input values (`"camera3.pointer"`, seven floats: the ray's
+  origin and direction, and `over`). A game that casts it names it in
+  `FrameLoopConfig::recorded_values`, and a recording then carries the ray: a replay casts
+  what the recording's player pointed at, at any window size, on any renderer, or with none.
 - **The ray is the last frame's view.** Under a free camera (F8) it is the free camera's:
   what is under the pointer is what the ray goes through.
 - **One view a frame.** Slice 5 draws several.

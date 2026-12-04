@@ -485,7 +485,8 @@ constinit const SystemDesc    k_systems[] = {
     {.name = ".exit", .phase = Phase::PreSim, .fn = frameloop_exit, .reads = "input.state, CloseRequested", .emits = "ExitRequested", .runs = RunWhen::Always},
     // Recording and replay (replay.cc), sim ticks only: what the sample made of the named
     // actions; the file's actions before the sample.
-    {.name = ".record", .phase = Phase::Input, .fn = replay_record, .reads = "input.actions", .after = "input.sample", .main_thread = true},
+    // It reads input.values, so the schedule puts it after every system that samples one.
+    {.name = ".record", .phase = Phase::Input, .fn = replay_record, .reads = "input.actions, input.values", .after = "input.sample", .main_thread = true},
     {.name = ".replay", .phase = Phase::Input, .fn = replay_play, .before = "input.sample", .main_thread = true},
 };
 constinit const HandlerDesc   k_handlers[] = {

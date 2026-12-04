@@ -1,3 +1,6 @@
 {
-  "rules": [ { "match": "*.py", "meta": { "cook": false } } ]
+  "rules": [
+    { "match": "*.py", "meta": { "cook": false } },
+    { "match": "*.blend", "meta": { "layers": "ground=1, prop=2", "surfaces": "wood=11" } }
+  ]
 }

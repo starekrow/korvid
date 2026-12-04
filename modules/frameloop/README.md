@@ -102,7 +102,10 @@ the config names in `recorded_actions`, for every sim tick since the last fresh 
 stay live. Values are stored as changes, with the state hash every 60 ticks. Paused and
 held ticks are not sim time and record nothing, so menus, a pause, and a disk of any
 speed leave the file unchanged. The header holds the executable's name and the game's
-flags and options as given. For a run a menu chose, add the menu's choices with
+flags and options as given. Input that is not an action goes in `recorded_values`: the
+names of input values (`korvid/platform_hid/values.h`), such as `"camera3.pointer"`, the
+pointer as a ray in the world; they are written as changes too, after the systems that
+sample them, and a replay hands them back in the devices' place. For a run a menu chose, add the menu's choices with
 `frameloop_record_note(e, "--arcade --difficulty hard")`.
 
 `--replay FILE` takes those arguments as if they were given, and sets the named actions
@@ -168,7 +171,7 @@ Header `korvid/frameloop/frameloop.h`:
 
 | name | kind | what |
 |---|---|---|
-| `FrameLoopConfig` | record | `title`, `width`, `height`, `vsync`, `borderless`, `transparent`, `hidden`, `validation`, `renderer`, `cpu_shaders`, `cpu_scale`, `exit_on_close`, `exit_on_escape`, `run_seconds`, `run_ticks`, `clear_color`, `report_every_seconds`, `sprite_rows` (the first size of the renderer's sprite table and the extract's: a game that draws many asks, so the tables never grow mid-run), `touchpad_layout`, `flags`, `options`, `recorded_actions`, `engine` (an `EngineConfig`), `pacing` |
+| `FrameLoopConfig` | record | `title`, `width`, `height`, `vsync`, `borderless`, `transparent`, `hidden`, `validation`, `renderer`, `cpu_shaders`, `cpu_scale`, `exit_on_close`, `exit_on_escape`, `run_seconds`, `run_ticks`, `clear_color`, `report_every_seconds`, `sprite_rows` (the first size of the renderer's sprite table and the extract's: a game that draws many asks, so the tables never grow mid-run), `touchpad_layout`, `flags`, `options`, `recorded_actions`, `recorded_values`, `engine` (an `EngineConfig`), `pacing` |
 | `Pacing` | enum | `Continuous`, `OnDemand`, `Decoupled` |
 | `ExitReason`, `ExitRequested{reason}` | enum, event | `WindowClosed`, `Escape`, `Timer` |
 | `frameloop_main(argc, argv, config)` | function | the whole run; returns the process exit code (2 for a bad option, 1 for a failed init) |

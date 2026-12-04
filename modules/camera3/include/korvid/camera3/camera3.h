@@ -14,7 +14,9 @@
 // "camera3.pointer" (Pointer3) from the mouse the sim sampled and the view the last frame
 // drew, so the ray goes through what the player saw under the pointer. A Sim system reads
 // it (`.reads = "camera3.pointer"`) and casts it when its action goes down
-// (collision3_ray). It is input, like the actions: not part of the state hash.
+// (collision3_ray). It is input, like the actions: not part of the state hash, and sampled
+// through platform_hid's input values ("camera3.pointer", seven floats), so a recording
+// that names it in FrameLoopConfig::recorded_values carries it and a replay hands it back.
 #pragma once
 #include "korvid/core/handle.h"
 #include "korvid/render/types3.h"
@@ -69,6 +71,8 @@ struct Pointer3 {
 
 // The camera, or null if the module is not started. For code outside the schedule.
 Camera3* camera3_camera(Engine& e);
+// The pointer as of the last tick, likewise. Systems read the resource "camera3.pointer".
+const Pointer3* camera3_pointer(Engine& e);
 
 // Whether the free camera (dev and debug builds: F8) has the view now.
 bool camera3_free(Engine& e);

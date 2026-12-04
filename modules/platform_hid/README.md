@@ -295,6 +295,13 @@ Header `korvid/platform_hid/actions.h`: `InputActionDesc`, `ActionKind`, `InputA
 axis)`; queries by id (`InputActions::find(name)`): `action_down`, `action_pressed`,
 `action_released`, `action_axis`, `action_repeat`.
 
+Header `korvid/platform_hid/values.h`: `InputValue`, `InputValues` (the resource
+`input.values`; `InputValues::find(name)`), `input_value(e, name, floats)` (declare one at
+startup), `input_value_sample(values, id, v)` (its owner's sample each tick: `v` goes out as
+the value in effect), `input_value_override(e, name, v, count)` (a replay's or a test's, for
+the next sample), `input_values_get(e)`; `KV_INPUT_VALUES` (8), `KV_INPUT_VALUE_FLOATS` (8),
+`KV_INPUT_VALUE_NONE`.
+
 Header `korvid/platform_hid/module.h`:
 
 | name | kind | what |
@@ -316,6 +323,7 @@ What the module registers with the engine:
 | `WindowResized`, `FocusChanged`, `CloseRequested`, `WindowVisibility`, `KeyDown`, `KeyUp`, `MouseMoved`, `MouseButtonDown`, `MouseButtonUp`, `MouseWheel`, `GamepadConnected`, `GamepadDisconnected`, `PadButtonDown`, `PadButtonUp` | event types | no schemas; none carries an entity |
 | `input.state`, `platform_hid.window` | resources, published | `Input` and `HostWindow`; read them through `ctx.resource<const T>` |
 | `input.actions` | resource, published | the action map and its state this tick |
+| `input.values` | resource, published | input that is not an action: named floats their owners sample each sim tick (`camera3.pointer`) |
 | `input.sample` | system, phase Input, `Always` | writes `input.state` and `input.actions`: raw becomes sampled and the actions follow, on paused ticks too |
 | a pump hook | `platform_pump_add` | the window's events, once per frame |
 | a waiter | `platform_set_waiter` | `platform_wait` waits on the window while it is open |
