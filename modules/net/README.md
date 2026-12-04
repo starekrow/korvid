@@ -42,7 +42,13 @@ priority order. The answer is the completion's `bytes`, a `NetAddrs`, which
 **Connections.** `net_connect` is a request whose completion's `made` is a stream of the
 queue's (`IoQueue::read`, `write`, `room`, `unsent`, `shut_write`, `close`, `stream_info`),
 with `NetSocket`'s contract. Both of its queues are made by the thread before the connect
-completes, and freed by it after the close. The thread receives straight into the
+completes, and freed by it after the close. Each starts at 4 KiB and doubles as it fills, up
+to its limit, so an idle connection holds 8 KiB whatever its limits: the inbound one grown
+by the thread, the outbound one by the holder's write from a buffer the thread puts on
+offer, so the write still allocates nothing. A write bigger than what the stream holds and
+has on offer is refused and asks for enough, and goes once the thread has offered it, a
+moment later. `room()` says what fits now, and asks for the whole limit when it is short
+of it, so a caller that waits for room sees it grow. The thread receives straight into the
 stream's inbound ring and sends straight from its outbound one; it serves a connection
 when the last wait found its socket ready or the holder poked it (bytes into an empty
 outbound queue, room in a full inbound one, `shut_write`, `close`), so an idle connection

@@ -50,10 +50,20 @@ void   io_provider_wake(IoQueue& q);
 // ---- A stream's backend -------------------------------------------------------------------
 // A stream (io.h) is two byte queues, each with one writer and one reader and no lock: the
 // holder writes `out` and reads `in` on the queue's thread; the backend fills `in` and
-// drains `out` on its own. The backend makes the stream, with both queues whole at their
-// limits, hands it to the holder through a completion (io_stream_adopt, then the
-// completion's `made`), and releases it once the holder has closed it, or at its stop.
-// The memory goes with the last of the two.
+// drains `out` on its own. The backend makes the stream, its queues at 4 KiB (or their
+// limits, if less) to grow as they fill, hands it to the holder through a completion
+// (io_stream_adopt, then the completion's `made`), tends it as it serves it
+// (io_stream_tend), and releases it once the holder has closed it, or at its stop. The
+// memory goes with the last of the two.
+//
+// How a queue grows with nobody waiting (net slice 2, Decided 6). `in`: its writer, the
+// backend, copies what is queued into a buffer twice the size and swaps it in; the holder's
+// read counts itself in and out of a buffer (odd while in one), and a buffer swapped out
+// is freed once that count shows no read can still be in it. `out`: its writer is the
+// holder, which must not allocate, so the backend puts a bigger buffer on offer while the
+// holder writes (or asks, by being refused), and a write that does not fit takes it,
+// copies what is queued, and leaves the old one for the backend to free. In both, the
+// positions do not move, so a reader in the old buffer finds the same bytes in either.
 struct IoStream;
 
 struct IoStreamOps {
@@ -72,10 +82,16 @@ struct IoStreamOps {
 constexpr u32 kIoStreamShut   = 1; // shut_write: send what is queued, then the end
 constexpr u32 kIoStreamClosed = 2; // close: send what is queued (the backend's time), then close
 
-// The backend's thread. A stream with its queues allocated whole; null without memory.
+// The backend's thread. A stream with its queues at their start, 4 KiB at most each, to grow
+// to the limits; null without memory.
 // `user` is the backend's for this stream (io_stream_user).
 IoStream* io_stream_make(u32 in_limit, u32 out_limit, const IoStreamOps* ops, void* ops_user, void* user);
 void*     io_stream_user(const IoStream* s);
+// The backend's, each time it serves the stream and is not between a peek and its
+// consume: the buffers the two sides swapped out as their queues grew, freed once no
+// reader can be in them, and a bigger outbound buffer put on offer while the holder writes
+// (io.h, Decided 6). A backend that never calls it gets no growth past the start of `out`.
+void      io_stream_tend(IoStream* s);
 // Whether a stream is one a backend made with these ops: its own, for a call about it.
 bool      io_stream_is(const IoStream* s, const IoStreamOps* ops);
 // The backend's thread. Its `in`: how much more it takes; bytes copied in (no more than

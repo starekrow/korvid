@@ -293,6 +293,7 @@ bool serve(NetState& s, Array<NetDone>& out, NetConn& c, f64 t, const NetSeams& 
         io_stream_release(c.stream);
         return true;
     }
+    io_stream_tend(c.stream); // what the queues' growth left freed; an offer for `out` while it is written
     if (closing && c.close_by == 0.0) c.close_by = t + kCloseFlush;
     bool ok = closing || receive(s, c);
     if (ok && c.state == NetConnState::Up) ok = send(s, c, closing);

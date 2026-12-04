@@ -147,6 +147,7 @@ void bulk(Env& e) {
     // Out: 64 MB of the pattern after the peer's half-close: the stream still takes writes.
     t0 = time_now();
     u64 sent = 0;
+    u64 grows = 0; // writes within room() refused while the queue grew to them
     until = time_now() + 60.0;
     while (sent < total && time_now() < until) {
         u32 room = e.q.room(s);
@@ -154,7 +155,7 @@ void bulk(Env& e) {
         if (n > total - sent) n = (u32)(total - sent);
         if (!n) { e.q.pump(); time_sleep(0.0001); continue; }
         for (u32 i = 0; i < n; ++i) buf[i] = net_peer_pattern(sent + i);
-        KV_CHECK(c, e.q.write(s, buf, n));
+        if (!e.q.write(s, buf, n)) { ++grows; e.q.pump(); time_sleep(0.0001); continue; }
         sent += n;
     }
     e.q.shut_write(s);
@@ -162,7 +163,7 @@ void bulk(Env& e) {
     while (e.q.unsent(s) && time_now() < until) { e.q.pump(); time_sleep(0.0005); }
     f64 t_out = time_now() - t0;
     IoStreamInfo si;
-    KV_CHECK(c, e.q.stream_info(s, &si) && si.bytes_out == total && si.in_high <= 64 * 1024 && si.out_high <= 64 * 1024 && si.refused == 0);
+    KV_CHECK(c, e.q.stream_info(s, &si) && si.bytes_out == total && si.in_high <= 64 * 1024 && si.out_high <= 64 * 1024 && si.refused == grows && si.out_cap == 64 * 1024);
     e.q.close(s);
     KV_CHECK(c, finish(e, peer, 30.0));
     if (peer.why[0]) KV_INFO("test", "%s: %s", e.name, peer.why);
@@ -192,7 +193,10 @@ void backpressure(Env& e) {
             else { ++refusals; time_sleep(0.001); }
         }
         IoStreamInfo si;
-        KV_CHECK(c, e.q.stream_info(s, &si) && si.open && si.out_queued > 64 * 1024 - sizeof block && si.out_high <= 64 * 1024);
+        bool full = e.q.stream_info(s, &si) && si.open && si.out_queued > 64 * 1024 - sizeof block && si.out_high <= 64 * 1024;
+        if (!full) KV_INFO("test", "%s: not full: out %u queued of cap %u (limit %u), %llu refused, %llu sent", e.name, si.out_queued, si.out_cap, si.out_limit,
+                           (unsigned long long)si.refused, (unsigned long long)si.bytes_out);
+        KV_CHECK(c, full);
         KV_CHECK(c, refusals > 0 && si.refused == refusals && si.bytes_out + si.out_queued == accepted);
         KV_INFO("test", "%s: a peer that never reads: %llu bytes taken (%llu by the kernel), then refused", e.name,
                 (unsigned long long)accepted, (unsigned long long)si.bytes_out);
@@ -279,7 +283,13 @@ void half_close_and_ends(Env& e) {
         Handle s = open(e, peer.at(NetFamily::V4), 64 * 1024, 2u << 20);
         static u8 data[1u << 20];
         for (u32 i = 0; i < total; ++i) data[i] = net_peer_pattern(i);
-        KV_CHECK(c, e.q.write(s, data, total));
+        // A write past what the stream holds now is refused, and asks for a buffer big enough:
+        // the next one goes (the queue grows from 4 KiB, Decided 6).
+        bool taken = e.q.write(s, data, total);
+        KV_CHECK(c, !taken);
+        f64 wait = time_now() + 2.0;
+        while (!taken && time_now() < wait) { e.q.pump(); time_sleep(0.0005); taken = e.q.write(s, data, total); }
+        KV_CHECK(c, taken);
         e.q.close(s);
         KV_CHECK(c, e.q.read(s, data, 1) == -1 && !e.q.write(s, data, 1)); // stale at once
         f64 until = time_now() + 10.0;

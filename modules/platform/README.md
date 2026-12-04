@@ -56,7 +56,9 @@ thread at the other end. The holder's `read`, `write`, `room`, `unsent`, `shut_w
 `close` and `stream_info` are a copy and a few atomics: no lock, no system call, no
 allocation. Each queue has one writer and one reader, whose positions only grow; a side
 that waits (a backend with nothing to send, or a full inbound queue) raises a flag before
-it looks once more, and only then does the other side poke it. The contract is
+it looks once more, and only then does the other side poke it. A queue starts at 4 KiB and
+grows to its limit as it fills, with nobody waiting and the holder never allocating
+(`io_provider.h` has how). The contract is
 `NetSocket`'s: `read` says -1 at the far end's end and the stream still takes writes; it is
 over once both ends have said theirs, or on a failure. `write` is all or nothing, and a
 refusal is counted. `drain(owner)` closes the owner's streams and asks each provider to
@@ -505,7 +507,8 @@ Header `korvid/platform/io_provider.h`:
 | `io_provider_begin(q, id, what, priority, user, owner)`, `io_provider_complete(q, c)`, `io_provider_wake(q)` | functions | a request of its own; ended from its `pump`; the loop woken, from any thread |
 | `IoStream`, `IoStreamOps` (`poke`, `describe`, `splice`), `kIoStreamShut`, `kIoStreamClosed` | records, constants | a stream's backend side, and what the holder has said |
 | `io_stream_splice_move(from, to)`, `io_stream_splice_end(from, to)`, `io_stream_backend_shut(s)`, `io_stream_in_queued(s)` | functions | the backend's, while a splice runs: what `from` holds moved into `to`'s queue; the holder's side given back; shut_after |
-| `io_stream_make(in_limit, out_limit, &ops, ops_user, user)`, `io_stream_user`, `io_stream_release` | functions | the backend's: a stream with both queues whole; its part over (the memory goes with the last side) |
+| `io_stream_make(in_limit, out_limit, &ops, ops_user, user)`, `io_stream_user`, `io_stream_release` | functions | the backend's: a stream whose queues start at 4 KiB and grow to their limits; its part over (the memory goes with the last side) |
+| `io_stream_tend(s)` | function | the backend's, each time it serves the stream: the buffers the queues grew out of freed, and a bigger outbound one offered while the holder writes |
 | `io_stream_in_room`, `io_stream_fill(s, data, size, &was_empty)`, `io_stream_in_span(s, &data)`, `io_stream_in_commit(s, n, &was_empty)`, `io_stream_in_full` | functions | the backend fills the holder's queue, by copy or straight into the ring; stops at full, told by a poke when room comes |
 | `io_stream_is(s, &ops)` | function | whether a stream is one made with these ops: a backend's own |
 | `io_stream_out_queued`, `io_stream_out_peek(s, &data)`, `io_stream_out_consume(s, n)`, `io_stream_out_idle` | functions | the backend drains the holder's writes; waits, told by a poke when bytes come |
