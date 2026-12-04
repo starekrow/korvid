@@ -11,6 +11,7 @@
 #include "io_internal.h"
 #include "blocking.h"
 #include "io_task.h"
+#include "korvid/platform/io_provider.h"
 #include "os_file.h"
 #include "os_paths.h"
 #include "korvid/platform/module.h"
@@ -121,6 +122,8 @@ void io_owner_took(IoQueue& q, const void* owner) {
     ++o->out;
 }
 
+bool io_files_full(const IoQueue& q) { return q.entries->live - q.provider_live >= q.max_files; }
+
 void io_complete(IoQueue& q, IoCompletion c) {
     IoEntry* e = q.entries->get(c.request);
     c.owner = e ? e->owner : nullptr;
@@ -128,6 +131,8 @@ void io_complete(IoQueue& q, IoCompletion c) {
     if (o && o->out) --o->out;
     if (e && e->dropped) { // a drain's: nobody is waiting for it
         if (c.bytes.data) c.bytes.free();
+        if (io_is_stream(q, c.made)) q.close(c.made);
+        io_providers_entry_gone(q, *e);
         entry_free_path(*e);
         q.entries->destroy(c.request);
         return;
@@ -532,14 +537,17 @@ bool IoQueue::init(Allocator* storage, u32 max_in_flight, IoBackend backend) {
     entries->use_kind(kind);
     MemTag tag;
     if (storage) tag = storage->tag;
-    if (!entries->init(max_in_flight, tag)) return false;
+    // Room for every provider's requests is reserved, not committed: a provider's own
+    // count (io_provider.h) and max_files hold each to its share.
+    max_files = max_in_flight;
+    if (!entries->init(max_in_flight + kIoProviders * kIoProviderRequests, tag)) return false;
     if (backend != IoBackend::Sync) ring = io_ring_create(kRingEntries);
     if (backend == IoBackend::Ring && !ring) KV_WARN("io", "the async ring was asked for and is not available");
     if (!ring) KV_INFO("io", "synchronous reads");
     return true;
 }
 
-u32 IoQueue::capacity() const { return entries ? entries->max_items : 0; }
+u32 IoQueue::capacity() const { return entries ? max_files + io_providers_capacity(*this) : 0; }
 
 u32 IoQueue::mount_count() const { return mounts ? mounts->len : 0; }
 
@@ -554,6 +562,10 @@ void IoQueue::free() {
     // Tasks first: each is asked to stop, and the workers are joined before anything a
     // task might be using goes.
     io_tasks_stop(*this);
+    // Then the providers: the holders' streams closed (each backend told), then each
+    // provider stopped, so nothing of theirs runs while the pool goes.
+    io_streams_close(*this, nullptr, true);
+    io_providers_free(*this);
     // Reads still in the ring: wait for them, then let the normal path free their buffers.
     if (ring) {
         while (io_ring_in_flight(ring) > 0) {
@@ -604,6 +616,7 @@ void IoQueue::free() {
     mem_free(mounts);
     io_ring_destroy(ring);
     ring = nullptr;
+    io_streams_free(*this);
     entries->free();
     mem_free(entries);
     queued.free();
@@ -616,7 +629,7 @@ namespace {
 // An entry made for a request, queued; or, if the pool is full, its blocks freed and a null
 // handle.
 Handle queue_entry(IoQueue& q, IoEntry& e) {
-    Handle h = q.entries->create(e);
+    Handle h = io_files_full(q) ? Handle{} : q.entries->create(e);
     if (h.is_null()) {
         drop_write_copy(e);
         entry_free_path(e);
@@ -1646,6 +1659,7 @@ bool IoQueue::cancel(Handle request) {
     if (!entries) return false;
     IoEntry* e = entries->get(request);
     if (!e || e->status != IoStatus::Pending) return false;
+    if (e->provider) return io_providers_cancel(*this, request, *e); // completes as Cancelled at a later pump
     if (e->task) return io_tasks_cancel(*this, *e); // completes as Cancelled when a worker is done with it
     e->status = IoStatus::Cancelled; // queued: completes as Cancelled at the pump; in flight: when the ring answers
     if (!e->in_flight && os_handle_open(e->fd) && !e->fd_borrowed) { os_file_close(e->fd); e->fd = Handle{}; } // opened for sizing, never started
@@ -1667,6 +1681,7 @@ bool remove_completion(IoQueue& q, Handle request, IoCompletion* out) {
         list[i] = list[list.len - 1]; // order among the rest does not matter
         --list.len;
         --q.unreaped;
+        io_providers_entry_gone(q, *e);
         entry_free_path(*e);
         q.entries->destroy(request);
         return true;
@@ -1680,7 +1695,10 @@ bool IoQueue::take(Handle request, IoCompletion* out) {
     IoCompletion c;
     if (!remove_completion(*this, request, &c)) return false;
     if (out) *out = c;
-    else if (c.bytes.data) c.bytes.free(); // nobody to own it
+    else { // nobody to own it
+        if (c.bytes.data) c.bytes.free();
+        if (io_is_stream(*this, c.made)) close(c.made);
+    }
     return true;
 }
 
@@ -1707,7 +1725,12 @@ u32 IoQueue::pending(const void* owner) const {
 }
 
 void IoQueue::drain(const void* owner) {
-    if (!entries || !owner || !owned_of(*this, owner)) return;
+    if (!entries || !owner) return;
+    // An owner that drains is going away: its streams close, and each provider closes what
+    // it holds for it (a listener), whether or not a request of its is out.
+    io_streams_close(*this, owner, false);
+    io_providers_owner_gone(*this, owner);
+    if (!owned_of(*this, owner)) return;
     // What has finished goes first, so every request of the owner's still alive is one that is out.
     for (IoOwned* o = owned_of(*this, owner); o->done.len;)
         if (!take(o->done[o->done.len - 1].request, nullptr)) { --o->done.len; --unreaped; } // no entry behind it: cannot be
@@ -1779,6 +1802,7 @@ void IoQueue::pump() {
     for (IoMountChange& ch : changes) ch.at.free();
     changes.clear();
     io_tasks_complete(*this);
+    io_providers_pump(*this);
     close_retired(*this, false);
     watch_mounts(*this);
     bool capped = false;

@@ -2,6 +2,7 @@
 // can end (net.h, KR49). Linux and macOS; the abstract namespace is Linux's.
 #include "korvid/platform/net.h"
 #include "korvid/core/format.h"
+#include "korvid/core/memory.h"
 #include "korvid/core/time.h"
 #include "../blocking.h"
 #include "../misuse.h"
@@ -271,19 +272,33 @@ void NetWaker::wake() {
     (void)r;
 }
 
-u8 net_wait(NetSocket& s, bool want_write, NetWaker* waker, f64 seconds) {
-    BlockingCall blocking("net_wait", nullptr);
-    i64 v = os_handle_value(s.fd, OsKind::Socket);
-    if (v >= 0 && (s.closed || (s.ended && !want_write))) return kNetReadable; // no more to come: the next read says so
-    struct pollfd p[2];
+namespace {
+
+// net_wait_many's work, without the blocking call's warning (net_wait says its own).
+// Items past kStack are polled from a block of their own.
+i32 wait_items(NetWaitItem* items, u32 count, NetWaker* waker, f64 seconds, bool* woken) {
+    if (woken) *woken = false;
+    constexpr u32 kStack = 64;
+    struct pollfd stack[kStack + 1];
+    u32 want = count + 1;
+    struct pollfd* p = want <= kStack + 1 ? stack : (struct pollfd*)mem_alloc(sizeof(struct pollfd) * want);
+    if (!p) { errno = ENOMEM; return -1; }
     nfds_t n = 0;
-    // After the peer's end only room is waited for: the end stays readable for good, and
-    // would end every wait at once.
-    if (v >= 0) p[n++] = {(int)v, (short)((s.ended ? 0 : POLLIN) | (want_write ? POLLOUT : 0)), 0};
-    else if (v < 0) misuse_socket(s, "net_wait");
+    bool any = false;
+    for (u32 i = 0; i < count; ++i) {
+        items[i].got = 0;
+        i64 v = os_handle_value(items[i].fd, OsKind::Socket);
+        if (v >= 0) any = true;
+        // A negative descriptor is passed over by poll: the item keeps its place.
+        p[n++] = {v >= 0 ? (int)v : -1, (short)((items[i].want_read ? POLLIN : 0) | (items[i].want_write ? POLLOUT : 0)), 0};
+    }
     int wi = -1;
-    if (waker && waker->read_end >= 0) { wi = (int)n; p[n++] = {(int)waker->read_end, POLLIN, 0}; }
-    if (n == 0) { if (seconds > 0.0) time_sleep(seconds); return 0; }
+    if (waker && waker->read_end >= 0) { wi = (int)n; p[n++] = {(int)waker->read_end, POLLIN, 0}; any = true; }
+    if (!any) {
+        if (p != stack) mem_free(p);
+        if (seconds > 0.0) time_sleep(seconds);
+        return 0;
+    }
     f64 deadline = seconds >= 0.0 ? time_now() + seconds : -1.0;
     int r;
     for (;;) {
@@ -291,19 +306,47 @@ u8 net_wait(NetSocket& s, bool want_write, NetWaker* waker, f64 seconds) {
         r = ::poll(p, n, deadline < 0.0 ? -1 : net_unix::poll_ms(left > 0.0 ? left : 0.0));
         if (r >= 0 || errno != EINTR) break;
     }
-    if (r <= 0) return 0;
-    u8 got = 0;
-    if (v >= 0) {
-        short re = p[0].revents;
-        if (re & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) got |= kNetReadable;
-        if (re & POLLOUT) got |= kNetWritable;
+    i32 found = 0;
+    if (r > 0) {
+        for (u32 i = 0; i < count; ++i) {
+            short re = p[i].revents;
+            u8 got = 0;
+            if (re & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) got |= kNetReadable;
+            if (re & POLLOUT) got |= kNetWritable;
+            items[i].got = got;
+            if (got) ++found;
+        }
+        if (wi >= 0 && (p[wi].revents & POLLIN)) {
+            if (woken) *woken = true;
+            u8 drain[64];
+            while (::read((int)waker->read_end, drain, sizeof drain) > 0) {}
+        }
     }
-    if (wi >= 0 && (p[wi].revents & POLLIN)) {
-        got |= kNetWoken;
-        u8 drain[64];
-        while (::read((int)waker->read_end, drain, sizeof drain) > 0) {}
-    }
-    return got;
+    if (p != stack) mem_free(p);
+    return r < 0 ? -1 : found;
+}
+
+} // namespace
+
+i32 net_wait_many(NetWaitItem* items, u32 count, NetWaker* waker, f64 seconds, bool* woken) {
+    BlockingCall blocking("net_wait_many", nullptr);
+    return wait_items(items, count, waker, seconds, woken);
+}
+
+u8 net_wait(NetSocket& s, bool want_write, NetWaker* waker, f64 seconds) {
+    BlockingCall blocking("net_wait", nullptr);
+    i64 v = os_handle_value(s.fd, OsKind::Socket);
+    if (v >= 0 && (s.closed || (s.ended && !want_write))) return kNetReadable; // no more to come: the next read says so
+    if (v < 0) misuse_socket(s, "net_wait");
+    // After the peer's end only room is waited for: the end stays readable for good, and
+    // would end every wait at once.
+    NetWaitItem it;
+    it.fd = v >= 0 ? s.fd : Handle{};
+    it.want_read = !s.ended;
+    it.want_write = want_write;
+    bool woken = false;
+    wait_items(&it, 1, waker, seconds, &woken);
+    return (u8)(it.got | (woken ? kNetWoken : 0));
 }
 
 } // namespace kv

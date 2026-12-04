@@ -19,6 +19,7 @@ struct IoEntry {
     bool       write;     // a write: `buf` holds the copy to write, `size` its length
     bool       stat;      // a stat: on the ring, `buf` holds the kernel's answer and a copy of the path
     IoTask*    task;      // a task, or a stat on the task workers: its node, until the pump completes it
+    u8         provider;  // a provider's request (io_provider.h): its id; 0 for the queue's own
     // The ring's bookkeeping while a request is in flight.
     Handle     fd;
     u8*        buf;
@@ -98,5 +99,19 @@ bool io_entry_over_caps(const IoMount& m, PackEntry& e, const char* name);
 void io_complete(IoQueue& q, IoCompletion c);
 // Counts a request just made as its owner's, making the owner's list at its first.
 void io_owner_took(IoQueue& q, const void* owner);
+// Whether the queue's own requests (reads, writes, stats, tasks) hold every entry they may.
+bool io_files_full(const IoQueue& q);
+
+// Providers and streams, as the queue sees them (io_stream.cc).
+void io_providers_pump(IoQueue& q);
+bool io_providers_cancel(IoQueue& q, Handle h, IoEntry& e);
+void io_providers_owner_gone(IoQueue& q, const void* owner);
+void io_providers_entry_gone(IoQueue& q, const IoEntry& e); // an entry of a provider's about to be destroyed
+u32  io_providers_capacity(const IoQueue& q);
+void io_providers_free(IoQueue& q);                         // each stopped, then gone
+void io_providers_lock_wake(IoQueue& q, bool lock);         // around a change to set_wake's values
+bool io_is_stream(const IoQueue& q, Handle h);
+void io_streams_close(IoQueue& q, const void* owner, bool all); // the owner's streams, or every one
+void io_streams_free(IoQueue& q);
 
 } // namespace kv

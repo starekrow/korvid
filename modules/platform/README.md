@@ -43,6 +43,25 @@ in proportion to the size; what does not fit waits. `IoPriority::Idle` reads wai
 idle time: the module's Work unit `platform.io_idle` serves them in the Work cycle
 (`docs/design/cycles.md`), sized to the time the cycle has left. `docs/design/idle.md`.
 
+**Another module's requests, and streams** (`io_provider.h`, net slice 2). What the task
+workers do from inside the queue, a module does from outside: it adds a provider (`net`
+does), begins a request for each thing it is asked, finishes it on a thread of its own,
+and completes it from the pump. A caller cannot tell its requests from a file's: the same
+handle, owner's list, `take`, `cancel` and `drain`. A provider's requests have their own
+count, so a burst of reads cannot refuse a connect, nor a storm of connects a read; the
+byte budget does not apply to them. A completion's `made` is what a request brought into
+being. A **stream** is one of those: a handle of the queue's (`platform.stream`) over two
+bounded byte queues, one the holder reads and one it writes, with a backend on its own
+thread at the other end. The holder's `read`, `write`, `room`, `unsent`, `shut_write`,
+`close` and `stream_info` are a copy and a few atomics: no lock, no system call, no
+allocation. Each queue has one writer and one reader, whose positions only grow; a side
+that waits (a backend with nothing to send, or a full inbound queue) raises a flag before
+it looks once more, and only then does the other side poke it. The contract is
+`NetSocket`'s: `read` says -1 at the far end's end and the stream still takes writes; it is
+over once both ends have said theirs, or on a failure. `write` is all or nothing, and a
+refusal is counted. `drain(owner)` closes the owner's streams and asks each provider to
+close what else it holds for the owner.
+
 **Sockets** (`net.h`). A listener accepts without blocking; a socket reads what has
 arrived and queues what is to be sent, draining the queue when flushed. A queue that
 grows past its limit drops writes and counts them rather than stall the frame. Loopback
@@ -459,8 +478,10 @@ Header `korvid/platform/io.h`:
 | `IoMountCaps` | record | `entry_bytes`, `ratio`, `entries`, `total_bytes`: what an archive mount may claim; `mount(src, at, flags, caps)` |
 | `IoDirEntry` | record | `name`, `st`, `is_link`, `hidden`, `utf8`: one entry of `io_list_dir` |
 | `io_list_dir(dir, flags, fn, user, err)` | function | one directory's entries in name order; flags (`IoListFlags`) `IoListHidden`, `IoListSizes`; false with the errno |
-| `IoCompletion` | record | `request`, `status`, `bytes` (a read's `IoBytes`: `data`, `size`, a NUL after, `free()`), `written`, `user`, `error` (errno), `stat` (a `stat_file`'s answer) |
+| `IoCompletion` | record | `request`, `status`, `bytes` (a read's `IoBytes`: `data`, `size`, a NUL after, `free()`), `written`, `user`, `error` (errno), `stat` (a `stat_file`'s answer), `made` (what the request brought into being: a stream, a listener) |
+| `IoQueue::read(stream, buf, cap)`, `write(stream, data, size)`, `room(stream)`, `unsent(stream)`, `shut_write(stream)`, `close(stream)`, `stream_info(stream, &info)`, `IoStreamInfo` | methods, record | a stream's holder: bytes, 0 or -1 (the end, or a failure); all or nothing (false: no room, counted, or over); this end's end; the handle stale at once. `IoStreamInfo`: `open`, `ended`, `shut`, `closed`, `error`, `bytes_in`, `bytes_out`, `in_limit`, `out_limit`, `in_queued`, `out_queued`, `in_high`, `out_high`, `refused` |
 | `IoQueue` | record | `init(storage, max, backend)`, `free()`, `read_file(req)`, `stat_file(req)`, `read_asset(req)`, `mount(dir_or_pack, at, flags)`, `unmount(at)`, `mount_dir(dir)`, `mount_pack(path, prefix)`, `mount_pack_at(path, offset, size)`, `mount_count()`, `mount_table(i)`, `locate(path, &size)`, `read_now(path, &bytes)`, `list_now(i, dir, fn, user)`, `mount_place_of(i)`, `mount_source(i)` (the tree as the CLI shows it: blocking, for a person's request), `capacity()`, `write_file(IoWriteRequest{path, data, size})`, `cancel(h)`, `pump()`, `pump_idle(bytes)`, `idle_bytes_for(seconds)`, `take(h, &c)`, `is_pending(h)`, `completions(owner)`, `completed_count()`, `reap(h)`, `pending()`, `pending(owner)`, `drain(owner)`, `budget`, `backend_name()`, `stat_on_tasks` (a test of the workers' stat); counters `pumps`, `pumps_capped`, `bytes_submitted`, `idle_bytes`, `stats_done`, `stats_failed` |
+| `IoQueue::pending()` | method | queued, in flight, on the workers, or a provider's |
 | `io_read_file(path, &bytes, alloc, &err)`, `io_write_file`, `io_copy_file`, `io_stat_file`, `io_read_each` | functions | the blocking twins of the queue's requests, for tools, startup and tests |
 | `io_make_dirs`, `io_remove`, `io_remove_tree`, `io_rename`, `io_make_temp_dir`, `io_list_files`, `io_current_dir`, `io_is_file`, `io_is_dir` | functions | directories and names, blocking; each that can fail takes a last `i32* err` |
 | `io_lock_file(path, who, &lock, holder, cap, &err)`, `io_unlock_file(lock)` | functions | a lock between processes by a file's name, asked for without waiting; `EWOULDBLOCK` and the holder's line when another has it |
@@ -469,6 +490,20 @@ Header `korvid/platform/io.h`:
 | `settings_open_dir`, `settings_close`, `settings_flush` | functions | a store in a directory; closed (written); waited on |
 | `settings_has`, `settings_int`, `settings_number`, `settings_string`, `settings_struct` | functions | a value, or the fallback; a struct's stored fields into it |
 | `settings_set_int`, `settings_set_number`, `settings_set_string`, `settings_set_struct`, `settings_remove` | functions | a value set (written soon, off the thread), or gone |
+
+Header `korvid/platform/io_provider.h`:
+
+| name | kind | what |
+|---|---|---|
+| `IoProvider` | record | `name`, `user`, `requests` (what it may hold at once, at most `kIoProviderRequests`, 4,096), `pump(user, q)`, `cancel(user, h)`, `owner_gone(user, owner)`, `stop(user)` |
+| `io_provider_add(q, p)`, `io_provider_remove(q, id)`, `kIoProviders` | functions, constant | its id (0: no room; 8 at most); stopped, and what it had out completed Cancelled |
+| `io_provider_begin(q, id, what, priority, user, owner)`, `io_provider_complete(q, c)`, `io_provider_wake(q)` | functions | a request of its own; ended from its `pump`; the loop woken, from any thread |
+| `IoStream`, `IoStreamOps` (`poke`, `describe`), `kIoStreamShut`, `kIoStreamClosed` | records, constants | a stream's backend side, and what the holder has said |
+| `io_stream_make(in_limit, out_limit, &ops, ops_user, user)`, `io_stream_user`, `io_stream_release` | functions | the backend's: a stream with both queues whole; its part over (the memory goes with the last side) |
+| `io_stream_in_room`, `io_stream_fill(s, data, size, &was_empty)`, `io_stream_in_full` | functions | the backend fills the holder's queue; stops at full, told by a poke when room comes |
+| `io_stream_out_queued`, `io_stream_out_peek(s, &data)`, `io_stream_out_consume(s, n)`, `io_stream_out_idle` | functions | the backend drains the holder's writes; waits, told by a poke when bytes come |
+| `io_stream_end(s)`, `io_stream_fail(s, err)`, `io_stream_holder(s)` | functions | the far end's end, a failure, and what the holder said |
+| `io_stream_adopt(q, s, owner)`, `io_stream_of(q, h)` | functions | the main thread's: the holder's handle (a completion's `made`); the stream behind one |
 
 Header `korvid/platform/paths.h`:
 
@@ -521,6 +556,7 @@ Header `korvid/platform/net.h`:
 | `net_connect_unix_now(name, NetUnixName::Path or Abstract, &sock, seconds, &err)`, `net_socket_pair(&a, &b, &err)` | functions | a Unix-domain socket by name (ENOENT, ECONNREFUSED, ENAMETOOLONG; Abstract is Linux's), or two connected ends (POSIX; EAFNOSUPPORT on Windows) |
 | `NetSocket::read_with(buf, cap, handles, cap, &got)`, `write_now_with(data, size, handles, count, seconds)`, `handles_dropped` | methods, field | descriptors across a Unix-domain socket: those received become handles (a socket, a pipe, else a file) the caller owns; at most `kNetMaxHandles` (16) a time |
 | `NetWaker` (`open`, `close`, `wake`, `is_open`), `net_wait(sock, want_write, &waker, seconds)`, `kNetReadable`, `kNetWritable`, `kNetWoken` | record, function, constants | a thread's exact wait on its socket, ended by another thread's `wake()`: what happened, or 0 when the time ran out |
+| `net_wait_many(items, count, &waker, seconds, &woken)`, `NetWaitItem` (`fd`, `want_read`, `want_write`, `got`) | function, record | a wait on many sockets and a waker: the items with something, 0 for the waker or the time, -1 when the OS refused. `poll`, `WSAPoll` |
 
 Header `korvid/platform/power.h`:
 

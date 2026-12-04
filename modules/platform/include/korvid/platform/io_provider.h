@@ -1,0 +1,109 @@
+// Korvid platform: another module's requests on the I/O queue, and the backend's side of a
+// stream (net slice 2, Q1 and Q2). What io_task.cc does from inside, a module does from
+// outside: it adds a provider, begins a request for each thing it is asked, finishes it on
+// a thread of its own, and completes it from the queue's pump. The caller cannot tell its
+// requests from a file's or a task's: the same handle, the owner's list, take, reap,
+// cancel and drain (io.h).
+//
+// A provider's requests have their own count. Adding one grows the queue's pool by its
+// `requests`, which is all it may hold at once (completed and unreaped included): a burst
+// of reads cannot refuse its request, nor a storm of its requests a read. The byte budget,
+// max_in_flight's admission and the idle pump do not apply to them.
+//
+// Every call here is the main thread's (the queue's) but those marked as the backend's.
+#pragma once
+#include "korvid/platform/io.h"
+
+namespace kv {
+
+struct IoProvider {
+    const char* name = "";                                       // "net": logs, a request's description
+    void*       user = nullptr;
+    u32         requests = 64;                                   // how many it may hold at once: the pool grows by this (4,096 at most)
+    void (*pump)(void* user, IoQueue& q) = nullptr;              // each pump: io_provider_complete for what finished
+    bool (*cancel)(void* user, Handle request) = nullptr;        // it completes Cancelled at a later pump; false: not one of its own
+    void (*owner_gone)(void* user, const void* owner) = nullptr; // drain's: close what it holds for the owner
+    void (*stop)(void* user) = nullptr;                          // io_provider_remove's and IoQueue::free's, before the pool goes
+};
+
+constexpr u32 kIoProviders = 8;
+constexpr u32 kIoProviderRequests = 4096; // the most one provider may hold
+
+// The provider's id, from 1; 0 when there is no room (8 at most), its `requests` would
+// pass what the queue reserved, or it has no pump.
+u32    io_provider_add(IoQueue& q, const IoProvider& p);
+// Stops it (`stop`), completes Cancelled whatever it still had out, and gives its room
+// back. Its requests' completions already on lists stay there.
+void   io_provider_remove(IoQueue& q, u32 provider);
+// A request of the provider's, described by `what` (copied). Null handle with a log line
+// when it holds `requests` already.
+Handle io_provider_begin(IoQueue& q, u32 provider, const char* what, IoPriority priority, u64 user, const void* owner);
+// Ends a request: onto its owner's list as a file's completion is. `c.request` is the
+// handle begin gave; `user` and `owner` are filled from it. From the provider's `pump`.
+// False for a handle that is not the provider's request still out.
+bool   io_provider_complete(IoQueue& q, const IoCompletion& c);
+// Wakes a loop asleep on the queue (set_wake's function), from any thread: a provider's
+// thread calls it when something finished that the next pump should collect.
+void   io_provider_wake(IoQueue& q);
+
+// ---- A stream's backend -------------------------------------------------------------------
+// A stream (io.h) is two byte queues, each with one writer and one reader and no lock: the
+// holder writes `out` and reads `in` on the queue's thread; the backend fills `in` and
+// drains `out` on its own. The backend makes the stream, with both queues whole at their
+// limits, hands it to the holder through a completion (io_stream_adopt, then the
+// completion's `made`), and releases it once the holder has closed it, or at its stop.
+// The memory goes with the last of the two.
+struct IoStream;
+
+struct IoStreamOps {
+    // The holder's thread: something for the backend to do. Bytes in an `out` that was
+    // empty, room in an `in` the backend found full (io_stream_in_full), shut_write, close.
+    // Never after the backend released the stream.
+    void (*poke)(void* user, IoStream* s) = nullptr;
+    // The holder's thread: the handle's description past "platform.stream#n:g ".
+    int  (*describe)(void* user, const IoStream* s, char* out, u32 cap) = nullptr;
+};
+
+// What the holder has said, as io_stream_holder gives it.
+constexpr u32 kIoStreamShut   = 1; // shut_write: send what is queued, then the end
+constexpr u32 kIoStreamClosed = 2; // close: send what is queued (the backend's time), then close
+
+// The backend's thread. A stream with its queues allocated whole; null without memory.
+// `user` is the backend's for this stream (io_stream_user).
+IoStream* io_stream_make(u32 in_limit, u32 out_limit, const IoStreamOps* ops, void* ops_user, void* user);
+void*     io_stream_user(const IoStream* s);
+// The backend's thread. Its `in`: how much more it takes; bytes copied in (no more than
+// room), *was_empty set when the holder had nothing waiting before them (wake it).
+u32       io_stream_in_room(const IoStream* s);
+u32       io_stream_fill(IoStream* s, const void* data, u32 size, bool* was_empty = nullptr);
+// The backend's thread: `in` is full and the backend stops filling it. True while it is
+// still full: the holder's next read that makes room pokes. False: room came meanwhile.
+bool      io_stream_in_full(IoStream* s);
+// The backend's thread. Its `out`: bytes queued, the first run of them (contiguous: call
+// again after consuming), and the bytes it has taken.
+u32       io_stream_out_queued(const IoStream* s);
+u32       io_stream_out_peek(const IoStream* s, const u8** data);
+// The backend's thread: `out` is empty and the backend waits for bytes. True while it is
+// still empty: the holder's next write pokes. False: bytes came meanwhile.
+bool      io_stream_out_idle(IoStream* s);
+void      io_stream_out_consume(IoStream* s, u32 n);
+// The backend's thread. The far end's end, in order: read gives -1 once `in` is empty.
+// A failure: read gives -1 at once, write false, and the error is the stream's.
+void      io_stream_end(IoStream* s);
+void      io_stream_fail(IoStream* s, i32 err);
+// Any thread: what the holder has said (kIoStreamShut, kIoStreamClosed).
+u32       io_stream_holder(const IoStream* s);
+// The backend's: its part is over. The stream is freed now if the holder has closed it,
+// else when the holder does; the holder's calls see it failed (ECANCELED unless it had
+// failed or ended already) and poke no more. On the backend's thread once the holder has
+// closed; on the holder's thread at any time (a stop).
+void      io_stream_release(IoStream* s);
+
+// The main thread, from a provider's pump: the handle for a stream the backend made, the
+// holder's from now on (its completion's `made`). The owner's: drain closes it.
+Handle    io_stream_adopt(IoQueue& q, IoStream* s, const void* owner);
+// The stream behind a handle the holder still has, or null: for a provider's own calls
+// about it (net_conn_info).
+IoStream* io_stream_of(IoQueue& q, Handle stream);
+
+} // namespace kv

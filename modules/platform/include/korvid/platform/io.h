@@ -176,6 +176,7 @@ struct IoCompletion {
     i32      error   = 0;      // why it failed: compared by name (Err::Denied, core/os_error.h)
     IoStat   stat;             // a stat_file's answer: all false and zero for a path where nothing is
     const void* owner = nullptr; // the request's
+    Handle   made;             // what the request brought into being, if anything: a stream (a connect's, a listener's connection), a listener. Empty for a file's
     // Failed because nothing is there: no such file, or no mount has the asset.
     bool not_found() const { return status == IoStatus::Failed && error == Err::NotFound; }
 };
@@ -186,6 +187,30 @@ struct IoOwned {
     Array<IoCompletion> done;    // finished, not yet reaped: oldest first
     u32                 out = 0; // submitted, not yet finished
 };
+
+// ---- Streams (net slice 2, Q2) ----------------------------------------------------------
+// A stream is a handle of the queue's ("platform.stream") over two bounded byte queues: one
+// the holder reads, filled by a backend; one the holder writes, drained by it. The holder
+// never waits, whatever is at the far end: a socket of the net module's today. Its calls
+// are the queue's thread's, and each is a copy and a few atomics: no lock, no system call,
+// no allocation. The contract is NetSocket's (net.h), word for word: read says -1 at the
+// far end's end, and the stream still takes writes (the answer to a half-close); it is
+// over once both ends have said theirs, or on a failure. A backend's side is in
+// io_provider.h.
+struct IoStreamInfo {
+    bool open   = false; // the handle is live and the stream not over
+    bool ended  = false; // read has seen the far end's end: no more will come
+    bool shut   = false; // shut_write said this end's
+    bool closed = false; // over both ways: a failure (`error`), or both ends said theirs
+    i32  error  = 0;     // why it failed, by name (Err::Reset); 0 for an end in order
+    u64  bytes_in = 0, bytes_out = 0; // read by the holder; taken by the backend
+    u32  in_limit = 0, out_limit = 0;
+    u32  in_queued = 0, out_queued = 0;   // waiting to be read; written and not yet taken
+    u32  in_high = 0, out_high = 0;       // the most either queue has held
+    u64  refused = 0;                     // writes refused for want of room
+};
+struct IoStreamSlot;  // the holder's record of a stream (src/io_stream.cc)
+struct IoProviders;   // the providers added (io_provider.h)
 
 struct IoQueue {
     Pool<IoEntry>*      entries = nullptr; // the requests the queue has, by handle: the queue's own, made by init
@@ -213,6 +238,12 @@ struct IoQueue {
     u64                 pumps = 0, pumps_capped = 0; // pumps that left admissible reads waiting on the budget
     u64                 bytes_submitted = 0, idle_calls = 0, idle_bytes = 0;
     f64                 idle_seconds_per_byte = 0.0; // measured over pump_idle calls, smoothed; 0 until the first
+    // Providers (io_provider.h): their requests out, the entries they hold, and the most
+    // entries the queue's own requests (reads, writes, stats, tasks) may hold.
+    IoProviders*        providers = nullptr;
+    u32                 providers_pending = 0, provider_live = 0, max_files = 0;
+    Pool<IoStreamSlot>* streams = nullptr; // the holders' streams, made at the first
+    u16                 stream_kind = 0;
 
     bool init(Allocator* storage, u32 max_in_flight, IoBackend backend = IoBackend::Auto);
     void free();
@@ -275,8 +306,8 @@ struct IoQueue {
     bool   mount_pack_at(const char* path, u64 offset, u64 size, const char* prefix = nullptr, i32* err = nullptr);
     // How many mounts there are, in the order they were made (the last is searched first),
     // and a pack mount's table of entries: null for a directory, or past the count.
-    // The most requests the queue holds at once (init's max_in_flight); a request's handle
-    // index is below it.
+    // The most requests the queue holds at once: init's max_in_flight, and each provider's
+    // own (io_provider.h).
     u32    capacity() const;
     u32    mount_count() const;
     const PackTable* mount_table(u32 mount) const;
@@ -357,8 +388,25 @@ struct IoQueue {
     // Takes a completion off the list; its bytes (a copy of the completion holds them) are
     // the caller's to free from now on. Returns false if it was not there (already reaped).
     bool   reap(Handle request);
-    // Requests neither completed nor reaped: queued plus in flight.
-    u32    pending() const { return queued.len + in_flight + tasks_pending; }
+    // Requests not yet completed: queued, in flight, on the task workers, or a provider's.
+    u32    pending() const { return queued.len + in_flight + tasks_pending + providers_pending; }
+
+    // ---- A stream's holder (above). A handle that is not a live stream reads -1, takes no
+    // write, has no room and nothing unsent.
+    // Bytes copied into buf; 0 when nothing has arrived yet; -1 when no more will come: the
+    // far end's end once all before it is read (`ended`), or a failure (`error`).
+    i32    read(Handle stream, void* buf, u32 cap);
+    // All of `data` queued, or none of it: false when it will not fit (counted, `refused`:
+    // room() says what will), after shut_write, or once the stream is over.
+    bool   write(Handle stream, const void* data, u32 size);
+    u32    room(Handle stream) const;
+    u32    unsent(Handle stream) const;
+    // This end's end, after what is queued: reads go on until the far end's.
+    void   shut_write(Handle stream);
+    // The handle is stale at once. What is queued is the backend's to send (for at most 5
+    // seconds, net's); nothing more is read.
+    void   close(Handle stream);
+    bool   stream_info(Handle stream, IoStreamInfo* out) const;
 };
 
 // ---- The process's tree ---------------------------------------------------------------

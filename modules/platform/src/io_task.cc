@@ -169,8 +169,10 @@ bool IoQueue::start_tasks(u32 workers) {
 
 void IoQueue::set_wake(void (*fn)(void* user), void* user) {
     if (wake_fn == fn && wake_user == user) return;
+    io_providers_lock_wake(*this, true); // a provider's thread reads the two together (io_provider_wake)
     wake_fn = fn;
     wake_user = user;
+    io_providers_lock_wake(*this, false);
     if (!tasks) return;
     os_mutex_lock(&tasks->lock);
     tasks->wake = fn;
@@ -202,8 +204,8 @@ Handle IoQueue::run_task(const IoTaskRequest& req) {
     if (!task) return Handle{};
     *task = IoTask{};
     e.task = task;
-    Handle h = entries->create(e);
-    if (h.is_null()) { mem_free(task); KV_ERROR("io", "queue full"); return h; }
+    Handle h = io_files_full(*this) ? Handle{} : entries->create(e);
+    if (h.is_null()) { mem_free(task); e.path.free(); KV_ERROR("io", "queue full"); return h; }
     task->fn = req.fn;
     task->arg = req.arg;
     task->h = h;

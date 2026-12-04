@@ -440,4 +440,22 @@ constexpr u8 kNetWoken    = 4; // the waker was woken (and is clear again now)
 // waits on a socket at a time. A socket not open: 0 after the time, as read(seconds).
 u8 net_wait(NetSocket& s, bool want_write, NetWaker* waker, f64 seconds);
 
+// A wait on many sockets at once (net slice 2, N12): what a thread that serves many
+// connections sleeps in. Each item names a socket (or a listener's socket, or the null
+// handle, which is passed over) and what is wanted of it; `got` is what was found
+// (kNetReadable, kNetWritable; an error or a hang-up is readable, wanted or not). Ends
+// when any item has something, the waker is woken (*woken, if given, says so, and the
+// waker is clear again), or `seconds` pass (less than 0: as long as it takes). The number
+// of items with something; 0 when only the waker or the time ended it; -1 when the OS
+// refused the wait. poll on POSIX, WSAPoll on Windows (where a waker does not open: only
+// the sockets and the time end it), over the array as given: its cost is the count.
+// net_wait is this with one item.
+struct NetWaitItem {
+    Handle fd;
+    bool   want_read  = true;
+    bool   want_write = false;
+    u8     got        = 0;
+};
+i32 net_wait_many(NetWaitItem* items, u32 count, NetWaker* waker, f64 seconds, bool* woken = nullptr);
+
 } // namespace kv
