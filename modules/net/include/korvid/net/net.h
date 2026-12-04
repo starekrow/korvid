@@ -63,6 +63,38 @@ Handle net_lookup(IoQueue& q, const NetLookupRequest& req);
 // for a completion that is not a lookup's Done. The bytes are still the taker's to free.
 bool   net_lookup_result(const IoCompletion& c, NetAddrs* out);
 
+// ---- Connections (N16, N17) ---------------------------------------------------------------
+// A connection is a stream of the queue's (io.h: read, write, room, unsent, shut_write,
+// close, stream_info): the completion's `made`. Both its queues are made by the net thread
+// before the connect completes, and freed by it after the close; every send and receive
+// is the thread's. Backpressure both ways: at `in_limit` the thread stops reading the
+// socket and TCP's window tells the peer; at `out_limit` write says false. A close hands
+// what is queued to the thread, which sends it for 5 seconds at most.
+struct NetConnectRequest {
+    const char* host     = nullptr;   // a literal address (a name comes with the race, M4); copied
+    u16         port     = 0;
+    NetAddr     to;                   // or an address, when its family is set
+    f64         seconds  = 30.0;      // the whole connect: then Err::TimedOut
+    u32         in_limit = 256 * 1024, out_limit = 256 * 1024;
+    bool        nodelay  = true;
+    IoPriority  priority = IoPriority::Normal;
+    u64         user     = 0;
+    const void* owner    = nullptr;   // the request's, and its stream's: drain closes it
+};
+// The request's handle; null with a log line for no address, or a provider at its count.
+Handle net_connect(IoQueue& q, const NetConnectRequest& req);
+
+// What only a socket can say (stream_info has the rest): where it went and from where,
+// and how long the lookup and the connect each took.
+struct NetConnInfo {
+    NetAddr peer, local;
+    f64     lookup_seconds = 0.0, connect_seconds = 0.0;
+    char    host[256] = {};  // as asked, or the address
+};
+bool net_conn_info(IoQueue& q, Handle stream, NetConnInfo* out);
+// TCP_NODELAY, which a connection has unless its request said otherwise.
+void net_set_nodelay(IoQueue& q, Handle stream, bool on);
+
 // ---- What the thread has done (M1, N21) ------------------------------------------------------
 struct NetStats {
     bool thread       = false; // the net thread is running
@@ -71,6 +103,8 @@ struct NetStats {
     f64  busy_seconds = 0.0;   // time in its passes, not asleep
     u64  main_wakes   = 0;     // the main thread's wakes of it: at most one a sleep
     u64  lookups = 0, lookups_failed = 0, lookups_cancelled = 0, lookups_waiting = 0, lookups_running = 0;
+    u64  connects = 0, connects_failed = 0, conns_open = 0;
+    u64  bytes_in = 0, bytes_out = 0;   // moved by the thread
     u64  requests     = 0;     // begun
     u64  completed    = 0;     // completed through the pump
 };

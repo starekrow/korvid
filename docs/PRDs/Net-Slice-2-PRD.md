@@ -1,6 +1,6 @@
 # Net Slice 2 — The net thread, on the I/O queue
 
-Dec 3, 2026 · reviewed Dec 3 (see Decided) · milestones 1 and 2 built on Linux
+Dec 3, 2026 · reviewed Dec 3 (see Decided) · milestones 1 to 3 built on Linux
 
 ## Goal and exit criteria
 
@@ -633,3 +633,44 @@ Dec 3, 2026, at review. The first three in the first pass, the rest in the secon
 - Verified: every suite on linux-debug, linux-dev and linux-ship; `--no-unity` in all
   three; `net_tests` and `platform_tests` clean under `--sanitize thread` and
   `--sanitize address,undefined`; `net_tests` eight times in a row.
+
+**Milestone 3, connections (N17, N16 by address, N20's peer): built on Linux, Dec 3.**
+
+- **`net_connect`** to an address (`to`, or a literal `host`; a name is refused with a log
+  line until milestone 4), `NetConnectRequest` as drafted; `net_conn_info`,
+  `net_set_nodelay` (a command to the thread: the main thread makes no system call for
+  it). The completion's `made` is a stream adopted at the pump as the request's owner's,
+  so `drain(owner)` closes it.
+- **The two ends on the thread** (`conn.cc`): a connection is served when the last wait
+  found its socket ready or the holder poked it, so an idle one costs nothing a pass but
+  its item in `net_wait_many`. It receives straight into the inbound ring
+  (`io_stream_in_span`, `io_stream_in_commit`, new in `io_provider.h`) and sends straight
+  from the outbound one with `NetSocket::send_some` (new: one send past the socket's own
+  queue). At `in_limit` it stops reading and leaves POLLIN out of the wait until a read
+  makes room. The loop is woken when the first bytes land in an empty inbound queue, at
+  the end, or at a failure: once a pass.
+- **The ends**: a peer's half-close is the stream's end and the stream still takes
+  writes; `shut_write` is sent once what was queued is; both ends said, the socket is
+  closed and the stream stays the holder's until it closes. A failure is the stream's
+  error (`Err::Reset` for a reset). `close` hands what is queued to the thread, which
+  sends it for 5 seconds at most, then closes and releases.
+- **The scripted peer**, `korvid/net/peer.h` (Decided 9): expect, send (in pieces, or cut
+  at a point), source and sink of a pattern, echo, wait, shut, close, reset, expect the
+  end; faults `accept_after`, `cut_after`, `reset`, `never_reads`;
+  `net_peer_every_split`. `NetSocket::close_reset` is new in `platform` for it. It is in
+  the module's library, not a test's, so the TLS and HTTP slices' tests can use it;
+  whether its code reaches a ship binary that links `net` is milestone 6's to measure.
+- **Tests** (`conn_test.cc`, thread and Inline): an echo to the peer on `127.0.0.1` and
+  `::1`, the handle's description (`platform.stream#0:1 net 127.0.0.1:33535`); 64 MB in
+  and 64 MB out through 64 KiB queues, every byte checked, `in_high` and `out_high` within
+  the limits; a peer that never reads stops the sender at `out_limit` with every refusal
+  counted and `bytes_out + out_queued` equal to what was taken; a tick that does not read
+  for half a second holds the queue at `in_limit` and the peer at 2.7 MB of 16 (the
+  kernel's buffers), then all 16 MB arrive in order; the half-close answered; a reset; a
+  close with 1 MB queued, all of it received; refused, deadline (192.0.2.1 at 0.3 s),
+  cancel, drain; a two-line reply in each of its 17 splits and a byte at a time.
+- **Measured** by the test on this machine, through 64 KiB queues: 64 MB in at about
+  1.1 GB/s and out at about 450 MB/s on the thread; 290 and 330 MB/s Inline.
+- Clean under `--sanitize thread` and `--sanitize address,undefined` (UBSan found a
+  `memcpy` of an empty script from null, fixed). Every suite on linux-debug, linux-dev
+  and linux-ship; `--no-unity` in all three.
