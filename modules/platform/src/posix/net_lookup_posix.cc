@@ -2,9 +2,10 @@
 // (net.h, net slice 1 N5, N8).
 //
 // getaddrinfo blocks for as long as the resolver likes and cannot be stopped. So it runs on
-// a helper thread, and the caller waits on that for its `seconds`. At the deadline the
-// caller leaves: the helper finishes whenever the resolver lets it, and frees what the two
-// shared. Helpers left behind are counted, and past kNetLookupsLeft no more are started.
+// a helper thread, which calls the caller's done() when it has the answer (net slice 2,
+// N15: the net thread does not wait, and net_lookup_now waits on done()). A caller that
+// gives up leaves: the helper finishes whenever the resolver lets it, and frees what the
+// two shared. Helpers left behind are counted, and past kNetLookupsLeft no more are started.
 #include "../net_internal.h"
 #include "korvid/core/log.h"
 #include "korvid/core/os_error.h"
@@ -30,13 +31,16 @@ namespace {
 std::atomic<u32>          g_left{0};          // helpers whose caller gave up
 std::atomic<NetResolveFn> g_seam{nullptr};    // a test's resolver, or none
 
+} // namespace
+
 // What the caller and its helper share. Whoever is last to need it frees it: the caller
-// when the answer came in time, the helper when the caller had gone.
-struct Lookup {
+// when it takes the answer, the helper when the caller had gone.
+struct NetOsLookup {
     OsMutex   lock;
-    OsCond    answered;
     bool      done = false;      // the helper has its answer (under `lock`)
     bool      abandoned = false; // the caller has gone (under `lock`)
+    void    (*told)(void* user) = nullptr; // called under `lock` once done, unless abandoned
+    void*     user = nullptr;
     char      host[256];
     u16       port = 0;
     NetFamily only = NetFamily::None;
@@ -44,8 +48,11 @@ struct Lookup {
     i32       err = 0;
 };
 
+namespace {
+
+using Lookup = NetOsLookup;
+
 void lookup_free(Lookup* l) {
-    os_cond_destroy(&l->answered);
     os_mutex_destroy(&l->lock);
     free(l);
 }
@@ -101,7 +108,8 @@ void* helper_main(void* arg) {
     l->err = why;
     l->done = true;
     bool alone = l->abandoned;
-    os_cond_signal(&l->answered);
+    // Under the lock, so a cancel that returned has seen to it that this is not called.
+    if (!alone && l->told) l->told(l->user);
     os_mutex_unlock(&l->lock);
     if (alone) { // nobody is waiting: what was shared is this thread's to free
         lookup_free(l);
@@ -134,54 +142,52 @@ bool from_sockaddr(const sockaddr* sa, NetAddr* out) {
 void net_lookup_seam(NetResolveFn fn) { g_seam.store(fn); }
 u32  net_lookups_left() { return g_left.load(); }
 
-bool net_os_lookup(const char* host, u16 port, NetFamily only, NetAddrs* out, f64 seconds, i32* err) {
+NetOsLookup* net_os_lookup_start(const char* host, u16 port, NetFamily only, void (*done)(void* user), void* user, i32* err) {
     if (g_left.load() >= kNetLookupsLeft) {
         KV_WARN("net", "lookup of '%s': %u lookups before it are still waiting on a resolver that has not answered; not starting another",
                 host, kNetLookupsLeft);
         *err = Err::Busy;
-        return false;
+        return nullptr;
     }
     Lookup* l = (Lookup*)malloc(sizeof(Lookup));
-    if (!l) { *err = Err::NoMemory; return false; }
+    if (!l) { *err = Err::NoMemory; return nullptr; }
     new (l) Lookup{};
     os_mutex_init(&l->lock);
-    os_cond_init(&l->answered);
     usize n = strlen(host);
     if (n >= sizeof l->host) n = sizeof l->host - 1;
     memcpy(l->host, host, n);
     l->host[n] = 0;
     l->port = port;
     l->only = only;
+    l->told = done;
+    l->user = user;
 
     pthread_attr_t attr;
     pthread_attr_init(&attr);
-    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED); // nobody joins it: it may outlive the call
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED); // nobody joins it: it may outlive its caller
     pthread_t thread;
     int made = pthread_create(&thread, &attr, helper_main, l);
     pthread_attr_destroy(&attr);
-    if (made != 0) { lookup_free(l); *err = made; return false; }
+    if (made != 0) { lookup_free(l); *err = made; return nullptr; }
+    return l;
+}
 
-    f64 deadline = seconds >= 0.0 ? time_now() + seconds : -1.0;
+bool net_os_lookup_take(NetOsLookup* l, NetAddrs* out, i32* err) {
     os_mutex_lock(&l->lock);
-    while (!l->done) {
-        if (deadline < 0.0) { os_cond_wait(&l->answered, &l->lock); continue; }
-        f64 left = deadline - time_now();
-        if (left <= 0.0) break;
-        os_cond_timed_wait(&l->answered, &l->lock, left);
-    }
-    if (!l->done) { // the deadline: the helper is left to finish, and to free what it holds
-        l->abandoned = true;
-        g_left.fetch_add(1);
-        os_mutex_unlock(&l->lock);
-        *err = Err::TimedOut;
-        return false;
-    }
+    if (!l->done) { os_mutex_unlock(&l->lock); return false; }
     *out = l->out;
-    i32 why = l->err;
+    *err = l->err;
     os_mutex_unlock(&l->lock);
     lookup_free(l); // the helper touches nothing of it after its unlock
-    if (why) { *err = why; return false; }
     return true;
+}
+
+void net_os_lookup_cancel(NetOsLookup* l) {
+    os_mutex_lock(&l->lock);
+    if (l->done) { os_mutex_unlock(&l->lock); lookup_free(l); return; }
+    l->abandoned = true; // the helper frees it, and says nothing, when the resolver lets it go
+    g_left.fetch_add(1);
+    os_mutex_unlock(&l->lock);
 }
 
 i32 net_interfaces(bool (*fn)(void* user, const NetInterface& i), void* user, i32* err) {

@@ -582,6 +582,12 @@ void io_unlock_file(Handle lock);
 void io_warn_blocking_in_ticks(bool on);
 // How many such warnings there have been: for a test, and a run's last line. 0 in a ship build.
 u32  io_blocking_warnings();
+// A thread that must never block (the net module's, which every connection waits on): a
+// blocking call made on it warns in a dev or debug build, paced loop or not, once for each
+// call, naming the thread by `name` (static text; null: no longer). The thread's own
+// wait says it is meant: io_blocking_meant(true) before it, (false) after.
+void io_warn_blocking_on_thread(const char* name);
+void io_blocking_meant(bool on);
 
 // The platform module's queue, or null if the module is not started.
 IoQueue* platform_io(Engine& e);

@@ -134,6 +134,34 @@ void test_net_lookup(kv::TestCtx& c) {
     KV_CHECK(c, net_lookup_now("both.test", 1, &out, 5.0) && out.count == 2);
     // With no deadline it waits for the answer, however late.
     KV_CHECK(c, !net_lookup_now("never.test", 1, &out, -1.0, NetFamily::None, &err) && err == Err::Again && net_lookups_left() == 0);
+
+    // Without waiting (net slice 2, N15): done() once the helper has the answer, then take.
+    std::atomic<u32> told{0};
+    auto tell = [](void* user) { ((std::atomic<u32>*)user)->fetch_add(1); };
+    NetLookupJob* job = net_lookup_start("both.test", 7, NetFamily::None, tell, &told, &err);
+    KV_CHECK(c, job != nullptr);
+    for (u32 i = 0; i < 5000 && told.load() == 0; ++i) time_sleep(0.001);
+    KV_CHECK(c, told.load() == 1 && net_lookup_take(job, &out, &err) && out.count == 2 && out.at[0].port == 7);
+    // A literal is there before start returns, and nobody is told.
+    job = net_lookup_start("::1", 8, NetFamily::None, tell, &told, &err);
+    KV_CHECK(c, job && net_lookup_take(job, &out, &err) && out.count == 1 && told.load() == 1);
+    // A refusal is no job.
+    err = 0;
+    KV_CHECK(c, !net_lookup_start("a b", 8, NetFamily::None, tell, &told, &err) && err == Err::Invalid);
+    // A failure is taken as one.
+    job = net_lookup_start("nowhere.test", 8, NetFamily::None, tell, &told, &err);
+    for (u32 i = 0; i < 5000 && told.load() == 1; ++i) time_sleep(0.001);
+    err = 0;
+    KV_CHECK(c, job && net_lookup_take(job, &out, &err) && err == Err::NoName && out.count == 0);
+    // Cancelled while the resolver holds it: never told, counted until the helper lets go.
+    g_hold.store(true);
+    job = net_lookup_start("never.test", 8, NetFamily::None, tell, &told, &err);
+    KV_CHECK(c, job && !net_lookup_take(job, &out, &err));
+    net_lookup_cancel(job);
+    KV_CHECK(c, net_lookups_left() == 1);
+    g_hold.store(false);
+    for (u32 i = 0; i < 2000 && net_lookups_left() != 0; ++i) time_sleep(0.001);
+    KV_CHECK(c, net_lookups_left() == 0 && told.load() == 2);
 #endif
     net_lookup_seam(nullptr);
 }

@@ -1,0 +1,90 @@
+// Korvid net: connections on the I/O queue (docs/design/net.md, net slice 2). One thread,
+// started at the first request, does everything about the network that takes time: name
+// lookups, and (as the slice goes on) connects, accepts, every send and receive. A program
+// asks with a request on the queue it already reaps for files and gets a completion on its
+// owner's list; the main thread's part is to say what it wants, copy its own bytes, and
+// learn what finished (the slice's PRD, "The main thread").
+//
+// The engine module adds itself to the platform's queue (platform_io). A tool with a queue
+// of its own attaches it: net_attach(q, ...), net_detach(q) before q.free().
+//
+//   NetLookupRequest r; r.host = "example.com"; r.port = 443; r.owner = &state;
+//   Handle h = net_lookup(*io, r);
+//   ...                                            // a later tick, from the owner's list:
+//   NetAddrs a; if (c.request == h && net_lookup_result(c, &a)) use(a);  c.bytes.free();
+//
+// Nothing here blocks the caller. The blocking calls a tool waits on are the platform's
+// (net_lookup_now, net_connect_now: net.h there).
+#pragma once
+#include "korvid/core/module.h"
+#include "korvid/platform/io.h"
+#include "korvid/platform/net.h"
+
+namespace kv {
+
+struct Engine;
+
+KV_MODULE_DECLARE(net_module);
+
+// Thread: the net thread, started at the first request. Inline: no thread; each pump does
+// one pass of the thread's work without waiting, for a test that wants an order. Auto is
+// Thread.
+enum class NetBackend : u8 { Auto, Thread, Inline };
+
+// The net module's provider on a tool's own queue: `storage` for its lists, at most
+// `max_conns` connections and listeners at once. False if the queue has no room for
+// another provider, or the queue has net already. net_detach stops the thread, closes
+// what is open and completes Cancelled what is out; IoQueue::free does the same.
+bool net_attach(IoQueue& q, Allocator* storage, u32 max_conns = 64, NetBackend b = NetBackend::Auto);
+void net_detach(IoQueue& q);
+bool net_attached(const IoQueue& q);
+
+// ---- Lookup (N15) ---------------------------------------------------------------------------
+// A name's addresses, without the tick waiting. The name is converted by idna on the net
+// thread (a name as people write it, `bücher.example`, is looked up as the name DNS has);
+// a refusal is a completion, Failed with idna's error, and a log line in idna's words. A
+// literal address and `localhost` never reach a resolver. The OS's resolver runs on a
+// helper of the platform's (net_lookup_start); at most 4 at once, the rest waiting in
+// priority order. No cache. A lookup cancelled completes Cancelled at the next pump.
+struct NetLookupRequest {
+    const char* host     = nullptr;          // copied
+    u16         port     = 0;                // every address is given it
+    NetFamily   only     = NetFamily::None;  // one family's addresses, or None for both
+    f64         seconds  = 10.0;             // then Err::TimedOut
+    Allocator*  alloc    = nullptr;          // the answer's bytes; null: general
+    IoPriority  priority = IoPriority::Normal;
+    u64         user     = 0;
+    const void* owner    = nullptr;
+};
+// The request's handle; null with a log line when there is no host or the provider holds
+// as many requests as it may.
+Handle net_lookup(IoQueue& q, const NetLookupRequest& req);
+// A lookup's answer from its completion (Done): the addresses in the OS's order. False
+// for a completion that is not a lookup's Done. The bytes are still the taker's to free.
+bool   net_lookup_result(const IoCompletion& c, NetAddrs* out);
+
+// ---- What the thread has done (M1, N21) ------------------------------------------------------
+struct NetStats {
+    bool thread       = false; // the net thread is running
+    u64  passes       = 0;     // the thread's passes (the pump's, Inline)
+    u64  sleeps       = 0;     // times it slept
+    f64  busy_seconds = 0.0;   // time in its passes, not asleep
+    u64  main_wakes   = 0;     // the main thread's wakes of it: at most one a sleep
+    u64  lookups = 0, lookups_failed = 0, lookups_cancelled = 0, lookups_waiting = 0, lookups_running = 0;
+    u64  requests     = 0;     // begun
+    u64  completed    = 0;     // completed through the pump
+};
+bool net_stats(const IoQueue& q, NetStats* out);
+
+// ---- For tests (N20) -------------------------------------------------------------------------
+// A lookup's answer given by the test, in place of the platform's helper: `answer` is
+// called on the net thread with the ASCII name and returns 0 with *out filled, or an
+// error; *after (0 by default) holds the answer back that many seconds, as a slow
+// resolver would. Null: the platform's again.
+struct NetSeams {
+    i32  (*answer)(void* user, const char* host, u16 port, NetFamily only, NetAddrs* out, f64* after) = nullptr;
+    void* user = nullptr;
+};
+void net_set_seams(IoQueue& q, const NetSeams& seams);
+
+} // namespace kv
