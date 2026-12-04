@@ -25,7 +25,14 @@
 #include <sys/stat.h>
 #if defined(_WIN32)
 #include <windows.h>
+#include <direct.h>
 #include <io.h>
+/* The CRT's names for what POSIX has: stat with 64-bit sizes and times, the mode tests,
+ * and strtok_r, which the CRT calls strtok_s. */
+#define stat _stat64
+#define S_ISREG(m) (((m) & _S_IFMT) == _S_IFREG)
+#define S_ISDIR(m) (((m) & _S_IFMT) == _S_IFDIR)
+#define strtok_r strtok_s
 #else
 #include <fcntl.h>
 #include <sys/file.h>
@@ -156,7 +163,21 @@ static long long file_size(const char* path) {
 
 static int real(const char* path, char* out, size_t cap) {
 #if defined(_WIN32)
-    return _fullpath(out, path, cap) ? 0 : -1;
+    /* As kormake's kos_realpath writes it, since the registry and the table's name are
+     * compared with it: the file system's final path (links resolved, short names like
+     * DAVIDO~1 long, its case), no \\?\ prefix ("\\?\UNC\" becomes "//"), '/' separated. */
+    HANDLE h = CreateFileA(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (h == INVALID_HANDLE_VALUE) return -1;
+    char final[PATH_CAP];
+    DWORD n = GetFinalPathNameByHandleA(h, final, sizeof final, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    CloseHandle(h);
+    if (n == 0 || n >= sizeof final) return -1;
+    char* p = final;
+    if (strncmp(p, "\\\\?\\UNC\\", 8) == 0) { p += 6; p[0] = '\\'; p[1] = '\\'; }
+    else if (strncmp(p, "\\\\?\\", 4) == 0) p += 4;
+    for (char* c = p; *c; ++c) if (*c == '\\') *c = '/';
+    copy(out, cap, p);
+    return 0;
 #else
     char* r = realpath(path, NULL);
     if (!r) return -1;
@@ -173,8 +194,10 @@ static int self_path(char* out, size_t cap) {
     if (_NSGetExecutablePath(buf, &size) != 0) return -1;
     return real(buf, out, cap);
 #elif defined(_WIN32)
-    DWORD n = GetModuleFileNameA(NULL, out, (DWORD)cap);
-    return n > 0 && n < cap ? 0 : -1;
+    char buf[PATH_CAP];
+    DWORD n = GetModuleFileNameA(NULL, buf, sizeof buf);
+    if (n == 0 || n >= sizeof buf) return -1;
+    return real(buf, out, cap);
 #else
     ssize_t n = readlink("/proc/self/exe", out, cap - 1);
     if (n < 0) return -1;
@@ -222,6 +245,16 @@ static char g_cache[PATH_CAP]; /* the tool tables */
 static void find_places(void) {
     if (self_path(g_self, sizeof g_self) != 0) copy(g_self, sizeof g_self, "");
     const char* h = env("KORVID_LINK_HOME");
+#if defined(_WIN32)
+    /* A link is a hard link, not a symbolic one to the home's shim: the home is where
+     * scripts/link.lua puts it, not beside the link. */
+    char local[PATH_CAP];
+    if (!h) {
+        const char* base = env("LOCALAPPDATA");
+        if (base) snprintf(local, sizeof local, "%s/korvid-link", base); else dirname_of(local, sizeof local, g_self);
+        h = local;
+    }
+#endif
     if (h) copy(g_home, sizeof g_home, h); else dirname_of(g_home, sizeof g_home, g_self);
     const char* c = env("KORVID_LINK_CACHE");
     if (c) { copy(g_cache, sizeof g_cache, c); return; }
@@ -401,12 +434,123 @@ static void published_names(char* out, size_t cap) {
 
 /* Runs argv and waits: its exit status, 127 if it could not start. With OUT_CAPTURE its
  * standard output (the first cap - 1 bytes) is put in out. */
+#if defined(_WIN32)
+/* argv as one command line, each word quoted as the CRT's parser reads it back: backslashes
+ * doubled only before a quote, quotes escaped. */
+static char* command_line(char* const* argv) {
+    size_t cap = 1;
+    for (int i = 0; argv[i]; ++i) cap += strlen(argv[i]) * 2 + 3;
+    char* line = (char*)malloc(cap);
+    if (!line) return NULL;
+    char* o = line;
+    for (int i = 0; argv[i]; ++i) {
+        const char* a = argv[i];
+        if (i) *o++ = ' ';
+        if (*a && !strpbrk(a, " \t\n\v\"")) { size_t n = strlen(a); memcpy(o, a, n); o += n; continue; }
+        *o++ = '"';
+        for (const char* p = a;; ++p) {
+            size_t slashes = 0;
+            while (*p == '\\') { ++slashes; ++p; }
+            if (!*p) { while (slashes--) { *o++ = '\\'; *o++ = '\\'; } break; }
+            if (*p == '"') { while (slashes--) { *o++ = '\\'; *o++ = '\\'; } *o++ = '\\'; *o++ = '"'; }
+            else { while (slashes--) *o++ = '\\'; *o++ = *p; }
+        }
+        *o++ = '"';
+    }
+    *o = 0;
+    return line;
+}
+
+/* Ctrl-C and Ctrl-Break reach every process on the console, the child's included: the shim
+ * lets the child act on them, waits, and exits with its status. A handler, not
+ * SetConsoleCtrlHandler(NULL, TRUE), which the child would inherit. */
+static BOOL WINAPI ignore_ctrl(DWORD kind) { return kind == CTRL_C_EVENT || kind == CTRL_BREAK_EVENT; }
+
+/* Starts argv (exe, when given, is the program; else argv[0], found on PATH) with the given
+ * standard output, in a job that kills it if the shim dies, and waits: its exit status.
+ * 127 with *started 0 if it could not start. */
+static int spawn_wait(const char* exe, char* const* argv, HANDLE out_handle, int* started) {
+    *started = 0;
+    char* line = command_line(argv);
+    if (!line) { errno = ENOMEM; return 127; }
+    STARTUPINFOA si;
+    memset(&si, 0, sizeof si);
+    si.cb = sizeof si;
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    si.hStdOutput = out_handle;
+    si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+    HANDLE job = CreateJobObjectA(NULL, NULL);
+    if (job) {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION lim;
+        memset(&lim, 0, sizeof lim);
+        lim.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        SetInformationJobObject(job, JobObjectExtendedLimitInformation, &lim, sizeof lim);
+    }
+    SetConsoleCtrlHandler(ignore_ctrl, TRUE);
+    PROCESS_INFORMATION pi;
+    BOOL ok = CreateProcessA(exe, line, NULL, NULL, TRUE, CREATE_SUSPENDED, NULL, NULL, &si, &pi);
+    DWORD why = ok ? 0 : GetLastError();
+    free(line);
+    if (!ok) {
+        SetConsoleCtrlHandler(ignore_ctrl, FALSE);
+        if (job) CloseHandle(job);
+        errno = why == ERROR_FILE_NOT_FOUND || why == ERROR_PATH_NOT_FOUND ? ENOENT : why == ERROR_ACCESS_DENIED ? EACCES : ENOEXEC;
+        return 127;
+    }
+    *started = 1;
+    if (job) AssignProcessToJobObject(job, pi.hProcess); /* before it runs, so what it starts is in the job too */
+    ResumeThread(pi.hThread);
+    CloseHandle(pi.hThread);
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD code = 127;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hProcess);
+    SetConsoleCtrlHandler(ignore_ctrl, FALSE);
+    if (job) CloseHandle(job); /* what the child left running goes with it */
+    return (int)code;
+}
+#endif
+
 static int run_child(char* const* argv, int mode, char* out, size_t cap) {
     fflush(stdout);
     fflush(stderr);
 #if defined(_WIN32)
-    (void)argv; (void)mode; (void)out; (void)cap;
-    return 127; /* milestone 3 */
+    int started;
+    if (mode != OUT_CAPTURE) return spawn_wait(NULL, argv, GetStdHandle(mode == OUT_TO_ERR ? STD_ERROR_HANDLE : STD_OUTPUT_HANDLE), &started);
+    /* Captured: read until the child's end of the pipe closes, then wait for it. */
+    SECURITY_ATTRIBUTES sa = { sizeof sa, NULL, TRUE };
+    HANDLE rd, wr;
+    if (!CreatePipe(&rd, &wr, &sa, 0)) return 127;
+    SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+    char* line = command_line(argv);
+    if (!line) { CloseHandle(rd); CloseHandle(wr); return 127; }
+    STARTUPINFOA si;
+    memset(&si, 0, sizeof si);
+    si.cb = sizeof si;
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    si.hStdOutput = wr;
+    si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+    PROCESS_INFORMATION pi;
+    BOOL ok = CreateProcessA(NULL, line, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi);
+    free(line);
+    CloseHandle(wr); /* the child's copy is the only writer now: the reads end when it does */
+    if (!ok) { CloseHandle(rd); return 127; }
+    CloseHandle(pi.hThread);
+    size_t got = 0;
+    char sink[256];
+    DWORD n;
+    while (ReadFile(rd, got + 1 < cap ? out + got : sink, (DWORD)(got + 1 < cap ? cap - 1 - got : sizeof sink), &n, NULL) && n > 0) {
+        if (got + 1 < cap) got += n;
+    }
+    out[got < cap ? got : cap - 1] = 0;
+    CloseHandle(rd);
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD code = 127;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hProcess);
+    return (int)code;
 #else
     int fds[2] = { -1, -1 };
     if (mode == OUT_CAPTURE && pipe(fds) != 0) return 127;
@@ -436,12 +580,16 @@ static int run_child(char* const* argv, int mode, char* out, size_t cap) {
 #endif
 }
 
-/* Replaces this process with exe, given argv (argv[0] included). Returns only on failure. */
+/* Replaces this process with exe, given argv (argv[0] included). Returns only on failure.
+ * Windows has no exec: the shim runs exe in a job object with kill-on-close, lets Ctrl-C
+ * reach it, waits, and exits with its exit code. */
 static void run_instead(const char* exe, char* const* argv) {
     fflush(stdout);
     fflush(stderr);
 #if defined(_WIN32)
-    (void)exe; (void)argv; /* milestone 3 */
+    int started;
+    int code = spawn_wait(exe, argv, GetStdHandle(STD_OUTPUT_HANDLE), &started);
+    if (started) exit(code);
 #else
     execv(exe, argv);
 #endif
@@ -451,8 +599,14 @@ static long long lock_build(const char* build) {
     char path[PATH_CAP];
     join(path, sizeof path, build, ".korvid.lock");
 #if defined(_WIN32)
-    (void)path;
-    return -1; /* milestone 3 */
+    /* The byte kormake's kos_lock takes, so the two take turns. */
+    HANDLE h = CreateFileA(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return -1;
+    OVERLAPPED ov;
+    memset(&ov, 0, sizeof ov);
+    if (!LockFileEx(h, LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, &ov)) { CloseHandle(h); return -1; }
+    return (long long)(intptr_t)h;
 #else
     int fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
     if (fd < 0) return -1;
@@ -463,7 +617,13 @@ static long long lock_build(const char* build) {
 
 static void unlock_build(long long lock) {
     if (lock < 0) return;
-#if !defined(_WIN32)
+#if defined(_WIN32)
+    HANDLE h = (HANDLE)(intptr_t)lock;
+    OVERLAPPED ov;
+    memset(&ov, 0, sizeof ov);
+    UnlockFileEx(h, 0, 1, 0, &ov);
+    CloseHandle(h);
+#else
     flock((int)lock, LOCK_UN);
     close((int)lock);
 #endif
@@ -616,6 +776,13 @@ static int usage(void) {
 int main(int argc, char** argv) {
     static char name[256];
     copy(name, sizeof name, basename_of(argv[0]));
+#if defined(_WIN32)
+    /* The link's own file name (kpack.exe, a hard link to the shim): argv[0] is what was
+     * typed, which may lack the .exe or differ in case. */
+    char me[PATH_CAP];
+    DWORD mn = GetModuleFileNameA(NULL, me, sizeof me);
+    if (mn > 0 && mn < sizeof me) copy(name, sizeof name, basename_of(me));
+#endif
     size_t nl = strlen(name);
     if (nl > 4 && (strcmp(name + nl - 4, ".exe") == 0 || strcmp(name + nl - 4, ".EXE") == 0)) name[nl - 4] = 0;
     char** args = argv;
@@ -740,7 +907,13 @@ int main(int argc, char** argv) {
             report("chosen", "1: kormake is the engine's own (tools/kormake/bin/%s), not a module; PATH programs are used only outside a linked tree", HOST);
             return is_file(k) ? 0 : 127;
         }
-        if (!is_file(k)) { say("%s is not built; run %s/tools/kormake/bootstrap.sh", k, engine); return 126; }
+        if (!is_file(k)) { say("%s is not built; run %s/tools/kormake/bootstrap.%s", k, engine,
+#if defined(_WIN32)
+                                "bat"
+#else
+                                "sh"
+#endif
+                                ); return 126; }
         args[0] = k;
         run_instead(k, args);
         say("cannot run %s: %s", k, strerror(errno));

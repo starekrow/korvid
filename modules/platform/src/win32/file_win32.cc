@@ -246,6 +246,57 @@ bool os_path_is_remote(const char* path) {
     return remote;
 }
 
+namespace {
+// A rename with POSIX semantics, as rename(2) does it: the name `to` changes over to `from`'s
+// file even while `to` is open elsewhere (opened sharing delete, as every reader here is),
+// and those handles keep reading the file they had. MoveFileExW refuses that target with
+// ERROR_ACCESS_DENIED, which is what a held, watched archive is (engine slice 16). Needs
+// FileRenameInfoEx: Windows 10 1607 and NTFS (or ReFS); elsewhere ERROR_INVALID_PARAMETER
+// or ERROR_NOT_SUPPORTED, and the caller falls back. Returns the Win32 error, 0 when done.
+DWORD rename_posix(const wchar_t* from, const wchar_t* to) {
+    // The target as a full \\?\ path: the rename's name is not resolved against the current
+    // directory, and MAX_PATH does not apply to it.
+    DWORD need = GetFullPathNameW(to, 0, nullptr, nullptr);
+    if (!need) return GetLastError();
+    struct Info { // FILE_RENAME_INFO with its Flags: the SDK hides them below _WIN32_WINNT_WIN10_RS1
+        DWORD   flags;
+        HANDLE  root;
+        DWORD   length; // in bytes, the NUL not counted
+        wchar_t name[1];
+    };
+    usize bytes = sizeof(Info) + ((usize)need + 8) * sizeof(wchar_t);
+    Info* info = (Info*)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, bytes);
+    if (!info) return ERROR_NOT_ENOUGH_MEMORY;
+    wchar_t* full = info->name + 8; // room for "\\?\UNC\" ahead
+    DWORD got = GetFullPathNameW(to, need, full, nullptr);
+    const wchar_t* name = full;
+    if (got && got < need && !(full[0] == L'\\' && full[1] == L'\\' && (full[2] == L'?' || full[2] == L'.') && full[3] == L'\\')) {
+        bool unc = full[0] == L'\\' && full[1] == L'\\';
+        wchar_t* at = unc ? full + 2 - 8 : full - 4; // "\\server\share" keeps "server\share"
+        memcpy(at, unc ? L"\\\\?\\UNC\\" : L"\\\\?\\", (unc ? 8 : 4) * sizeof(wchar_t));
+        name = at;
+    }
+    DWORD e = 0;
+    if (!got || got >= need) e = got ? ERROR_FILENAME_EXCED_RANGE : GetLastError();
+    else {
+        DWORD length = (DWORD)wcslen(name);
+        memmove(info->name, name, ((usize)length + 1) * sizeof(wchar_t));
+        info->flags  = 0x1 | 0x2; // FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS
+        info->length = length * sizeof(wchar_t);
+        // DELETE is the right a rename takes; the link itself is renamed, as MoveFileExW does.
+        HANDLE h = CreateFileW(from, DELETE | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                               FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+        if (h == INVALID_HANDLE_VALUE) e = GetLastError();
+        else {
+            if (!SetFileInformationByHandle(h, (FILE_INFO_BY_HANDLE_CLASS)22 /* FileRenameInfoEx */, info, (DWORD)bytes)) e = GetLastError();
+            CloseHandle(h);
+        }
+    }
+    HeapFree(GetProcessHeap(), 0, info);
+    return e;
+}
+} // namespace
+
 // A replace can be refused for a moment when something outside the process has just opened
 // the file without delete sharing (an antivirus scanning what was written, the indexer):
 // access denied or a sharing violation (seen: the settings store's two writers, about one
@@ -256,9 +307,20 @@ bool os_rename(const char* from, const char* to, i32* err) {
     WidePath wf, wt;
     i32 why = 0;
     if (!wf.set(from, &why) || !wt.set(to, &why)) { errno = why; return os_fail(err, why); }
+    bool posix = true; // until the volume says it has no such rename
     for (u32 attempt = 0;; ++attempt) {
-        if (MoveFileExW(wf.w, wt.w, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return true;
-        DWORD e = GetLastError();
+        DWORD e = 0;
+        if (posix) {
+            e = rename_posix(wf.w, wt.w);
+            if (!e) return true;
+            // Not this volume's (FAT, exFAT, most network shares) or not this Windows: the old way,
+            // which refuses a target that is open.
+            if (e == ERROR_INVALID_PARAMETER || e == ERROR_NOT_SUPPORTED || e == ERROR_INVALID_FUNCTION) posix = false;
+        }
+        if (!posix) {
+            if (MoveFileExW(wf.w, wt.w, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return true;
+            e = GetLastError();
+        }
         bool held = e == ERROR_ACCESS_DENIED || e == ERROR_SHARING_VIOLATION || e == ERROR_LOCK_VIOLATION;
         if (!held || attempt == 100) { errno = errno_from_win32(e); return os_fail(err, errno); }
         Sleep(5);

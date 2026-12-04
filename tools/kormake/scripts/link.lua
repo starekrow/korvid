@@ -204,6 +204,25 @@ end
 
 local function newer(a, b) return not b or a[1] > b[1] or (a[1] == b[1] and a[2] > b[2]) end
 
+local function exists(path) return kfs.isfile(path) or kfs.isdir(path) or kfs.readlink(path) ~= nil end
+
+-- Windows: a running .exe can be renamed but not replaced or deleted. Moves path aside to
+-- path.old and deletes that now if it can; one still running goes on a later run
+-- (sweep_aside).
+local function put_aside(path)
+  local old = path .. ".old"
+  if exists(old) then kfs.rmtree(old) end
+  for i = 1, 99 do if not exists(old) then break end old = string.format("%s.old%d", path, i) end
+  kfs.rename(path, old)
+  kfs.rmtree(old)
+end
+
+-- What earlier runs put aside and could not delete then.
+local function sweep_aside(path)
+  if exists(path .. ".old") then kfs.rmtree(path .. ".old") end
+  for i = 1, 99 do if exists(path .. ".old" .. i) then kfs.rmtree(path .. ".old" .. i) end end
+end
+
 -- Puts this engine's shim in the link home unless the one there is as new.
 local function install_shim(root, home)
   local built = util.join(root, "tools/kormake/bin/" .. KORMAKE_HOST .. "/kvbinlink" .. EXE)
@@ -213,11 +232,13 @@ local function install_shim(root, home)
   local have, want = installed_version(home), source_version(root)
   if not want then util.fail("link: cannot read the shim's version in %s/tools/kormake/src/kvbinlink.c", root) end
   local shim = util.join(home, "kvbinlink" .. EXE)
+  if KORMAKE_HOST == "windows" then sweep_aside(shim) end
   -- An older shim is never put over a newer one; one of the same version is replaced when
   -- it is another build (a fix within a revision).
   if kfs.isfile(shim) and (newer(have or { 0, 0 }, want) or kfs.read(shim) == kfs.read(built)) then return shim, false, have end
   kfs.mkdirp(home)
   kfs.copy(built, shim .. ".new")
+  if KORMAKE_HOST == "windows" and kfs.isfile(shim) then put_aside(shim) end
   kfs.rename(shim .. ".new", shim)
   kfs.write(util.join(home, "kvbinlink.version"), version_text(want) .. "\n")
   return shim, true, want
@@ -248,8 +269,6 @@ local function ours(path, shim, reg, name, bin)
   end
   return false
 end
-
-local function exists(path) return kfs.isfile(path) or kfs.isdir(path) or kfs.readlink(path) ~= nil end
 
 local function on_path(bin)
   local want = kfs.realpath(bin) or bin
@@ -295,8 +314,16 @@ local function link_tools(dir, names, opts)
   local made, kept, skipped = {}, {}, {}
   for _, n in ipairs(want) do
     local path = util.join(p.bin, n .. EXE)
+    if KORMAKE_HOST == "windows" then sweep_aside(path) end
     if exists(path) and ours(path, shim, reg, n, p.bin) then
-      kept[#kept + 1] = n
+      -- A hard link keeps the shim it was made to: a new shim is linked again.
+      if KORMAKE_HOST == "windows" and kfs.read(path) ~= kfs.read(shim) then
+        put_aside(path)
+        kfs.link(shim, path)
+        made[#made + 1] = n
+      else
+        kept[#kept + 1] = n
+      end
     elseif exists(path) and not opts.force then
       skipped[#skipped + 1] = string.format("%s (%s is not a link to the shim; --force replaces it)", n, path)
     else

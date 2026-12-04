@@ -101,7 +101,28 @@ stderr on pipes, only the three standard handles inherited
 - **A new file costs** 8 to 9 ms outside the Defender exclusion and 3.7 ms in it, which is
   most of a small file's cook.
 - **`rename` does not replace.** The C library's will not rename onto an existing file;
-  `io_rename` (MoveFileEx with replace) does, and the tests use it.
+  `io_rename` does, and the tests use it.
+- **Nor does MoveFileEx, onto a file that is open** (Dec 4, 2026). A watched archive
+  (`IoMountHeld | IoMountWatch`, engine slice 16) keeps its file open between reads, and
+  MoveFileExW with replace refuses that target with ERROR_ACCESS_DENIED even though every
+  reader here opens with `FILE_SHARE_DELETE`; it retried for half a second and failed the
+  platform test "io tree, a watched archive". `os_rename` now renames with POSIX
+  semantics: `SetFileInformationByHandle(FileRenameInfoEx)` with
+  `FILE_RENAME_FLAG_POSIX_SEMANTICS | FILE_RENAME_FLAG_REPLACE_IF_EXISTS`, the source
+  opened for `DELETE` alone and the target given as a full `\\?\` path. The name moves to
+  the new file at once, and the open handle goes on reading the file it had, as on Linux:
+  a read queued before the swap completes with the old bytes. It needs Windows 10 1607 and
+  NTFS or ReFS; a volume that says ERROR_INVALID_PARAMETER or ERROR_NOT_SUPPORTED (FAT,
+  exFAT, most shares) gets MoveFileExW as before, and there a held target still cannot be
+  replaced. Not holding the file between reads was the other way, and was not taken: a
+  pack mount's descriptor is what the ring reads through.
+  What an outside tool can do to an archive the engine holds, tried against a file held
+  open as the mount holds it: writing it in place (truncate and write) works, and the
+  watcher sees it; deleting it and writing a new one works (DeleteFile is POSIX on NTFS
+  now); `ReplaceFileW` (.NET's `File.Replace`, editors that keep a backup) works. A plain
+  `MoveFileExW` with replace, which is Python's `os.replace` and .NET's
+  `File.Move(overwrite)`, is still refused, ERROR_ACCESS_DENIED, until the archive is
+  unmounted: a tool that saves that way fails while the program runs.
 - **The watcher** (`win32/fs_watch_win32.cc`): ReadDirectoryChangesW over each root's
   tree, overlapped, so a poll never waits. It does not say whether a name that went was a
   directory, so each root keeps the directories it knows of, found by hash (5,541 of them:
@@ -120,6 +141,55 @@ stderr on pipes, only the three standard handles inherited
   ended it; git does not keep times.
 - **Defender.** Excluding the repository halves the cost of a new file and of a start from
   it; it does not remove either.
+- **A stale `bin/assets/`** (Dec 4, 2026). A program with no `<exe>.assets` beside it
+  mounts `assets/` beside itself, as a packaged one does; test binaries have no
+  `.assets`. The Windows build tree still had `build/windows-dev/bin/assets/`, cooked
+  Nov 8 to 14 before the cook moved to `build/assets/<program>`, so every test engine
+  mounted it at `/assets` first, and the cli test that counts `/assets`'s mounts found
+  five, not four. The test now starts its engine with `PlatformMounts::none`, as a tool
+  does, since it is about its own mounts; the directory is still there, and nothing else
+  in the tests reads it.
+
+## kvbinlink, the linked tools' shim
+
+Dec 4, 2026. Milestone 3 of `Kormake-Link-Tools-PRD.md` had been written for but never
+compiled, and the bootstrap failed at `kvbinlink.c`: `S_ISREG`, `S_ISDIR` and `strtok_r`
+unresolved, `_getcwd` undeclared (no `<direct.h>`), and C4047 where `strtok_r`, undeclared,
+was taken to return an int. Now:
+
+- **The CRT's names.** `_stat64` for `stat` (64-bit sizes and times; its `st_mtime` is the
+  Unix seconds kormake's `kos_stat` writes in the table's `watch` lines), the mode tests
+  from `_S_IFMT`, `strtok_s` for `strtok_r`.
+- **Paths as kormake writes them.** The registry and the table's file name (a hash of the
+  anchor) are compared with the shim's own reading of a path, so `real` is
+  `kos_realpath`'s: `GetFinalPathNameByHandle`, no `\\?\`, `/` separated. `_fullpath` gave
+  backslashes and kept short names (`DAVIDO~1`), and every engine read "not linked".
+- **The link home** is `%LOCALAPPDATA%\korvid-link`, not the shim's directory: a link is a
+  hard link in `bin\`, so the shim finds itself there, not in the home.
+- **The name** is the module file's (`kpack.exe`), not `argv[0]`, which is what was typed.
+- **Running a tool.** No `exec`: `CreateProcess` suspended, put in a job object with
+  kill-on-close, resumed, waited for; the shim exits with its exit code. Ctrl-C reaches the
+  tool through the console; the shim's handler ignores it (a handler, since
+  `SetConsoleCtrlHandler(NULL, TRUE)` would be inherited and the tool would ignore it too).
+  A captured run (`_link`, Ninja's dry run) reads a pipe. Arguments are quoted for the
+  CRT's parser; spaces, quotes, trailing backslashes and empty words came through
+  unchanged.
+- **The lock** is `LockFileEx` on the byte of `.korvid.lock` that kormake's `kos_lock`
+  takes, so the two take turns.
+- **Replace-aside** (`scripts/link.lua`). A hard link keeps the file it was made to, so a
+  new shim in the home reached no link: `link tools` said "already linked" and the links
+  ran the old shim. On Windows it now moves the old shim and each link whose bytes differ
+  aside to `NAME.old` (a running `.exe` can be renamed, not replaced or deleted), links
+  again, deletes the `.old` files it can, and the rest on a later run.
+
+Tried here with `KORVID_LINK_HOME`, `_CACHE` and `_BIN` in a scratch directory: `link
+tools`, `--diagnose-tool-lookup` for a module tool and for `kormake`, a tool rebuilt by
+Ninja and then run with its standard output only its own, an exit status (2, 7) passed
+through, outside a tree. Not done or not tried: `link tools --path` (R17, still a hint);
+Ctrl-C by hand; eight concurrent runs on a cold build; the test's link half
+(`tools/kormake/tests/run.sh`, still skipped on Windows); paths outside the ANSI code page
+(the shim uses the A calls; kormake is UTF-8 throughout). Git Bash rewrites some arguments
+before any Windows program sees them (`x\\y` arrives as `x\y`), shim or not.
 
 ## Measuring
 

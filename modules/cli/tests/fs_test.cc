@@ -59,8 +59,15 @@ void test_cli_fs(kv::TestCtx& c) {
     using namespace kv;
     c.begin("cli_fs");
     const ModuleDesc* const list[] = {&platform_module, &cli_module, &k_g};
+    // Nothing mounted but what the test mounts: /assets counts its mounts below, and a test
+    // binary with no <exe>.assets beside it mounts bin/assets/ when one is there (a stale
+    // one was, in the Windows build tree).
+    PlatformMounts none;
+    none.none = true;
+    platform_configure_mounts(none);
     Engine e;
     KV_CHECK(c, engine_init(e, list));
+    platform_configure_mounts(PlatformMounts{}); // the default again, for the next engine
     KTable* ships = engine_ktable(e, "game.ship");
     KTable* rocks = engine_ktable(e, "game.rock");
     Handle ship = ships->spawn(Health{3}, Pos{1, 2, {5, 6}});

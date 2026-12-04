@@ -608,6 +608,11 @@ Built Nov 27, 2026 on branch `toolpaths`, milestones 0, 1, 2, 4 and 5, on Linux.
   Still to do: `CreateProcess` with a job object, Ctrl-C and the exit code, the shim's
   replace-aside, `--path` (R17), and the test's link half under Git Bash (it is skipped on
   Windows).
+- **Milestone 3, in part** (Dec 4, 2026, on Windows). The shim compiles and runs: the
+  walk, the table, trust, Ninja under `LockFileEx`, `CreateProcess` in a kill-on-close job
+  with Ctrl-C left to the tool and its exit code passed on, and `link tools`'
+  replace-aside. Still to do: `--path` (R17), and the test's link half on Windows.
+  `windows-port-notes.md` ("kvbinlink") has what was tried and what was not.
 - **macOS** is written for (`_NSGetExecutablePath`, the Library locations) but not run.
 - **R14.** On this repository, median of 20 runs on a hot cache: `kbor help` directly
   1.8 ms; through the shim 9.6 ms, of which Ninja's no-op run is 4.4 ms; through the shim
