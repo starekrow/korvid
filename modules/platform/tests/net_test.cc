@@ -78,10 +78,13 @@ void test_net(kv::TestCtx& c) {
     KV_CHECK(c, pump_until(client, server, [&] { i32 n = client.read(buf, sizeof buf); if (n > 0) got += (u32)n; return got >= 8; }));
     client.close();
     KV_CHECK(c, pump_until(client, server, [&] { return server.read(buf, sizeof buf) < 0; }));
-    KV_CHECK(c, server.closed && !server.is_open() && server.error == 0);
+    KV_CHECK(c, server.ended && !server.closed && server.is_open() && server.error == 0); // no more to read; what it may still say is the next test's
 
-    // A write to a connection that is over is refused for good, and a dev or debug build
-    // says so once. close() gives the queue's memory back: nothing is left to free.
+    // Its own end said too, the connection is over. A write to one that is over is refused
+    // for good, and a dev or debug build says so once. close() gives the queue's memory
+    // back: nothing is left to free.
+    KV_CHECK(c, server.read(buf, sizeof buf) == -1 && !server.warned); // the end again, as often as asked
+    KV_CHECK(c, server.shut_write(1.0) && server.closed && !server.is_open() && server.error == 0);
     KV_CHECK(c, !server.write_str("x") && server.warned == (KV_DEV != 0));
     server.close();
     KV_CHECK(c, server.out.data == nullptr && server.link_state == NetLink::None);

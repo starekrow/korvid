@@ -93,7 +93,8 @@ The gaps this layer fills in the OS's interface:
   and `net` and `http` take them everywhere.
 - **`TCP_NODELAY` is on.** The engine queues and flushes whole writes; Nagle on top of
   that only adds 40 ms to a line protocol. An option turns it off.
-- **Half-close exists**: `shut_write()` says "no more from me" and keeps reading.
+- **Half-close exists**: `shut_write()` says "no more from me" and keeps reading, and a
+  socket that has read its peer's end still sends the answer.
 - **What is already handled stays handled**: no `SIGPIPE`, close-on-exec, `EADDRINUSE`
   meaning the same on Windows.
 

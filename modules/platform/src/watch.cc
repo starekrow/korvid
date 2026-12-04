@@ -40,7 +40,7 @@ void PlatformWatch::add(const NetDatagram& d) { add(d.fds[0]); add(d.fds[1]); } 
 
 void PlatformWatch::add(const NetSocket& s) {
     if (!s.is_open()) return;
-    add(s.fd);
+    if (!s.ended) add(s.fd); // after the peer's end nothing more arrives, and the end itself would wake every wait
     if (s.out.len) soon(); // nothing readable says the kernel will take more: flush again shortly
 }
 

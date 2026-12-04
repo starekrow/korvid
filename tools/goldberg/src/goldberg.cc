@@ -409,7 +409,7 @@ void serve_programs(GoldbergState& s) {
                 }
             }
         p.sock.flush();
-        if (!p.sock.is_open()) {
+        if (!p.sock.is_open() || p.sock.ended) {
             if (p.hello) { print("goldberg: %s went away\n", p.name); print_flush(); }
             p.sock.close();
             p.sock.out.free();

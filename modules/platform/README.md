@@ -55,7 +55,10 @@ is never an IPv4 one dressed as IPv6. A machine without one family opens with th
 says so in one log line, and `families` has the bits. `net_connect` reaches an address of
 either family, `net_connect_now` with a deadline that is kept (an address that drops
 packets is `Err::TimedOut` at that time, not minutes later), and each socket knows its
-`peer` and `local`. `shut_write` half-closes: no more from this end, reads go on.
+`peer` and `local`. `shut_write` half-closes: no more from this end, reads go on. The
+other way round, a socket that has read its peer's end (`ended`) still sends, so it can
+answer a peer that asked and half-closed; the connection is over (`closed`) once both
+ends have said theirs, or when it fails.
 
 **Addresses** (`net.h`, net slice 1). A `NetAddr` is an IPv4 or IPv6 address with its port:
 24 bytes of plain data, the one type for both families. `net_addr_parse` reads
@@ -498,7 +501,7 @@ Header `korvid/platform/net.h`:
 | `net_addr_parse(text, &addr, default_port)`, `net_addr_format(addr, out, cap, with_port)`, `net_addr_equal(a, b, with_port)`, `kNetAddrText` | functions, constant | text to an address (false, and the address cleared, for anything but an address) and the one canonical form back; `kNetAddrText` (64) bytes hold any |
 | `net_addr_loopback(family, port)`, `net_addr_any(family, port)` | functions | `127.0.0.1` or `::1`, `0.0.0.0` or `::` |
 | `NetListener` | record | `open(port, scope, &err)` (both families at one port; port 0: the OS picks, see `port`; `NetScope::Loopback` or `Any`; `error` keeps why it failed), `open(addr, &err)` (exactly that address), `close()`, `is_open()`, `accept()` (a `Handle`, or null), `accept(&peer)` (and who), `accept(seconds)` (waits for one), `fds[2]` (IPv4, IPv6), `families` (`kNetV4`, `kNetV6`), `skip` (families to leave out) |
-| `NetSocket` | record | `adopt(handle)`, `read(buf, cap)` (bytes, 0, or -1 closed), `read(buf, cap, seconds)` (waits for bytes or the end), `write(data, size)`, `write_str(s)`, `write_now(data, size, seconds)` (blocks till the kernel has it all; false: over, or with `seconds`, the time ran out and the rest is queued), `flush()`, `shut_write(seconds)` (half-close: what is queued, then no more; reads go on), `set_nodelay(on)`, `pending()`, `room()`, `close()`, `is_open()`, `link()`, `out_limit`, `closed`, `shut`, `error`, `peer`, `local`, `bytes_in`, `bytes_out`, `dropped` |
+| `NetSocket` | record | `adopt(handle)`, `read(buf, cap)` (bytes, 0, or -1: the peer's end, or the connection lost), `read(buf, cap, seconds)` (waits for bytes or the end), `write(data, size)`, `write_str(s)`, `write_now(data, size, seconds)` (blocks till the kernel has it all; false: over, or with `seconds`, the time ran out and the rest is queued), `flush()`, `shut_write(seconds)` (half-close: what is queued, then no more; reads go on), `set_nodelay(on)`, `pending()`, `room()`, `close()`, `is_open()`, `link()`, `out_limit`, `closed` (over, both ways), `ended` (the peer's end read; writes go on), `shut`, `error`, `peer`, `local`, `bytes_in`, `bytes_out`, `dropped` |
 | `net_connect(addr, &sock, &err)`, `net_connect_now(addr, &sock, seconds, &err)` | functions | a connect to an address of either family: non-blocking, or waiting for the answer (false: refused, or `Err::TimedOut`). A link-local IPv6 address with no scope is `Err::Invalid` |
 | `net_connect_local(port, &sock)`, `net_connect_local_now(port, &sock, seconds, &err)` | functions | the same to `127.0.0.1`, for tools and tests |
 | `NetDatagram` | record | `open(port, scope, &err)`, `open(addr, &err)`, `close()`, `is_open()`, `send_to(addr, data, size)`, `recv_from(buf, cap, &size, &from)` (false: none waiting), `recv_from(..., seconds)`, `set_broadcast(on)`, `join(group, interface)`, `leave(group, interface)`, `set_multicast(hops, loop_back, interface)`, `fds[2]`, `port`, `families`, `skip`, `error`, `sent`, `received`, `dropped`, `truncated`, `refused` |
@@ -581,6 +584,14 @@ What the module registers with the engine:
   (a child streamed at 100 MB/s on Windows, against 28 for a pump paced by the loop). A
   loop of `write` and `flush` that retries until the bytes are taken never ends once the
   peer has gone: `write` refuses a closed socket for good.
+- **A peer's end is not the connection's.** `read` says -1 and sets `ended`; the socket
+  is still open and still sends, because a peer that only half-closed is waiting for its
+  answer. Code with nothing more to say calls `close()` at -1. Code that keeps its
+  connections by a flag keeps one while `is_open() && !ended`: `closed` alone turns true
+  only when a send fails or `shut_write` is called, so a loop that waits for it holds a
+  finished connection open. An answer written to a peer that had closed entirely fails
+  as any write to a gone peer does, `closed` with `EPIPE` or `ECONNRESET`. A watch
+  (`PlatformWatch::add`) and `net_wait` stop asking about reads once the end is read.
 - **Used after it is over, a socket, listener or process tells you**, in a dev or debug
   build: a warning, once per object, when code writes to a connection that is over, reads
   a socket after `close()`, accepts on a listener whose open failed (with the reason), or

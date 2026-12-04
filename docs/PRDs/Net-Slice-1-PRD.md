@@ -131,7 +131,8 @@ with a different error.
 
 **Half-close and delay.** `NetSocket::shut_write()` flushes what is queued (waiting as
 `write_now` does, with its `seconds`), then tells the peer no more is coming; reads go
-on. A write after it is refused as a write after `close()` is. `set_nodelay(bool)`
+on. A write after it is refused as a write after `close()` is. A socket that reads its
+peer's end is `ended` and still sends; it is `closed` once both ends have said theirs. `set_nodelay(bool)`
 changes what `adopt` set.
 
 ### Lookup (N5)
@@ -520,12 +521,17 @@ none lost or wrong; TCP over `::1` equal to `127.0.0.1` in engine mode.
 9. **`set_multicast` takes the interface its sends leave by.** Without it a group joined on
    loopback never hears its sender.
 10. **Scopes print as an index** (`fe80::1%3`), and a port with a leading zero is refused.
+11. **A peer's end no longer closes the socket** (after the slice's milestones). `read`
+    says -1 and sets a new field, `ended`; writes go on, so a `NetSocket` answers a
+    peer's half-close. `closed` now means over both ways: a failure, or both ends having
+    said theirs. An owner that dropped a connection on `closed` alone drops it on
+    `ended` too: `cli` and goldberg did, and do. `cli` keeps a half-closed session until
+    its answer has gone, so `echo pwd | nc -N 127.0.0.1 PORT` prints the answer (it
+    printed nothing before); checked by hand with `nc -N` and with a Python peer that
+    sends, shuts its writes and reads to the end, against goldberg's `--cli-port`.
 
 **Left open.**
 
-- **Half-close is one-sided.** A `NetSocket` that reads the peer's end is closed and takes
-  no more writes, so it cannot answer a peer's half-close. `net.h` says so. Changing it
-  changes what `closed` means; the queue's connections (slice 2) are where it matters.
 - **Two programs cannot share a UDP port** (no `SO_REUSEADDR` on a datagram socket), which
   limits discovery between two copies on one machine.
 - **The Win32 halves**: `net_win32.cc`, `net_lookup_win32.cc`, the `iphlpapi` delay load.

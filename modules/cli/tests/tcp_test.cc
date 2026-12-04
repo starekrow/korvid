@@ -100,6 +100,28 @@ void test_cli_tcp(kv::TestCtx& c) {
     // And the session still answers after it.
     KV_CHECK(c, ask(e, sock, "#10", "pwd", got) && !strcmp(got.data, "#10 /\n#10 ok\n"));
 
+    // A peer that asks and half-closes (`echo ... | nc -N`) still gets its whole answer,
+    // 200 KiB of it queued when its end was read, and then the session's end.
+    NetSocket once;
+    KV_CHECK(c, net_connect_local_now(port, &once, 2.0) && once.write_str("#12 cat /assets/big.bin\n") && once.shut_write(2.0));
+    got.len = 0;
+    bool ended = false;
+    for (f64 t0 = time_now(); !ended && time_now() - t0 < 5.0;) {
+        engine_frame(e, 1.0 / 60.0);
+        char buf[4096];
+        for (i32 n; (n = once.read(buf, sizeof buf)) != 0;) {
+            if (n < 0) { ended = true; break; }
+            memcpy(got.push_n((u32)n), buf, (usize)n);
+        }
+        if (!ended) time_sleep(0.002);
+    }
+    const char ohead[] = "#12 bytes 204800\n";
+    usize ol = sizeof ohead - 1;
+    KV_CHECK(c, ended && once.closed && once.error == 0);
+    KV_CHECK(c, got.len == ol + 204800 + 7 && !memcmp(got.data, ohead, ol) && !memcmp(got.data + got.len - 7, "#12 ok\n", 7));
+    once.close();
+    once.out.free();
+
     sock.close();
     sock.out.free();
     got.free();

@@ -192,6 +192,7 @@ void NetSocket::adopt(Handle new_fd) {
     }
     fd = new_fd;
     closed = false;
+    ended = false;
     shut = false;
     error = 0;
     warned = false;
@@ -230,10 +231,11 @@ NetLink NetSocket::link() {
 i32 NetSocket::read(void* buf, u32 cap) {
     if (link_state == NetLink::Connecting && link() == NetLink::Connecting) return 0; // nothing can have arrived yet
     if (!os_handle_open(fd) && !closed) { misuse_socket(*this, "read"); return 0; }
-    if (closed || cap == 0) return closed ? -1 : 0;
+    if (closed || ended) return -1;
+    if (cap == 0) return 0;
     int n = ::recv(socket_of(fd), (char*)buf, (int)(cap > 0x7FFFFFFFu ? 0x7FFFFFFFu : cap), 0);
     if (n > 0) { bytes_in += (u64)n; os_handle_count(fd, (u64)n, 0); return (i32)n; }
-    if (n == 0) { closed = true; return -1; }
+    if (n == 0) { ended = true; closed = shut; return -1; } // the peer's end: over only if this end has said its own
     int e = WSAGetLastError();
     if (would_block(e)) return 0;
     error = errno_from_wsa(e);
@@ -321,6 +323,7 @@ void NetSocket::close() {
     fd = Handle{};
     out.free(); // the queue's memory with it: its allocator stays, for the next use
     closed = false;
+    ended = false;
     shut = false;
     link_state = NetLink::None;
     warned = false;

@@ -117,8 +117,10 @@ void test_net_unix(kv::TestCtx& c) {
 
     // The peer gone: readable, and the read says it is over.
     a.close();
-    KV_CHECK(c, net_wait(b, false, &w, 2.0) == kNetReadable && b.read(buf, sizeof buf) == -1 && b.closed);
-    KV_CHECK(c, net_wait(b, false, &w, -1.0) == kNetReadable); // over already: at once
+    KV_CHECK(c, net_wait(b, false, &w, 2.0) == kNetReadable && b.read(buf, sizeof buf) == -1 && b.ended);
+    KV_CHECK(c, net_wait(b, false, &w, -1.0) == kNetReadable); // no more to come: at once
+    // Waiting for room after the end is a wait for room: the end, readable for good, does not end it.
+    KV_CHECK(c, b.is_open() && net_wait(b, true, &w, 1.0) != 0);
     b.close(); x.close(); y.close();
     w.close();
     KV_CHECK(c, !w.is_open());
