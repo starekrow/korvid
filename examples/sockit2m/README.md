@@ -137,6 +137,13 @@ bulk in engine mode make no socket call on the main thread at all: its system ca
 130 eventfd writes, the net thread's wakes, and the files and log lines of the run's
 setup. The polled run's main thread made 10,488 `recvfrom` and 1,904 `sendto`.
 
+What bounds `stream bulk` is sockit2m itself: the pattern made and checked a byte at a
+time on the main thread, which is busy the whole run. With those turned off for a run, the
+same echo moves 2.7 GB/s each way on one connection, 90% of what one thread making every
+socket call for both ends gets from raw loopback TCP on this laptop (3.1 GB/s); on 8
+connections 1.3 GB/s with 1 MB queues and 2.3 GB/s with 256 KB ones, whose rings fit the
+cache (net slice 2's PRD has the table).
+
 The leak check once compared the whole process against a baseline taken after startup,
 and failed every engine-mode scenario by the same 5 allocations (84 KB): the platform's
 D-Bus connection growing its buffers on its own thread after the baseline. Memory the
