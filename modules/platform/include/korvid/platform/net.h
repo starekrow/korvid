@@ -84,6 +84,7 @@ struct NetListener {
     u16   port = 0;      // the bound port, one for both; what the OS chose when asked for 0
     u8    families = 0;  // what is open: kNetV4, kNetV6, or both
     u8    skip = 0;      // families open(port, scope) leaves out, as on a machine without them: an IPv4-only listener, a test's
+    u32   backlog = 8;   // connections the OS holds before they are accepted; set before open (net slice 2)
     u8    turn = 0;      // which socket accept() asks first next time
     i32   error = 0;     // why the last open failed, as an errno (EADDRINUSE); 0 once one succeeds
     bool  warned = false; // a dev or debug build has warned of its use while not open

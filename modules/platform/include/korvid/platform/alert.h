@@ -1,5 +1,6 @@
 // Korvid platform: entities that are told when an OS handle stirs. An entity with an
-// Alertable names a handle (a socket, a listener, a child's pipe); when there is something
+// Alertable names a handle (a socket, a listener, a child's pipe, or a stream of the
+// platform's queue, io.h: net slice 2, N22); when there is something
 // to read on it, the platform emits an Alerted naming the entity, in the Input phase, and
 // a loop that was asleep is woken for it. Nothing else is needed: no waker to register,
 // no watch to state, no poll.
@@ -31,7 +32,7 @@
 
 namespace kv {
 
-// The component. `source` is the OS handle to hear about; set it when the entity is made,
+// The component. `source` is the OS handle (or the queue's stream) to hear about; set it when the entity is made,
 // or later, or to null to stop. `alerts` counts the alerts so far, for whoever is curious.
 struct Alertable {
     Handle source;

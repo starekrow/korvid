@@ -95,7 +95,7 @@ SOCKET new_socket(NetFamily family, bool datagram = false) {
 
 } // namespace
 
-i64 net_os_bound(const NetAddr& at, bool datagram, bool shared, u16* port, i32* err) {
+i64 net_os_bound(const NetAddr& at, bool datagram, bool shared, u16* port, i32* err, u32 backlog) {
     if (!winsock_up()) { *err = ENETDOWN; return -1; }
     sockaddr_storage addr;
     int len = net_to_sockaddr(at, &addr);
@@ -115,7 +115,7 @@ i64 net_os_bound(const NetAddr& at, bool datagram, bool shared, u16* port, i32* 
         DWORD got = 0;
         WSAIoctl(s, SIO_UDP_CONNRESET, &off, sizeof off, nullptr, 0, &got, nullptr, nullptr);
     }
-    if (bind(s, (sockaddr*)&addr, len) != 0 || (!datagram && listen(s, 8) != 0) || !set_nonblocking(s)) {
+    if (bind(s, (sockaddr*)&addr, len) != 0 || (!datagram && listen(s, backlog ? (int)backlog : 8) != 0) || !set_nonblocking(s)) {
         *err = errno_from_wsa(WSAGetLastError());
         closesocket(s);
         return -1;

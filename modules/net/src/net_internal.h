@@ -4,6 +4,7 @@
 #include "korvid/core/array.h"
 #include "korvid/core/os_thread.h"
 #include "korvid/core/path.h"
+#include "korvid/core/pool.h"
 #include "korvid/platform/io_provider.h"
 
 namespace kv {
@@ -26,7 +27,16 @@ struct NetLookup {
     i32           seam_err;
 };
 
-enum class NetCmdKind : u8 { Lookup, Cancel, Connect, Nodelay };
+enum class NetCmdKind : u8 { Lookup, Cancel, Connect, Nodelay, Listen, CloseListen, Taken };
+
+// A listen as asked.
+struct NetListenCmd {
+    u16      port;
+    NetScope scope;
+    NetAddr  at;
+    u32      backlog, waiting, in_limit, out_limit;
+    u64      user;
+};
 
 // A connect as asked: the address (or a name: `to` has no family) and the stream's limits.
 struct NetConnectCmd {
@@ -47,6 +57,8 @@ struct NetCmd {
     NetConnectCmd connect;
     struct NetConn* conn; // Nodelay's: the stream's, alive while its holder has it
     bool          on;
+    NetListenCmd  listen;
+    struct NetListen* listener; // CloseListen's and Taken's: alive until the thread takes CloseListen
 };
 
 // What the thread finished, for the pump to complete. `made`: a stream for the pump to
@@ -58,6 +70,26 @@ struct NetDone {
     IoBytes     bytes;
     IoStream*   made;
     const void* owner;
+    struct NetListen* listener; // a listen's: the listener bound; an arrival's (no `h`): whose
+    bool        arrival;        // a connection a listener took: the pump begins its request
+    bool        gone;           // a listener the thread is done with: the pump frees it, after its arrivals
+};
+
+// A listener, the thread's from its bind to its free. What the main thread reads of it
+// (`port`, `families`, `at`) is written before it is handed over; the counts are atomics.
+struct NetListen {
+    struct NetState* net;
+    Handle      req;
+    const void* owner;
+    u64         user;
+    NetListener l;
+    u32         waiting_limit, in_limit, out_limit;
+    u32         untaken;   // atomic: arrivals posted and not yet taken
+    u64         accepted;  // atomic
+    u32         poked;     // atomic: an arrival was taken: room to accept again
+    u8          ready;     // what the last wait found
+    bool        closed;    // the holder closed it: taken out of the thread's list in the next pass
+    Handle      slot;      // the main thread's: its handle, once the pump has made it
 };
 
 // Connect by name's race (race.cc, RFC 8305): for the thread and the blocking twin alike.
@@ -131,10 +163,17 @@ struct NetConn {
     NetRace      race;
 };
 
+// A listener's handle, the main thread's: what it names, and whose.
+struct NetListenSlot {
+    NetListen*  l;
+    const void* owner;
+};
+
 struct NetCounters { // atomics: written by the thread or the main thread, read by either
     u64 passes, sleeps, busy_ns, main_wakes;
     u64 lookups, lookups_failed, lookups_cancelled, lookups_waiting, lookups_running;
     u64 connects, connects_failed, conns_open, bytes_in, bytes_out;
+    u64 listeners, accepted;
 };
 
 struct NetState {
@@ -160,7 +199,15 @@ struct NetState {
     Array<NetLookup> waiting, running;
     Array<NetConn*>  conns;
     Array<NetWaitItem> items;    // the next wait's
-    Array<NetConn*>    item_conns; // whose each item is
+    Array<NetConn*>    item_conns; // whose each item is (null: a listener's, in item_listens)
+    Array<NetListen*>  item_listens;
+    Array<NetListen*>  listens;
+    // The main thread's: listeners' handles ("net.listener"), and which arrivals are whose
+    // until they are taken.
+    Pool<NetListenSlot>* listen_pool = nullptr;
+    u16         listen_kind = 0;
+    struct Arrival { Handle req, listener; };
+    Array<Arrival> arrivals;
     bool        wake_loop = false; // this pass gave the holder something: wake the main loop once
     // The main thread's own.
     Array<NetDone> collected;
@@ -181,6 +228,15 @@ void net_conns_items(NetState& s);  // the next wait's items
 f64  net_conns_deadline(const NetState& s); // the nearest, or -1
 void net_conns_stop(NetState& s);   // the holder's thread: everything closed and released
 void net_conn_nodelay(NetState& s, struct NetConn* c, bool on);
+// A connection a listener accepted: up at once, its stream made. Null (the socket closed)
+// without memory.
+struct NetConn* net_conn_accepted(NetState& s, Handle fd, const NetAddr& peer, NetListen* l);
+// Listeners (listen.cc), on the thread.
+void net_listen_begin(NetState& s, Array<NetDone>& out, Handle h, const NetListenCmd& c, const void* owner);
+void net_listens_serve(NetState& s, Array<NetDone>& out, bool all);
+void net_listen_close(NetState& s, NetListen* l);
+void net_listens_stop(NetState& s);
+void net_listen_free(NetListen* l);
 extern const IoStreamOps kNetStreamOps;
 
 } // namespace kv

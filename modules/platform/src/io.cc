@@ -132,7 +132,7 @@ void io_complete(IoQueue& q, IoCompletion c) {
     if (e && e->dropped) { // a drain's: nobody is waiting for it
         if (c.bytes.data) c.bytes.free();
         if (io_is_stream(q, c.made)) q.close(c.made);
-        io_providers_entry_gone(q, *e);
+        io_providers_entry_gone(q, c.request, *e);
         entry_free_path(*e);
         q.entries->destroy(c.request);
         return;
@@ -1681,7 +1681,7 @@ bool remove_completion(IoQueue& q, Handle request, IoCompletion* out) {
         list[i] = list[list.len - 1]; // order among the rest does not matter
         --list.len;
         --q.unreaped;
-        io_providers_entry_gone(q, *e);
+        io_providers_entry_gone(q, request, *e);
         entry_free_path(*e);
         q.entries->destroy(request);
         return true;

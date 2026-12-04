@@ -9,13 +9,22 @@ namespace kv {
 
 namespace {
 
+int g_watch_owner; // whose watch the queue's wake is stated under: the module's
+
 bool net_startup(Engine& e, ModuleInstance&) {
     IoQueue* q = platform_io(e);
     if (!q) { KV_ERROR("net", "no platform queue to attach to"); return false; }
-    return net_attach(*q, nullptr);
+    if (!net_attach(*q, nullptr)) return false;
+    // The thread wakes a loop asleep in platform_wait when it finishes something or bytes
+    // arrive: the queue's wake, which this sets. No thread, and no cost, until a request.
+    PlatformWatch w(e);
+    w.add(*q);
+    platform_watch(e, &g_watch_owner, w);
+    return true;
 }
 
 void net_shutdown(Engine& e, ModuleInstance&) {
+    platform_unwatch(e, &g_watch_owner);
     if (IoQueue* q = platform_io(e)) net_detach(*q);
 }
 

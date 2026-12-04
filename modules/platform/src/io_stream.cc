@@ -169,11 +169,14 @@ void io_providers_owner_gone(IoQueue& q, const void* owner) {
     }
 }
 
-void io_providers_entry_gone(IoQueue& q, const IoEntry& e) {
+void io_providers_entry_gone(IoQueue& q, Handle h, const IoEntry& e) {
     if (!e.provider) return;
     --q.provider_live;
     if (e.provider == kGone) return;
-    if (IoProviderSlot* s = slot_of(q, e.provider)) --s->live;
+    IoProviderSlot* s = slot_of(q, e.provider);
+    if (!s) return;
+    --s->live;
+    if (s->p.taken && e.status != IoStatus::Pending) s->p.taken(s->p.user, h);
 }
 
 u32 io_providers_capacity(const IoQueue& q) {
@@ -262,6 +265,7 @@ struct IoStream {
     // The holder's alone.
     u64    refused;
     bool   read_end;
+    bool   read_failed; // read has said -1 for the failure
 };
 
 struct IoStreamSlot {
@@ -445,6 +449,15 @@ IoStream* io_stream_of(IoQueue& q, Handle stream) { return stream_at(q, stream);
 
 bool io_is_stream(const IoQueue& q, Handle h) { return q.streams && h.kind() == q.stream_kind && q.streams->valid(h); }
 
+bool io_stream_unread(const IoQueue& q, Handle h) {
+    IoStream* s = stream_at(q, h);
+    if (!s) return false;
+    u32 b = atomic_load(&s->backend, MO_ACQUIRE);
+    if ((b & kFailed) && !s->read_failed) return true;
+    if (atomic_load(&s->in.tail, MO_ACQUIRE) != s->in.head) return true;
+    return (b & kEnded) && !s->read_end;
+}
+
 void io_streams_close(IoQueue& q, const void* owner, bool all) {
     if (!q.streams) return;
     for (u32 i = 0; i < q.streams->len; ++i) {
@@ -470,7 +483,7 @@ i32 IoQueue::read(Handle stream, void* buf, u32 cap) {
     IoStream* s = stream_at(*this, stream);
     if (!s) return -1;
     u32 b = atomic_load(&s->backend, MO_ACQUIRE);
-    if (b & kFailed) return -1;
+    if (b & kFailed) { s->read_failed = true; return -1; }
     u64 tail = atomic_load(&s->in.tail, MO_ACQUIRE);
     u64 head = s->in.head;
     u32 avail = (u32)(tail - head);

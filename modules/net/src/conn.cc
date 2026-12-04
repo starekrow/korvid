@@ -381,6 +381,27 @@ f64 net_conns_deadline(const NetState& s) {
     return until;
 }
 
+NetConn* net_conn_accepted(NetState& s, Handle fd, const NetAddr& peer, NetListen* l) {
+    NetConn* c = new (mem_alloc(sizeof(NetConn))) NetConn{};
+    c->net = &s;
+    c->owner = l->owner;
+    c->started = time_now();
+    c->in_limit = l->in_limit;
+    c->out_limit = l->out_limit;
+    c->nodelay = true;
+    c->sock.adopt(fd);
+    c->stream = io_stream_make(c->in_limit, c->out_limit, &kNetStreamOps, &s, c);
+    if (!c->stream) { conn_free(c); return nullptr; }
+    c->info.peer = peer.family != NetFamily::None ? peer : c->sock.peer;
+    c->info.local = c->sock.local;
+    net_addr_format(c->info.peer, c->info.host, sizeof c->info.host);
+    c->state = NetConnState::Up;
+    c->ready = kNetReadable; // looked at in this pass: bytes may have come with it
+    count(&s.stats.conns_open, 1);
+    s.conns.push(c);
+    return c;
+}
+
 void net_conn_nodelay(NetState& s, NetConn* c, bool on) {
     for (NetConn* k : s.conns) if (k == c && k->state == NetConnState::Up) { k->sock.set_nodelay(on); return; }
 }

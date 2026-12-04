@@ -4,8 +4,8 @@ Connections on the I/O queue ([the networking design](../../docs/design/net.md),
 [Net Slice 2](../../docs/PRDs/Net-Slice-2-PRD.md)). One thread, started at the first
 request, does everything about the network that takes time; a program asks with a request
 on the queue it already reaps for files and is answered by a completion on its owner's
-list. So far: name lookups, and connections by name or address. Listeners and splice come
-with the rest of the slice.
+list. So far: name lookups, connections by name or address, and listeners. Splice comes with
+the rest of the slice.
 
 ## How it works
 
@@ -70,6 +70,18 @@ net: connect to both.test:9: timed out ([::1]:9 no answer, 127.0.0.1:9 no answer
 `NetStream`: what `NetSocket`'s blocking calls are, in a type of its own so that TLS goes
 behind it in slice 3 with no caller's code changed.
 
+**Listeners.** `net_listen` is a request too, bound on the thread: its completion's `made` is
+the listener (`net.listener`), and a port in use is its error, a pump later. Each connection
+it accepts is a completion of its own on the listener's owner's list, `made` its stream and
+`user` the listener's. With `waiting` of them accepted and not yet taken (reaped), the
+thread leaves the listener's sockets out of its wait and the OS's backlog holds the rest;
+taking one lets the next in. `net_close_listener` makes the handle stale at once; what it
+accepted stays its owner's.
+
+**In an engine** the module states the platform queue's wake (`PlatformWatch::add(queue)`),
+so a loop asleep in `platform_wait` is woken by the thread when a request finishes or bytes
+arrive. A stream named by an `Alertable` alerts its entity while it has something unread.
+
 **Inline.** `NetBackend::Inline` has no thread: each pump does one pass of the thread's
 work without waiting. For a test that wants an order; every test of the module runs both
 ways.
@@ -115,6 +127,16 @@ i32 k = s.read(buf, sizeof buf, 5.0);    // bytes; 0 the time ran out; -1 the en
 s.close();
 ```
 
+**Listen**, and take each connection as it comes:
+
+```cpp
+NetListenRequest r;
+r.port = 4000; r.owner = &state;
+state.listen = net_listen(*io, r);     // its completion: made is the listener, or AddrInUse
+// each tick, from the owner's list: the listener's completion, then one per connection
+//     if (c.request != state.listen && c.status == IoStatus::Done) add_session(c.made);
+```
+
 **A tool's own queue**: `net_attach(q, nullptr)` after `q.init`, `net_detach(q)` before
 `q.free()` (or let `free` stop it).
 
@@ -139,7 +161,10 @@ Header `korvid/net/net.h`:
 | `NetStream`, `net_connect_now(host, port, &stream, seconds, &err)` | record, function | connect by name, waiting, on the caller's thread: `is_open()`, `ended()`, `error()`, `read(buf, cap, seconds)`, `write_now(data, size, seconds)`, `shut_write(seconds)`, `close()`, `peer()`, `local()`, `sock` |
 | `NetConnInfo`, `net_conn_info(q, stream, &info)` | record, function | `peer`, `local`, `lookup_seconds`, `connect_seconds`, `host` |
 | `net_set_nodelay(q, stream, on)` | function | TCP_NODELAY, on unless the request said otherwise; done by the thread |
-| `NetStats`, `net_stats(q, &stats)` | record, function | `thread`, `passes`, `sleeps`, `busy_seconds`, `main_wakes`, `lookups`, `lookups_failed`, `lookups_cancelled`, `lookups_waiting`, `lookups_running`, `connects`, `connects_failed`, `conns_open`, `bytes_in`, `bytes_out`, `requests`, `completed` |
+| `NetListenRequest` | record | `port` (0: the OS picks) and `scope`, or `at`; `backlog` (64), `waiting` (16), `in_limit`, `out_limit` (each connection's), `user`, `owner` |
+| `net_listen(q, req)`, `net_close_listener(q, listener)` | functions | a listen's request (its `made` is the listener); closed, stale at once |
+| `NetListenerInfo`, `net_listener_info(q, listener, &info)` | record, function | `port`, `families`, `at[2]`, `accepted`, `waiting` |
+| `NetStats`, `net_stats(q, &stats)` | record, function | `thread`, `passes`, `sleeps`, `busy_seconds`, `main_wakes`, `lookups`, `lookups_failed`, `lookups_cancelled`, `lookups_waiting`, `lookups_running`, `connects`, `connects_failed`, `conns_open`, `listeners`, `accepted`, `bytes_in`, `bytes_out`, `requests`, `completed` |
 | `NetSeams` (`answer`, `attempt`, `user`), `net_set_seams(q, seams)` | record, function | tests: a lookup's answer given by the test, on the net thread, held back `*after` seconds; an address made silent, or failing after a time |
 
 Header `korvid/net/peer.h`, for tests only (Decided 9 of the slice):
@@ -169,8 +194,11 @@ Header `korvid/net/peer.h`, for tests only (Decided 9 of the slice):
   queued still goes, the thread's to send.
 - **A connect cancelled as it completes** may complete Done instead: every request
   completes exactly once, Cancelled or not.
-- **`drain(owner)` closes the owner's streams**, without waiting for what they had queued
-  to be sent.
+- **`drain(owner)` closes the owner's streams and listeners**, without waiting for what they
+  had queued to be sent.
+- **A listener's connections are requests of the provider's**: with many accepted and never
+  reaped, the provider's count (connections and listeners, and 64 more) refuses the next,
+  which is closed at once.
 
 ## Not in this module
 

@@ -1,6 +1,6 @@
 # Net Slice 2 — The net thread, on the I/O queue
 
-Dec 3, 2026 · reviewed Dec 3 (see Decided) · milestones 1 to 4 built on Linux
+Dec 3, 2026 · reviewed Dec 3 (see Decided) · milestones 1 to 4, and 5's listeners and alerts, built on Linux
 
 ## Goal and exit criteria
 
@@ -703,5 +703,38 @@ Dec 3, 2026, at review. The first three in the first pass, the rest in the secon
   `[2606:4700:10::ac42:93f3]:80`, the lookup 1 ms, the connect 24 ms. The case of IPv6
   routed to nowhere, to see the quarter second on a real network, is not done: it needs a
   blackhole route, which this machine's user cannot add; the seam's case stands for it.
+- Clean under both sanitizers; every suite on linux-debug, linux-dev and linux-ship;
+  `--no-unity` in all three.
+
+**Milestone 5, first part: listeners and alerts (N18, N22): built on Linux, Dec 3.**
+
+- **`net_listen`** as drafted (Decided 7): bound on the thread, its completion's `made` a
+  `net.listener` handle; `Err::AddrInUse` at the completion. Each accepted connection is
+  a connection of `conn.cc`'s, up at once with its stream, posted as an arrival; the pump
+  begins a request for it and completes it onto the listener's owner's list, `user` the
+  listener's. A listener the thread is done with is freed by the pump after any arrival
+  posted before it, so the pump never reads a listener freed under it.
+- **Bounded**: the provider learns when a completion of its own is taken through a new
+  `IoProvider::taken` (called as a reap, a take or a drain's drop destroys the entry),
+  which `net` turns into the listener's count of arrivals not yet taken; at `waiting` the
+  thread leaves its sockets out of the wait. `NetListener::backlog` (8 as before) is new
+  in `platform`, set before `open`.
+- **`net_close_listener`**, `net_listener_info`; `drain(owner)` closes the owner's listeners
+  through `owner_gone` (Decided 10).
+- **Alerts** (N22): `Alertable::source` may be a stream; the alerts system asks
+  `io_stream_unread` (bytes, or an end or failure not yet read: one look at the ring) and
+  does not hand it to the OS's watch. The `net` engine module states the platform queue's
+  wake at startup, so the thread's wake reaches a loop asleep in `platform_wait`.
+- **Tests**: `listen_test.cc` (thread and Inline): the listener's completion and port, its
+  description (`net.listener#0:1 IPv4 and IPv6 port 37259, 0 accepted, 0 waiting`), a port
+  in use, a connection from each family, a reply both ways, `waiting` 2 holding five
+  connects at two until one is taken, close, drain. `engine_test.cc`: the module in an
+  engine with no thread until a request; a stream's entity alerted as a level, the end
+  alerted until read, nothing after close; a loop asleep 0.299 s until the thread's wake.
+- **Found**: an engine with the platform module and any module whose ktable has an
+  `Alertable` and a handler of `Alerted` leaves 3 allocations (160 bytes) at
+  `mem_shutdown`, with or without `net`. It is older than this slice (`platform_tests`
+  never calls `mem_shutdown`, so its own alert test never showed it); `net_tests` reports
+  it and passes. Not chased here.
 - Clean under both sanitizers; every suite on linux-debug, linux-dev and linux-ship;
   `--no-unity` in all three.

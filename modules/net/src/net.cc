@@ -9,6 +9,7 @@
 #include "net_internal.h"
 #include "korvid/core/atomic.h"
 #include "korvid/core/format.h"
+#include "korvid/core/kv_handle.h"
 #include "korvid/core/log.h"
 #include "korvid/core/memory.h"
 #include "korvid/core/os_error.h"
@@ -182,15 +183,22 @@ void pass(NetState& s, f64* wait_until) {
     seams = s.seams;
     os_mutex_unlock(&s.lock);
     // What the last wait found, onto the connections it was about (built in their order).
-    for (u32 i = 0; i < s.items.len; ++i) { s.item_conns[i]->ready |= s.items[i].got; s.items[i].got = 0; }
+    for (u32 i = 0; i < s.items.len; ++i) {
+        if (s.item_conns[i]) s.item_conns[i]->ready |= s.items[i].got;
+        else s.item_listens[i]->ready |= s.items[i].got;
+        s.items[i].got = 0;
+    }
     for (NetCmd& c : cmds) {
         if (c.kind == NetCmdKind::Lookup) lookup_begin(s, out, c.lookup);
         else if (c.kind == NetCmdKind::Connect) net_conn_begin(s, out, c.h, c.connect, c.owner, seams);
         else if (c.kind == NetCmdKind::Nodelay) net_conn_nodelay(s, c.conn, c.on);
+        else if (c.kind == NetCmdKind::Listen) net_listen_begin(s, out, c.h, c.listen, c.owner);
+        else if (c.kind == NetCmdKind::CloseListen) net_listen_close(s, c.listener);
         else if (c.kind == NetCmdKind::Cancel) { if (!net_conn_cancel(s, out, c.h)) lookup_cancel(s, out, c.h); }
     }
     cmds.clear();
     f64 t = now();
+    net_listens_serve(s, out, !s.threaded);
     net_conns_serve(s, out, t, !s.threaded, seams);
     for (u32 i = 0; i < s.running.len;) {
         if (lookup_poll(s, out, s.running[i], t)) { unlist(s.running, i); continue; }
@@ -217,6 +225,19 @@ void pass(NetState& s, f64* wait_until) {
     if (conns_until >= 0.0 && (until < 0.0 || conns_until < until)) until = conns_until;
     *wait_until = until;
     net_conns_items(s);
+    s.item_listens.clear();
+    for (u32 i = 0; i < s.items.len; ++i) s.item_listens.push(nullptr);
+    for (NetListen* l : s.listens) {
+        if (l->closed || atomic_load(&l->untaken, MO_ACQUIRE) >= l->waiting_limit) continue; // full: the backlog holds the rest
+        for (Handle fd : l->l.fds) {
+            if (!os_handle_open(fd)) continue;
+            NetWaitItem it;
+            it.fd = fd;
+            s.items.push(it);
+            s.item_conns.push(nullptr);
+            s.item_listens.push(l);
+        }
+    }
     bool wake = s.wake_loop || out.len;
     s.wake_loop = false;
     if (out.len) {
@@ -269,6 +290,53 @@ void start_thread(NetState& s) {
     atomic_store(&s.stats_thread, 1u, MO_RELAXED);
 }
 
+// ---- Listeners' handles (the main thread's) ------------------------------------------------
+
+void* listen_resolve(kv_handle h, void* ctx) { return ((NetState*)ctx)->listen_pool->get(Handle{h}); }
+
+int listen_describe(kv_handle h, void* ctx, char* out, size_t cap) {
+    NetState& s = *(NetState*)ctx;
+    NetListenSlot* slot = s.listen_pool->get(Handle{h});
+    if (!slot) return format(out, cap, "stale");
+    const NetListen* l = slot->l;
+    const bool v4 = (l->l.families & kNetV4) != 0, v6 = (l->l.families & kNetV6) != 0;
+    return format(out, cap, "%s%s%s port %u, %llu accepted, %u waiting", v4 ? "IPv4" : "", v4 && v6 ? " and " : "", v6 ? "IPv6" : "",
+                  l->l.port, (unsigned long long)atomic_load(&l->accepted, MO_RELAXED), atomic_load(&l->untaken, MO_RELAXED));
+}
+
+// The handle for a listener the thread bound: the completion's `made`.
+Handle listen_slot(NetState& s, IoQueue&, NetListen* l) {
+    if (!s.listen_pool) {
+        s.listen_pool = new (mem_alloc(sizeof(Pool<NetListenSlot>))) Pool<NetListenSlot>{};
+        kv_handle_kind_desc desc{};
+        desc.name     = "net.listener";
+        desc.type_key = type_key<NetListenSlot>();
+        desc.ctx      = &s;
+        desc.resolve  = listen_resolve;
+        desc.describe = listen_describe;
+        desc.flags    = KV_HANDLE_GENERATIONAL;
+        s.listen_kind = handle_kind_register(desc);
+        if (s.listen_kind) s.listen_pool->use_kind(s.listen_kind);
+        s.listen_pool->init(4096);
+    }
+    l->slot = s.listen_pool->create(NetListenSlot{l, l->owner});
+    return l->slot;
+}
+
+// The handle stale at once; the thread closes the sockets and gives the listener back.
+void close_listener(NetState& s, Handle h) {
+    NetListenSlot* slot = s.listen_pool ? s.listen_pool->get(h) : nullptr;
+    if (!slot) return;
+    NetCmd c{};
+    c.kind = NetCmdKind::CloseListen;
+    c.listener = slot->l;
+    s.listen_pool->destroy(h);
+    os_mutex_lock(&s.lock);
+    s.inbox.push(c);
+    os_mutex_unlock(&s.lock);
+    net_give_work(s, true);
+}
+
 // ---- The provider --------------------------------------------------------------------------
 
 void provider_pump(void* user, IoQueue& q) {
@@ -281,19 +349,55 @@ void provider_pump(void* user, IoQueue& q) {
     atomic_store(&s.outbox_count, 0u, MO_RELAXED);
     os_mutex_unlock(&s.lock);
     for (NetDone& d : got) {
+        if (d.gone) { net_listen_free(d.listener); continue; }
         IoCompletion c{};
         c.request = d.h;
         c.status = d.status;
         c.error = d.error;
         c.bytes = d.bytes;
         if (d.made) c.made = io_stream_adopt(q, d.made, d.owner);
+        if (d.arrival) {
+            // A connection a listener took: a request of its own, the listener's owner's.
+            NetListen* l = d.listener;
+            char what[96], peer[kNetAddrText];
+            NetConnInfo info;
+            net_conn_info(q, c.made, &info);
+            net_addr_format(info.peer, peer, sizeof peer);
+            format(what, sizeof what, "accepted %s", peer);
+            c.request = io_provider_begin(q, s.provider, what, IoPriority::Normal, l->user, l->owner);
+            if (c.request.is_null()) { // the provider holds all it may: turned away
+                q.close(c.made);
+                atomic_sub_fetch(&l->untaken, 1u, MO_RELEASE);
+                atomic_store(&l->poked, 1u, MO_RELAXED);
+                continue;
+            }
+            if (io_provider_complete(q, c)) { ++s.completed; s.arrivals.push(NetState::Arrival{c.request, l->slot}); }
+            continue;
+        }
+        if (d.listener) c.made = listen_slot(s, q, d.listener);
         if (io_provider_complete(q, c)) ++s.completed;
         else { // no longer out: io_provider_remove completed it
             if (c.bytes.data) c.bytes.free();
-            if (!c.made.is_null()) q.close(c.made);
+            if (!c.made.is_null() && d.made) q.close(c.made);
+            if (d.listener) close_listener(s, c.made);
         }
     }
     got.clear();
+}
+
+void provider_taken(void* user, Handle request) {
+    NetState& s = *(NetState*)user;
+    for (u32 i = 0; i < s.arrivals.len; ++i) {
+        if (s.arrivals[i].req != request) continue;
+        if (NetListenSlot* slot = s.listen_pool ? s.listen_pool->get(s.arrivals[i].listener) : nullptr) {
+            atomic_sub_fetch(&slot->l->untaken, 1u, MO_RELEASE);
+            atomic_store(&slot->l->poked, 1u, MO_RELAXED);
+            net_give_work(s, true); // room again: the thread accepts the next
+        }
+        s.arrivals[i] = s.arrivals.last();
+        s.arrivals.pop();
+        return;
+    }
 }
 
 bool provider_cancel(void* user, Handle request) {
@@ -308,7 +412,12 @@ bool provider_cancel(void* user, Handle request) {
     return true;
 }
 
-void provider_owner_gone(void*, const void*) {} // nothing is held for an owner yet: streams and listeners come with M3 and M5
+void provider_owner_gone(void* user, const void* owner) {
+    NetState& s = *(NetState*)user;
+    if (!s.listen_pool) return;
+    for (u32 i = 0; i < s.listen_pool->len; ++i)
+        if (s.listen_pool->is_alive(i) && s.listen_pool->items[i].owner == owner) close_listener(s, s.listen_pool->handle_at(i));
+}
 
 void free_lookup(NetLookup& l) {
     if (l.job) net_lookup_cancel(l.job);
@@ -330,8 +439,19 @@ void provider_stop(void* user) {
     }
     for (NetCmd& c : s->inbox) if (c.kind == NetCmdKind::Lookup) free_lookup(c.lookup);
     // Every connection's socket closed and its stream released (a stream in the outbox,
-    // never adopted, is a connection's too: it goes with it).
+    // never adopted, is a connection's too: it goes with it). Every listener closed and freed,
+    // those the thread had let go of (in the outbox, `gone`) too.
     net_conns_stop(*s);
+    net_listens_stop(*s);
+    for (NetDone& d : s->outbox) if (d.gone) net_listen_free(d.listener);
+    for (NetDone& d : s->finished) if (d.gone) net_listen_free(d.listener);
+    s->arrivals.free();
+    if (s->listen_pool) {
+        if (s->listen_kind) kv_handle_kind_unregister(s->listen_kind);
+        s->listen_pool->free();
+        mem_free(s->listen_pool);
+        s->listen_pool = nullptr;
+    }
     for (NetLookup& l : s->waiting) free_lookup(l);
     for (NetLookup& l : s->running) free_lookup(l);
     for (NetDone& d : s->outbox) if (d.bytes.data) d.bytes.free();
@@ -371,6 +491,8 @@ bool net_attach(IoQueue& q, Allocator* storage, u32 max_conns, NetBackend b) {
     s->conns.alloc = storage;
     s->items.alloc = storage;
     s->item_conns.alloc = storage;
+    s->item_listens.alloc = s->listens.alloc = storage;
+    s->arrivals.alloc = storage;
     os_mutex_init(&s->lock);
     IoProvider p;
     p.name = "net";
@@ -380,6 +502,7 @@ bool net_attach(IoQueue& q, Allocator* storage, u32 max_conns, NetBackend b) {
     p.cancel = provider_cancel;
     p.owner_gone = provider_owner_gone;
     p.stop = provider_stop;
+    p.taken = provider_taken;
     s->provider = io_provider_add(q, p);
     if (!s->provider) {
         os_mutex_destroy(&s->lock);
@@ -468,6 +591,55 @@ Handle net_connect(IoQueue& q, const NetConnectRequest& req) {
     return h;
 }
 
+Handle net_listen(IoQueue& q, const NetListenRequest& req) {
+    NetState* s = state_of(q);
+    if (!s) { KV_ERROR("net", "net_listen: net is not attached to this queue"); return Handle{}; }
+    char what[96];
+    if (req.at.family != NetFamily::None) { char a[kNetAddrText]; net_addr_format(req.at, a, sizeof a); format(what, sizeof what, "listen %s", a); }
+    else format(what, sizeof what, "listen port %u%s", req.port, req.scope == NetScope::Any ? ", any interface" : "");
+    Handle h = io_provider_begin(q, s->provider, what, IoPriority::Normal, req.user, req.owner);
+    if (h.is_null()) return h;
+    start_thread(*s);
+    NetCmd c{};
+    c.kind = NetCmdKind::Listen;
+    c.h = h;
+    c.owner = req.owner;
+    NetListenCmd& k = c.listen;
+    k.port = req.port;
+    k.scope = req.scope;
+    k.at = req.at;
+    k.backlog = req.backlog;
+    k.waiting = req.waiting;
+    k.in_limit = req.in_limit ? req.in_limit : 256 * 1024;
+    k.out_limit = req.out_limit ? req.out_limit : 256 * 1024;
+    k.user = req.user;
+    os_mutex_lock(&s->lock);
+    s->inbox.push(c);
+    os_mutex_unlock(&s->lock);
+    ++s->requests;
+    net_give_work(*s, true);
+    return h;
+}
+
+bool net_listener_info(IoQueue& q, Handle listener, NetListenerInfo* out) {
+    *out = NetListenerInfo{};
+    NetState* s = state_of(q);
+    NetListenSlot* slot = s && s->listen_pool ? s->listen_pool->get(listener) : nullptr;
+    if (!slot) return false;
+    const NetListen* l = slot->l;
+    out->port = l->l.port;
+    out->families = l->l.families;
+    for (u32 i = 0; i < 2; ++i)
+        if (l->l.families & (1u << i)) out->at[i] = net_addr_loopback(i ? NetFamily::V6 : NetFamily::V4, l->l.port);
+    out->accepted = atomic_load(&l->accepted, MO_RELAXED);
+    out->waiting = atomic_load(&l->untaken, MO_RELAXED);
+    return true;
+}
+
+void net_close_listener(IoQueue& q, Handle listener) {
+    if (NetState* s = state_of(q)) close_listener(*s, listener);
+}
+
 bool net_conn_info(IoQueue& q, Handle stream, NetConnInfo* out) {
     *out = NetConnInfo{};
     IoStream* st = io_stream_of(q, stream);
@@ -516,6 +688,8 @@ bool net_stats(const IoQueue& q, NetStats* out) {
     out->conns_open = atomic_load(&s->stats.conns_open, MO_RELAXED);
     out->bytes_in = atomic_load(&s->stats.bytes_in, MO_RELAXED);
     out->bytes_out = atomic_load(&s->stats.bytes_out, MO_RELAXED);
+    out->listeners = atomic_load(&s->stats.listeners, MO_RELAXED);
+    out->accepted = atomic_load(&s->stats.accepted, MO_RELAXED);
     out->requests = s->requests;
     out->completed = s->completed;
     return true;

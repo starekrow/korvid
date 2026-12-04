@@ -25,13 +25,13 @@ void net_wait_readable(const Handle* fds, u32 count, f64 seconds);
 // A socket of `at`'s family bound to it, non-blocking, not inherited: TCP and listening, or
 // with `datagram` UDP. An IPv6 one hears IPv6 alone. *port is what it was bound to. -1 with *err.
 // `shared` (a datagram socket's): others that ask the same may bind the same address.
-i64  net_os_bound(const NetAddr& at, bool datagram, bool shared, u16* port, i32* err);
+i64  net_os_bound(const NetAddr& at, bool datagram, bool shared, u16* port, i32* err, u32 backlog = 8);
 // One socket for each family at one port, as a listener and a datagram socket both open
 // (net_tcp.cc): s[i] is the socket or -1, at[i] where it is bound, *port the one port.
 // `skip` leaves families out. False with *err when neither opened, or either was refused
 // for a reason other than the machine not having the family; `who` names it in the info
 // line that says a family is missing.
-bool net_open_families(u16 want_port, NetScope scope, u8 skip, bool datagram, bool shared, const char* who, i64 s[2], NetAddr at[2], u16* port, i32* err);
+bool net_open_families(u16 want_port, NetScope scope, u8 skip, bool datagram, bool shared, const char* who, i64 s[2], NetAddr at[2], u16* port, i32* err, u32 backlog = 8);
 // A connection waiting on a listener's socket, non-blocking and not inherited, with where it
 // came from; -1 when there is none (anything but "none yet" is logged).
 i64  net_os_accept(Handle listener, NetAddr* peer);

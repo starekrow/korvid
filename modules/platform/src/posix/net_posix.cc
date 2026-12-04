@@ -71,7 +71,7 @@ int tcp_socket(NetFamily family, int type = SOCK_STREAM) {
 
 } // namespace
 
-i64 net_os_bound(const NetAddr& at, bool datagram, bool shared, u16* port, i32* err) {
+i64 net_os_bound(const NetAddr& at, bool datagram, bool shared, u16* port, i32* err, u32 backlog) {
     sockaddr_storage addr;
     socklen_t len = (socklen_t)net_to_sockaddr(at, &addr);
     if (!len) { *err = EINVAL; return -1; }
@@ -88,7 +88,7 @@ i64 net_os_bound(const NetAddr& at, bool datagram, bool shared, u16* port, i32* 
 #ifdef SO_REUSEPORT
     if (datagram && shared) setsockopt(s, SOL_SOCKET, SO_REUSEPORT, &one, sizeof one);
 #endif
-    if (bind(s, (sockaddr*)&addr, len) != 0 || (!datagram && listen(s, 8) != 0) || !set_nonblocking(s)) {
+    if (bind(s, (sockaddr*)&addr, len) != 0 || (!datagram && listen(s, backlog ? (int)backlog : 8) != 0) || !set_nonblocking(s)) {
         *err = errno;
         ::close(s);
         return -1;
