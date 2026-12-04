@@ -900,3 +900,38 @@ The numbers send milestone 7 back to review.**
   stops reading, both queues growing as the two threads use them (to 1 MiB in, 256 KiB to
   1 MiB out across runs), every byte checked; a 1 MB write into a fresh connection refused
   once and taken a moment later. Clean under both sanitizers.
+
+**The peer out of the library, and what this machine can carry (Dec 4).**
+
+- The scripted peer is a module of its own, `net_peer`, named only in `net`'s `test_deps`;
+  its header is `korvid/net_peer/peer.h`. `hello` ship, the parent against `cli-on-net`
+  rebased on it: text 1,472,085 against 1,543,511, data 27,992 against 28,384. **+71,818
+  bytes: still missed (40 KB).** The peer was 5.2 KB of it; the parent is 2.5 KB larger
+  than at milestone 6, what the growing queues added to `platform`.
+- **The ceiling**, raw loopback TCP in C on this laptop (Ryzen 7 7840U, 16 threads; no
+  Korvid; 2 s runs, ±20% between runs): one direction, a writer and a reader thread each,
+  1.5 GB/s with 64 KB calls and 2.2 GB/s with 256 KB on one connection, 22 to 25 GB/s
+  over 8. The echo sockit2m runs (client sends and reads back, server echoes), a thread
+  for each end and direction: 1.1 GB/s each way on one connection, 8.3 GB/s on 8. **The
+  same echo on one thread with `poll`**, which is the net thread's case, since it makes
+  every socket call for both ends: 3.1 GB/s each way on one connection (64 KB calls) and
+  2.5 GB/s on 8; four kernel copies a byte each way, the thread's whole time.
+- **`stream bulk` direct**, ship: 759 MB/s each way on one connection, 687 on 8 (the
+  README's 744 was dev; dev and ship agree). What bounds it is sockit2m's own work, not
+  `net`: the main thread is busy the whole run (226,075 pumps of 13.2 us in 3 s) and
+  spends 0.002 ms a pump in the queue's calls; the rest is making the pattern a byte at a
+  time and checking it a byte at a time (`receive`'s loop breaks at the first wrong byte,
+  so it is not vectorized). With both turned off for a run (not committed): 2,745 MB/s
+  each way on one connection, 90% of the one-thread ceiling, and 1,324 on 8, 54%.
+- **The 8-connection gap is the queues' size.** 1 MB each way for 16 streams is 32 MB of
+  rings that every byte passes through twice, past the 16 MB L3. With 256 KB queues: 2,427
+  MB/s on 2 connections and 2,342 on 8, about 95% of the ceiling; 128 KB is 2,213 and
+  2,009, 1 MB 1,738 and 1,427. Nothing changed for it: sockit2m's 1 MB is the polled
+  sockets' `out_limit`, kept so the rows compare, and a program sets its own limits.
+- So `net` moves what one thread can, within a few percent, when its queues fit the cache.
+  Past one thread's ceiling the answer is more threads, which the design leaves for later.
+- Verified with the peer moved: every suite on linux-debug and linux-ship, `--no-unity` in
+  all three, `net_tests` and `platform_tests` under both sanitizers, sockit2m in all three
+  and its debug `--quick` clean. On linux-dev `platform_hid_tests` failed 2 of 337 checks
+  in the full run and 1 in one of the next five runs alone; 52 runs after passed. Nothing
+  on this branch touches it (it talks to the desktop's X server); noted, not chased.
