@@ -5,7 +5,8 @@
 #   python3 make_maps.py
 #
 # A hall ten cells by eight (a cell is 2 m), walled round, with a doorway in its north wall,
-# two pillars, and in its north-east corner a dais 1 m up, reached by stairs and by a ramp.
+# two pillars, two crates, and in its north-east corner a dais 1 m up, reached by stairs and
+# by a ramp.
 # The tiles are the kit's pieces by name (../kit/kit.tsj, from viewer3 --tileset); a wall
 # piece has its wall on its north edge, and Tiled's rotations put it on the others.
 import json, os
@@ -84,6 +85,9 @@ obj("start", "spawn", *at(2, 5))
 obj("exit", "trigger", 4 * TILE, 1 * TILE, TILE, TILE, props=[
     {"name": "height", "type": "float", "value": 2.2},
     {"name": "to", "type": "string", "value": "hall"}])
+# Two crates the game makes solid and lets the player pick: boxes of class "prop".
+obj("crate_a", "prop", 3.25 * TILE, 6.25 * TILE, TILE * 0.5, TILE * 0.5, props=[{"name": "height", "type": "float", "value": 1.0}])
+obj("crate_b", "prop", 5.2 * TILE, 1.3 * TILE, TILE * 0.4, TILE * 0.4, props=[{"name": "height", "type": "float", "value": 0.8}])
 torch(1, 1)
 torch(4, 3)
 torch(8, 5)

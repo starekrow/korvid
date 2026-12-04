@@ -25,21 +25,30 @@ void test_actions(kv::TestCtx& c) {
         {"move", ActionKind::Axis2, "keys W S A D, keys Up Down Left Right, stick left, dpad"},
         {"confirm", ActionKind::Button, "key Enter, key Space, pad South"},
         {"menu", ActionKind::Button, "key Escape, pad Start"},
+        {"click", ActionKind::Button, "mouse left, key F"},
     };
     KV_CHECK(c, input_actions(e, acts));
     const InputActions& a = *input_actions_get(e);
     u32 move = a.find("move"), confirm = a.find("confirm"), menu = a.find("menu");
-    KV_CHECK(c, a.count == 3 && move == 0 && confirm == 1 && menu == 2 && a.find("jump") == KV_ACTION_NONE);
+    KV_CHECK(c, a.count == 4 && move == 0 && confirm == 1 && menu == 2 && a.find("jump") == KV_ACTION_NONE);
     KV_CHECK(c, a.actions[0].binding_count == 4 && a.actions[1].binding_count == 3);
 
     // Refusals leave the set alone.
     const InputActionDesc bad1[] = {{"x", ActionKind::Button, "key Nope"}};
     const InputActionDesc bad2[] = {{"x", ActionKind::Button, "stick left"}};
     const InputActionDesc bad3[] = {{"x", ActionKind::Axis2, "keys W S A"}};
-    KV_CHECK(c, !input_actions(e, bad1) && !input_actions(e, bad2) && !input_actions(e, bad3) && a.count == 3);
+    KV_CHECK(c, !input_actions(e, bad1) && !input_actions(e, bad2) && !input_actions(e, bad3) && a.count == 4);
 
     InputActions& w = *const_cast<InputActions*>(&a);
     InputState in;
+    // A mouse button is a binding like a key: down while it is held.
+    u32 click = a.find("click");
+    in.mouse.set(MouseButton::Left, true);
+    input_actions_sample(w, in);
+    KV_CHECK(c, action_pressed(a, click) && action_down(a, click));
+    in.mouse.set(MouseButton::Left, false);
+    input_actions_sample(w, in);
+    KV_CHECK(c, action_released(a, click) && !action_down(a, click));
     // A button: pressed, held, released.
     in.set(Key::Enter, true);
     input_actions_sample(w, in);

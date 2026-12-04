@@ -1,10 +1,10 @@
 # lok
 
-The engine's cooked level formats, as plain functions over bytes: the level file (`.lok`)
-and the baked static collision it holds (`static3`), triangles and convex hulls under a BVH.
-goldberg writes them; [level3](../level3/README.md) reads the level and
-[collision3](../collision3/README.md) the static collision. The navmesh file (`.nok`) joins
-them in [3D slice 3](../../docs/PRDs/3D-Slice-3-PRD.md). Games do not call it for the most
+The engine's cooked level formats, as plain functions over bytes: the level file (`.lok`),
+the baked static collision it holds (`static3`), triangles and convex hulls under a BVH, and
+the navmesh file (`.nok`). goldberg writes them; [level3](../level3/README.md) reads the
+level, [collision3](../collision3/README.md) the static collision and
+[nav3](../nav3/README.md) the navmesh ([3D slice 3](../../docs/PRDs/3D-Slice-3-PRD.md)). Games do not call it for the most
 part: they load a level through `level3`, and read an entity's properties with `lok_int`
 and its kin. Depends on `core` and `math` only; no engine state, no I/O.
 
@@ -19,6 +19,11 @@ agent (who walks the level: a radius, a height, a step height, a slope limit) an
 level's own properties. `lok_read` checks the header, the version, every section's and
 every reference's bounds, that every float is finite, and the static block with
 `static3_read`, before `LokView` points into the bytes.
+
+**A `.nok`** (`korvid/lok/nav.h`) is a header (the agent it was baked for, its box, the
+bake's grid, its counts) and one Detour navmesh tile as Detour's builder made it,
+16-aligned. `nok_read` checks the header, the version and the sizes; what is in the tile is
+Detour's to check when `nav3` hands it over.
 
 **A static block** is a header (`Static3Header`: magic, version, counts, the box around everything,
 the size) and then its arrays in a fixed order, each 16-aligned, little-endian, no pointers:
@@ -88,6 +93,11 @@ Header `korvid/lok/level.h`:
 | `lok_string`, `lok_int`, `lok_float`, `lok_bool`, `lok_color` | functions | a property as each type, a fallback when it is absent or another |
 | `LokWriter` | record | `init`, `free`, `add_string`, `add_model`, `write`; the cook's |
 
+Header `korvid/lok/nav.h`: `NokHeader` (`agent`, `box_min`, `box_max`, `cell_size`,
+`cell_height`, `polygons`, `vertices`, the tile's offset and size), `NokView`,
+`nok_read(data, size, out, why)`, `nok_write(header, tile, tile_size, out)`; `kNokMagic`,
+`kNokVersion`.
+
 Header `korvid/lok/static3.h`:
 
 | name | kind | what |
@@ -131,8 +141,8 @@ The module registers nothing with the engine; it has no `ModuleDesc`.
 Loading a level and building it ([level3](../level3/README.md)); placing a static block in
 the world, several at once, owners, the queries a game calls
 ([collision3](../collision3/README.md)); the cooks that write a `.lok`
-([goldberg](../../tools/goldberg/README.md#converters)). The `.nok` is planned in
-[3D slice 3](../../docs/PRDs/3D-Slice-3-PRD.md), not built.
+([goldberg](../../tools/goldberg/README.md#converters)); the navmesh's bake
+([navbake](../navbake/README.md)) and its queries ([nav3](../nav3/README.md)).
 
 ## Seen in
 

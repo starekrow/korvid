@@ -13,6 +13,7 @@
 #include "korvid/mikktspace/mikktspace.h"
 #include "korvid/mok/ktex.h"
 #include "korvid/mok/mok.h"
+#include "korvid/navbake/bake.h"
 #include "korvid/platform/io.h"
 #include "korvid/platform/process.h"
 #include "korvid/tilemap/tilemap.h"
@@ -912,6 +913,27 @@ LokAgent agent_of(const CookLevel& level) {
     return a;
 }
 
+// The level's navmesh, baked from its static world and written as <stem>.nok; a level with
+// nowhere to walk has none, which is said and is no failure. `surfaces` may name "nowalk".
+bool nok_bake_write(const Static3Writer& sw, const CookLevel& level, const char* out_dir, const char* stem, const CookOut& o) {
+    u32 nowalk = 0;
+    bool has = names_find(level.names.surfaces, "nowalk", 6, &nowalk);
+    Array<u8> nok;
+    nok.alloc = mem_general();
+    char why[200];
+    if (!nav_bake(sw, agent_of(level), has ? &nowalk : nullptr, nok, why, sizeof why)) {
+        sayf(o, "no navmesh: %s", why);
+        nok.free();
+        return true;
+    }
+    char path[800];
+    format(path, sizeof path, "%s/%s.nok", out_dir, stem);
+    bool wrote = write_bytes(path, nok);
+    nok.free();
+    if (!wrote) sayf(o, "cannot write '%s'", path);
+    return wrote;
+}
+
 // The .lok, checked by its own reader and written as <stem>.lok.
 bool lok_write(LokWriter& lw, const char* out_dir, const char* stem, const CookOut& o) {
     Array<u8> out;
@@ -1034,6 +1056,7 @@ i32 cook_level(const char* in, const char* asset, const char* out_dir, const Coo
         ok = static_add(sw, c.w, col, world, who, o) && ok;
     }
     sw.write(lw.static_block);
+    ok = ok && nok_bake_write(sw, level, out_dir, c.stem.c_str(), o);
     sw.free();
     ok = ok && lok_write(lw, out_dir, c.stem.c_str(), o);
     entity.free();
@@ -1299,6 +1322,7 @@ i32 cook_level3(const char* in, const char* asset, const char* out_dir, const Co
         }
     }
     sw.write(lw.static_block);
+    ok = ok && nok_bake_write(sw, level, out_dir, stem.c_str(), o);
     sw.free();
     ok = ok && lok_write(lw, out_dir, stem.c_str(), o);
     for (Kit* k : kits) {

@@ -468,6 +468,21 @@ Turned while it was built (milestone 4), where the text above still has the draf
   layer names.
 - warren's first map is written by a script as Tiled saves one, not drawn in Tiled.
 
+Turned while it was built (milestone 5):
+
+- The bake is a module of its own, `navbake`, over the vendored `recast` and `detour`; the
+  cook links all three and a game only `detour`, through `nav3`. Recast and Detour are
+  1.6.0, unchanged: their math and `qsort` are swapped for the engine's by a header
+  compiled ahead of each file, not by edits.
+- The navmesh is a file beside the level (`<stem>.nok`), which the game loads itself in its
+  `LevelLoading` handler; `level3` does not load it.
+- "No walk" is a surface name (`nowalk`), and it bars a place by being in the way: Recast
+  lets walkable ground win over a "no walk" triangle within a step's height of it.
+- A query writes the resource `nav3.query`: Detour's query object holds its search's
+  state, so two systems that ask are kept apart by the schedule.
+- A click in warren is an action bound to `mouse left` (a new binding in `platform_hid`),
+  so it is recorded with the others.
+
 
 - [x] What the sim casts a pick from: a ray in world space, made at the frame and recorded
       as input (Dec 3; "Queries", above).

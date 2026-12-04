@@ -316,6 +316,11 @@ hashes Linux made).
   kit's own cooked `.mok`. The map, its tilesets and its kits share a root, and the
   colliders' layer names are read from the map's metadata: say them where both see them.
   Parsed by `tilemap`'s parser, as the 2D runtime reads Tiled.
+  Both level cooks bake the level's **navmesh** from its static collision
+  ([navbake](../../modules/navbake/README.md): Recast, then Detour) for the agent the
+  metadata names, and write it as `<stem>.nok` beside the `.lok`; a level with nowhere to
+  walk has none. A surface the rules name `nowalk` (in `"surfaces"`) is in the way and never
+  ground. The same level bakes to the same bytes on every platform.
 - **`blend`**: a `*.blend` (type `blend`) through Blender's glTF exporter
   (`converters/blend_export.py`, fixed settings, custom properties as extras), then as `gltf`.
   Blender is `BLENDER`, else `blender` on `PATH`; it is run, never linked. Its backups

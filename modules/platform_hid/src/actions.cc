@@ -40,6 +40,14 @@ bool parse_binding(const char* text, ActionKind kind, ActionBinding& b, const ch
     b = ActionBinding{};
     if (n == 2 && !strcmp(words[0], "key")) { b.kind = BindingKind::Key; if (!key_named(words[1], &b.keys[0])) { *why = "unknown key"; return false; } return true; }
     if (n == 2 && !strcmp(words[0], "pad")) { b.kind = BindingKind::PadButton; if (!button_named(words[1], &b.button)) { *why = "unknown pad button"; return false; } return true; }
+    if (n == 2 && !strcmp(words[0], "mouse")) {
+        b.kind = BindingKind::Mouse;
+        if (!strcmp(words[1], "left")) b.button = (u8)MouseButton::Left;
+        else if (!strcmp(words[1], "middle")) b.button = (u8)MouseButton::Middle;
+        else if (!strcmp(words[1], "right")) b.button = (u8)MouseButton::Right;
+        else { *why = "mouse left, middle or right"; return false; }
+        return true;
+    }
     if (kind == ActionKind::Axis2) {
         if (n == 5 && !strcmp(words[0], "keys")) {
             b.kind = BindingKind::Keys4;
@@ -53,7 +61,7 @@ bool parse_binding(const char* text, ActionKind kind, ActionBinding& b, const ch
         }
         if (n == 1 && !strcmp(words[0], "dpad")) { b.kind = BindingKind::Dpad; return true; }
     }
-    *why = kind == ActionKind::Axis2 ? "expected key, pad, keys U D L R, stick left|right or dpad" : "expected key <Key> or pad <Button>";
+    *why = kind == ActionKind::Axis2 ? "expected key, pad, mouse, keys U D L R, stick left|right or dpad" : "expected key <Key>, pad <Button> or mouse left|middle|right";
     return false;
 }
 
@@ -149,6 +157,7 @@ void input_actions_sample(InputActions& as, const InputState& in, bool paused) {
             switch (b.kind) {
             case BindingKind::Key:       if (in.down((Key)b.keys[0])) v = vec2{1, 0}; break;
             case BindingKind::PadButton: if (pad && pad->down((PadButton)b.button)) v = vec2{1, 0}; break;
+            case BindingKind::Mouse:     if (in.mouse.down((MouseButton)b.button)) v = vec2{1, 0}; break;
             case BindingKind::Keys4:
                 v = vec2{(in.down((Key)b.keys[3]) ? 1.0f : 0.0f) - (in.down((Key)b.keys[2]) ? 1.0f : 0.0f),
                          (in.down((Key)b.keys[0]) ? 1.0f : 0.0f) - (in.down((Key)b.keys[1]) ? 1.0f : 0.0f)};

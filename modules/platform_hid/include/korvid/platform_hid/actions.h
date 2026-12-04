@@ -16,6 +16,8 @@
 //   }
 //
 // Bindings, comma-separated: `key <Key>`, `pad <PadButton>` (South, East, Start, ...),
+// `mouse left|middle|right` (a mouse button: where the pointer is is not an action's to say;
+// see camera3's pointer for a click in a 3D world),
 // `keys <up> <down> <left> <right>` (an Axis2 from four keys), `stick left|right`, `dpad`.
 // Key names are key_name()'s: A..Z, Num0..Num9, F1..F12, Escape, Space, Enter, Up, ...
 //
@@ -44,12 +46,12 @@ struct InputActionDesc {
     const char* bindings;
 };
 
-enum class BindingKind : u8 { Key, PadButton, Keys4, Stick, Dpad };
+enum class BindingKind : u8 { Key, PadButton, Keys4, Stick, Dpad, Mouse };
 
 struct ActionBinding {
     BindingKind kind;
     u16         keys[4];  // Key: keys[0]; Keys4: up, down, left, right
-    u8          button;   // PadButton
+    u8          button;   // PadButton; Mouse: the MouseButton
     u8          stick;    // 0 left, 1 right
 };
 

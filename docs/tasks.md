@@ -129,5 +129,7 @@ the [module catalog](README.md#modules) has everything.
 - **Save a whole level from Blender as one scene:** [goldberg](../tools/goldberg/README.md#converters), the type `level3.scene`, a node's `class`
 - **Load a 3D level and build it:** [level3](../modules/level3/README.md#using-it), `level3_load`, `level3_spawn`, `level3_entities`
 - **See a saved map in the running game:** [level3](../modules/level3/README.md#how-it-works), `goldberg watch`, `LevelBuild::entry == "reload"`
-- **Navigation, sounds placed in the world:** not built; planned in [3D slice 3](PRDs/3D-Slice-3-PRD.md)
+- **Find a way round the walls in 3D:** [nav3](../modules/nav3/README.md#using-it), `nav3_load`, `nav3_path`, `nav3_follow`
+- **Walk to where the player clicked:** [nav3](../modules/nav3/README.md#using-it); [camera3](../modules/camera3/README.md), `camera3.pointer`; [collision3](../modules/collision3/README.md), `collision3_ray`; an action bound to `mouse left`
+- **Sounds placed in the world:** not built; planned in [3D slice 3](PRDs/3D-Slice-3-PRD.md)
 - **Skins, particles, shadows:** planned in [the 3D roadmap](PRDs/3D-Roadmap.md); physics and more animation types are on the roadmap in [the project README](../README.md)

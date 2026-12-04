@@ -3,13 +3,19 @@
 3D slice 3's example: a small dungeon, laid out in Tiled from a kit made in Blender, cooked
 by goldberg into a level, and walked. A hall ten cells by eight, walled round, with a
 doorway, two pillars and a dais a meter up, reached by stairs and by a ramp. The player is
-a capsule with a character controller (`collision3`'s `Character3`): the arrows, W A S D or
-a stick walk it; it slides along the walls, climbs the stairs a step at a time, walks the
-ramp, and follows the ground down again. The camera follows from a fixed angle, and the
-light is the level's own torches.
+a capsule with a character controller (`collision3`'s `Character3`). A click on the ground
+walks it there by the level's navmesh (`nav3`), round the pillars and up the stairs; a
+click on a crate picks it. The arrows, W A S D or a stick walk it directly and drop the
+path. It slides along the walls, climbs the stairs a step at a time, walks the ramp, and
+follows the ground down again. The camera follows from a fixed angle, and the light is the
+level's own torches.
 
-    build/linux-dev/bin/warren           # arrows or W A S D walk
-    build/linux-dev/bin/warren --demo    # the player walks a round by itself: up the stairs, along the dais, down the ramp
+    build/linux-dev/bin/warren              # click to walk; arrows or W A S D walk
+    build/linux-dev/bin/warren --demo       # the player walks a round by paths: up the stairs, along the dais, down the ramp
+    build/linux-dev/bin/warren --bench 100  # 100 more walkers, each wandering from place to place by its own paths
+
+In a dev build the CLI shows what is under it: `nav3 draw mesh`, `nav3 draw path`,
+`collision3 draw bodies`.
 
 ## From Blender and Tiled to the game
 
@@ -31,16 +37,22 @@ same anywhere; make it again when a piece is added:
 
 **The map** (`assets/maps/hall.tmj`) places the tiles: a tile layer is a floor (its `y`
 property its height in meters), Tiled's rotations turn a piece, and an object layer holds
-the spawn point (`start`, class `spawn`), a trigger and the torches (class `light`). The
+the spawn point (`start`, class `spawn`), a trigger, two crates (class `prop`) and the
+torches (class `light`). The
 first one was written by `make_maps.py`; it is Tiled's from there.
 
 **The cook.** A rule types the map `level3.map` (`assets/goldberg.berg`), and goldberg's
 level cook reads it with the kit's `.glb` and writes `hall.lok`: the pieces, the static
-collision baked from the pieces' colliders, the entities, the lights. The kit cooks to
-`kit.mok` on its own.
+collision baked from the pieces' colliders, the entities, the lights; and `hall.nok`
+beside it, the navmesh baked from that collision for the agent the rules name (`agent_radius`
+and the rest, the player's own numbers). The kit cooks to `kit.mok` on its own.
 
 **The game** (`src/game.cc`) gives `level` the loader `level3_load`, and in its `LevelBuild`
-handler calls `level3_spawn` and puts the player at `start`.
+handler calls `level3_spawn`, puts the player at `start` and makes a solid box of each
+`prop`; its `LevelLoading` handler loads the navmesh into the level's scope. A click is the
+action `click` (bound to `mouse left`) and the ray in `camera3.pointer`, both recorded, so
+a replay clicks where the player did: `collision3_ray` along it finds a crate or the
+ground, and `nav3_path` the way there.
 
 ## Live
 
@@ -52,12 +64,13 @@ running game a moment later, the player where it stood:
 
 ## What it uses
 
-`level` and `level3` (the level), `collision3` (the character, the static world), `lok`
-(the level file), `model3` and `mesh3` (the kit's pieces and the player's shapes), `light3`
-(the torches), `camera3`, `platform_hid` (the `move` action), `asset_live` (the reload).
+`level` and `level3` (the level), `collision3` (the character, the static world, the ray a
+click is), `nav3` (the paths), `lok` (the level file), `model3` and `mesh3` (the kit's
+pieces and the player's shapes), `light3` (the torches), `camera3` (the view and the
+pointer), `platform_hid` (the `move` and `click` actions), `asset_live` (the reload).
 
 ## Not yet
 
-The rest of 3D slice 3's example waits for its milestones: a click that walks the player
-there by a navmesh and a click that picks a prop, a second map and a door between them, a
-lift, sounds on the torches, `--bench N`, and a recording in the determinism check.
+The rest of 3D slice 3's example waits for its milestones: a second map and a door between
+them, a lift, a map from a glTF scene, the picked prop named on screen, sounds on the
+torches, and a recording in the determinism check.

@@ -137,8 +137,9 @@ The level file's format and its reader ([lok](../lok/README.md)); the cooks that
 from a glTF scene or a Tiled map and a kit ([goldberg](../../tools/goldberg/README.md#converters));
 the kit's tileset ([viewer3](../../tools/viewer3/README.md) `--tileset`); the transition,
 the scope and the catalog ([level](../level/README.md)); 2D maps
-([tilemap](../tilemap/README.md)). Navigation (a navmesh baked with the level) and sounds
-placed in a level are planned in [3D slice 3](../../docs/PRDs/3D-Slice-3-PRD.md), not built.
+([tilemap](../tilemap/README.md)); the navmesh baked with the level, which a game loads
+itself beside it ([nav3](../nav3/README.md)). Sounds placed in a level are planned in
+[3D slice 3](../../docs/PRDs/3D-Slice-3-PRD.md), not built.
 Streaming levels are not planned.
 
 ## Seen in

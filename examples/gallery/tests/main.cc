@@ -102,8 +102,10 @@ int main() {
                                  "sky3_cube", "msaa3_1x", "msaa3_4x", "models3_transform", "models3_settings", "models3_coords", "models3_orientation",
                                  "models3_alpha", "models3_spheres", "models3_unlit", "models3_normals", "models3_mirror",
                                  "models3_emissive", "level3", "collide3"};
+    // A ship build has no debug drawing, and the gallery leaves those two scenes out.
+    auto drawn = [](const char* s) { return KV_DEV || (__builtin_strcmp(s, "debug3") != 0 && __builtin_strcmp(s, "collide3") != 0); };
     for (const char* s : all) KV_CHECK(c, compare(dir.c_str(), "cpu", s, 0, 0.0));
-    for (const char* s : three) KV_CHECK(c, compare(dir.c_str(), "cpu", s, 0, 0.0));
+    for (const char* s : three) KV_CHECK(c, !drawn(s) || compare(dir.c_str(), "cpu", s, 0, 0.0));
     for (const char* s : all) KV_CHECK(c, compare(dir.c_str(), "vulkan", s, 8, 0.005));
     io_remove_tree(dir.c_str());
     // Every other set of kernels this build has and this CPU runs: the same bytes.
@@ -117,7 +119,7 @@ int main() {
         KV_CHECK(c, io_make_temp_dir("kv-gallery-cpu-path", dir));
         KV_CHECK(c, run(4, argv) == 0);
         for (const char* s : all) KV_CHECK(c, compare(dir.c_str(), "cpu", s, 0, 0.0));
-        for (const char* s : three) KV_CHECK(c, compare(dir.c_str(), "cpu", s, 0, 0.0));
+        for (const char* s : three) KV_CHECK(c, !drawn(s) || compare(dir.c_str(), "cpu", s, 0, 0.0));
         io_remove_tree(dir.c_str());
     }
     rb_cpu::cpu_raster_use(first);
@@ -126,7 +128,7 @@ int main() {
     char q0[] = "--cpu-quality", q1[] = "fast";
     char* argv_fast[] = {a0, a1, q0, q1, a2, dir.data(), nullptr};
     KV_CHECK(c, run(6, argv_fast) == 0);
-    for (const char* s : three) KV_CHECK(c, compare(dir.c_str(), "cpu-fast", s, 0, 0.0));
+    for (const char* s : three) KV_CHECK(c, !drawn(s) || compare(dir.c_str(), "cpu-fast", s, 0, 0.0));
     io_remove_tree(dir.c_str());
     // The fast path: no game shader runs.
     KV_CHECK(c, io_make_temp_dir("kv-gallery-cpu-none", dir));

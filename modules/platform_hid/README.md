@@ -99,7 +99,7 @@ pressed.
 **Actions.** Games bind what the player can do to devices as data and ask about actions,
 never keys (`korvid/platform_hid/actions.h`): `input_actions(e, {{"move", ActionKind::Axis2,
 "keys W S A D, stick left, dpad"}, {"confirm", ActionKind::Button, "key Enter, pad South"}})`
-at startup; a system that reads the resource `input.actions` asks `action_pressed`,
+at startup (a button binds a mouse button too: `mouse left`, `mouse middle`, `mouse right`); a system that reads the resource `input.actions` asks `action_pressed`,
 `action_down`, `action_released`, `action_axis` (+y up, clamped to the unit circle, a stick
 rescaled past its 0.2 dead zone, the strongest binding winning) and `action_repeat(a, id,
 delay, interval)` in ticks for menus. They are computed in `input.sample` from the sampled
