@@ -18,7 +18,7 @@
 // that says whether the sim would have hitched.
 //
 //   sockit2m [--dir PATH] [--files N] [--size KB] [--inflight N] [--conns N]
-//                    [--chunk KB] [--seconds S] [--tick-hz N] [--budget KB] [--frame-ms N]
+//                    [--chunk KB] [--queue KB] [--seconds S] [--tick-hz N] [--budget KB] [--frame-ms N]
 //                    [--quick] [--keep] [--v6] [--direct | --compare] [--only NAME]
 //
 // The working set goes next to the executable unless --dir says otherwise (/tmp is often
@@ -453,6 +453,7 @@ void run_direct_mode() {
 } // namespace
 
 int main(int argc, char** argv) {
+    pattern_init();
     Options& o = g_opt;
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--dir") == 0 && i + 1 < argc) o.dir = argv[++i];
@@ -461,6 +462,7 @@ int main(int argc, char** argv) {
         else if (strcmp(argv[i], "--inflight") == 0 && i + 1 < argc) o.inflight = (u32)atoi(argv[++i]);
         else if (strcmp(argv[i], "--conns") == 0 && i + 1 < argc) o.conns = (u32)atoi(argv[++i]);
         else if (strcmp(argv[i], "--chunk") == 0 && i + 1 < argc) o.chunk_kb = (u32)atoi(argv[++i]);
+        else if (strcmp(argv[i], "--queue") == 0 && i + 1 < argc) o.queue_kb = (u32)atoi(argv[++i]);
         else if (strcmp(argv[i], "--seconds") == 0 && i + 1 < argc) o.seconds = atof(argv[++i]);
         else if (strcmp(argv[i], "--tick-hz") == 0 && i + 1 < argc) o.tick_hz = atof(argv[++i]);
         else if (strcmp(argv[i], "--budget") == 0 && i + 1 < argc) o.budget_kb = atoll(argv[++i]);
@@ -473,7 +475,7 @@ int main(int argc, char** argv) {
         else if (strcmp(argv[i], "--only") == 0 && i + 1 < argc) o.only = argv[++i];
         else if (strcmp(argv[i], "--io") == 0 && i + 1 < argc && !strcmp(argv[i + 1], "sync")) { o.io = IoBackend::Sync; ++i; }
         else if (strcmp(argv[i], "--io") == 0 && i + 1 < argc && (!strcmp(argv[i + 1], "ring") || !strcmp(argv[i + 1], "uring"))) { o.io = IoBackend::Ring; ++i; }
-        else { print_err("usage: %s [--dir PATH] [--files N] [--size KB] [--inflight N] [--conns N] [--chunk KB] [--seconds S] [--tick-hz N] [--budget KB] [--frame-ms N] [--io sync|ring] [--quick] [--keep] [--v6] [--direct | --compare] [--only NAME]\n", argv[0]); return 2; }
+        else { print_err("usage: %s [--dir PATH] [--files N] [--size KB] [--inflight N] [--conns N] [--chunk KB] [--queue KB] [--seconds S] [--tick-hz N] [--budget KB] [--frame-ms N] [--io sync|ring] [--quick] [--keep] [--v6] [--direct | --compare] [--only NAME]\n", argv[0]); return 2; }
     }
     if (o.quick) { o.files = o.files > 32 ? 32 : o.files; o.size_kb = o.size_kb > 256 ? 256 : o.size_kb; }
     if (o.files < 1) o.files = 1;
@@ -482,6 +484,7 @@ int main(int argc, char** argv) {
     if (o.conns < 1) o.conns = 1;
     if (o.conns > 64) o.conns = 64;
     if (o.chunk_kb < 1) o.chunk_kb = 1;
+    if (o.queue_kb < o.chunk_kb) o.queue_kb = o.chunk_kb; // a chunk must fit
     if (o.tick_hz < 1.0) o.tick_hz = 1.0;
     if (!make_work_dir()) return 1;
     print("sockit2m: %u files x %u KB = %u MB in %s, %u reads in flight, %u connections, %u KB chunks, %.0f s per socket run%s\n",
