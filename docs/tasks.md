@@ -134,4 +134,7 @@ the [module catalog](README.md#modules) has everything.
 - **Play a sound at a place in the world, or on an entity:** [audio3](../modules/audio3/README.md#using-it), `audio3_play`, the `audio3.listener` resource
 - **Play a model's clips, crossfade them, and read where a joint is:** [anim3](../modules/anim3/README.md), `Animator3`, `anim3_play`, `Pose3`
 - **Hang a sword in a character's hand:** [anim3](../modules/anim3/README.md), `Socket3`, `socket3_of`
+- **Bring a Mixamo character and its clips into a game:** `tools/mixamo-import.py` (run in Blender), then [goldberg](../tools/goldberg/README.md#converters)'s `.blend` or a committed `.glb`; warren's `assets/hero/make_hero.sh`
+- **Look at a model's clips and its skeleton:** [viewer3](../tools/viewer3/README.md), N, C, B, Space and the arrows; the panel's Skeleton
+- **Find the row of a model's node by name:** [model3](../modules/model3/README.md), `model3_spawn`'s `nodes`, `model3_node`
 - **Skinned drawing, particles, shadows:** planned in [the 3D roadmap](PRDs/3D-Roadmap.md); physics and more animation types are on the roadmap in [the project README](../README.md)

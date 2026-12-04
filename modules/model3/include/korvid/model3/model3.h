@@ -69,7 +69,8 @@ struct Model3Primitive {
     Handle  mesh;      // render3's
     Handle  material;  // render3's
     aabb3   box;       // in its node's space
-    bool    skinned = false; // its mesh has a skin stream: drawn by its node's skin's pose
+    bool    skinned = false; // its mesh has a skin stream: drawn by its node's skin's pose, at the
+                             // model's root (its box is in the model's space, not its node's)
 };
 
 enum class Model3ColliderShape : u8 { Hull, Mesh, Box, Sphere, Capsule };
@@ -141,10 +142,17 @@ void model3_node_placements(const Model3& m, const Placement3& at, Array<Placeme
 bool model3_collider_convex(const Model3Collider& c, const Placement3& node, convex3* out);
 
 // Rows in `table` (Transform3, Local3, Parent, Mesh3): a root at `at`, the nodes under it, the
-// primitives under their nodes. A skinned primitive's row gets a Skin3 naming the root and
+// primitives under their nodes; a skinned one under the root, where glTF draws it (its node's
+// placement does not move a skinned mesh). A skinned primitive's row gets a Skin3 naming the root and
 // its node when the table has the column: an Animator3 on the root (anim3) poses it. The root's handle, null when the table is full or the model not
-// built. Call from a system that holds the write on the table.
-Handle model3_spawn(KTable& table, const Model3& m, const Placement3& at);
+// built. Call from a system that holds the write on the table. `nodes`, if given (m.nodes.len
+// of them), gets each node's row by node index, null for one the table had no room for.
+Handle model3_spawn(KTable& table, const Model3& m, const Placement3& at, Handle* nodes = nullptr);
+
+// A node's row by name (3D slice 4): from the rows model3_spawn gave `nodes`, for what a game
+// parents to a node of the model that is not a joint (a joint's row is not moved by the pose:
+// hang a row at a joint with anim3's Socket3). Null when the model has no node of that name.
+Handle model3_node(const Model3& m, const Handle* nodes, Name name);
 
 // ---- the asset layer ------------------------------------------------------------------------
 

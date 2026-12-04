@@ -145,8 +145,15 @@ void test_model3(kv::TestCtx& c) {
     KTable* t = engine_ktable(e, "m.parts");
     KV_CHECK(c, t != nullptr);
     if (t) {
-        Handle root = model3_spawn(*t, m, placement3_at(point3{10, 0, 0}));
+        Handle rows[2];
+        Handle root = model3_spawn(*t, m, placement3_at(point3{10, 0, 0}), rows);
         KV_CHECK(c, !root.is_null() && t->live() == 4);
+        // A node's row by name: the arm's is under the body's, the body's under the root.
+        Handle arm = model3_node(m, rows, name_intern("arm")), body = model3_node(m, rows, name_intern("body"));
+        const Parent* ap = arm.is_null() ? nullptr : t->get<Parent>(arm);
+        const Parent* bp = body.is_null() ? nullptr : t->get<Parent>(body);
+        KV_CHECK(c, ap && bp && ap->parent == body && bp->parent == root);
+        KV_CHECK(c, model3_node(m, rows, name_intern("leg")).is_null() && model3_node(m, nullptr, name_intern("arm")).is_null());
         // Rows at a world position, after a tick's compose.
         auto at = [&](point3 p) {
             u32 n = 0;

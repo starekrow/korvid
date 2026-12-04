@@ -35,8 +35,14 @@ then poses it.
 
 **Spawned**, `model3_spawn` writes rows into a ktable with `Transform3`, `Local3`, `Parent` and
 `Mesh3`: a root at the given placement, a row per node under its parent (or the root), and a
-row per primitive under its node with an identity `Local3` and its mesh and material. Moving
-the root moves the model; scene3 composes the rest.
+row per primitive under its node with an identity `Local3` and its mesh and material. A
+skinned primitive's row hangs from the root instead: glTF's rule is that a skinned mesh's
+node does not move it (its vertices, and the palette that poses them, are in the model's
+space), which matters when the node sits under a scaled armature (Mixamo's, at a
+hundredth). Moving the root moves the model; scene3 composes the rest. Given an array of a
+handle a node, `model3_spawn` fills it with each node's row, and `model3_node(m, rows,
+name)` finds one by name: for what a game parents to a node that is not a joint (a joint's
+row is not moved by the pose; anim3's `Socket3` hangs a row at a joint).
 
 **The asset layer.** `model3_load` reads the `.mok` as a blob (`korvid/asset/blob.h`), then its
 textures as blobs beside it, and builds on the main thread (`model3.load`, phase Frame) once
@@ -70,14 +76,15 @@ Header `korvid/model3/model3.h`:
 | `Model3Node` | record | `name`, `parent`, `first_primitive`, `primitive_count`, `local`, `extras`, `skin` |
 | `Model3Skin`, `Model3Clip`, `Model3Track`, `Model3Channel` | records, enum | a skin's joints; a clip's tracks; a track's node, channel, step or linear, keys |
 | `model3_node_find(m, name)`, `model3_clip_find(m, name)` | functions | a node, a clip by name; none (`0xFFFFFFFF`) when there is none |
-| `Model3Primitive` | record | `mesh`, `material` (render3 handles), `box` in its node's space |
+| `Model3Primitive` | record | `mesh`, `material` (render3 handles), `box` in its node's space (a skinned one's in the model's), `skinned` |
 | `Model3Collider`, `Model3ColliderShape` | record, enum | a collider the cook found: `name`, `node`, `shape`, `layer`, `surface`, `a`, `b`, `rotation`, `half`, `radius`, `hull`, `points`, `indices` |
 | `model3_node_placements(m, at, out)` | function | each node's world placement |
 | `model3_collider_convex(c, node, out)` | function | a hull, box, sphere or capsule collider as a `convex3` under its node; false for a mesh |
 | `model3_build(r, mok, size, read, user, out, why)` | function | the model from its bytes; false with `why` when the file is refused |
 | `model3_free(r, m)` | function | destroys what it made |
 | `model3_instances(m, at, out)` | function | each primitive's mesh, material and world placement |
-| `model3_spawn(table, m, at)` | function | its rows; the root's handle |
+| `model3_spawn(table, m, at, nodes)` | function | its rows; the root's handle; each node's row into `nodes` if given |
+| `model3_node(m, nodes, name)` | function | a node's row by name, from the rows `model3_spawn` gave |
 | `model3_load(e, path)` | function | the model as an asset; the same path, the same handle |
 | `model3_asset(e, h)` | function | its `Model3Asset`: `state`, `model`, `generation` |
 

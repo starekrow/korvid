@@ -53,6 +53,11 @@ screen viewer {
             }
             prop "MSAA" { checkbox "4x" id=msaa @msaa }
             prop "Colliders" { checkbox "drawn" id=colliders @colliders }
+            prop "Skeleton" { checkbox "drawn" id=skeleton @skeleton }
+
+            text "Clips" [section]
+            text "{clip}" size=12
+            text "N the next clip, C the next crossfaded, B the bind pose; Space pauses, the arrows step a frame." color=muted size=11
 
             text "Light" [section]
             prop "Ambient" { slider id=ambient @ambient 0..2 step=0.05 w=fill }

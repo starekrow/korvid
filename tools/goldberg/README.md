@@ -333,7 +333,10 @@ hashes Linux made).
   (`converters/blend_export.py`, fixed settings, custom properties as extras, armatures as
   skins and every action as a clip, sampled each frame from time zero), then as `gltf`.
   Blender is `BLENDER`, else `blender` on `PATH`; it is run, never linked. Its backups
-  (`*.blend1`, `*.blend@`) are not cooked.
+  (`*.blend1`, `*.blend@`) are not cooked. FBX is not a source the cook reads: Mixamo's
+  files reach it as a `.blend` made by `tools/mixamo-import.py`, which Blender runs (a
+  character and its clips one armature's actions, root motion out, textures scaled down;
+  its header says how).
 - **`ktex`**: an image a rule types `texture3` to `<stem>.ktex` with its mip levels: metadata
   `slot` (`color`, the default, or `data`) and `mips` (`false` for none).
 

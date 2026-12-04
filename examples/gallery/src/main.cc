@@ -1134,16 +1134,15 @@ View3 scene_skin3(Gallery& g) {
         return v;
     }
     renderer3_palette_begin(g.r);
-    Placement3 rest[16], locals[16], scratch[16];
+    Placement3 locals[16], scratch[16];
     affine3 joints[16];
-    anim3_rest(model, rest);
     const Model3Primitive& pr = model.primitives[model.nodes[node].first_primitive];
     for (u32 i = 0; i < 3; ++i) {
         Animator3 a = animator3_of(Handle{});
         if (i == 1) { anim3_play(a, bend, 0.0f); a.time = 0.5f; }
         if (i == 2) { anim3_play(a, bend, 0.0f); a.time = 1.0f; anim3_play(a, twist, 1.0f); a.time = 0.5f; a.fade_at = 0.5f; }
         anim3_locals(model, a, locals, scratch);
-        u32 n = anim3_palette(model, locals, rest, node, joints);
+        u32 n = anim3_palette(model, locals, node, joints);
         Handle owner = Handle::make(0, 1, (u32)g.next_entity++);
         renderer3_palette_set(g.r, owner, node, Span<const affine3>(joints, n));
         Mesh3Delta d{};

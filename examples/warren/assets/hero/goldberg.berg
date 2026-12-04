@@ -1,0 +1,10 @@
+{
+  "//": "warren's hero: hero.glb cooks (a skinned model and its clips). It is made by make_hero.sh from Mixamo's FBX files through tools/mixamo-import.py into a .blend that is exported and not kept; the FBX files and the script do not cook.",
+  "rules": [
+    { "match": "*.fbx",    "meta": { "cook": false } },
+    { "match": "*.blend",  "meta": { "cook": false } },
+    { "match": "*.blend1", "meta": { "cook": false } },
+    { "match": "*.sh",     "meta": { "cook": false } },
+    { "match": "*.txt",    "meta": { "cook": false } }
+  ]
+}

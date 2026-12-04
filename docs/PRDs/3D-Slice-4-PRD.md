@@ -444,6 +444,37 @@ Turned while it was built (milestone 3):
 - **Not measured yet**: the frame's cost for 100 and 1,000 skinned characters, on Vulkan and
   the CPU renderer. It wants warren's walkers skinned (milestone 5).
 
+Turned while it was built (milestone 4):
+
+- **A skinned primitive is drawn at the model's root, not its node** (glTF's rule: a skinned
+  mesh's node does not move it). Milestone 3 placed it at its node and took the node's rest
+  back out of the palette: the same picture, but the bounds and the culling sphere were the
+  node's, which under Mixamo's armature (a hundredth, turned a quarter) is a hundredth of
+  the character. The rig's node is at the origin, so neither the gallery nor a test showed
+  it; the hero did, in `viewer3`, framed on a box of two centimeters. `model3_spawn` hangs a
+  skinned primitive's row from the root, its box is in the model's space, and
+  `anim3_palette` lost its `rest`.
+- **`model3_node(m, nodes, name)`, not `(e, row, name)`**: a spawned row does not know its
+  node, so `model3_spawn` fills an array of a row a node when given one, and the lookup is
+  by name into it. A search of the table by parent links would have had to tell siblings
+  apart by the order they were spawned in.
+- **The hero is Mixamo's "Ch39"** with "Idle", "Walking" and "Running" from its "Action
+  Adventure Pack" and "Sword And Shield Slash", each its own FBX (the pack is a zip of a
+  file a clip). The character's FBX is not committed: 42 MB, four 4096-pixel textures.
+  `make_hero.sh` makes a `.blend` from it and the clips' FBX files, which are, and exports
+  it as `hero.glb`, 4.8 MB (2.8 of it the two textures, 0.4 the four clips), which the
+  build cooks. The `.blend` is not kept, unlike the kit's: it is the same mesh and textures
+  again (4.5 MB that git cannot compress), differs on every save by the time Blender writes
+  in it, and the script makes it again. The same files make the same `.glb` twice.
+- **The import script changes three things**: the textures to 1,024 pixels; the material
+  plain (Mixamo's non-PBR material brings specular and glossiness maps, which the exporter
+  read as half metal with gloss as roughness: a tin figure), keeping the colour and normal
+  maps; and the root motion out (the hips' travel from the first key to the last,
+  subtracted along the two level axes, the sway kept: the walk went 175 cm a cycle and now
+  sways 2 cm, and loops where it starts). The game moves the character.
+- **A clip made for another character is refused** by the script (a bone of the character's
+  missing), not bent to fit; at run time `anim3` binds by name and skips what is missing.
+
 - [ ] Blender's exporter's bytes for armatures and actions from one Blender version to the
       next: measured in milestone 1 and again at the next Blender; if they differ, the committed
       `.glb` (as the kit's) is what the build cooks, and the `.blend` is the source by hand.

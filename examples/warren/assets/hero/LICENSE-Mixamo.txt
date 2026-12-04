@@ -1,0 +1,26 @@
+warren's hero: where its files came from, and on what terms
+===========================================================
+
+Source: Adobe Mixamo (https://www.mixamo.com), downloaded December 4, 2026.
+
+  The character  "Ch39" (Mixamo's file Ch39_nonPBR.fbx, FBX, with skin, T-pose).
+                 Not committed: 42 MB, mostly four 4096-pixel textures. Download it again
+                 from Mixamo (it is also in Mixamo's "Action Adventure Pack") to make
+                 hero.glb again with make_hero.sh.
+                 The file used: sha256 d66460b9752dd5d33e541c41906264fa2e0d732b32095c633e9909080a0ea158
+  idle.fbx       Mixamo's "Idle", from the Action Adventure Pack for Ch39, without skin
+  walk.fbx       Mixamo's "Walking", the same pack
+  run.fbx        Mixamo's "Running", the same pack
+  swing.fbx      Mixamo's "Sword And Shield Slash", for Ch39, without skin
+
+Made from them here, by examples/warren/assets/hero/make_hero.sh (tools/mixamo-import.py
+in Blender): hero.glb, exported from a .blend that is not kept. Changed from Mixamo's files: the
+textures scaled to 1024 pixels, the specular and glossiness maps dropped and the material
+made plain, the hips' travel taken out of each clip (they play in place).
+
+Terms: Mixamo's characters and animations are offered under Adobe's terms for Mixamo,
+which allow their use in personal, commercial and non-commercial projects royalty free and
+do not require attribution. This note is kept with the files anyway, so where they came
+from is not lost. Adobe's terms, not this repository's license, govern these files and
+what is made from them; see Adobe's Mixamo FAQ (https://helpx.adobe.com/creative-cloud/faq/mixamo-faq.html)
+and the Adobe General Terms of Use for the current wording.

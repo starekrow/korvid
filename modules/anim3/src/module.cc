@@ -168,8 +168,8 @@ f32 drawn_time(f32 time, f32 back, f32 duration, bool loop) {
 
 // Phase Frame: the poses drawn. Each animator's clips at the frame's point between ticks,
 // every skinned node of its model given its joint matrices: the joint's placement in the
-// model times its inverse bind, brought into the node's own space (its rest placement's
-// inverse), since the node's row is drawn where it rests. Handed to render3 as palettes
+// model times its inverse bind, in the model's space (a skinned primitive's row is at the
+// model's root, not its node: model3_spawn). Handed to render3 as palettes
 // keyed by the animator's entity, which model3_spawn's Skin3 rows name.
 void anim3_draw(TickContext& ctx) {
     KV_ZONE("anim3.draw");
@@ -202,12 +202,11 @@ void anim3_draw(TickContext& ctx) {
             Placement3* locals = arena_push_n<Placement3>(*scope.arena, n);
             Placement3* scratch = arena_push_n<Placement3>(*scope.arena, n);
             anim3_locals(*m, a, locals, scratch, clips, bind);
-            anim3_rest(*m, scratch);
             for (u32 node = 0; node < n; ++node) {
                 u32 sk = m->nodes[node].skin;
                 if (sk >= m->skins.len || !m->nodes[node].primitive_count) continue;
                 affine3* joints = arena_push_n<affine3>(*scope.arena, m->skins[sk].joint_count);
-                u32 count = anim3_palette(*m, locals, scratch, node, joints);
+                u32 count = anim3_palette(*m, locals, node, joints);
                 renderer3_palette_set(r, k.handle_at(i), node, Span<const affine3>(joints, count));
             }
         }

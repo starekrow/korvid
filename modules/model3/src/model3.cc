@@ -271,7 +271,10 @@ bool model3_build(Renderer* r, const u8* bytes, usize size, Model3ReadFn read, v
     out.box = aabb3_empty();
     for (u32 i = 0; i < out.nodes.len; ++i)
         for (u32 k = 0; k < out.nodes[i].primitive_count; ++k) {
-            aabb3 b = aabb3_transform(affine3_trs(world[i]), out.primitives[out.nodes[i].first_primitive + k].box);
+            // A skinned primitive's vertices are in the model's space already (glTF's rule:
+            // its node's placement does not move it).
+            const Model3Primitive& pr = out.primitives[out.nodes[i].first_primitive + k];
+            aabb3 b = pr.skinned ? pr.box : aabb3_transform(affine3_trs(world[i]), pr.box);
             out.box = aabb3{pmin(out.box.min, b.min), pmax(out.box.max, b.max)};
         }
     world.free();
@@ -301,12 +304,13 @@ void model3_instances(const Model3& m, const Placement3& at, Array<Model3Instanc
     for (u32 i = 0; i < m.nodes.len; ++i)
         for (u32 k = 0; k < m.nodes[i].primitive_count; ++k) {
             const Model3Primitive& p = m.primitives[m.nodes[i].first_primitive + k];
-            out.push(Model3Instance{p.mesh, p.material, world[i]});
+            out.push(Model3Instance{p.mesh, p.material, p.skinned ? at : world[i]}); // a skin: at the root
         }
     world.free();
 }
 
-Handle model3_spawn(KTable& table, const Model3& m, const Placement3& at) {
+Handle model3_spawn(KTable& table, const Model3& m, const Placement3& at, Handle* nodes) {
+    if (nodes) for (u32 i = 0; i < m.nodes.len; ++i) nodes[i] = Handle{};
     if (!m.ok) return Handle{};
     Array<Placement3> world;
     world.alloc = mem_general();
@@ -325,16 +329,26 @@ Handle model3_spawn(KTable& table, const Model3& m, const Placement3& at) {
             const Placement3& l = m.nodes[i].local;
             row[i] = table.spawn(Transform3{world[i]}, local3_at(l.position, l.rotation, l.scale), Parent{p < m.nodes.len ? row[p] : root}, Mesh3{});
             if (row[i].is_null()) { world.free(); return root; } // the table is full: what fit is there
+            if (nodes) nodes[i] = row[i];
             --left;
             for (u32 k = 0; k < m.nodes[i].primitive_count; ++k) {
                 const Model3Primitive& pr = m.primitives[m.nodes[i].first_primitive + k];
-                Handle prim = table.spawn(Transform3{world[i]}, local3_at(point3{}), Parent{row[i]}, mesh3_of(pr.mesh, pr.material));
+                // A skinned primitive hangs from the root, not its node: its vertices and its
+                // palette are in the model's space (glTF's rule: the node's placement does not
+                // move a skinned mesh).
+                Handle prim = pr.skinned ? table.spawn(Transform3{at}, local3_at(point3{}), Parent{root}, mesh3_of(pr.mesh, pr.material))
+                                         : table.spawn(Transform3{world[i]}, local3_at(point3{}), Parent{row[i]}, mesh3_of(pr.mesh, pr.material));
                 if (pr.skinned && m.nodes[i].skin != 0xFFFFFFFFu)
                     if (Skin3* sk = prim.is_null() ? nullptr : table.get<Skin3>(prim)) { sk->owner = root; sk->node = i; }
             }
         }
     world.free();
     return root;
+}
+
+Handle model3_node(const Model3& m, const Handle* nodes, Name name) {
+    u32 n = nodes ? model3_node_find(m, name) : 0xFFFFFFFFu;
+    return n < m.nodes.len ? nodes[n] : Handle{};
 }
 
 } // namespace kv

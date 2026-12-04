@@ -44,6 +44,13 @@ its strength and turn, up to four point lights on a ring about the model, turnin
 their intensity scaled by the model's size), exponential fog scaled by its size, the gradient
 sky; the node tree; each material's mode, factors and maps.
 
+**Clips and the skeleton** (3D slice 4): a model with clips plays its first when shown, and
+again when it is built again; the panel says which, where it is and whether a fade runs. N
+plays the next at once, C fades to the next over 0.3 s, B goes back to the bind pose, Space
+pauses, and paused, the left and right arrows step back and on 1/30 s. The panel's Skeleton
+draws a line from each joint to its parent joint and a cross at each, over the model, posed
+as the tick has it (the drawn mesh is a part of a tick on).
+
 **`--shot OUT.ppm`** renders the model under the panel's first settings, once it is built and
 the panel settled, and exits: for the notes and a gate.
 

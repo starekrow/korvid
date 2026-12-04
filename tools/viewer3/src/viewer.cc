@@ -14,6 +14,7 @@
 // model's statistics, node tree and materials read from the .mok. F12 writes a screenshot;
 // --shot FILE renders the model under the panel's first settings and exits.
 #include "korvid/viewer3/module.h"
+#include "korvid/anim3/anim3.h"
 #include "korvid/asset/reload.h"
 #include "korvid/camera3/camera3.h"
 #include "korvid/core/engine.h"
@@ -97,6 +98,11 @@ struct Viewer {
     u32       ts_stage = 0, ts_wait = 0, ts_count = 0;
     PathBuf   src_dir, src_file, src_stem;
     Array<Name> ts_names;
+    // The model's clips (3D slice 4): which plays, paused or not; the keys' last states.
+    u32       clip = kAnim3None;
+    bool      paused = false;
+    bool      key_was[6] = {};
+    char      sent_clip[160] = {};
     // --shot
     const char* shot = nullptr;
     u32       shot_wait = 0;
@@ -587,6 +593,65 @@ void draw_colliders(TickContext& ctx, const Model3& m) {
     }
 }
 
+// ---- clips (3D slice 4) ------------------------------------------------------------------------
+
+constexpr f32 kStep = 1.0f / 30.0f;   // a step, paused: a frame of Mixamo's 30
+constexpr f32 kFade = 0.3f;           // the crossfade's length
+
+// The model's clips from the keys: N the next at once, C the next crossfaded, B the bind pose,
+// Space pauses, and paused, the left and right arrows step back and on a frame.
+void clip_keys(Engine& e, Viewer& v, const InputState& s, const Model3& m, Animator3& a) {
+    const Key keys[6] = {Key::N, Key::C, Key::B, Key::Space, Key::Left, Key::Right};
+    bool hit[6];
+    for (u32 i = 0; i < 6; ++i) { bool d = s.down(keys[i]); hit[i] = d && !v.key_was[i]; v.key_was[i] = d; }
+    u32 n = m.clips.len;
+    if (n && (hit[0] || hit[1])) {
+        v.clip = v.clip == kAnim3None ? 0 : (v.clip + 1) % n;
+        anim3_play(a, v.clip, hit[1] ? kFade : 0.0f);
+    }
+    if (hit[2]) { v.clip = kAnim3None; anim3_play(a, kAnim3None, 0.0f); }
+    if (hit[3]) v.paused = !v.paused;
+    a.rate = v.paused ? 0.0f : 1.0f;
+    a.from_rate = a.rate;
+    if (v.paused && (hit[4] || hit[5]) && a.clip < n) {
+        f32 d = m.clips[a.clip].duration;
+        f32 t = a.time + (hit[5] ? kStep : -kStep);
+        if (d > 0.0f) { while (t < 0.0f) t += d; while (t > d) t -= d; }
+        a.time = t;
+    }
+    char line[160];
+    if (!n) format(line, sizeof line, "no clips");
+    else if (a.clip >= n) format(line, sizeof line, "bind pose; %u clip%s (N, C: the next)", n, n == 1 ? "" : "s");
+    else format(line, sizeof line, "%s %u/%u: %.2f of %.2f s%s%s", name_str(m.clips[a.clip].name), a.clip + 1, n, (f64)a.time,
+                (f64)m.clips[a.clip].duration, a.from != kAnim3None && a.fade_at < a.fade ? ", fading" : "", v.paused ? ", paused" : "");
+    if (strcmp(line, v.sent_clip)) { memcpy(v.sent_clip, line, sizeof line); krome_set(e, v.screen, "clip", line); }
+}
+
+// The skeleton over the model (3D slice 4): a line from each joint to its parent joint, a
+// small cross at each, posed as the animator has it at the tick.
+void draw_skeleton(TickContext& ctx, const Model3& m, const Animator3& a, f32 size) {
+    if (!m.skin_joints.len) return;
+    MemScope scope;
+    Placement3* locals = arena_push_n<Placement3>(*scope.arena, m.nodes.len);
+    Placement3* scratch = arena_push_n<Placement3>(*scope.arena, m.nodes.len);
+    bool* joint = arena_push_n<bool>(*scope.arena, m.nodes.len);
+    for (u32 i = 0; i < m.nodes.len; ++i) joint[i] = false;
+    for (u32 j : m.skin_joints) if (j < m.nodes.len) joint[j] = true;
+    anim3_locals(m, a, locals, scratch);
+    Debug3Style bone = debug3_style(color_rgba(0.3f, 0.9f, 1.0f), 1.5f, Depth3::OnTop);
+    Debug3Style mark = debug3_style(color_rgba(1.0f, 0.95f, 0.4f), 1.5f, Depth3::OnTop);
+    f32 r = size * 0.006f;
+    for (u32 i = 0; i < m.nodes.len; ++i) {
+        if (!joint[i]) continue;
+        point3 at = anim3_model_space(m, locals, i).position;
+        debug3_line(ctx, at - vec3{r, 0, 0}, at + vec3{r, 0, 0}, mark);
+        debug3_line(ctx, at - vec3{0, r, 0}, at + vec3{0, r, 0}, mark);
+        debug3_line(ctx, at - vec3{0, 0, r}, at + vec3{0, 0, r}, mark);
+        u32 p = m.nodes[i].parent;
+        if (p < m.nodes.len && joint[p]) debug3_line(ctx, anim3_model_space(m, locals, p).position, at, bone);
+    }
+}
+
 void viewer_tick(TickContext& ctx) {
     Viewer& v = ctx.state_as<Viewer>();
     Engine& e = *ctx.engine;
@@ -613,11 +678,19 @@ void viewer_tick(TickContext& ctx) {
         if (!v.root.is_null()) ctx.destroy(v.root);
         v.root = model3_spawn(rows, a->model, Placement3{});
         v.spawned = a->generation;
+        // Its clips: the first playing, or the one that played before it was built again.
+        if (Animator3* an = v.root.is_null() ? nullptr : rows.get<Animator3>(v.root)) {
+            *an = animator3_of(v.model);
+            if (v.clip >= a->model.clips.len) v.clip = a->model.clips.len ? 0 : kAnim3None;
+            anim3_play(*an, v.clip, 0.0f);
+        }
         KV_INFO("viewer3", "%s %s (%u nodes, %u primitives)", a->generation ? "built again:" : "shown:", v.asset.c_str(), a->model.nodes.len, a->model.primitives.len);
         if (!v.framed) { frame_model(v, a->model); v.framed = true; }
     }
 
     if (a && a->state == Model3State::Ready && flag(e, v.screen, "colliders")) draw_colliders(ctx, a->model);
+    Animator3* an = a && a->state == Model3State::Ready && !v.root.is_null() ? rows.get<Animator3>(v.root) : nullptr;
+    if (an && flag(e, v.screen, "skeleton")) draw_skeleton(ctx, a->model, *an, v.radius);
 
     // The camera: drag to turn, the wheel to come nearer, F to frame again; not over the panel.
     const Input* in = ctx.resource<const Input>("input.state");
@@ -640,6 +713,7 @@ void viewer_tick(TickContext& ctx) {
             v.dragging = false;
         }
         if (!over && s.mouse.wheel != 0.0f) v.distance *= pow(0.88f, s.mouse.wheel);
+        if (an && !over) clip_keys(e, v, s, a->model, *an);
         bool f = s.down(Key::F);
         if (f && !v.f_was && a && a->state == Model3State::Ready) frame_model(v, a->model);
         v.f_was = f;
@@ -772,7 +846,7 @@ void viewer_shutdown(Engine& engine, ModuleInstance& self) {
 }
 
 constinit const KTableDesc k_ktables[] = {
-    {.name = ".model", .components = "Transform3, Local3, Parent, Mesh3", .capacity = 16384, .cosmetic = true},
+    {.name = ".model", .components = "Transform3, Local3, Parent, Mesh3, Skin3, Animator3", .capacity = 16384, .cosmetic = true},
     {.name = ".lights", .components = "Transform3, Light3", .capacity = kPoints, .cosmetic = true},
 };
 
@@ -781,6 +855,7 @@ constinit const SystemDesc k_systems[] = {
      .reads = "input.state, ExitRequested",
      .writes = ".model, .lights, camera3.camera",
      .appends = "debug3.shapes",
+     .before = "anim3.advance", // the keys' plays and steps, then the tick's time
      .main_thread = true},
 };
 

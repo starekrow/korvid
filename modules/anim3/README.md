@@ -42,7 +42,8 @@ the hand and a bone or two a game reads.
 **The pose drawn.** `anim3.draw` (Frame) samples every animator's clips at the frame's point
 between ticks (its times moved back by the part of the tick the frame has not reached) and
 hands render3 each skinned node's joint matrices (`anim3_palette`: the joint's placement in
-the model times its inverse bind, in the node's own space), keyed by the animator's entity.
+the model times its inverse bind, in the model's space: a skinned primitive is drawn at the
+model's root, glTF's rule), keyed by the animator's entity.
 `model3_spawn` names the model's root row as the owner of its skinned rows (`Skin3`), so the
 `Animator3` goes on the root row. It is not sim state and nothing reads it but the renderer.
 
