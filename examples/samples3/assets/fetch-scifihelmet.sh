@@ -4,7 +4,9 @@
 # repository. Pinned to a commit, each file checked by its SHA-256. Run from anywhere:
 #   examples/samples3/assets/fetch-scifihelmet.sh
 set -eu
-here=$(cd "$(dirname "$0")" && pwd)
+# The directory as curl reads a path: native on Windows (C:/...; Git Bash's /c/... is not
+# turned into one for it when the path holds a quote, and curl then cannot open its output).
+here=$(cd "$(dirname "$0")" && { pwd -W 2>/dev/null || pwd; })
 dir="$here/SciFiHelmet"
 sha=e124e8d8d7330a5372bc2b4d00d39a4a9d7997ea
 base="https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/$sha/Models/SciFiHelmet"

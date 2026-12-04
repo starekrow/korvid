@@ -6,6 +6,9 @@
 #include "korvid/core/memory.h"
 #include <string.h>
 
+#if defined(_MSC_VER)
+#pragma warning(push, 0)
+#else
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wall"
 #pragma GCC diagnostic ignored "-Wextra"
@@ -15,6 +18,7 @@
 #pragma GCC diagnostic ignored "-Wimplicit-fallthrough"
 #pragma GCC diagnostic ignored "-Wmisleading-indentation"
 #pragma GCC diagnostic ignored "-Wunused-value"
+#endif
 #define STB_IMAGE_IMPLEMENTATION
 #define STB_IMAGE_STATIC
 #define STBI_ONLY_JPEG
@@ -24,7 +28,12 @@
 #define STBI_NO_HDR
 #define STBI_NO_FAILURE_STRINGS
 #include "../vendor/stb_image.h"
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#pragma warning(disable: 4505) // stb_image's unused statics, reported at the file's end: this file is compiled alone (module.lua)
+#else
 #pragma GCC diagnostic pop
+#endif
 
 namespace kv {
 

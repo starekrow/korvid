@@ -430,7 +430,7 @@ surprises, the next slice starts on Linux when one closes there, and the ports c
    *Done when* a scene of cubes and spheres made in C++ spins under a camera that orbits
    and flies, behind a HUD of sprites that looks exactly as it did, the same on Vulkan and
    CPU within tolerance, with a 2D example's render-gate images unchanged.
-2. **Models** ([3D-Slice-2-PRD.md](3D-Slice-2-PRD.md); done on Linux, D3D12 and Metal to come). glTF through goldberg (Blender's converter first) into the model format;
+2. **Models** ([3D-Slice-2-PRD.md](3D-Slice-2-PRD.md); done on Linux and on Windows with D3D12, Metal to come). glTF through goldberg (Blender's converter first) into the model format;
    textures with mipmaps; PBR and unlit; ambient, directional and point lights; fog; MSAA;
    a sky; the model viewer.
    *Done when* a model saved in Blender appears lit and fogged in the viewer and in a
@@ -438,7 +438,7 @@ surprises, the next slice starts on Linux when one closes there, and the ports c
    viewer, and a second cook with nothing changed does nothing.
 3. **World** ([3D-Slice-3-PRD.md](3D-Slice-3-PRD.md); built on Linux through its
    milestone 7, ahead of slice 2's D3D12 and Metal, adding nothing to a backend; its
-   example's three maps, doors, lift and HUD are built, and Windows and macOS are to come). 3D collision, queries and
+   example's three maps, doors, lift and HUD are built; Windows done Dec 4, macOS to come). 3D collision, queries and
    the character controller; levels from Tiled and
    glTF scenes; navmeshes and click to move; positional audio. TrenchBroom's maps and
    relative mouse mode wait for the shooter.
@@ -446,8 +446,8 @@ surprises, the next slice starts on Linux when one closes there, and the ports c
    in Tiled from a Blender kit, a click on the ground walks it there around the walls by
    the navmesh, a ray picks what's under the mouse, and a replay of it hashes the same on
    Linux, Windows and macOS.
-4. **Skins** ([3D-Slice-4-PRD.md](3D-Slice-4-PRD.md); closed on Linux Dec 4, D3D12, Metal,
-   Windows and macOS to come). Skins, clips, the player with crossfades, sockets, GPU and CPU skinning, poses
+4. **Skins** ([3D-Slice-4-PRD.md](3D-Slice-4-PRD.md); closed on Linux Dec 4, D3D12 and Windows
+   done the same day, Metal and macOS to come). Skins, clips, the player with crossfades, sockets, GPU and CPU skinning, poses
    in the sim when asked.
    *Done when* a Mixamo character, through Blender, walks and runs with a crossfade and
    carries a sword in its hand, the same on every backend.
@@ -585,6 +585,26 @@ Dec 4, 2026, at slice 4's close on Linux (`3D-Slice-4-PRD.md`, `docs/design/anim
   strays a few pixels from the drawn hand. A cosmetic socket is the fix where it shows.
 - **A Mixamo character comes in through Blender by a script**, which also takes the root
   motion out and makes the material plain; the engine never reads FBX.
+
+## Found on Windows
+
+Dec 4, 2026, bringing slices 1 to 4 to Windows and D3D12 in one pass (`3D-Slice-1-PRD.md`, "On
+Windows"; `docs/design/renderer-d3d12.md`, "3D"):
+
+- **D3D12's half is Vulkan's file with other calls**, as Metal's was: three slices of it
+  written in one sitting, clean under the debug layer on its first run. What differed in kind was
+  known from the sprite pass (registers, the base instance, clip space) or small (no buffer
+  fill, a resolve of its own, one sampler heap).
+- **The same GPU under two drivers draws the same pictures** but for texture filtering:
+  D3D12 against Vulkan's references is at a FLIP mean of 0.0000 on most scenes, and past
+  the default percentiles only where a texture aliases. The gate's filtering limits serve
+  GPU backends as they serve the CPU renderer.
+- **The sim, the cooks and the CPU renderer are compiler-proof so far**: MSVC's builds give
+  gcc's hashes for orbit and for warren's recording, gcc's bytes for every cooked model,
+  level and navmesh checked, and gcc's pixels for the CPU renderer's 86 gallery pictures (48 at Good, the 38 3D ones at
+  Fast).
+- **A port left for the end collects other slices' debts**: Windows had not built since
+  engine slice 14, and the catch-up's first failures were theirs, not 3D's.
 
 ## Open
 

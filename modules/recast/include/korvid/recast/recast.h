@@ -4,6 +4,9 @@
 #include "../../../src/prelude.h"
 #include "../../../vendor/Recast.h"
 #include "../../../vendor/RecastAlloc.h"
+#if defined(_MSC_VER)
+#pragma warning(pop) // the prelude's push: Recast's headers are not ours to warn about
+#endif
 
 namespace kv {
 

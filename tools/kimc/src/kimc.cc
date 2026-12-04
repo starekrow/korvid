@@ -167,7 +167,7 @@ const KimbFile* load(CheckJob& j, const char* path, const char* as) {
     if (!io_read_file(path, &b)) return nullptr;
     KimbFile& f = j.files[j.count];
     usize an = strlen(as) + 1;
-    char* name = arena_push_n<char>(*j.arena, an);
+    char* name = arena_push_n<char>(*j.arena, (u32)an);
     memcpy(name, as, an);
     j.names[j.count] = name;
     usize n = strlen(path);

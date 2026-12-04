@@ -103,7 +103,7 @@ int main() {
                                  "models3_alpha", "models3_spheres", "models3_unlit", "models3_normals", "models3_mirror",
                                  "models3_emissive", "level3", "collide3"};
     // A ship build has no debug drawing, and the gallery leaves those two scenes out.
-    auto drawn = [](const char* s) { return KV_DEV || (__builtin_strcmp(s, "debug3") != 0 && __builtin_strcmp(s, "collide3") != 0); };
+    auto drawn = [](const char* s) { return KV_DEV || (strcmp(s, "debug3") != 0 && strcmp(s, "collide3") != 0); };
     for (const char* s : all) KV_CHECK(c, compare(dir.c_str(), "cpu", s, 0, 0.0));
     for (const char* s : three) KV_CHECK(c, !drawn(s) || compare(dir.c_str(), "cpu", s, 0, 0.0));
     for (const char* s : all) KV_CHECK(c, compare(dir.c_str(), "vulkan", s, 8, 0.005));

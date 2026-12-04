@@ -53,7 +53,8 @@ on 1 and 16 threads, with early reads ordered and from snapshots, in dev, in shi
 - **Recast and Detour take the engine's math without an edit.** A header compiled ahead of
   each of their files renames the C library's math and `qsort` to the engine's; the built
   libraries reference nothing of libm. Whether the bytes agree on Windows and macOS is
-  milestone 8's to find.
+  milestone 8's to find. (Windows, Dec 4: they do. MSVC's build bakes the sample level's
+  navmesh to Linux's bytes.)
 - **"No walk" bars by being in the way.** Recast lets walkable ground win over a "no walk"
   triangle within a step's height of it, so a place is barred by something taller than a
   step.
@@ -77,4 +78,5 @@ on 1 and 16 threads, with early reads ordered and from snapshots, in dev, in shi
   sounds is not judged.
 - A click by a real mouse in warren has not been tried by hand since the demo took the
   input's path; the demo and the replay go through the same code from the action on.
-- Windows and macOS (milestone 8).
+- macOS (milestone 8). Windows is done (Dec 4: `docs/PRDs/3D-Slice-3-PRD.md`, "Milestone 8 on
+  Windows").

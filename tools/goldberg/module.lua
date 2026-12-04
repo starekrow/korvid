@@ -10,4 +10,6 @@ module "goldberg" {
                     "platform_hid", "render", "asset", "asset_live", "krome", "frameloop", -- the window (--window)
                     "mok", "lok", "tilemap", "navbake", "cgltf", "meshopt", "mikktspace", "image" }, -- the model and level cooks (src/model_cook.cc)
   engine_module = true,
+  -- stb_image's file, out of the unity file: cl reports its unused statics at the end of whatever file holds it.
+  codegen_sources = { alone = { "src/jpeg.cc" } },
 }

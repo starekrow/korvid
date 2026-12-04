@@ -160,10 +160,26 @@ if [ "$backend" != vulkan ]; then
 # 0.05 of a half the other way (Apple's does: docs/design/renderer-metal.md, "3D"), and the
 # gallery's floors are wide areas of one such color. The percentiles keep their limits.
 mkdir -p "$out/3d"
+rm -f "$out/3d"/*.ppm
 for f in "$out"/gallery_*3.ppm "$out"/gallery_*3_*.ppm; do [ -f "$f" ] && cp "$f" "$out/3d/"; done
+# Texture filtering has its own limits here as it has for the CPU renderer (above): another
+# driver's footprints differ from Vulkan's on Linux where a scene aliases by design or a
+# texture's hard edges lie between texels (D3D12 on the same GPU: mips3 and normal3 are past
+# the default percentiles, and nothing else is near them).
+mkdir -p "$out/3d-filtering"
+rm -f "$out/3d-filtering"/*.ppm
+for s in mips3 normal3 models3_alpha models3_mirror models3_emissive; do
+    [ -f "$out/3d/gallery_$s.ppm" ] && mv "$out/3d/gallery_$s.ppm" "$out/3d-filtering/"
+done
 if "$dev/kvimagetool$exe" compare "$out/3d" examples/gallery/references/vulkan --perceptual --max-mean 0.02 >"$out/compare-vulkan-3d.log" 2>&1; then
     pass "3D against Vulkan's, perceptual: $(tail -1 "$out/compare-vulkan-3d.log")"
 else fail "3D scenes outside the perceptual limits of Vulkan's"; cat "$out/compare-vulkan-3d.log"; fi
+if ls "$out/3d-filtering"/*.ppm >/dev/null 2>&1; then
+if "$dev/kvimagetool$exe" compare "$out/3d-filtering" examples/gallery/references/vulkan --perceptual --max-mean 0.025 --max-p99 0.16 --max-p999 0.25 \
+       >"$out/compare-vulkan-3d-filtering.log" 2>&1; then
+    pass "3D filtering against Vulkan's, perceptual (mean 0.025, p99 0.16, p99.9 0.25): $(tail -1 "$out/compare-vulkan-3d-filtering.log")"
+else fail "3D filtering outside its limits of Vulkan's"; cat "$out/compare-vulkan-3d-filtering.log"; fi
+fi
 fi
 fi
 

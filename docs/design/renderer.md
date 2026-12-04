@@ -298,6 +298,9 @@ way sprites are, and only in a program that links `render3`.
 - **The colors.** Factors and vertex colors are linear; a base color texture is sampled as
   sRGB; the world is linear until the composite; the output's encode is the one everything
   gets.
+- **On D3D12 and Metal** the half is Vulkan's with the backend's calls; what differs in kind (registers by
+  stage, the base instance, clip space, the resolve) is in `docs/design/renderer-d3d12.md` and
+  `renderer-metal.md`, each under "3D".
 - **On the CPU** the same steps run in C++ (`docs/design/renderer-cpu.md`, "3D slice 1"): the
   world into a float image at the target's size or half (`cpu_quality`), the composite and the
   debug lines as span-function quads in the pass's own draws. Slice 2's light is mesh3.slang's

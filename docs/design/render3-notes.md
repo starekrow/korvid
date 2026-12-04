@@ -253,6 +253,40 @@ The glTF sample models (`examples/samples3/assets`), as glTF and as cooked (`dis
 
 - Vulkan on a second GPU, and the 3D passes one by one (the profiler's GPU spans for them are
   slice 1's loose end).
-- D3D12 and Metal: slice 2's milestone 7.
+- Metal: slice 2's milestone 7. (D3D12: below, "On Windows".)
 - The box filter's mipmaps against a Kaiser filter's (KTX-Software's) on the sample textures.
 - The sample models beside the Khronos sample viewer (TM17's review).
+
+## On Windows: D3D12
+
+Dec 4, 2026. The Windows catch-up of 3D slices 1 to 4 (`docs/design/renderer-d3d12.md`, "3D").
+The same laptop under Windows 11 (26200), the Radeon 780M's D3D12 driver (32.0.13074), MSVC,
+the Balanced power plan on mains, dev builds. The same run of `orbit`; `--size 1280x720` is a
+1920 x 1080 pixel window here (a 1.5x display), so a frame is 56% of the pixels of Linux's
+2560 x 1440, and the two are not compared number for number.
+
+| | 1x | 4x (the default) | `--bench 10000` | `--bench 10000 --lights 32` | the same, 1x |
+| --- | --- | --- | --- | --- | --- |
+| frames a second (no vsync) | 736 | 412 | 392 | 384 | 667 |
+| `gpu frame` | 1.20 ms | 2.21 ms | 2.31 ms | 2.35 ms | 1.29 ms |
+| `gpu draw` | 1.16 ms | 2.17 ms | 2.26 ms | 2.30 ms | 1.25 ms |
+| `record` (CPU) | 0.20 ms | 0.27 ms | 0.35 ms | 0.35 ms | 0.19 ms |
+| `mesh3.extract` (CPU) | | | 1.03 ms | 1.12 ms | 0.81 ms |
+
+- **The shape is Linux's**: four samples a pixel are about half the lit frame, 10,000 moving
+  instances add 0.1 ms to the GPU and their extract to the CPU, and 32 moving point lights
+  add nothing past the runs' noise.
+- **The level is D3D12's on this machine, not the 3D half's.** arcfire's 2D bench
+  (`--bench ring --dial rank=56`, the render gate's) is 2.13 ms of GPU time here the same
+  day, and was 2.17 ms when its baseline was taken on Nov 26, before any of this; Vulkan on
+  Linux draws that bench in 0.86 ms. Where D3D12's two milliseconds go was not looked into
+  (the flip-model present, the driver, the power plan). Adding the 3D half moved the 2D
+  bench by nothing that shows.
+- **The CPU renderer**, the same run at the window's 1920 x 1080: 42.5 ms a frame at Good and
+  14.6 ms at Fast (`cpu.render3` 37.0 and 8.5 ms). Linux's 19.8 and 7.0 ms were at 1280 x 720.
+- **warren with 1,000 skinned walkers** (`--demo --bench 1000`, 32 million triangles a
+  frame): 39.5 ms of GPU time, and 33.9 ms with `--unskinned`. The skin is 5.6 ms of it,
+  where Vulkan on Linux has 2.1 ms of 21.4.
+- **Against Vulkan's pictures**: `renderer-d3d12.md`. The CPU renderer's gallery on Windows is
+  `references/cpu` byte for byte, all 48 pictures, and `references/cpu-fast`, all 38: MSVC's
+  build of the engine's math and the CPU's shading gives gcc's bytes.

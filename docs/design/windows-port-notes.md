@@ -33,6 +33,21 @@ scale").
   system DLL that only some programs need belongs in the same list.
 - **`far` and `near`** are macros in windows.h; code that names a variable either
   undefines them after the include (`renderer-d3d12/src/renderer_internal.h`).
+- **Vendored code's warnings** (found bringing the 3D slices over, Dec 4, 2026). cl reports
+  `#pragma GCC diagnostic` itself (C4068, an error at `/W4 /WX`), so a file that silences a
+  vendored library does it both ways: `#pragma warning(push, 0)` under `_MSC_VER`, the GCC
+  pragmas otherwise (`cgltf`, `meshopt`, goldberg's `jpeg.cc`). Recast's and Detour's
+  prelude pushes and their public headers pop, so a file of ours that includes one is
+  warned about as usual. C4505 (an unused static function) is reported at the end of the
+  file, after any pop: `jpeg.cc` turns it off and is compiled alone, out of goldberg's
+  unity file, so nothing of ours loses the warning.
+- **`__builtin_bswap32`, `__builtin_memcpy`, `__builtin_strcmp`** are gcc's and clang's: cl
+  has none of them. The D-Bus wire code has its own swap; tests use `<string.h>`.
+- **`__FILE__` in an included header has backslashes** under cl (it joins the `/I`
+  directory and the name with one), so `test_source_path`, which walks up from `test.h` to
+  the repository's root, takes either separator. With `/` alone it found no root, and every
+  test that reads the source tree (fonts, the case folding table, patherizer's references)
+  failed to open its files.
 
 ## Processes
 

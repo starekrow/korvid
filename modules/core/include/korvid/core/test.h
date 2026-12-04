@@ -135,7 +135,11 @@ inline void test_source_path(char* out, usize cap, const char* rel) {
 #else
     char root[1024];
     format(root, sizeof root, "%s", __FILE__); // <root>/modules/core/include/korvid/core/test.h
-    for (int up = 0; up < 6; ++up) if (char* slash = strrchr(root, '/')) *slash = 0;
+    for (int up = 0; up < 6; ++up) { // either separator: cl names an included header with backslashes
+        char* slash = nullptr;
+        for (char* p = root; *p; ++p) if (*p == '/' || *p == '\\') slash = p;
+        if (slash) *slash = 0;
+    }
     format(out, cap, "%s/%s", root, rel);
 #endif
 }

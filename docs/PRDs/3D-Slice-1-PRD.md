@@ -417,11 +417,12 @@ Choices the draft made that the slice can still turn:
 
 ## Status
 
-Milestones 1 to 4 and 6 done on Linux; milestone 5's Metal half done on macOS and iOS. Its
-D3D12 half is not started, waiting for its machine: that half keeps the 3D world and draws no
-view, and the gallery skips the 3D scenes there (`renderer3_supported`). The slice does not
-close until it is done and `tools/render-gate.sh` and `tools/determinism-check.sh` pass on
-Windows; orbit's tick-600 hash is pinned to Linux's there.
+Milestones 1 to 4 and 6 done on Linux; milestone 5's Metal half done on macOS and iOS, and its
+D3D12 half on Windows (Dec 4, with slices 2 and 4's: `docs/design/renderer-d3d12.md`, "3D").
+On Windows `tools/determinism-check.sh` passes, orbit's tick-600 hash Linux's; the gallery's
+3D scenes are within the gate's limits of Vulkan's and committed as D3D12's references; orbit
+runs under the debug layer with no message. What `tools/render-gate.sh` says there is under
+"On Windows", at this section's end.
 
 Milestone 1: the 3D math (`korvid/math/math3.h`, tested, the chain hash the same in debug,
 dev and ship), `Placement2` moved to `korvid/math/placement2.h`, `scene3`, and the seam: the
@@ -485,3 +486,36 @@ settings with 10,000 moving instances, the perceptual measures, a 2D program's s
 path in `docs/design/renderer.md`, the module READMEs, the task index, and the roadmap
 corrected ("Found in slice 1"). Not done: the profiler's GPU spans for the 3D passes, a
 `--check-sort` for the draw groups, a scene with the composite inside the post pass's target.
+
+On Windows (Dec 4, milestone 5's D3D12 half, with slice 2's milestone 7, slice 3's milestone 8
+and slice 4's milestone 7, all at once): `renderer-d3d12/src/render3.cc` draws everything
+Vulkan's half does, the 3D modules, `orbit`, `warren` and `viewer3` are in the Windows root with
+their tests, and the numbers are in `docs/design/render3-notes.md` ("On Windows").
+
+- `tools/determinism-check.sh`: ok. rocks, arcfire's two recordings, orbit (tick 600 hashes to
+  `ced437a2798c100d`, Linux's) and warren's recording, made on Linux, in all eight of its
+  configurations.
+- `tools/render-gate.sh windows d3d12` and `windows cpu`: every picture check passes. D3D12's 48
+  pictures are exact against its references (the 38 3D ones new, `gallery_ui` taken again),
+  its 3D scenes within the limits of Vulkan's (the filtering tier added for GPU backends);
+  the CPU renderer's 48 are byte for byte Linux's, and its 38 at Fast. The sort checks and
+  arcfire under the debug layer pass, and the 2D bench is where its baseline was.
+- Two of the gate's steps fail, neither by the 3D work. **The tests**: `cli`'s `print /assets`
+  check and `platform`'s watched archive (a rename onto a file the mount holds open, which
+  Windows refuses) fail in tests engine slices 15 and 16 added, which Windows had never built: its
+  build broke at engine slice 14's D-Bus code. Every 3D module's tests pass. **The compiled shaders against the
+  baseline**: every `.dxil.zip` differs from the copy kept on Nov 26, the ones no slice
+  touched too, while no shader source main has differs from main's: main's shaders and its
+  shader rule moved a few hours after the local baseline was kept (Krome slices 7 and 8). It
+  is to be taken again at main, which does not build on Windows without this branch's fixes.
+- `tools/model-cook-check.sh`: the cook's 36 files of every sample but the helmet are the
+  bytes Linux made, on one thread and on every core, Recast's navmesh (`Cellar.nok`) and the
+  rig's skin and clips among them. The helmet was not fetched: its script could not write
+  from Git Bash under a path with a quote in it (fixed: it hands curl a native path), and
+  its five files wait for a run.
+- A 2D program links none of it: ship `rocks` and `stones` hold none of the 3D half's strings.
+- Found bringing it over, and fixed: `docs/design/windows-port-notes.md` ("The build").
+  Windows had also not built engine slices 14 to 18: what stopped the build is fixed here
+  (the D-Bus code's byte swaps, a few narrowing conversions, tests' gcc builtins); kormake's
+  `bootstrap.bat` still fails at `kvbinlink.c` (POSIX calls), after it has rebuilt
+  `kormake.exe`.

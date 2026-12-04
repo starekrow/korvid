@@ -48,8 +48,9 @@ bool file_has(const char* path, const char* text) {
 bool start_child(Process& p, const char* dir, const char* key, const char* value, const char* count, const char* stall) {
     static char self[1024];
 #if defined(_WIN32)
-    if (!platform_exe_dir(self, sizeof self - 32)) return false;
-    format(self + strlen(self), 32, "platform_tests.exe");
+    LocalPath dir_of;
+    if (!platform_exe_dir(dir_of)) return false;
+    format(self, sizeof self, "%splatform_tests.exe", dir_of.c_str());
 #elif defined(__APPLE__)
     uint32_t cap = sizeof self;
     if (_NSGetExecutablePath(self, &cap) != 0) return false;

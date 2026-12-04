@@ -38,7 +38,9 @@ root "windows" {
                 "platform_audio", "audio", "renderer-vulkan", "renderer-d3d12", "touchpad", "frameloop", "save", "sprite_ui", "xml", "bulletml", "image", "kvimagetool", "kbor", "kimb", "kim", "kimc",
                 "window", "testbed", "stones", "rocks", "arcanum",
                 "cpukiller", "arcfire", "gallery", "sockit2m", "lua", "script", "goldberg",
-                "truetype", "dejavu", "typeset", "krome", "kromedemo", "kromescreens", "renderer-cpu", "renderer-cpu-raster", "patherizer" },
+                "truetype", "dejavu", "typeset", "krome", "kromedemo", "kromescreens", "renderer-cpu", "renderer-cpu-raster", "patherizer",
+                "scene3", "render3", "mesh3", "camera3", "debug3", "light3", "mok", "model3", "anim3", "lok", "collision3", "level3",
+                "recast", "detour", "navbake", "nav3", "audio3", "orbit", "warren", "viewer3" },
   tests     = true,
   platforms = { "windows" },
 }

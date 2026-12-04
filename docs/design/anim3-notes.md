@@ -134,8 +134,9 @@ which draws the skinned crowd at under a frame a second, its first 1,200 ticks
 
 ## Not done
 
-- D3D12 and Metal draw skinned meshes as cooked; Windows and macOS have not built, cooked
-  or replayed the slice (milestone 7).
+- Metal draws skinned meshes as cooked, and macOS has not built, cooked or replayed the
+  slice (milestone 7). D3D12 skins and Windows has done all three (Dec 4:
+  `docs/PRDs/3D-Slice-4-PRD.md`, "Milestone 7 on Windows").
 - The cook does not grow a skinned mesh's bounds by its clips (the PRD's decision 11);
   culling doubles its sphere instead.
 - A cosmetic socket, and clip compression: measured above, not built.

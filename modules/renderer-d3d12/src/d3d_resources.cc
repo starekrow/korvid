@@ -124,7 +124,7 @@ void rb_write_texture_slot(Renderer* r, u32 frame, u32 slot) {
     sd.Format                  = rb_dxgi_format(t->format);
     sd.ViewDimension           = D3D12_SRV_DIMENSION_TEXTURE2D;
     sd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-    sd.Texture2D.MipLevels     = 1;
+    sd.Texture2D.MipLevels     = t->levels ? t->levels : 1;
     r->device->CreateShaderResourceView(t->resource, &sd, rb_heap_cpu(r, kHeapTextures + frame * kMaxTextures + slot));
 }
 
@@ -139,7 +139,7 @@ bool rb_texture_create(Renderer* r, Texture& t) {
     rd.Width            = t.width;
     rd.Height           = t.height;
     rd.DepthOrArraySize = 1;
-    rd.MipLevels        = 1;
+    rd.MipLevels        = (UINT16)(t.levels ? t.levels : 1);
     rd.Format           = rb_dxgi_format(t.format);
     rd.SampleDesc.Count = 1;
     D3D_CHECK(r->device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&t.resource)));
@@ -171,6 +171,44 @@ bool rb_stage_texture_region(Renderer* r, u32 slot, Texture& t, const u8* pixels
     up.x        = x;
     up.y        = y;
     up.keep     = true;
+    r->uploads.push(up);
+    return true;
+}
+
+// A mip level below the image (3D slice 2), staged as level 0 is and copied after it: by then
+// the whole texture is a shader resource, so the copy moves its level out of that and back.
+bool rb_stage_texture_level(Renderer* r, u32 slot, Texture& t, u32 level, const u8* pixels) {
+    if (!t.resource || level >= t.levels) return false;
+    u32 w = t.width >> level, h = t.height >> level;
+    w = w ? w : 1;
+    h = h ? h : 1;
+    u32 row   = w * 4;
+    u32 pitch = (row + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1) & ~(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1);
+    u64 bytes = (u64)pitch * h;
+    PendingUpload up{};
+    up.slot     = slot;
+    up.resource = t.resource;
+    up.width    = w;
+    up.height   = h;
+    up.pitch    = pitch;
+    up.level    = level;
+    up.keep     = true;
+    u8* dst = nullptr;
+    if (bytes <= r->ring.size / 2) {
+        RingSpan span = rc_ring_alloc(r, bytes, D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT);
+        if (!span.ptr) return false;
+        dst       = (u8*)span.ptr;
+        up.src    = span.buffer.resource;
+        up.offset = span.offset;
+    } else {
+        Buffer staging;
+        if (!rb_create_buffer(r, D3D12_HEAP_TYPE_UPLOAD, bytes, false, staging, "texture staging")) return false;
+        dst       = (u8*)staging.mapped;
+        up.src    = staging.resource;
+        up.offset = 0;
+        rb_defer_destroy_buffer(r, staging);
+    }
+    for (u32 y = 0; y < h; ++y) memcpy(dst + (usize)y * pitch, pixels + (usize)y * row, row);
     r->uploads.push(up);
     return true;
 }
@@ -326,7 +364,7 @@ bool rb_create_heaps_and_root(Renderer* r) {
     // are a table in a sampler heap of their own, written once.
     D3D12_DESCRIPTOR_HEAP_DESC sh{};
     sh.Type           = D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER;
-    sh.NumDescriptors = 2;
+    sh.NumDescriptors = kSamplers2D + kSamplers3D;
     sh.Flags          = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
     D3D_CHECK(r->device->CreateDescriptorHeap(&sh, IID_PPV_ARGS(&r->sampler_heap)));
     rb_name(r->sampler_heap, "samplers");

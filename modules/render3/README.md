@@ -80,9 +80,9 @@ applies the blend before the instance's matrix, the normal and tangent by its li
 there are no extra pipelines, only a branch on the instance's flag. A skinned mesh is culled
 by a sphere twice its cooked one, since a pose may reach past the cooked box. The palette is
 a host-visible buffer a frame in flight (`kR3MaxPalette` joint matrices, about 3 MB);
-the skin stream a device table beside the quantized vertices. Vulkan and the CPU renderer
-skin; D3D12 and Metal draw skinned meshes as cooked until their milestone (their shaders
-neither declare nor read the two tables).
+the skin stream a device table beside the quantized vertices. Vulkan, D3D12 and the CPU
+renderer skin; Metal draws skinned meshes as cooked until its milestone (its shaders neither
+declare nor read the two tables).
 
 **The color pipeline.** Factors and vertex colors are linear; the base color texture is
 sampled as sRGB (one made `RGBA8_UNORM` is logged by name and read as it is); the world stays
@@ -124,7 +124,7 @@ Header `korvid/render3/render3.h`:
 
 | name | kind | what |
 |---|---|---|
-| `renderer3_supported` | function | whether the drawing backend has its 3D half (Vulkan and the CPU renderer; Metal draws slice 1 and takes slice 2 in its milestone 7; D3D12 from 3D slice 1's milestone 5) |
+| `renderer3_supported` | function | whether the drawing backend has its 3D half (Vulkan, D3D12 and the CPU renderer; Metal draws slice 1 and takes slices 2 and 4 in its milestones) |
 | `renderer3_mesh_create`, `renderer3_mesh_destroy`, `renderer3_mesh_bounds` | functions | meshes; destruction deferred past the frames in flight |
 | `renderer3_material_create`, `renderer3_material_set`, `renderer3_material_destroy`, `renderer3_default_material` | functions | materials, unlit or lit; row 0 the default |
 | `renderer3_apply`, `renderer3_instance_count` | functions | instances by `Mesh3Delta` |

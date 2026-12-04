@@ -8,6 +8,9 @@
 #include "../../../vendor/DetourNavMeshBuilder.h"
 #include "../../../vendor/DetourNavMeshQuery.h"
 #include "../../../vendor/DetourStatus.h"
+#if defined(_MSC_VER)
+#pragma warning(pop) // the prelude's push: Detour's headers are not ours to warn about
+#endif
 
 namespace kv {
 

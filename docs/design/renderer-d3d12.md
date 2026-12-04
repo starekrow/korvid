@@ -55,6 +55,59 @@ define path is untouched, but no Mac checked it.
 - Part of a texture (glyph pages): the rectangle staged at a footprint's pitch, and the
   live texture moved from shader read to copy destination and back around its copy.
 
+## 3D (3D slices 1, 2 and 4)
+
+Dec 4, 2026. `src/render3.cc`, compiled alone as the seam asks (`docs/design/render3-seam.md`),
+is renderer-vulkan's `render3.cc` with D3D12's calls: the same tables, cull, scan and scatter
+(`cull3.dxil.zip`), the world target (R16G16B16A16_FLOAT) and its reverse-Z depth, the eight
+mesh pipelines, the sky, MSAA, skinning, the composite and the debug lines. All three slices
+came in at once, on the Radeon 780M (driver 32.0.13074), Windows 11 26200. What differs:
+
+- **Registers by stage.** The cull writes six tables the draws read. A `StructuredBuffer`
+  cannot sit in a `u` register, so `render3_common.slangh`'s `R3_RW_REG(n)` is `u<n>` in the
+  file that writes (`R3_WRITES`) and `t<n>` elsewhere, and there are two root signatures: the
+  cull's, with those tables as UAVs, and the meshes' and sky's, with what they read of them as
+  SRVs. Every table is a root descriptor, so a table that grows is rebound by address and no
+  descriptor set is written again (Vulkan's `generation`).
+- **The base instance, again.** `vs_mesh` and `vs_mesh_q` take `uint order_row : ROW` under
+  `KV_TARGET_D3D12`, and the order the scatter wrote is bound as an instance-rate vertex
+  buffer in slot 1, as the sprites' sorted rows are. `ExecuteIndirect` with a
+  draw-indexed signature: the scan's five words are `D3D12_DRAW_INDEXED_ARGUMENTS`.
+- **Skinning's vertex index.** `SV_VertexID` leaves the draw's base vertex out on D3D, which
+  is what `mesh3.slang` already assumed (it adds the mesh's vertex offset for the skin
+  stream). The palette is `t15` and the skin stream `t16`; `KV_R3_SKIN` is on for D3D12 now.
+- **Clip space.** `rw3_view_block`'s projection is Vulkan's (y down). The backend negates its
+  y row, as Metal's does, and the second column of its inverse with it, which the sky's
+  directions come from. The front face is counter-clockwise, as on Vulkan.
+- **The samplers.** One sampler heap is bound at a time, so the materials' 54 follow the
+  sprites' two in the renderer's (`s2` on; the heap is 56 entries in every program, and only
+  the 3D half writes the 54). D3D12 has no anisotropic filter that magnifies by nearest: a
+  trilinear map magnified Nearest is filtered between levels without anisotropy.
+- **The counts.** No command fills a buffer: the groups' counts are cleared by a copy from an
+  upload buffer of zeros, as long as they are.
+- **The resolve.** `ResolveSubresource` for the color (the samples' average) and
+  `ResolveSubresourceRegion` with `D3D12_RESOLVE_MODE_MAX` for the depth (the nearest sample,
+  reverse-Z), which debug3's lines test against. The depth is R32_TYPELESS, a D32_FLOAT
+  target and an R32_FLOAT texture. Where the command list has no `ID3D12GraphicsCommandList1`
+  (before Windows 10 1703) the depth is cleared instead and lines show through the world,
+  said once in the log.
+- **The world target and its depth as textures** are two descriptors a frame in flight in the
+  shader-visible heap, after the post inputs, written when the frame records.
+- **Mip levels.** The backend now keeps them (`KV_RB_MIPS`): a texture is made with its
+  levels, level 0 goes in as before, and each level below it is a copy of its own that takes
+  that subresource out of shader read and back.
+
+**Against Vulkan.** The gallery's 38 3D scenes, D3D12 against Vulkan's references (made on
+Linux, the same GPU under its Vulkan driver there), by FLIP: 36 within the default limits, most of them at a
+mean of 0.0000 (`skin3`, the tonemaps, `depth3`, `ortho3`, `collide3` and `level3` have no pixel
+past 0.003). `mips3` (mean 0.0085, 99th 0.151, 99.9th 0.200) and `normal3` (0.0040, 0.116, 0.235)
+are past the default percentiles and inside the filtering ones the CPU renderer is held to: the
+two drivers' footprints differ where a texture aliases by design. `tools/render-gate.sh` now
+holds a GPU backend's filtering scenes to those limits, as it holds the CPU's. The pictures
+are run to run identical and committed as `examples/gallery/references/d3d12`, with
+`gallery_ui` taken again (stale since Krome slice 8, as Metal's was). `orbit`, `warren` and the
+gallery run under the debug layer with no message.
+
 ## Not done
 
 - Xbox: the GDK's headers (`d3d12_x.h`/`d3d12_xs.h`), its swapchain-less presentation

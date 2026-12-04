@@ -89,15 +89,26 @@ MeshVaryings place(float3 local, float3 normal, float4 tangent, float2 uv0, floa
     return o;
 }
 
+// D3D12 has no base instance in a shader before SM 6.8 (SV_StartInstanceLocation), so there
+// the order is bound as an instance-rate vertex buffer too, as the sprites' sorted rows are
+// (sprite.slang): a per-instance fetch honours the draw's StartInstanceLocation.
+#if defined(KV_TARGET_D3D12)
+#define R3_ROW_IN uint order_row : ROW
+#define R3_ROW order_row
+#else
+#define R3_ROW_IN uint iid : SV_InstanceID, uint base : SV_StartInstanceLocation
+#define R3_ROW gOrder[base + iid]
+#endif
+
 [shader("vertex")]
-MeshVaryings vs_mesh(MeshIn i, uint iid : SV_InstanceID, uint base : SV_StartInstanceLocation) {
-    uint row = gOrder[base + iid];
+MeshVaryings vs_mesh(MeshIn i, R3_ROW_IN) {
+    uint row = R3_ROW;
     return place(i.position, i.normal, float4(0.0, 0.0, 0.0, 0.0), i.uv, i.uv, i.color, row);
 }
 
 [shader("vertex")]
-MeshVaryings vs_mesh_q(MeshInQ i, uint iid : SV_InstanceID, uint base : SV_StartInstanceLocation, uint vid : SV_VertexID) {
-    uint row = gOrder[base + iid];
+MeshVaryings vs_mesh_q(MeshInQ i, R3_ROW_IN, uint vid : SV_VertexID) {
+    uint row = R3_ROW;
     GpuMesh3 mesh = gMeshes[gGroups[gInstances[row].group].mesh];
     float3 local = mesh.qmin.xyz + i.position.xyz * 65535.0 * mesh.qscale.xyz;
     bool has_tangent = any(i.tangent != float2(0.0, 0.0));

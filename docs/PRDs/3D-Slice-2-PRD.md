@@ -545,3 +545,9 @@ Found at the close:
 - **Textures want compression** (TM5) sooner than its P1 said: 9.6 times their images.
 
 The slice does not close until milestone 7 is done on Windows and macOS.
+
+Milestone 7's D3D12 half done on Windows (Dec 4): models, the five maps with their mip levels
+and the 54 samplers, light, fog, the sky, MSAA with alpha to coverage and the debug views, on
+`renderer-d3d12` (`docs/design/renderer-d3d12.md`, "3D"; what the gate and the cook check said
+is in `3D-Slice-1-PRD.md`, "On Windows"). The sample models but the helmet cook to Linux's
+bytes there, and `viewer3` shows a `.glb` through its own goldberg watch. Metal's half remains.

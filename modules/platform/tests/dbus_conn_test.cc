@@ -17,7 +17,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(_WIN32)
+#include <process.h>
+#define getpid _getpid
+#else
 #include <unistd.h>
+#endif
 
 using namespace kv;
 
@@ -223,7 +228,12 @@ void test_fake_bus(TestCtx& c) {
     c.begin("dbus, a stand-in bus");
     Fake f;
     NetSocket mine;
+#if defined(_WIN32)
+    // Windows has no socket pair (net_unix_win32.cc), and no bus to stand in for.
+    if (!net_socket_pair(&mine, &f.sock)) { KV_INFO("test", "skipped: no socket pair on Windows"); return; }
+#else
     KV_CHECK(c, net_socket_pair(&mine, &f.sock));
+#endif
     OsThread t;
     os_thread_start(&t, fake_bus, &f);
     char why[200] = {};

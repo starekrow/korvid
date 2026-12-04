@@ -29,6 +29,9 @@ void  kv_dt_qsort(void* base, size_t count, size_t size, int (*compare)(const vo
 #define atan2f kv_dt_atan2f
 #define qsort kv_dt_qsort
 #endif
+#if defined(_MSC_VER)
+#pragma warning(push, 0) // popped by the module's header, for those who include it; a vendored file ends under it
+#else
 #pragma GCC diagnostic ignored "-Wall"
 #pragma GCC diagnostic ignored "-Wextra"
 #pragma GCC diagnostic ignored "-Wshadow"
@@ -39,3 +42,4 @@ void  kv_dt_qsort(void* base, size_t count, size_t size, int (*compare)(const vo
 #pragma GCC diagnostic ignored "-Wclass-memaccess"
 #pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
 #pragma GCC diagnostic ignored "-Wuninitialized"
+#endif

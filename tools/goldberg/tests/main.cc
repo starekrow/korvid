@@ -882,7 +882,7 @@ void test_skins(TestCtx& c) {
         KV_CHECK(c, (pr.flags & kMokHasSkin) && pr.vertex_count >= 12);
         bool rings = true;
         for (u32 i = 0; i < pr.vertex_count; ++i) {
-            const MokVertex& mv = v.vertices[pr.first_vertex + i];
+            const MokVertex& mv = v.vertices[(u32)pr.first_vertex + i];
             const MokSkinVertex& sv = v.skin_vertices[pr.first_skin_vertex + i];
             u32 ring = mv.pos[1] < 16384 ? 0 : mv.pos[1] < 49152 ? 1 : 2;
             if (ring == 0) rings = rings && sv.joints[0] == 0 && sv.weights[0] == 255;

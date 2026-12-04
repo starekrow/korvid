@@ -64,6 +64,7 @@
 #define KV_RB_FRAME_SCOPE 
 #define KV_RB_NS          rb_d3d
 #define KV_RB_ID          KV_RENDER_ID_D3D12
+#define KV_RB_MIPS        1 // a texture keeps its mip levels (render3's materials sample them)
 
 namespace kv { namespace KV_RB_NS {
 
@@ -94,10 +95,17 @@ namespace kv { namespace KV_RB_NS {
 // The constants and the GPU-side layouts are render's (korvid/render/core/layout.h).
 constexpr u32 kBackBuffers    = 3;    // flip model: one on screen, one queued, one drawing
 
-// The shader-visible heap: each frame's bindless table, then each frame's post input.
+// The shader-visible heap: each frame's bindless table, then each frame's post input, then
+// each frame's two of the 3D half's (render3.cc: the world target and its depth, written only
+// when render3 is linked).
 constexpr u32 kHeapTextures = 0;
 constexpr u32 kHeapPost     = kMaxTextures * kFramesInFlight;
-constexpr u32 kHeapSize     = kHeapPost + kFramesInFlight;
+constexpr u32 kHeap3        = kHeapPost + kFramesInFlight;
+constexpr u32 kHeapSize     = kHeap3 + 2 * kFramesInFlight;
+// The sampler heap: the sprites' two, then room for the 3D half's materials' (kR3Samplers of
+// korvid/render/types3.h, which render3.cc checks and writes): one sampler heap is bound at a time.
+constexpr u32 kSamplers2D   = 2;
+constexpr u32 kSamplers3D   = 54;
 // The render target heap: the back buffers, then the post pass's world target.
 constexpr u32 kRtvPost      = kBackBuffers;
 constexpr u32 kRtvSurfaces  = kBackBuffers + 1;           // another window's, at kRtvSurfaces + its id * kBackBuffers
@@ -153,6 +161,7 @@ struct PendingUpload {
     ID3D12Resource* src;      // the ring, or a one-off staging buffer already queued as garbage
     u64             offset;   // 512-aligned
     u32             width, height, pitch; // pitch: 256-aligned, as a placed footprint needs
+    u32             level = 0;            // the mip level
     u32             x = 0, y = 0; // where in the image the rectangle goes
     bool            keep = false; // into the live image (a region): it is read from, not new
 };
@@ -235,7 +244,7 @@ struct Renderer : RenderCore {
 
     ID3D12DescriptorHeap* heap = nullptr;     // shader visible: textures, post inputs
     ID3D12DescriptorHeap* rtv_heap = nullptr;
-    ID3D12DescriptorHeap* sampler_heap = nullptr; // shader visible: the two samplers
+    ID3D12DescriptorHeap* sampler_heap = nullptr; // shader visible: the sprites' two samplers, then render3's
     u32                   heap_step = 0, rtv_step = 0;
     ID3D12RootSignature*  root = nullptr;     // the sort's and the sprites'
     ID3D12CommandSignature* draw_signature = nullptr; // ExecuteIndirect: one draw per command

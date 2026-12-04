@@ -4,6 +4,7 @@
 #include "korvid/render/world3.h"
 #include "korvid/core/memory.h"
 #include "korvid/core/test.h"
+#include <string.h>
 
 namespace {
 
@@ -117,13 +118,13 @@ void test_world3(kv::TestCtx& c) {
     GpuView3 vb;
     rw3_view_block(w, 16.0f / 9.0f, 0.25f, 0, vb);
     mat4 vp;
-    __builtin_memcpy(&vp, vb.view_proj, sizeof vp);
+    memcpy(&vp, vb.view_proj, sizeof vp);
     vec4 clip = vp * vec4{0, 0, 0, 1};
     KV_CHECK(c, nearly(clip.x, 0.0f) && clip.w > 0.0f && clip.z / clip.w > 0.0f && clip.z / clip.w < 1.0f);
     KV_CHECK(c, vb.alpha == 0.25f && vb.tick == w.tick && vb.rows == w.instances.len);
     // Its inverse takes the clip point back; no light by default.
     mat4 inv;
-    __builtin_memcpy(&inv, vb.inv_view_proj, sizeof inv);
+    memcpy(&inv, vb.inv_view_proj, sizeof inv);
     vec4 home = inv * clip;
     KV_CHECK(c, nearly(home.x / home.w, 0.0f, 1e-4f) && nearly(home.z / home.w, 0.0f, 1e-3f));
     KV_CHECK(c, vb.suns == 0 && vb.lights == 0 && vb.ambient[0] == 0.0f && vb.fog[3] == 0.0f && vb.sky[1] == 0.0f);

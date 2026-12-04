@@ -71,13 +71,24 @@ ID3D12PipelineState* create_compute(Renderer* r, const ShaderBlob& cs, const cha
 
 // ---- uploads --------------------------------------------------------------------------------
 
+// One mip level of a texture from one state to another.
+void level_transition(ID3D12GraphicsCommandList* cmd, ID3D12Resource* res, u32 level, D3D12_RESOURCE_STATES from, D3D12_RESOURCE_STATES to) {
+    D3D12_RESOURCE_BARRIER b{};
+    b.Type                   = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    b.Transition.pResource   = res;
+    b.Transition.Subresource = level;
+    b.Transition.StateBefore = from;
+    b.Transition.StateAfter  = to;
+    cmd->ResourceBarrier(1, &b);
+}
+
 void record_texture_uploads(Renderer* r, ID3D12GraphicsCommandList* cmd) {
     for (const PendingUpload& up : r->uploads) {
         if (!r->textures.is_alive(up.slot) || r->textures.items[up.slot].resource != up.resource) continue;
         D3D12_TEXTURE_COPY_LOCATION dst{};
         dst.pResource        = up.resource;
         dst.Type             = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-        dst.SubresourceIndex = 0;
+        dst.SubresourceIndex = up.level;
         D3D12_TEXTURE_COPY_LOCATION src{};
         src.pResource = up.src;
         src.Type      = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
@@ -87,11 +98,13 @@ void record_texture_uploads(Renderer* r, ID3D12GraphicsCommandList* cmd) {
         src.PlacedFootprint.Footprint.Height   = up.height;
         src.PlacedFootprint.Footprint.Depth    = 1;
         src.PlacedFootprint.Footprint.RowPitch = up.pitch;
-        // A whole image goes into a texture made in COPY_DEST; a region into the live one,
-        // which shaders have been reading.
-        if (up.keep) rb_transition(cmd, up.resource, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+        // A whole image goes into a texture made in COPY_DEST, and takes every level to shader
+        // read after it; a region, or a level below the image, goes into the live one, which
+        // shaders have been reading: its level alone moves out and back.
+        if (up.keep) level_transition(cmd, up.resource, up.level, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
         cmd->CopyTextureRegion(&dst, up.x, up.y, 0, &src, nullptr);
-        rb_transition(cmd, up.resource, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        if (up.keep) level_transition(cmd, up.resource, up.level, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        else rb_transition(cmd, up.resource, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     }
     r->uploads.clear();
 }

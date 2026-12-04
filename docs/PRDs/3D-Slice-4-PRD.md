@@ -436,7 +436,8 @@ Turned while it was built (milestone 3):
   moved back from the tick's by the part of the tick the frame has not reached.
 - **D3D12 and Metal compile the skinning out** (`KV_R3_SKIN` in `render3_common.slangh`):
   their shaders neither declare nor read the palette and the skin stream, so they draw
-  skinned meshes as cooked until their milestone, and nothing of theirs changed.
+  skinned meshes as cooked until their milestone, and nothing of theirs changed. (D3D12
+  skins since Dec 4: "Milestone 7 on Windows", below.)
 - **The gallery's `skin3` draws a rig made by script** (`examples/samples3/assets/Rig`), not
   the Mixamo hero, which is milestone 4's: three columns at rest, half bent, and half way
   through a fade. Vulkan's and the CPU's pictures are exact against their references and
@@ -546,6 +547,13 @@ At the close on Linux (milestone 6; the numbers are in `docs/design/anim3-notes.
   3.5 ms, dev and ship); **a pose drawn about 8 to 11 µs** (every joint, and the palette).
 - **The hero cooks in 0.31 s cold and 3 ms warm**; its import from Mixamo's FBX files
   through Blender takes 3.1 s and makes the same `.glb` twice.
+
+Milestone 7 on Windows (Dec 4; `3D-Slice-1-PRD.md`, "On Windows", has the whole account): D3D12
+skins. `KV_R3_SKIN` is on for it, the palette at `t15` and the skin stream at `t16`, and the
+gallery's `skin3` is Vulkan's picture to the pixel (FLIP 0). warren draws the hero, its sword and
+20 walkers under the debug layer with no message; the skin is 5.6 ms of a 39.5 ms GPU frame
+at 1,000 walkers (`docs/design/render3-notes.md`, "On Windows"). The rig cooks to Linux's bytes, and
+warren's recording, hero and walkers in it, matches. Metal and macOS remain.
 
 - [ ] Blender's exporter's bytes for armatures and actions from one Blender version to the
       next: measured in milestone 1 and again at the next Blender; if they differ, the committed

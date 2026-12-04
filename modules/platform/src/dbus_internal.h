@@ -4,6 +4,9 @@
 
 namespace kv {
 
+// A u32 with its bytes the other way round: a message from a host of the other byte order.
+inline u32 dbus_swap32(u32 v) { return (v >> 24) | ((v >> 8) & 0xFF00u) | ((v << 8) & 0xFF0000u) | (v << 24); }
+
 // The alignment a value of this type code starts at; 0 for a code that is not a type.
 u32  dbus_align_of(char code);
 // A basic type: one that can be a dict entry's key.

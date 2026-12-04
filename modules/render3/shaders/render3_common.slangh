@@ -9,10 +9,10 @@ static const uint kR3Culled = 0xFFFFFFFFu;
 static const uint kR3Alive  = 1;
 static const uint kR3Skinned = 2;
 
-// Skinning (3D slice 4) is Vulkan's for now: D3D12's root signature and Metal's argument
-// buffers gain the palette and the skin stream in their own milestone, and until then their
-// shaders neither declare nor read them, so skinned meshes draw as cooked there.
-#if !defined(KV_TARGET_D3D12) && !defined(KV_TARGET_METAL)
+// Skinning (3D slice 4) is Vulkan's and D3D12's: Metal's argument buffers gain the palette and
+// the skin stream in its own milestone, and until then its shaders neither declare nor read
+// them, so skinned meshes draw as cooked there.
+#if !defined(KV_TARGET_METAL)
 #define KV_R3_SKIN 1
 #endif
 
@@ -89,8 +89,10 @@ struct InstanceMatrix {
 // them read-only.
 #if defined(R3_WRITES)
 #define R3_RW(T) RWStructuredBuffer<T>
+#define R3_RW_REG(n) KV_REG(u##n)
 #else
 #define R3_RW(T) StructuredBuffer<T>
+#define R3_RW_REG(n) KV_REG(t##n) // D3D12: a table read is an SRV, whatever the cull binds it as
 #endif
 
 [[vk::binding(0, 0)]]  StructuredBuffer<GpuInstance3>     gInstances KV_REG(t0);
@@ -98,23 +100,24 @@ struct InstanceMatrix {
 [[vk::binding(2, 0)]]  StructuredBuffer<GpuMesh3>         gMeshes KV_REG(t2);
 [[vk::binding(3, 0)]]  StructuredBuffer<GpuGroup3>        gGroups KV_REG(t3);
 [[vk::binding(4, 0)]]  StructuredBuffer<uint>             gDrawOrder KV_REG(t4);
-[[vk::binding(5, 0)]]  R3_RW(uint)           gCounts KV_REG(u5);
-[[vk::binding(6, 0)]]  R3_RW(uint)           gStarts KV_REG(u6);
-[[vk::binding(7, 0)]]  R3_RW(uint)           gRanks KV_REG(u7);
-[[vk::binding(8, 0)]]  R3_RW(uint)           gOrder KV_REG(u8);
-[[vk::binding(9, 0)]]  R3_RW(InstanceMatrix) gMatrices KV_REG(u9);
-[[vk::binding(10, 0)]] R3_RW(uint)           gIndirect KV_REG(u10);
+[[vk::binding(5, 0)]]  R3_RW(uint)           gCounts R3_RW_REG(5);
+[[vk::binding(6, 0)]]  R3_RW(uint)           gStarts R3_RW_REG(6);
+[[vk::binding(7, 0)]]  R3_RW(uint)           gRanks R3_RW_REG(7);
+[[vk::binding(8, 0)]]  R3_RW(uint)           gOrder R3_RW_REG(8);
+[[vk::binding(9, 0)]]  R3_RW(InstanceMatrix) gMatrices R3_RW_REG(9);
+[[vk::binding(10, 0)]] R3_RW(uint)           gIndirect R3_RW_REG(10);
 [[vk::binding(11, 0)]] StructuredBuffer<GpuView3>         gView KV_REG(t11);
 // The materials' samplers: ((mag * 3 + min) * 3 + wrap_s) * 3 + wrap_t (world3.h's rw3_sampler_of).
-[[vk::binding(12, 0)]] SamplerState                       gSamplers3[54] KV_REG(s1);
+// On D3D12 they follow the sprites' two (s0, s1) in the one sampler heap.
+[[vk::binding(12, 0)]] SamplerState                       gSamplers3[54] KV_REG(s2);
 // The frame's point lights, and the four the cull chose for each visible row (kR3Culled: none).
 [[vk::binding(13, 0)]] StructuredBuffer<GpuLight3>        gLights KV_REG(t13);
-[[vk::binding(14, 0)]] R3_RW(uint4)          gInstanceLights KV_REG(u14);
+[[vk::binding(14, 0)]] R3_RW(uint4)          gInstanceLights R3_RW_REG(14);
 #if defined(KV_R3_SKIN)
 // The frame's joint matrices, and beside every quantized vertex its four joints (bytes) and
 // four weights (unorm bytes summing to 255).
-[[vk::binding(15, 0)]] StructuredBuffer<InstanceMatrix>   gPalette;
-[[vk::binding(16, 0)]] StructuredBuffer<uint2>            gSkin;
+[[vk::binding(15, 0)]] StructuredBuffer<InstanceMatrix>   gPalette KV_REG(t15);
+[[vk::binding(16, 0)]] StructuredBuffer<uint2>            gSkin KV_REG(t16);
 #endif
 
 float4 clip_of(float3 world) {
