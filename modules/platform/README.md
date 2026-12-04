@@ -293,7 +293,10 @@ it next, and a standing member that closed is let go. Why it is shaped this way:
 **Alerts** (`alert.h`). An entity with an `Alertable` component names an OS handle, and is
 sent an `Alerted` event in the Input phase every tick that handle has something to read;
 a loop asleep is woken for it. The platform watches on the entity's behalf: the game
-registers no waker. A closed handle is stale and asks for nothing. An alert is a wake,
+registers no waker. A closed handle is stale and asks for nothing. The handle may also be
+a stream of the queue's (net slice 2): then the alert is one look at its inbound queue (bytes,
+or an end or a failure not yet read), and its backend, not the OS, wakes the loop when the
+first bytes come. An alert is a wake,
 not data: `Alertable` is a cosmetic component and nothing of it is recorded, so it is for
 tools, UI and debug channels, not for gameplay that must replay (`docs/design/handles.md`,
 "Alerts", has what would change that).
@@ -496,7 +499,7 @@ Header `korvid/platform/io_provider.h`:
 
 | name | kind | what |
 |---|---|---|
-| `IoProvider` | record | `name`, `user`, `requests` (what it may hold at once, at most `kIoProviderRequests`, 4,096), `pump(user, q)`, `cancel(user, h)`, `owner_gone(user, owner)`, `stop(user)` |
+| `IoProvider` | record | `name`, `user`, `requests` (what it may hold at once, at most `kIoProviderRequests`, 4,096), `pump(user, q)`, `cancel(user, h)`, `owner_gone(user, owner)`, `stop(user)`, `taken(user, h)` (a completion of its own reaped, taken or dropped) |
 | `io_provider_add(q, p)`, `io_provider_remove(q, id)`, `kIoProviders` | functions, constant | its id (0: no room; 8 at most); stopped, and what it had out completed Cancelled |
 | `io_provider_begin(q, id, what, priority, user, owner)`, `io_provider_complete(q, c)`, `io_provider_wake(q)` | functions | a request of its own; ended from its `pump`; the loop woken, from any thread |
 | `IoStream`, `IoStreamOps` (`poke`, `describe`), `kIoStreamShut`, `kIoStreamClosed` | records, constants | a stream's backend side, and what the holder has said |
@@ -529,7 +532,7 @@ Header `korvid/platform/alert.h`:
 
 | name | kind | what |
 |---|---|---|
-| `Alertable` | component (cosmetic) | `source` (the OS handle to hear about; null: none), `alerts` (how many so far) |
+| `Alertable` | component (cosmetic) | `source` (the OS handle, or the queue's stream, to hear about; null: none), `alerts` (how many so far) |
 | `Alerted` | event | `entity`, `source`: the handle has something to read; every tick it has, in the Input phase |
 
 Headers `korvid/platform/fs_watch.h`, `process.h`, `stdin.h`:
@@ -547,7 +550,7 @@ Header `korvid/platform/net.h`:
 | `NetAddr`, `NetFamily` (`None`, `V4`, `V6`) | record, enum | an address of either family: `family`, `port` (host order), `scope` (an interface's index, for a link-local IPv6 address), `ip[16]` (network order; V4 in the first 4); `is_loopback()`, `is_any()`, `is_link_local()`, `is_multicast()` |
 | `net_addr_parse(text, &addr, default_port)`, `net_addr_format(addr, out, cap, with_port)`, `net_addr_equal(a, b, with_port)`, `kNetAddrText` | functions, constant | text to an address (false, and the address cleared, for anything but an address) and the one canonical form back; `kNetAddrText` (64) bytes hold any |
 | `net_addr_loopback(family, port)`, `net_addr_any(family, port)` | functions | `127.0.0.1` or `::1`, `0.0.0.0` or `::` |
-| `NetListener` | record | `open(port, scope, &err)` (both families at one port; port 0: the OS picks, see `port`; `NetScope::Loopback` or `Any`; `error` keeps why it failed), `open(addr, &err)` (exactly that address), `close()`, `is_open()`, `accept()` (a `Handle`, or null), `accept(&peer)` (and who), `accept(seconds)` (waits for one), `fds[2]` (IPv4, IPv6), `families` (`kNetV4`, `kNetV6`), `skip` (families to leave out) |
+| `NetListener` | record | `open(port, scope, &err)` (both families at one port; port 0: the OS picks, see `port`; `NetScope::Loopback` or `Any`; `error` keeps why it failed), `open(addr, &err)` (exactly that address), `close()`, `is_open()`, `accept()` (a `Handle`, or null), `accept(&peer)` (and who), `accept(seconds)` (waits for one), `fds[2]` (IPv4, IPv6), `families` (`kNetV4`, `kNetV6`), `skip` (families to leave out), `backlog` (8: what the OS holds before an accept; set before `open`) |
 | `NetSocket` | record | `adopt(handle)`, `read(buf, cap)` (bytes, 0, or -1: the peer's end, or the connection lost), `read(buf, cap, seconds)` (waits for bytes or the end), `write(data, size)`, `write_str(s)`, `write_now(data, size, seconds)` (blocks till the kernel has it all; false: over, or with `seconds`, the time ran out and the rest is queued), `flush()`, `shut_write(seconds)` (half-close: what is queued, then no more; reads go on), `set_nodelay(on)`, `pending()`, `room()`, `close()`, `is_open()`, `link()`, `out_limit`, `closed` (over, both ways), `ended` (the peer's end read; writes go on), `shut`, `error`, `peer`, `local`, `bytes_in`, `bytes_out`, `dropped` |
 | `net_connect(addr, &sock, &err)`, `net_connect_now(addr, &sock, seconds, &err)` | functions | a connect to an address of either family: non-blocking, or waiting for the answer (false: refused, or `Err::TimedOut`). A link-local IPv6 address with no scope is `Err::Invalid` |
 | `net_connect_local(port, &sock)`, `net_connect_local_now(port, &sock, seconds, &err)` | functions | the same to `127.0.0.1`, for tools and tests |

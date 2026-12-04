@@ -24,6 +24,7 @@ struct IoProvider {
     bool (*cancel)(void* user, Handle request) = nullptr;        // it completes Cancelled at a later pump; false: not one of its own
     void (*owner_gone)(void* user, const void* owner) = nullptr; // drain's: close what it holds for the owner
     void (*stop)(void* user) = nullptr;                          // io_provider_remove's and IoQueue::free's, before the pool goes
+    void (*taken)(void* user, Handle request) = nullptr;         // a completion of its own reaped, taken, or dropped by a drain
 };
 
 constexpr u32 kIoProviders = 8;

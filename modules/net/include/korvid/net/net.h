@@ -103,6 +103,36 @@ bool net_conn_info(IoQueue& q, Handle stream, NetConnInfo* out);
 // TCP_NODELAY, which a connection has unless its request said otherwise.
 void net_set_nodelay(IoQueue& q, Handle stream, bool on);
 
+// ---- Listeners (N18) ---------------------------------------------------------------------
+// A listener is a request, bound on the net thread (Decided 7): its completion's `made` is
+// the listener's handle ("net.listener"), and its info has the port and the families; a
+// port in use is the completion's error, known a pump later, not at the call. Then each
+// connection arrives as a completion of its own on the listener's owner's list: `made` its
+// stream, `user` the listener's. Bounded: with `waiting` connections accepted and not yet
+// taken (reaped) the thread stops accepting, and the OS's backlog holds the rest.
+struct NetListenRequest {
+    u16         port     = 0;                    // 0: the OS picks (the info says which)
+    NetScope    scope    = NetScope::Loopback;   // both families at one port
+    NetAddr     at;                              // or exactly this address, when its family is set
+    u32         backlog  = 64;                   // the OS's
+    u32         waiting  = 16;                   // accepted and not yet taken, at which the thread stops accepting
+    u32         in_limit = 256 * 1024, out_limit = 256 * 1024; // each connection's stream
+    u64         user     = 0;                    // the listener's request's, and each connection's
+    const void* owner    = nullptr;              // the listener's and its connections': drain closes them
+};
+Handle net_listen(IoQueue& q, const NetListenRequest& req);
+struct NetListenerInfo {
+    u16     port = 0;
+    u8      families = 0;    // kNetV4, kNetV6
+    NetAddr at[2];           // where each family's socket is bound
+    u64     accepted = 0;    // so far
+    u32     waiting = 0;     // accepted, not yet taken
+};
+bool net_listener_info(IoQueue& q, Handle listener, NetListenerInfo* out);
+// The listener closed: no more connections; those accepted stay their owner's. The handle
+// is stale at once.
+void net_close_listener(IoQueue& q, Handle listener);
+
 // ---- What the thread has done (M1, N21) ------------------------------------------------------
 struct NetStats {
     bool thread       = false; // the net thread is running
@@ -112,6 +142,7 @@ struct NetStats {
     u64  main_wakes   = 0;     // the main thread's wakes of it: at most one a sleep
     u64  lookups = 0, lookups_failed = 0, lookups_cancelled = 0, lookups_waiting = 0, lookups_running = 0;
     u64  connects = 0, connects_failed = 0, conns_open = 0;
+    u64  listeners = 0, accepted = 0;
     u64  bytes_in = 0, bytes_out = 0;   // moved by the thread
     u64  requests     = 0;     // begun
     u64  completed    = 0;     // completed through the pump

@@ -6,12 +6,16 @@
 void test_lookup(kv::TestCtx&);
 void test_conn(kv::TestCtx&);
 void test_names(kv::TestCtx&);
+void test_listen(kv::TestCtx&);
+void test_engine(kv::TestCtx&);
 
 int main() {
     kv::TestCtx c;
     test_lookup(c);
+    test_engine(c);
     test_names(c);
     test_conn(c);
+    test_listen(c);
     int rc = kv::test_report(c, "net_tests");
     kv::mem_shutdown();
     return rc;

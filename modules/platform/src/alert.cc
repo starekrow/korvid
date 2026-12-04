@@ -8,6 +8,7 @@
 #include "korvid/core/engine.h"
 #include "korvid/core/log.h"
 #include "wake_watch.h"
+#include "io_internal.h"
 
 namespace kv {
 
@@ -34,7 +35,16 @@ void platform_alerts(TickContext& ctx) {
         for (u32 i = 0; i < k.rows(); ++i) {
             if (!k.alive(i)) continue;
             Alertable& a = rows[i];
-            if (a.source.is_null() || !os_handle_open(a.source)) continue; // nothing asked, or closed: stale
+            if (a.source.is_null()) continue; // nothing asked
+            // A stream of the queue's (net slice 2, N22): one look at its inbound queue. Not
+            // watched: its backend wakes the loop when the first bytes come.
+            if (io_is_stream(s.io, a.source)) {
+                if (!io_stream_unread(s.io, a.source)) continue;
+                ++a.alerts;
+                ctx.emit(Alerted{k.handle_at(i), a.source});
+                continue;
+            }
+            if (!os_handle_open(a.source)) continue; // closed: stale
             s.alert_sources.push(a.source);
             if (!wake_watch_readable(a.source)) continue;
             ++a.alerts;

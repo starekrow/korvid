@@ -38,7 +38,7 @@ Handle listener_handle(i64 s, const NetAddr& at, u16 port) {
 
 } // namespace
 
-bool net_open_families(u16 want_port, NetScope scope, u8 skip, bool datagram, bool shared, const char* who, i64 s[2], NetAddr at[2], u16* port, i32* err) {
+bool net_open_families(u16 want_port, NetScope scope, u8 skip, bool datagram, bool shared, const char* who, i64 s[2], NetAddr at[2], u16* port, i32* err, u32 backlog) {
     i32 why[2] = {0, 0};
     bool skipped[2] = {(skip & kNetV4) != 0, (skip & kNetV6) != 0};
     u16 got = 0;
@@ -51,7 +51,7 @@ bool net_open_families(u16 want_port, NetScope scope, u8 skip, bool datagram, bo
             NetFamily f = i == 0 ? NetFamily::V4 : NetFamily::V6;
             at[i] = scope == NetScope::Loopback ? net_addr_loopback(f, got) : net_addr_any(f, got);
             u16 bound = 0;
-            s[i] = net_os_bound(at[i], datagram, shared, &bound, &why[i]);
+            s[i] = net_os_bound(at[i], datagram, shared, &bound, &why[i], backlog);
             if (s[i] >= 0) got = bound; // the OS's pick for the first is what the second asks for
         }
         // The OS picked a port for IPv4 that IPv6 has taken: let both go and have it pick again.
@@ -83,7 +83,7 @@ bool NetListener::open(u16 want_port, NetScope scope, i32* err) {
     i64 s[2] = {-1, -1};
     NetAddr at[2];
     i32 why = 0;
-    if (!net_open_families(want_port, scope, skip, false, false, "listener", s, at, &port, &why)) { error = why; return os_fail(err, why); }
+    if (!net_open_families(want_port, scope, skip, false, false, "listener", s, at, &port, &why, backlog)) { error = why; return os_fail(err, why); }
     for (u32 i = 0; i < 2; ++i) {
         if (s[i] < 0) continue;
         fds[i] = listener_handle(s[i], at[i], port);
@@ -97,7 +97,7 @@ bool NetListener::open(const NetAddr& at, i32* err) {
     close();
     i32 why = EINVAL;
     u16 bound = 0;
-    i64 s = at.family == NetFamily::None ? -1 : net_os_bound(at, false, false, &bound, &why);
+    i64 s = at.family == NetFamily::None ? -1 : net_os_bound(at, false, false, &bound, &why, backlog);
     if (s < 0) { error = why; return os_fail(err, why); }
     u32 i = at.family == NetFamily::V4 ? 0 : 1;
     port = bound;

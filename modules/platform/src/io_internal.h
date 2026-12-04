@@ -106,11 +106,14 @@ bool io_files_full(const IoQueue& q);
 void io_providers_pump(IoQueue& q);
 bool io_providers_cancel(IoQueue& q, Handle h, IoEntry& e);
 void io_providers_owner_gone(IoQueue& q, const void* owner);
-void io_providers_entry_gone(IoQueue& q, const IoEntry& e); // an entry of a provider's about to be destroyed
+void io_providers_entry_gone(IoQueue& q, Handle h, const IoEntry& e); // an entry of a provider's about to be destroyed: its completion taken
 u32  io_providers_capacity(const IoQueue& q);
 void io_providers_free(IoQueue& q);                         // each stopped, then gone
 void io_providers_lock_wake(IoQueue& q, bool lock);         // around a change to set_wake's values
 bool io_is_stream(const IoQueue& q, Handle h);
+// Whether the holder has something to read on a stream: bytes, or the end or a failure it
+// has not read yet (an alert's question, alert.cc).
+bool io_stream_unread(const IoQueue& q, Handle h);
 void io_streams_close(IoQueue& q, const void* owner, bool all); // the owner's streams, or every one
 void io_streams_free(IoQueue& q);
 
