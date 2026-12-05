@@ -52,6 +52,9 @@ warren() {
     replay dev_t16   build/$host-dev/bin/warren --threads 16
     replay ship_t1   build/$host-ship/bin/warren --threads 1
     replay ship_t16  build/$host-ship/bin/warren --threads 16
+    # Effects off (3D slice 5): decals and particles are cosmetic, so the hash must not notice.
+    replay nofx_t16  build/$host-dev/bin/warren --threads 16 --no-fx
+    replay nofx_ship build/$host-ship/bin/warren --threads 1 --no-fx
     # The CPU renderer draws the skinned hero and 20 walkers (3D slice 4) at under a frame a
     # second: it replays the hall's round, the first 1,200 ticks, not the whole recording.
     ticks=1200 replay ship_cpu  build/$host-ship/bin/warren --threads 16 --renderer cpu

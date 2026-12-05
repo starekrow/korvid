@@ -473,7 +473,8 @@ Each leaves the tree building and every example running. The first six are done 
    need, and with it soft particles and particles lit by their emitter's point lights.
 6. **The example and the close, on Linux** (TE15 to TE17, TE20). warren's effects, the
    firebolt, the glass and foliage, `--two` and the minimap; the recording and the check
-   with `--no-fx`; the notes, the docs, the roadmap.
+   with `--no-fx`; the notes, the docs, the roadmap. (Under way: its first part, the blob
+   shadows, `--no-fx`, `--two` and the minimap, Dec 5.)
 7. **D3D12 and Windows** (TE18). From the same Slang source; the gallery against Vulkan's
    references; the cooks' bytes; the replay's hash.
 8. **Metal and macOS** (TE19). With or after slices 2 to 4's Metal milestones, on its
@@ -790,3 +791,26 @@ Turned while it was built (milestone 5, its third part: point lights on particle
   them). Every other picture is byte for byte what it was.
 - **Milestone 5 is built.** What stays open for it is in "Open".
 
+Turned while it was built (milestone 6, its first part: blob shadows, `--two` and the minimap, Dec 5):
+
+- **Milestone 6 is parts**: first what needs no new art (the blob shadows, `--no-fx`, `--two`, the
+  minimap); then the fire and the firebolt, which wait on `torch.efkefc` and `impact.efkefc` made in
+  Effekseer's editor (a hand step: the editor is read here, never run); then the glass and the
+  foliage from Blender; then the recording made again and the close.
+- **A blob shadow is a row of its own** under each hero (`warren.shadow`: `Transform3`, `Local3`,
+  `Parent`, `BlobShadow3`) at the feet, not a column of the hero's parts: a column is every row's,
+  and the sword's rows would have cast one too. A walker's is a column of its one drawn row.
+- **The second hero is a second row of `warren.player`**, spawned beside the first on the navmesh
+  only with `--two`, so a game of one hashes what it did: `round.kvr` replays unchanged.
+- **The actions' names are the same in both modes, their bindings not**: `move2` and `swing2` are
+  always in the map (I J K L, U), so a recording names no action the map lacks; with `--two` the
+  pad leaves the player for the second hero.
+- **A click is the hero's whose half it is in** (`Pointer3::view` 1: the second's); alone, every
+  view's is the player's, the minimap's too, and the pointer's view is not read.
+- **A recording carries the second hero**: `move2`, `swing2` and `camera3.pointer_view` are named
+  after what was there. A record names an action or a value by its place in the list, so
+  `round.kvr` replays as it did (matched, every configuration of the check and `--no-fx`), and a
+  recording of `--two` replays to its own hashes.
+- **The minimap is the third camera** (`camera3.cameras`' second), made at each level's build from
+  its static bounds; Tab is an action not recorded, read in PostSim, since a camera is no part of
+  the state. Its icons are billboards on a bit (`kMaskMap`) the halves leave out.

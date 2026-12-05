@@ -28,12 +28,19 @@
 // swing on Space or the right button; a Pose3 keeps its right hand, and a sword hangs there
 // by a Socket3. The bench's walkers are the same character, each with its own clip times.
 // The capsule still walks: the skin is only drawn.
+//
+// 3D slice 5 (its milestone 6): everyone stands on a blob shadow (decal3) their meshes do not
+// take; --no-fx turns decals off. --two is split screen: a second hero on the right half, on a
+// pad or I J K L and U, each half a camera of its own, a click the hero's whose half it is in.
+// Tab shows the minimap, a third camera from straight above in the top right corner, on which
+// each hero is an icon (billboard3) on a view mask bit only the minimap sees.
 #include "korvid/warren/module.h"
 #include "korvid/anim3/anim3.h"
 #include "korvid/asset/scope.h"
 #include "korvid/asset/font.h"
 #include "korvid/asset/sound.h"
 #include "korvid/audio3/audio3.h"
+#include "korvid/billboard3/billboard3.h"
 #include "korvid/camera3/camera3.h"
 #include "korvid/collision3/module.h"
 #include "korvid/core/engine.h"
@@ -41,6 +48,7 @@
 #include "korvid/core/log.h"
 #include "korvid/core/random.h"
 #include "korvid/debug3/debug3.h"
+#include "korvid/decal3/module.h"
 #include "korvid/dejavu/dejavu.h"
 #include "korvid/frameloop/frameloop.h"
 #include "korvid/level/level.h"
@@ -57,6 +65,8 @@
 #include "korvid/render3/render3.h"
 #include "korvid/scene/parent.h"
 #include "korvid/scene3/transform3.h"
+#include "korvid/render/material.h"
+#include "korvid/sprite/sprite.h"
 #include "korvid/sprite/transform2.h"
 #include "korvid/sprite_text/sprite_text.h"
 #include <stdlib.h>
@@ -80,6 +90,10 @@ constexpr f32 kWalkPace = 1.70f, kRunPace = 4.51f;
 constexpr f32 kGravity = 18.0f; // heavier than the world's: a game's fall, not a stone's
 constexpr u32 L_WORLD = 1, L_BODY = 2, L_PROP = 4, L_PLAYER = 8, L_TRIGGER = 16, L_LIFT = 32;
 constexpr u32 kBenchMax = 2048, kCorners = 24, kProps = 32, kTorches = 16, kTriggers = 8;
+constexpr u32 kHeroes = 2; // --two: a second hero, on the right half of the window
+// View masks (3D slice 5): the minimap's own bit, which the halves leave out (the heroes'
+// icons are on it alone).
+constexpr u32 kMaskMap = 1u << 8;
 constexpr color kDark{0.02f, 0.02f, 0.03f, 1.0f};
 
 // The levels: a name to ask for, and the cooked level; its navmesh is beside it (.nok).
@@ -152,9 +166,16 @@ struct Game {
     Name   hand;
     Handle font;                       // the HUD's
     Handle hud;                        // its label
-    Handle player;
+    // The heroes: the player, and with --two a second one, each with its way to walk (where
+    // a click sent it), its actions' names and its color on the minimap.
+    Handle player[kHeroes];
+    Route  route[kHeroes];
+    u32    heroes = 1;
+    bool   two = false;                // --two: split screen, a second hero
+    bool   no_fx = false;              // --no-fx: no decals (blob shadows, scorches) and no particles
+    bool   map_on = false;             // the minimap (Tab), on from the start with --two
+    Handle icon_material;              // the heroes' icons on the minimap: a sprite material
     Handle nav;                        // the level's navmesh
-    Route  route;                      // where a click sent the player
     Span<const DemoStep> round;        // the demo's round of this level
     u32    demo_stop = 0;              // the demo's next click
     i32    demo_riding = -1;           // riding the lift: the state it was in when boarded (-1: not riding)
@@ -179,11 +200,28 @@ struct Game {
     u32    torch_count = 0;
 };
 
+// The actions: the first hero's, the second's (--two), and the minimap's. Alone, the player
+// has the keyboard, the mouse and a pad; with --two the pad (or I J K L, U) is the second
+// hero's. The minimap's Tab is cosmetic and not recorded.
 constinit const InputActionDesc k_actions[] = {
     {"move", ActionKind::Axis2, "keys Up Down Left Right, keys W S A D, stick left, dpad"},
     {"click", ActionKind::Button, "mouse left"},
     {"swing", ActionKind::Button, "key Space, mouse right"},
+    {"move2", ActionKind::Axis2, "keys I K J L"},
+    {"swing2", ActionKind::Button, "key U"},
+    {"map", ActionKind::Button, "key Tab"},
 };
+constinit const InputActionDesc k_actions_two[] = {
+    {"move", ActionKind::Axis2, "keys Up Down Left Right, keys W S A D"},
+    {"click", ActionKind::Button, "mouse left"},
+    {"swing", ActionKind::Button, "key Space, mouse right"},
+    {"move2", ActionKind::Axis2, "keys I K J L, stick left, dpad"},
+    {"swing2", ActionKind::Button, "key U, pad South"},
+    {"map", ActionKind::Button, "key Tab"},
+};
+constexpr const char* k_move[kHeroes] = {"move", "move2"};
+constexpr const char* k_swing[kHeroes] = {"swing", "swing2"};
+constexpr color k_hero_color[kHeroes] = {{1.0f, 0.8f, 0.25f, 1.0f}, {0.35f, 0.7f, 1.0f, 1.0f}};
 
 // The route from `from` to `to`, by the navmesh; none if there is no way.
 void route_to(TickContext& ctx, const Game& g, point3 from, point3 to, Route* r) {
@@ -262,9 +300,9 @@ void warren_demo(TickContext& ctx) {
     input_action_override(e, "move", true, vec2{});
     bool click = false;
     const KTable* players = ctx.read_ktable("warren.player");
-    bool walked = players->valid(g.player) && g.route.next >= g.route.count && !g.leaving && g.round.len;
+    bool walked = players->valid(g.player[0]) && g.route[0].next >= g.route[0].count && !g.leaving && g.round.len;
     if (walked && g.demo_riding >= 0) { // riding: on until the lift rests at its other end
-        const Character3* legs = players->get<Character3>(g.player);
+        const Character3* legs = players->get<Character3>(g.player[0]);
         bool on = legs && legs->ground == g.lift;
         bool rests = g.lift_state == LiftState::Down || g.lift_state == LiftState::Up;
         if (on && g.demo_riding == 4) g.demo_riding = (i32)g.lift_state; // just boarded
@@ -319,48 +357,56 @@ void warren_lift(TickContext& ctx) {
 void warren_walk(TickContext& ctx) {
     Game& g = ctx.state_as<Game>();
     KTable& players = *ctx.write_ktable("warren.player");
-    Transform3* at = players.get<Transform3>(g.player);
-    if (!at) return;
+    if (!players.get<Transform3>(g.player[0])) return;
     f32 dt = (f32)ctx.dt;
     const LokView* level = level3_view(*ctx.engine);
     f32 half = level ? level->agent.height * 0.5f : 0.9f;
-    point3 feet = at->position - vec3{0, half, 0};
     const InputActions* actions = ctx.resource<const InputActions>("input.actions");
-
-    // The click: a ray in the world, cast here against the colliders. A prop is picked; the
-    // lift is somewhere to walk onto (the navmesh has a hole where it is: the way goes to
-    // the edge, then straight on, or from on it straight across); the ground is somewhere to
-    // walk to.
     const Pointer3* pointer = ctx.resource<const Pointer3>("camera3.pointer");
-    if (actions && pointer && pointer->over > 0.0f && action_pressed(*actions, actions->find("click"))) {
-        Hit3 hit = collision3_ray(ctx, pointer->ray, 200.0f, L_WORLD | L_PROP | L_LIFT, g.player);
-        if (hit.hit && !hit.world && hit.entity == g.lift) {
-            // Already on it: straight across. The navmesh has no lift, so a way from here
-            // would start at its edge, off the lift, and come back on.
-            const Character3* legs = players.get<Character3>(g.player);
-            if (legs && legs->ground == g.lift) g.route.count = 0, g.route.next = 0;
-            else route_to(ctx, g, feet, hit.point, &g.route);
-            if (g.route.count < kCorners) g.route.corners[g.route.count++] = hit.point;
-        } else if (hit.hit && !hit.world) {
-            for (u32 i = 0; i < g.prop_count; ++i)
-                if (g.props[i] == hit.entity) { g.picked = (i32)i; KV_INFO("warren", "picked %s", g.prop_names[i]); }
-        } else if (hit.hit) {
-            route_to(ctx, g, feet, hit.point, &g.route);
-            if (!g.route.count) KV_INFO("warren", "no way there");
-        }
-    }
+    // A click is the hero's whose half it is in: with --two the right half's (the second
+    // camera's view) is the second hero's; alone, every view's, the minimap's too, is the player's.
+    u32 clicked = g.two && pointer && pointer->view == 1.0f ? 1u : 0u;
 
-    // The arrows have it, and drop the way a click chose; else the way's next corner.
-    vec3 want{};
-    vec2 axis = actions ? action_axis(*actions, actions->find("move")) : vec2{};
-    if (axis.x != 0.0f || axis.y != 0.0f) {
-        want = vec3{axis.x, 0.0f, -axis.y} * kSpeed; // up on the stick is north, which is -z
-        g.route.count = 0;
-    } else if (g.route.next < g.route.count) {
-        want = nav3_follow(Span<const point3>(g.route.corners, g.route.count), &g.route.next, feet, kSpeed, dt) / dt;
+    for (u32 h = 0; h < g.heroes; ++h) {
+        Transform3* at = players.get<Transform3>(g.player[h]);
+        if (!at) continue;
+        Route& route = g.route[h];
+        point3 feet = at->position - vec3{0, half, 0};
+
+        // The click: a ray in the world, cast here against the colliders. A prop is picked;
+        // the lift is somewhere to walk onto (the navmesh has a hole where it is: the way goes
+        // to the edge, then straight on, or from on it straight across); the ground is
+        // somewhere to walk to.
+        if (h == clicked && actions && pointer && pointer->over > 0.0f && action_pressed(*actions, actions->find("click"))) {
+            Hit3 hit = collision3_ray(ctx, pointer->ray, 200.0f, L_WORLD | L_PROP | L_LIFT, g.player[h]);
+            if (hit.hit && !hit.world && hit.entity == g.lift) {
+                // Already on it: straight across. The navmesh has no lift, so a way from here
+                // would start at its edge, off the lift, and come back on.
+                const Character3* legs = players.get<Character3>(g.player[h]);
+                if (legs && legs->ground == g.lift) route.count = 0, route.next = 0;
+                else route_to(ctx, g, feet, hit.point, &route);
+                if (route.count < kCorners) route.corners[route.count++] = hit.point;
+            } else if (hit.hit && !hit.world) {
+                for (u32 i = 0; i < g.prop_count; ++i)
+                    if (g.props[i] == hit.entity) { g.picked = (i32)i; KV_INFO("warren", "picked %s", g.prop_names[i]); }
+            } else if (hit.hit) {
+                route_to(ctx, g, feet, hit.point, &route);
+                if (!route.count) KV_INFO("warren", "no way there");
+            }
+        }
+
+        // The arrows have it, and drop the way a click chose; else the way's next corner.
+        vec3 want{};
+        vec2 axis = actions ? action_axis(*actions, actions->find(k_move[h])) : vec2{};
+        if (axis.x != 0.0f || axis.y != 0.0f) {
+            want = vec3{axis.x, 0.0f, -axis.y} * kSpeed; // up on the stick is north, which is -z
+            route.count = 0;
+        } else if (route.next < route.count) {
+            want = nav3_follow(Span<const point3>(route.corners, route.count), &route.next, feet, kSpeed, dt) / dt;
+        }
+        walk(players, g.player[h], want, dt);
+        animate(players, g.player[h], g, actions && action_pressed(*actions, actions->find(k_swing[h])));
     }
-    walk(players, g.player, want, dt);
-    animate(players, g.player, g, actions && action_pressed(*actions, actions->find("swing")));
 
     // The bench: each walks its way; a few of those that have none ask for one, to a place
     // of its own choosing, each tick.
@@ -423,7 +469,8 @@ void on_door(TickContext& ctx, Span<const Overlap3Begin> overlaps) {
     Game& g = ctx.state_as<Game>();
     Engine& e = *ctx.engine;
     for (const Overlap3Begin& o : overlaps) {
-        Handle other = o.a == g.player ? o.b : o.b == g.player ? o.a : Handle{};
+        Handle other;
+        for (u32 h = 0; h < g.heroes; ++h) other = o.a == g.player[h] ? o.b : o.b == g.player[h] ? o.a : other;
         if (other.is_null() || g.leaving || level_state(e) != LevelState::Active) continue;
         for (u32 i = 0; i < g.trigger_count; ++i) {
             if (g.triggers[i] != other) continue;
@@ -505,6 +552,36 @@ void hero_ready(Engine& e, Game& g) {
             g.clip_idle, g.clip_walk, g.clip_run, g.clip_swing, (f64)j.position.x, (f64)j.position.y, (f64)j.position.z);
 }
 
+// The minimap (3D slice 5): the level from straight above, orthographic, in the window's top
+// right corner, over both halves. It sees what the halves see and the heroes' icons (its own
+// bit), without fog and with a little more ambient light; north is up.
+Camera3 minimap(const Camera3& from, const aabb3& level, bool on) {
+    Camera3 map;
+    vec3 size = level.max - level.min;
+    point3 mid = level.min + size * 0.5f;
+    f32 w = size.x + 2.0f, d = size.z + 2.0f;
+    map.enabled = on;
+    map.placement = placement3_at(point3{mid.x, level.max.y + 10.0f, mid.z}, quat_axis_angle(vec3_x(), -KV_PI * 0.5f));
+    map.projection = Projection3::Orthographic;
+    map.height = d;
+    map.near_z = 0.1f;
+    map.far_z = level.max.y - level.min.y + 20.0f;
+    // A third of the window high; as wide as the level is for that, on a 16:9 window.
+    f32 high = 0.34f, wide = high * (9.0f / 16.0f) * w / d;
+    if (wide > 0.45f) high *= 0.45f / wide, wide = 0.45f;
+    map.rect[0] = 1.0f - wide - 0.015f;
+    map.rect[1] = 0.02f;
+    map.rect[2] = wide;
+    map.rect[3] = high;
+    map.clear = true;
+    map.clear_color = color{0.03f, 0.04f, 0.03f, 1.0f};
+    map.view_mask = 0xFFFFFFFFu;
+    map.env = from.env;
+    map.env.fog = Fog3::None;
+    map.env.ambient = color_rgba(0.16f, 0.16f, 0.19f);
+    return map;
+}
+
 // The level is in: its pieces, static world and lights by level3; its props made solid,
 // its doors sensors and its lift a carrier; and the player at the spawn point the way in
 // names (or `start`), or where it stood if this is the level again after a save.
@@ -515,7 +592,7 @@ void on_build(TickContext& ctx, Span<const LevelBuild> builds) {
         if (level3_spawn(ctx, b).is_null()) continue;
         const LokView* v = level3_view(e);
         LokAgent agent = v ? v->agent : LokAgent{};
-        g.route.count = 0;
+        for (Route& r : g.route) r.count = 0;
         g.leaving = false;
 
         // The props: each a solid box where the map has it, and a box to see.
@@ -594,9 +671,8 @@ void on_build(TickContext& ctx, Span<const LevelBuild> builds) {
 
         hero_ready(e, g);
         KTable& players = *ctx.write_ktable("warren.player");
-        bool again = !strcmp(b.entry, "reload") && players.valid(g.player);
+        bool again = !strcmp(b.entry, "reload") && players.valid(g.player[0]);
         if (again) { KV_INFO("warren", "the level again: the player stays where it stood"); continue; }
-        if (players.valid(g.player)) ctx.destroy(g.player);
         point3 feet{2, 0, 2};
         const LokEntity* start = b.entry[0] ? level3_entity_find(e, b.entry) : nullptr;
         if (!start) start = level3_entity_find(e, "start");
@@ -605,28 +681,53 @@ void on_build(TickContext& ctx, Span<const LevelBuild> builds) {
         // Its position is its middle; a little above the floor, and the first ticks land it.
         Collider3 body = collider3_body(collider3_capsule(agent.radius, agent.height, L_PLAYER, L_WORLD | L_BODY | L_PROP | L_TRIGGER | L_LIFT), Body3::Kinematic);
         Character3 legs = character3_of(agent.step_height, agent.slope_limit, 0.25f);
-        Animator3 hero = animator3_of(g.hero_model);
-        anim3_play(hero, g.clip_idle, 0.0f);
-        Pose3 hand;
-        if (const Model3Asset* ha = model3_asset(e, g.hero_model)) hand = pose3_of(ha->model, Span<const Name>(&g.hand, 1));
-        g.player = players.spawn(transform3_at(feet + vec3{0, agent.height * 0.5f + 0.02f, 0}), body, Move3{}, MoveResult3{}, legs, Walker{}, hero, hand);
         KTable& parts = *ctx.write_ktable("warren.part");
-        Parent on;
-        on.parent = g.player;
-        if (g.hero_node != kAnim3None) {
-            // The character, its feet at the capsule's foot, turned to face the way the body
-            // does (it faces +z; a heading of 0 is -z); the sword under it, at the hand.
-            Handle skin = parts.spawn(Transform3{}, local3_at(point3{0, -agent.height * 0.5f, 0}, quat_axis_angle(vec3_y(), KV_PI)), on,
-                                      mesh3_of(g.hero_mesh, g.hero_material));
-            if (Skin3* sk = parts.get<Skin3>(skin)) { sk->owner = g.player; sk->node = g.hero_node; }
-            Parent in;
-            in.parent = skin;
-            for (u32 i = 0; i < g.sword_parts; ++i)
-                parts.spawn(Transform3{}, Local3{}, in, mesh3_of(g.sword_mesh[i], g.sword_material[i]), socket3_of(g.player, 0, g.grip));
-        } else {
-            // No hero: the capsule as before, 1.2 tall and 0.7 across, scaled to the agent's.
-            vec3 fit{agent.radius / 0.35f, agent.height / 1.2f * 0.82f, agent.radius / 0.35f};
-            parts.spawn(Transform3{}, local3_at(point3{}, quat{}, fit), on, mesh3_of(g.capsule, g.cloth));
+        KTable& shadows = *ctx.write_ktable("warren.shadow");
+        KTable& icons = *ctx.write_ktable("warren.icon");
+        for (u32 h = 0; h < g.heroes; ++h) {
+            if (players.valid(g.player[h])) ctx.destroy(g.player[h]);
+            // The second hero (--two) comes in beside the first, on the navmesh.
+            point3 at = feet;
+            if (h) {
+                point3 on_mesh;
+                at = feet + vec3{1.2f, 0.0f, 0.6f};
+                if (nav3_nearest(ctx, g.nav, at, 2.0f, &on_mesh)) at = on_mesh;
+            }
+            Animator3 hero = animator3_of(g.hero_model);
+            anim3_play(hero, g.clip_idle, 0.0f);
+            Pose3 hand;
+            if (const Model3Asset* ha = model3_asset(e, g.hero_model)) hand = pose3_of(ha->model, Span<const Name>(&g.hand, 1));
+            g.player[h] = players.spawn(transform3_at(at + vec3{0, agent.height * 0.5f + 0.02f, 0}), body, Move3{}, MoveResult3{}, legs, Walker{}, hero, hand);
+            Parent on;
+            on.parent = g.player[h];
+            if (g.hero_node != kAnim3None) {
+                // The character, its feet at the capsule's foot, turned to face the way the body
+                // does (it faces +z; a heading of 0 is -z); the sword under it, at the hand.
+                // Neither takes decals: the hero stands in its own blob shadow.
+                Handle skin = parts.spawn(Transform3{}, local3_at(point3{0, -agent.height * 0.5f, 0}, quat_axis_angle(vec3_y(), KV_PI)), on,
+                                          mesh3_of(g.hero_mesh, g.hero_material), NoDecals3{});
+                if (Skin3* sk = parts.get<Skin3>(skin)) { sk->owner = g.player[h]; sk->node = g.hero_node; }
+                Parent in;
+                in.parent = skin;
+                for (u32 i = 0; i < g.sword_parts; ++i)
+                    parts.spawn(Transform3{}, Local3{}, in, mesh3_of(g.sword_mesh[i], g.sword_material[i]), socket3_of(g.player[h], 0, g.grip), NoDecals3{});
+            } else {
+                // No hero: the capsule as before, 1.2 tall and 0.7 across, scaled to the agent's.
+                vec3 fit{agent.radius / 0.35f, agent.height / 1.2f * 0.82f, agent.radius / 0.35f};
+                parts.spawn(Transform3{}, local3_at(point3{}, quat{}, fit), on, mesh3_of(g.capsule, g.cloth), NoDecals3{});
+            }
+            // A blob shadow at its feet (3D slice 5), and its icon on the minimap, high over it.
+            BlobShadow3 shadow;
+            shadow.radius = 0.45f;
+            shadow.strength = 0.65f;
+            shadows.spawn(Transform3{}, local3_at(point3{0, -agent.height * 0.5f, 0}), on, shadow);
+            Sprite icon;
+            icon.material = g.icon_material;
+            icon.size = vec2{1.6f, 1.6f};
+            icon.tint = k_hero_color[h];
+            Billboard3 board;
+            board.view_mask = kMaskMap;
+            icons.spawn(Transform3{}, local3_at(point3{0, 3.0f, 0}), on, icon, board);
         }
 
         // The bench: N more, each on the navmesh nearest a point of a lattice over the
@@ -658,8 +759,12 @@ void on_build(TickContext& ctx, Span<const LevelBuild> builds) {
             if (g.hero_node != kAnim3None) {
                 Parent under;
                 under.parent = m.h;
+                // On a blob shadow of its own, which its mesh does not take (3D slice 5).
+                BlobShadow3 shadow;
+                shadow.radius = 0.45f;
+                shadow.strength = 0.65f;
                 Handle skin = mob_parts.spawn(Transform3{}, local3_at(point3{0, -agent.height * 0.5f, 0}, quat_axis_angle(vec3_y(), KV_PI)), under,
-                                              mesh3_of(g.hero_mesh, g.hero_material));
+                                              mesh3_of(g.hero_mesh, g.hero_material), NoDecals3{}, shadow);
                 if (Skin3* sk = g.unskinned ? nullptr : mob_parts.get<Skin3>(skin)) { sk->owner = m.h; sk->node = g.hero_node; }
             }
             m.rest = i % 40;
@@ -667,10 +772,10 @@ void on_build(TickContext& ctx, Span<const LevelBuild> builds) {
         }
 
         if (Camera3* cam = ctx.resource<Camera3>("camera3.camera")) {
-            cam->follow = g.player;
+            cam->follow = g.player[0];
             cam->offset = camera3_orbit(point3{0, 0.4f, 0}, 0.0f, 0.95f, 13.0f);
             // Heard from where the player stands, turned as the camera looks.
-            if (Listener3* ear = ctx.resource<Listener3>("audio3.listener")) { ear->follow = g.player; ear->rotation = cam->offset.rotation; }
+            if (Listener3* ear = ctx.resource<Listener3>("audio3.listener")) { ear->follow = g.player[0]; ear->rotation = cam->offset.rotation; }
             cam->offset_in_world = true;
             cam->fov_y = 0.8f;
             cam->clear = true;
@@ -685,10 +790,33 @@ void on_build(TickContext& ctx, Span<const LevelBuild> builds) {
             env.fog = Fog3::Exp2;
             env.fog_color = kDark;
             env.fog_density = 0.02f;
+            // The halves leave the minimap's icons out (3D slice 5). With --two the player has
+            // the left half and the second hero the right, each followed by a camera of its
+            // own; the minimap is the third camera, over both.
+            cam->view_mask = ~kMaskMap;
+            cam->rect[2] = g.two ? 0.5f : 1.0f;
+            if (Cameras3* more = ctx.resource<Cameras3>("camera3.cameras")) {
+                Camera3& right = more->at[0];
+                right = *cam;
+                right.enabled = g.two;
+                right.follow = g.player[1];
+                right.rect[0] = 0.5f;
+                more->at[1] = minimap(*cam, box, g.map_on);
+            }
         }
         KV_INFO("warren", "the %s. %s. %u props to pick.%s%s", name, g.demo ? "Demo: the player plays by itself" : "Arrows or W A S D walk; a click walks there, or picks a prop",
                 g.prop_count, g.lift.is_null() ? "" : " A lift.", g.bench ? " The bench's walkers wander by paths." : "");
     }
+}
+
+// Phase PostSim: Tab shows or hides the minimap. Cosmetic: the camera is no part of the state,
+// and the action is not recorded.
+void warren_map(TickContext& ctx) {
+    Game& g = ctx.state_as<Game>();
+    const InputActions* actions = ctx.resource<const InputActions>("input.actions");
+    if (!actions || !action_pressed(*actions, actions->find("map"))) return;
+    g.map_on = !g.map_on;
+    if (Cameras3* more = ctx.resource<Cameras3>("camera3.cameras")) more->at[1].enabled = g.map_on;
 }
 
 // Asked to leave (the window closed, Escape, --run-ticks): it leaves. A handler, so that a
@@ -702,6 +830,11 @@ bool warren_startup(Engine& engine, ModuleInstance& self) {
     g->mobs.alloc = &self.general;
     g->demo = frameloop_flag(engine, "--demo");
     g->unskinned = frameloop_flag(engine, "--unskinned");
+    g->two = frameloop_flag(engine, "--two");
+    g->heroes = g->two ? 2 : 1;
+    g->map_on = g->two;
+    g->no_fx = frameloop_flag(engine, "--no-fx");
+    decal3_enable(engine, !g->no_fx);
     if (const char* n = frameloop_option(engine, "--bench")) {
         long v = strtol(n, nullptr, 10);
         g->bench = v < 0 ? 0 : v > (long)kBenchMax ? kBenchMax : (u32)v;
@@ -725,11 +858,33 @@ bool warren_startup(Engine& engine, ModuleInstance& self) {
     g->wood = material("warren.crate", color_rgba(0.5f, 0.33f, 0.16f), 0.75f);
     g->mob = material("warren.mob", color_rgba(0.6f, 0.2f, 0.18f), 0.8f);
     g->iron = material("warren.lift", color_rgba(0.22f, 0.24f, 0.27f), 0.45f);
+    // The heroes' icons on the minimap: a disc with a dark rim, tinted by hero, drawn blended.
+    constexpr u32 kIcon = 32;
+    u8 dot[kIcon * kIcon * 4];
+    for (u32 y = 0; y < kIcon; ++y)
+        for (u32 x = 0; x < kIcon; ++x) {
+            f32 dx = ((f32)x + 0.5f) / (f32)kIcon * 2.0f - 1.0f, dy = ((f32)y + 0.5f) / (f32)kIcon * 2.0f - 1.0f;
+            f32 rr = sqrt(dx * dx + dy * dy);
+            u8* px = dot + (y * kIcon + x) * 4;
+            u8 shade = rr < 0.72f ? 255 : 40;
+            px[0] = px[1] = px[2] = shade;
+            px[3] = (u8)(clampf((1.0f - rr) * 12.0f, 0.0f, 1.0f) * 255.0f);
+        }
+    TextureDesc icon_texture;
+    icon_texture.name = "warren.icon";
+    Handle tex = renderer_texture_create(r, icon_texture);
+    renderer_texture_upload(r, tex, kIcon, kIcon, dot, sizeof dot);
+    MaterialDesc icon;
+    icon.name = "warren.icon";
+    icon.texture = tex;
+    icon.blend = BlendMode::Alpha;
+    icon.filter = TextureFilter::Linear;
+    g->icon_material = renderer_material_create(r, icon);
     g->font = asset_load_font(engine, KV_DEJAVU_SANS, 22.0f);
     g->hero_model = model3_load(engine, "warren/hero/hero.mok");
     g->sword_model = model3_load(engine, "warren/hero/sword.mok");
     g->hand = name_intern("mixamorig:RightHand");
-    if (g->font.is_null() || !input_actions(engine, k_actions)) return false;
+    if (g->font.is_null() || !input_actions(engine, g->two ? Span<const InputActionDesc>(k_actions_two) : Span<const InputActionDesc>(k_actions))) return false;
     LevelConfig levels;
     levels.levels = k_levels;
     levels.load = level3_load;
@@ -747,13 +902,16 @@ constinit const KTableDesc k_ktables[] = {
     {.name = ".player", .components = "Transform3, Collider3, Move3, MoveResult3, Character3, Walker, Animator3, Pose3", .capacity = 4},
     // What the player is drawn as: rows under it, which no tick reads: the skinned character,
     // and the sword at its hand (anim3.socket writes its Local3 from the player's Pose3).
-    {.name = ".part", .components = "Transform3, Local3, Parent, Mesh3, Skin3, Socket3", .capacity = 16, .cosmetic = true},
+    {.name = ".part", .components = "Transform3, Local3, Parent, Mesh3, Skin3, Socket3, NoDecals3", .capacity = 16, .cosmetic = true},
+    // Under each hero (3D slice 5): a blob shadow at its feet, and its icon on the minimap.
+    {.name = ".shadow", .components = "Transform3, Local3, Parent, BlobShadow3", .capacity = 4, .cosmetic = true},
+    {.name = ".icon", .components = "Transform3, Local3, Parent, Sprite, Billboard3", .capacity = 4, .cosmetic = true},
     {.name = ".prop", .components = "Transform3, Collider3, Mesh3", .capacity = kProps},
     {.name = ".trigger", .components = "Transform3, Collider3", .capacity = kTriggers},
     {.name = ".lift", .components = "Transform3, Collider3, Mesh3", .capacity = 2},
     {.name = ".mob", .components = "Transform3, Collider3, Move3, Character3, Walker, Animator3", .capacity = kBenchMax},
     // What each of the bench is drawn as: the character, skinned by its walker's Animator3.
-    {.name = ".mobpart", .components = "Transform3, Local3, Parent, Mesh3, Skin3", .capacity = kBenchMax, .cosmetic = true},
+    {.name = ".mobpart", .components = "Transform3, Local3, Parent, Mesh3, Skin3, NoDecals3, BlobShadow3", .capacity = kBenchMax, .cosmetic = true},
     // The HUD's label: words on the screen, which no tick reads.
     {.name = ".hud", .components = "Transform2, Text", .capacity = 2, .cosmetic = true},
 };
@@ -767,13 +925,14 @@ constinit const SystemDesc k_systems[] = {
      .appends = "debug3.shapes",
      .before = "anim3.advance"}, // the clips it chose, then the tick's time
     {.name = ".hud", .phase = Phase::PostSim, .fn = warren_hud, .writes = ".hud", .before = "scene.compose"}, // it may spawn the label, which compose then places
+    {.name = ".map", .phase = Phase::PostSim, .fn = warren_map, .reads = "input.actions", .writes = "camera3.cameras"},
 };
 constinit const HandlerDesc k_handlers[] = {
     {.name = ".exit", KV_ON(ExitRequested, on_exit), .phase = Phase::PreSim},
     {.name = ".door", KV_ON(Overlap3Begin, on_door), .phase = Phase::Sim},
     {.name = ".loading", KV_ON(LevelLoading, on_loading), .phase = Phase::Sim},
     {.name = ".build", KV_ON(LevelBuild, on_build), .phase = Phase::Sim,
-     .writes = ".player, .part, .prop, .trigger, .lift, .mob, .mobpart, level3.root, level3.piece, level3.light, camera3.camera, audio3.listener, nav3.query",
+     .writes = ".player, .part, .shadow, .icon, .prop, .trigger, .lift, .mob, .mobpart, level3.root, level3.piece, level3.light, camera3.camera, camera3.cameras, audio3.listener, nav3.query",
      .appends = "audio3.sounds"},
 };
 

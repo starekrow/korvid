@@ -33,6 +33,22 @@ character, each with its own clip times.
     build/linux-dev/bin/warren --demo       # the demo clicks its way round each level and through the doors, swinging at the crates
     build/linux-dev/bin/warren --bench 100  # 100 more walkers, each wandering from place to place by its own paths
     build/linux-dev/bin/warren --bench 100 --unskinned  # the walkers' meshes drawn as cooked: the cost of skinning, by difference
+    build/linux-dev/bin/warren --two        # split screen: a second hero on a pad, or I J K L and U
+    build/linux-dev/bin/warren --no-fx      # no decals (the blob shadows) and no particles
+
+**Effects** (3D slice 5, its milestone 6, under way). The hero, the second hero and every
+walker stand on a blob shadow (`decal3`'s `BlobShadow3`, on a row of its own at the feet),
+which their meshes do not take (`NoDecals3`). `--no-fx` turns decals and particles off; the
+hash does not notice. Fire, the firebolt, glass and foliage are still to come.
+
+**`--two`** is split screen: the player in the left half, a second hero in the right, each
+followed by a camera of its own (`camera3`'s second). The second hero walks by a pad's stick
+or I J K L and swings by its South button or U; the player keeps the keyboard and the mouse,
+and a click walks the hero whose half it is in (`Pointer3::view`). **The minimap** (Tab; on
+from the start with `--two`) is a third camera in the top right corner: the level from
+straight above, orthographic, without fog, over both halves. It alone sees a view mask bit on
+which each hero is an icon, a billboard (`billboard3`) high over it; a click in it walks the
+player. Alone, a pad still walks the player.
 
 In a dev build the CLI shows what is under it: `nav3 draw mesh`, `nav3 draw path`,
 `collision3 draw bodies`.
@@ -112,7 +128,8 @@ clicks, and `tests/replays/round.kvr` is one: 3,600 ticks with 20 walkers, throu
 hall, the deep (up the lift) and the crypt, swinging at each crate and urn it picks (made
 again for 3D slice 4, whose clips and poses are in the hash).
 `tools/determinism-check.sh` replays it on 1 and 16 threads, in debug, dev and ship, and on
-the CPU renderer (its first 1,200 ticks: the CPU renderer draws the skinned crowd slowly),
+the CPU renderer (its first 1,200 ticks: the CPU renderer draws the skinned crowd slowly), and
+with `--no-fx` (3D slice 5),
 and every replay must match its hashes: the walk, the lift, the paths,
 the picks and the doors come out the same.
 
@@ -134,7 +151,7 @@ paths), `lok` (the level file), `model3` and `mesh3` (the pieces and the player'
 `light3` (the torches), `camera3` (the view and the pointer), `audio3` (the torches' sound
 and the lift's hum; `assets/sounds/make_sounds.py` makes the files), `sprite_text` and
 `dejavu` (the HUD), `platform_hid` (the `move` and `click` actions), `asset_live` (the
-reload).
+reload); since 3D slice 5, `decal3` (the blob shadows) and `billboard3` (the minimap's icons).
 
 ## Not yet
 
