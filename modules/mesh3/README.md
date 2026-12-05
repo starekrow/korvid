@@ -18,6 +18,10 @@ beside a `Mesh3` moves that point toward the camera, for the cases the sort gets
 candle in a glass case: render3's "Behaviour worth knowing"). A component of its own, so a
 game that never sets it hashes as before.
 
+**Decals** (3D slice 5, decal3) land on every mesh unless a `NoDecals3 { on }` beside its
+`Mesh3` says not: a body standing in its blob shadow. Render3 keeps such a mesh out of the
+decals by a stencil bit beside the depth; on a device without one, every mesh takes them.
+
 **The component.** `Mesh3 { mesh, material, view_mask }`: handles from
 `renderer3_mesh_create` and `renderer3_material_create`. A null or stale material draws
 with render3's default; a null or stale mesh draws nothing.
@@ -66,6 +70,7 @@ Header `korvid/mesh3/mesh3.h`:
 | `Mesh3` | component | `mesh`, `material` (render3 handles), `view_mask` |
 | `Skin3` | component | `owner`, `node`: a skinned primitive's pose (3D slice 4) |
 | `SortBias3` | component | `meters`: a blended mesh's sort point moved toward the camera (3D slice 5) |
+| `NoDecals3` | component | `on`: the mesh takes no decals while not 0 (3D slice 5) |
 | `mesh3_of(mesh, material, view_mask)` | function | a constructor |
 
 Header `korvid/mesh3/shapes.h`:
@@ -82,9 +87,9 @@ Header `korvid/mesh3/module.h`:
 | `mesh3_module` | record | the module |
 | `mesh3_deltas(engine)` | function | the last extract's deltas |
 
-What the module registers with the engine: components `Mesh3`, `Skin3`, `SortBias3`; system
-`mesh3.extract` (Frame, main thread; reads `*[Mesh3].Transform3`, `*[Mesh3].Mesh3`,
-`*[Skin3].Skin3`, `*[SortBias3].SortBias3`).
+What the module registers with the engine: components `Mesh3`, `Skin3`, `SortBias3`,
+`NoDecals3`; system `mesh3.extract` (Frame, main thread; reads `*[Mesh3].Transform3`,
+`*[Mesh3].Mesh3`, `*[Skin3].Skin3`, `*[SortBias3].SortBias3`, `*[NoDecals3].NoDecals3`).
 
 ## Behaviour worth knowing
 

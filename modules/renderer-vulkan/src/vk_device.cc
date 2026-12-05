@@ -293,6 +293,8 @@ bool rb_create_device(Renderer* r) {
         p2.pNext = &dsr;
         vkGetPhysicalDeviceProperties2(r->gpu, &p2);
         r->depth_resolve_max = (dsr.supportedDepthResolveModes & VK_RESOLVE_MODE_MAX_BIT) != 0;
+        r->stencil_resolve_none = dsr.independentResolveNone == VK_TRUE;
+        r->stencil_counts = props.limits.framebufferStencilSampleCounts;
 #if KV_PROFILE
         r->gpu_prof.statistics = have.pipelineStatisticsQuery == VK_TRUE; // the frame's shader invocations, for overdraw
         f2.features.pipelineStatisticsQuery = have.pipelineStatisticsQuery;

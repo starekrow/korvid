@@ -187,6 +187,8 @@ struct Renderer : RenderCore {
     f32                      max_anisotropy = 0.0f; // 0: none; render3's trilinear samplers use up to 8
     VkSampleCountFlags       msaa_counts = VK_SAMPLE_COUNT_1_BIT; // render3's world target and depth both take these
     bool                     depth_resolve_max = false;          // a multisampled depth resolves to its nearest (else its first) sample
+    bool                     stencil_resolve_none = false;       // a stencil beside it may go unresolved while the depth resolves (3D slice 5)
+    u32                      stencil_counts = 0;                 // the sample counts a stencil attachment takes
     bool                     debug_utils = false; // VK_EXT_debug_utils: names and labels for capture tools
     GpuProfiler              gpu_prof;
 

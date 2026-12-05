@@ -114,6 +114,10 @@ void renderer3_particles(Renderer* r, Span<const ParticleRun3> runs, Span<const 
     if (RenderWorld3* w = world_of(r)) rw3_particles(*w, runs, particles);
 }
 
+void renderer3_decals(Renderer* r, Span<const RenderDecal3> decals) {
+    if (RenderWorld3* w = world_of(r)) rw3_decals(*w, decals);
+}
+
 void renderer3_lights(Renderer* r, Span<const Light3Delta> deltas) {
     if (RenderWorld3* w = world_of(r)) rw3_apply_lights(*w, deltas);
 }

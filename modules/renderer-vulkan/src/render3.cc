@@ -35,18 +35,23 @@ namespace kv { namespace KV_RB_NS {
 namespace {
 
 constexpr VkFormat kWorldFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
-constexpr VkFormat kDepthFormat = VK_FORMAT_D32_SFLOAT;
-constexpr u32      kBindings    = 27; // storage buffers: 0 to 11, then 13 to 27; binding 12 is the samplers' array
+// The world's depth (reverse-Z) and, beside it, a stencil (3D slice 5: the bit of what takes no
+// decals): D32F with S8 where the device has it, else D32F alone, and every surface takes decals.
+VkFormat           g_depth_format = VK_FORMAT_D32_SFLOAT;
+bool               g_stencil = false;
+VkImageAspectFlags g_depth_aspect = VK_IMAGE_ASPECT_DEPTH_BIT;
+constexpr u32      kBindings    = 28; // storage buffers: 0 to 11, 13 to 27 and 29; 12 is the samplers' array, 28 the depth
 constexpr u32      kSamplerBinding = 12;
 constexpr u32      kDepthBinding = 28;  // the opaque's depth, a sampled image (3D slice 5)
-// A storage buffer's binding by its place among them.
-constexpr u32 binding_of(u32 i) { return i < kSamplerBinding ? i : i + 1; }
+// A storage buffer's binding by its place among them: the last, the frame's decals (3D slice 5), is 29.
+constexpr u32 binding_of(u32 i) { return i < kSamplerBinding ? i : i + 1 < kDepthBinding ? i + 1 : i + 2; }
 constexpr u32      kDrawStride  = 5 * sizeof(u32); // VkDrawIndexedIndirectCommand
 
 struct Image3 {
     VkImage        image  = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
-    VkImageView    view   = VK_NULL_HANDLE;
+    VkImageView    view   = VK_NULL_HANDLE; // every aspect: an attachment
+    VkImageView    read   = VK_NULL_HANDLE; // a depth and stencil image's depth alone, for sampling; else `view`
 };
 
 struct R3 {
@@ -72,6 +77,8 @@ struct R3 {
     // frame in flight, written whole each frame; capacities in rows, grown by doubling.
     Buffer particles[kFramesInFlight], particle_runs[kFramesInFlight], particle_items[kFramesInFlight];
     u32    cap_particles[kFramesInFlight] = {}, cap_runs[kFramesInFlight] = {}, cap_items[kFramesInFlight] = {};
+    Buffer decals[kFramesInFlight]; // the frame's GpuDecal3 rows (3D slice 5), likewise
+    u32    cap_decals[kFramesInFlight] = {};
     u32    generation = 1;          // moves when a table is replaced: each frame's set is written again
     u32    set_generation[kFramesInFlight][kR3MaxViews] = {};
     u32    set_depth[kFramesInFlight][kR3MaxViews] = {}; // the depth binding as written: 0 never, 1 the blank, else 2 + targets_made
@@ -85,6 +92,7 @@ struct R3 {
     VkShaderModule        cull_shader = VK_NULL_HANDLE, mesh_shader = VK_NULL_HANDLE, composite_shader = VK_NULL_HANDLE, sky_shader = VK_NULL_HANDLE;
     VkShaderModule        blend_shader = VK_NULL_HANDLE;
     VkPipeline            sky = VK_NULL_HANDLE, blend = VK_NULL_HANDLE; // blend: every blended mesh, in the sorted order
+    VkPipeline            decal_mul = VK_NULL_HANDLE, decal_alpha = VK_NULL_HANDLE; // the decals' two blends (3D slice 5)
     VkPipeline            cs_cull = VK_NULL_HANDLE, cs_scan = VK_NULL_HANDLE, cs_scatter = VK_NULL_HANDLE;
     VkPipeline            cs_blend_keys = VK_NULL_HANDLE, cs_blend_sort = VK_NULL_HANDLE, cs_blend_draws = VK_NULL_HANDLE;
     VkPipeline            pipes[kR3Pipelines] = {};
@@ -253,10 +261,16 @@ bool make_image(Renderer* r, Image3& img, VkFormat format, VkImageUsageFlags usa
     vci.format           = format;
     vci.subresourceRange = {aspect, 0, 1, 0, 1};
     VK_CHECK(vkCreateImageView(r->device, &vci, nullptr, &img.view));
+    img.read = img.view;
+    if ((aspect & VK_IMAGE_ASPECT_STENCIL_BIT) && (usage & VK_IMAGE_USAGE_SAMPLED_BIT)) {
+        vci.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
+        VK_CHECK(vkCreateImageView(r->device, &vci, nullptr, &img.read));
+    }
     return true;
 }
 
 void retire_image(Renderer* r, Image3& img) {
+    if (img.read != img.view) rb_defer_destroy(r, Garbage::ImageViewKind, (u64)img.read);
     rb_defer_destroy(r, Garbage::ImageViewKind, (u64)img.view);
     rb_defer_destroy(r, Garbage::ImageKind, (u64)img.image);
     rb_defer_destroy(r, Garbage::MemoryKind, (u64)img.memory);
@@ -264,6 +278,7 @@ void retire_image(Renderer* r, Image3& img) {
 }
 
 void destroy_image_now(Renderer* r, Image3& img) {
+    if (img.read && img.read != img.view) vkDestroyImageView(r->device, img.read, nullptr);
     if (img.view) vkDestroyImageView(r->device, img.view, nullptr);
     if (img.image) vkDestroyImage(r->device, img.image, nullptr);
     if (img.memory) vkFreeMemory(r->device, img.memory, nullptr);
@@ -278,11 +293,11 @@ bool fit_targets(Renderer* r, R3& s, u32 width, u32 height) {
     if (s.ms_target.image) { retire_image(r, s.ms_target); retire_image(r, s.ms_depth); }
     VkExtent2D e{width, height};
     if (!make_image(r, s.target, kWorldFormat, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT, e, "world3 target") ||
-        !make_image(r, s.depth, kDepthFormat, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, e, "world3 depth"))
+        !make_image(r, s.depth, g_depth_format, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, g_depth_aspect, e, "world3 depth"))
         return false;
     if (ms && (!make_image(r, s.ms_target, kWorldFormat, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT, VK_IMAGE_ASPECT_COLOR_BIT, e,
                            "world3 target (samples)", s.samples) ||
-               !make_image(r, s.ms_depth, kDepthFormat, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, e,
+               !make_image(r, s.ms_depth, g_depth_format, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT, g_depth_aspect, e,
                            "world3 depth (samples)", s.samples)))
         return false;
     s.extent = e;
@@ -410,9 +425,13 @@ bool make_compute(Renderer* r, R3& s, const char* entry, VkPipeline* out, VkShad
 // A graphics pipeline: two stages, a vertex layout or none, a depth attachment or none.
 // mesh: 0 none (a full-screen triangle, the lines), 1 Vertex3, 2 Vertex3Q.
 // sky: no vertex layout, tested for equality with the cleared depth and not written.
+// stencil (3D slice 5): kStencilWrite writes the reference (dynamic) into bit 0, what takes no
+// decals; kStencilDecal tests that bit for 0, with the depth attached but neither tested nor
+// written, and draws a box's back faces.
+enum : u32 { kStencilNone = 0, kStencilWrite = 1, kStencilDecal = 2 };
 VkPipeline make_graphics(Renderer* r, VkPipelineLayout layout, VkShaderModule vm, const char* vs, VkShaderModule fm, const char* fs,
                          u32 mesh, bool cull, VkFormat color_format, const VkPipelineColorBlendAttachmentState& attachment, const char* label,
-                         bool sky = false, u32 samples = 1, bool blended = false) {
+                         bool sky = false, u32 samples = 1, bool blended = false, u32 stencil = kStencilNone) {
     VkPipelineShaderStageCreateInfo stages[2]{};
     stages[0].sType  = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     stages[0].stage  = VK_SHADER_STAGE_VERTEX_BIT;
@@ -455,7 +474,7 @@ VkPipeline make_graphics(Renderer* r, VkPipelineLayout layout, VkShaderModule vm
     VkPipelineRasterizationStateCreateInfo raster{};
     raster.sType       = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
     raster.polygonMode = VK_POLYGON_MODE_FILL;
-    raster.cullMode    = cull ? VK_CULL_MODE_BACK_BIT : VK_CULL_MODE_NONE;
+    raster.cullMode    = stencil == kStencilDecal ? VK_CULL_MODE_FRONT_BIT : cull ? VK_CULL_MODE_BACK_BIT : VK_CULL_MODE_NONE;
     raster.frontFace   = VK_FRONT_FACE_COUNTER_CLOCKWISE; // the projection's y flip keeps a front face counter-clockwise in Vulkan's framebuffer
     raster.lineWidth   = 1.0f;
     VkPipelineMultisampleStateCreateInfo multisample{};
@@ -467,16 +486,31 @@ VkPipeline make_graphics(Renderer* r, VkPipelineLayout layout, VkShaderModule vm
     depth.depthTestEnable  = mesh || sky || blended ? VK_TRUE : VK_FALSE;
     depth.depthWriteEnable = mesh && !blended ? VK_TRUE : VK_FALSE;
     depth.depthCompareOp   = sky ? VK_COMPARE_OP_EQUAL : VK_COMPARE_OP_GREATER; // reverse-Z: nearer is greater
-    VkDynamicState dynamic[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    bool stenciled = stencil != kStencilNone && g_stencil;
+    if (stenciled) {
+        VkStencilOpState op{};
+        op.failOp      = VK_STENCIL_OP_KEEP;
+        op.depthFailOp = VK_STENCIL_OP_KEEP;
+        op.passOp      = stencil == kStencilWrite ? VK_STENCIL_OP_REPLACE : VK_STENCIL_OP_KEEP;
+        op.compareOp   = stencil == kStencilWrite ? VK_COMPARE_OP_ALWAYS : VK_COMPARE_OP_EQUAL;
+        op.compareMask = 1;
+        op.writeMask   = stencil == kStencilWrite ? 1 : 0;
+        op.reference   = 0;
+        depth.stencilTestEnable = VK_TRUE;
+        depth.front = depth.back = op;
+    }
+    VkDynamicState dynamic[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_STENCIL_REFERENCE};
     VkPipelineDynamicStateCreateInfo dynamic_state{};
     dynamic_state.sType             = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
-    dynamic_state.dynamicStateCount = KV_COUNTOF(dynamic);
+    dynamic_state.dynamicStateCount = stenciled && stencil == kStencilWrite ? 3u : 2u;
     dynamic_state.pDynamicStates    = dynamic;
     VkPipelineRenderingCreateInfo rendering{};
     rendering.sType                   = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
     rendering.colorAttachmentCount    = 1;
     rendering.pColorAttachmentFormats = &color_format;
-    rendering.depthAttachmentFormat   = mesh || sky || blended ? kDepthFormat : VK_FORMAT_UNDEFINED;
+    bool attached = mesh || sky || blended || stencil != kStencilNone;
+    rendering.depthAttachmentFormat   = attached ? g_depth_format : VK_FORMAT_UNDEFINED;
+    rendering.stencilAttachmentFormat = attached && g_stencil ? g_depth_format : VK_FORMAT_UNDEFINED;
     VkPipelineColorBlendStateCreateInfo blend{};
     blend.sType           = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
     blend.attachmentCount = 1;
@@ -511,7 +545,7 @@ bool make_world_pipelines(Renderer* r, R3& s) {
     for (u32 p = 0; p < kR3Pipelines; ++p) {
         bool q = p >= 4;
         s.pipes[p] = make_graphics(r, s.layout, s.mesh_shader, q ? "vs_mesh_q" : "vs_mesh", s.mesh_shader, (p & 2) ? "fs_mask" : "fs_opaque", q ? 2 : 1,
-                                   (p & 1) == 0, kWorldFormat, none, names[p], false, s.samples);
+                                   (p & 1) == 0, kWorldFormat, none, names[p], false, s.samples, false, kStencilWrite);
         if (!s.pipes[p]) return false;
     }
     s.sky = make_graphics(r, s.layout, s.sky_shader, "vs_sky", s.sky_shader, "fs_sky", 0, false, kWorldFormat, none, "sky3", true, s.samples);
@@ -526,7 +560,21 @@ bool make_world_pipelines(Renderer* r, R3& s) {
     pre.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
     pre.alphaBlendOp        = VK_BLEND_OP_ADD;
     s.blend = make_graphics(r, s.layout, s.mesh_shader, "vs_blend", s.mesh_shader, "fs_blend", 0, false, kWorldFormat, pre, "mesh3 blend", false, s.samples, true);
-    return s.sky != VK_NULL_HANDLE && s.blend != VK_NULL_HANDLE;
+    // Decals (3D slice 5): a multiply, the color times the decal's and the alpha kept; and an
+    // alpha, premultiplied over, the alpha kept. Neither writes the target's alpha.
+    VkPipelineColorBlendAttachmentState mul = pre;
+    mul.srcColorBlendFactor = VK_BLEND_FACTOR_DST_COLOR;
+    mul.dstColorBlendFactor = VK_BLEND_FACTOR_ZERO;
+    mul.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+    mul.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+    VkPipelineColorBlendAttachmentState over = pre;
+    over.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+    over.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+    s.decal_mul = make_graphics(r, s.layout, s.mesh_shader, "vs_decal", s.mesh_shader, "fs_decal", 0, false, kWorldFormat, mul, "decal3 multiply", false,
+                                s.samples, false, kStencilDecal);
+    s.decal_alpha = make_graphics(r, s.layout, s.mesh_shader, "vs_decal", s.mesh_shader, "fs_decal", 0, false, kWorldFormat, over, "decal3 alpha", false,
+                                  s.samples, false, kStencilDecal);
+    return s.sky != VK_NULL_HANDLE && s.blend != VK_NULL_HANDLE && s.decal_mul != VK_NULL_HANDLE && s.decal_alpha != VK_NULL_HANDLE;
 }
 
 bool make_pipelines(Renderer* r, R3& s) {
@@ -544,7 +592,8 @@ bool make_pipelines(Renderer* r, R3& s) {
 // The samples a view asks for, as the device has them: the most it takes at or below.
 u32 samples_for(const Renderer* r, u32 asked) {
     u32 n = asked >= 8 ? 8 : asked >= 4 ? 4 : asked >= 2 ? 2 : 1;
-    while (n > 1 && !(r->msaa_counts & n)) n /= 2;
+    u32 counts = r->msaa_counts & (g_stencil ? r->stencil_counts : ~0u);
+    while (n > 1 && !(counts & n)) n /= 2;
     return n;
 }
 
@@ -555,7 +604,9 @@ bool fit_samples(Renderer* r, R3& s, u32 asked) {
     for (VkPipeline& p : s.pipes) { if (p) rb_defer_destroy(r, Garbage::PipelineKind, (u64)p); p = VK_NULL_HANDLE; }
     if (s.sky) rb_defer_destroy(r, Garbage::PipelineKind, (u64)s.sky);
     if (s.blend) rb_defer_destroy(r, Garbage::PipelineKind, (u64)s.blend);
-    s.sky = s.blend = VK_NULL_HANDLE;
+    if (s.decal_mul) rb_defer_destroy(r, Garbage::PipelineKind, (u64)s.decal_mul);
+    if (s.decal_alpha) rb_defer_destroy(r, Garbage::PipelineKind, (u64)s.decal_alpha);
+    s.sky = s.blend = s.decal_mul = s.decal_alpha = VK_NULL_HANDLE;
     s.samples = n;
     return make_world_pipelines(r, s);
 }
@@ -579,9 +630,36 @@ bool fit_composite(Renderer* r, R3& s) {
     return s.composite != VK_NULL_HANDLE;
 }
 
+// The depth's format (3D slice 5): D32F with S8 where the device draws into it and samples it,
+// else D32F alone, logged once: then nothing is kept from decals.
+void choose_depth(Renderer* r) {
+    VkFormatProperties fp{};
+    vkGetPhysicalDeviceFormatProperties(r->gpu, VK_FORMAT_D32_SFLOAT_S8_UINT, &fp);
+    VkFormatFeatureFlags need = VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+    g_stencil = (fp.optimalTilingFeatures & need) == need;
+    g_depth_format = g_stencil ? VK_FORMAT_D32_SFLOAT_S8_UINT : VK_FORMAT_D32_SFLOAT;
+    g_depth_aspect = g_stencil ? VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_DEPTH_BIT;
+    if (!g_stencil) KV_WARN("vulkan", "no D32_SFLOAT_S8_UINT depth: every surface takes decals (Mesh3's decals is not kept)");
+}
+
+// The depth's resolve under MSAA, and the stencil's beside it: the stencil goes unresolved
+// where the device lets it, else both take the first sample.
+VkResolveModeFlagBits depth_resolve(const Renderer* r) {
+    return r->depth_resolve_max && (!g_stencil || r->stencil_resolve_none) ? VK_RESOLVE_MODE_MAX_BIT : VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
+}
+VkRenderingAttachmentInfo stencil_of(const Renderer* r, const VkRenderingAttachmentInfo& depth) {
+    VkRenderingAttachmentInfo st = depth;
+    if (depth.resolveMode != VK_RESOLVE_MODE_NONE && r->stencil_resolve_none) {
+        st.resolveMode = VK_RESOLVE_MODE_NONE;
+        st.resolveImageView = VK_NULL_HANDLE;
+    }
+    return st;
+}
+
 bool make_ready(Renderer* r, R3& s) {
     if (s.ready || s.failed) return s.ready;
     s.failed = true;
+    choose_depth(r);
     if (!make_layouts(r, s) || !make_pipelines(r, s)) { KV_ERROR("vulkan", "the 3D path could not be made: no 3D view is drawn"); return false; }
     for (u32 i = 0; i < kFramesInFlight; ++i) {
         if (!rb_create_host_buffer(r, (u64)kR3MaxPalette * 48, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, s.palettes[i])) return false;
@@ -594,7 +672,8 @@ bool make_ready(Renderer* r, R3& s) {
             rb_name(r, VK_OBJECT_TYPE_BUFFER, (u64)s.lights[i][v].buffer, "3d lights");
         }
     }
-    if (!make_image(r, s.blank_depth, kDepthFormat, VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, VkExtent2D{1, 1}, "world3 blank depth")) return false;
+    // An attachment's usage too: the combined read-only layout asks for it.
+    if (!make_image(r, s.blank_depth, VK_FORMAT_D32_SFLOAT, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, VkExtent2D{1, 1}, "world3 blank depth")) return false;
     s.failed = false;
     s.ready = true;
     return true;
@@ -609,13 +688,14 @@ void destroy_now(Renderer* r, R3& s) {
     for (auto& per : s.views) for (Buffer& b : per) rb_destroy_buffer(r, b);
     for (auto& per : s.lights) for (Buffer& b : per) rb_destroy_buffer(r, b);
     for (Buffer& b : s.palettes) rb_destroy_buffer(r, b);
-    for (u32 i = 0; i < kFramesInFlight; ++i) { rb_destroy_buffer(r, s.particles[i]); rb_destroy_buffer(r, s.particle_runs[i]); rb_destroy_buffer(r, s.particle_items[i]); }
+    for (u32 i = 0; i < kFramesInFlight; ++i) { rb_destroy_buffer(r, s.particles[i]); rb_destroy_buffer(r, s.particle_runs[i]); rb_destroy_buffer(r, s.particle_items[i]); rb_destroy_buffer(r, s.decals[i]); }
     destroy_image_now(r, s.target);
     destroy_image_now(r, s.depth);
     destroy_image_now(r, s.ms_target);
     destroy_image_now(r, s.ms_depth);
     destroy_image_now(r, s.blank_depth);
-    VkPipeline pipes[] = {s.cs_cull, s.cs_scan, s.cs_scatter, s.composite, s.sky, s.blend, s.cs_blend_keys, s.cs_blend_sort, s.cs_blend_draws};
+    VkPipeline pipes[] = {s.cs_cull, s.cs_scan, s.cs_scatter, s.composite, s.sky, s.blend, s.cs_blend_keys, s.cs_blend_sort, s.cs_blend_draws,
+                          s.decal_mul, s.decal_alpha};
     for (VkPipeline p : pipes) if (p) vkDestroyPipeline(r->device, p, nullptr);
     for (VkPipeline p : s.pipes) if (p) vkDestroyPipeline(r->device, p, nullptr);
     for (VkSampler& sm : s.samplers) if (sm) vkDestroySampler(r->device, sm, nullptr);
@@ -681,8 +761,8 @@ void write_sets(Renderer* r, R3& s, u32 fi, u32 vi) {
     u32 depth_key = s.depth_read ? 2 + s.targets_made : 1;
     if (s.set_depth[fi][vi] != depth_key) {
         VkDescriptorImageInfo di{};
-        di.imageView = s.depth_read ? s.depth.view : s.blank_depth.view;
-        di.imageLayout = VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL;
+        di.imageView = s.depth_read ? s.depth.read : s.blank_depth.view;
+        di.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
         VkWriteDescriptorSet dw{};
         dw.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         dw.dstSet = s.sets[fi][vi];
@@ -698,7 +778,7 @@ void write_sets(Renderer* r, R3& s, u32 fi, u32 vi) {
                                       &s.ranks, &s.order, &s.matrices, &s.indirect, &s.views[fi][vi], &s.lights[fi][vi], &s.instance_lights,
                                       &s.palettes[fi], &s.qskin, &s.blended, &s.blend_keys, &s.blend_order, &s.blend_draws,
                                       &s.indices, &s.vertices, &s.qvertices, &s.billboards,
-                                      &s.particles[fi], &s.particle_runs[fi], &s.particle_items[fi]};
+                                      &s.particles[fi], &s.particle_runs[fi], &s.particle_items[fi], &s.decals[fi]};
     VkDescriptorBufferInfo info[kBindings];
     VkWriteDescriptorSet w[kBindings]{};
     for (u32 i = 0; i < kBindings; ++i) {
@@ -866,6 +946,15 @@ bool write_particles(Renderer* r, R3& s, u32 fi) {
     return true;
 }
 
+// The frame's decals into this frame's table (3D slice 5). False when it could not be made:
+// then no decal is drawn.
+bool write_decals(Renderer* r, R3& s, u32 fi) {
+    RenderWorld3& w = s.world;
+    if (!fit_host(r, s, s.decals[fi], s.cap_decals[fi], w.decals.len, sizeof(GpuDecal3), 64, "3d decals")) return false;
+    memcpy(s.decals[fi].mapped, w.decals.data, (usize)w.decals.len * sizeof(GpuDecal3));
+    return true;
+}
+
 // View `vi`'s cull: its view block and light table written, the counts cleared, then cull,
 // scan and scatter into the tables its draws read.
 void compute(Renderer* r, R3& s, FrameInFlight& f, const RenderView& view, u32 vi) {
@@ -966,20 +1055,20 @@ void world_begin(Renderer* r, R3& s, FrameInFlight& f) {
     VkCommandBuffer cmd = f.cmd;
     if (!s.blank_ready) { // once: the layout the depth binding names it in; never written
         image_barrier(cmd, s.blank_depth.image, VK_IMAGE_ASPECT_DEPTH_BIT, VK_PIPELINE_STAGE_2_NONE, 0, VK_IMAGE_LAYOUT_UNDEFINED,
-                      VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL);
+                      VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
         s.blank_ready = true;
     }
     // The last frame's composite read the target.
     image_barrier(cmd, s.target.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, 0, VK_IMAGE_LAYOUT_UNDEFINED,
                   kColorStages, kColorAccess, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-    image_barrier(cmd, s.depth.image, VK_IMAGE_ASPECT_DEPTH_BIT, kDepthStages | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+    image_barrier(cmd, s.depth.image, g_depth_aspect, kDepthStages | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
                   VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-                  VK_IMAGE_LAYOUT_UNDEFINED, kDepthStages, kDepthAccess, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL);
+                  VK_IMAGE_LAYOUT_UNDEFINED, kDepthStages, kDepthAccess, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
     if (s.samples > 1) {
         image_barrier(cmd, s.ms_target.image, VK_IMAGE_ASPECT_COLOR_BIT, kColorStages, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
                       VK_IMAGE_LAYOUT_UNDEFINED, kColorStages, kColorAccess, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-        image_barrier(cmd, s.ms_depth.image, VK_IMAGE_ASPECT_DEPTH_BIT, kDepthStages, kDepthAccess, VK_IMAGE_LAYOUT_UNDEFINED, kDepthStages,
-                      kDepthAccess, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL);
+        image_barrier(cmd, s.ms_depth.image, g_depth_aspect, kDepthStages, kDepthAccess, VK_IMAGE_LAYOUT_UNDEFINED, kDepthStages,
+                      kDepthAccess, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
     }
     if (!shared_target(s)) return;
     // The images the views draw into: the samples under MSAA (the resolve writes the rest).
@@ -994,7 +1083,7 @@ void world_begin(Renderer* r, R3& s, FrameInFlight& f) {
     VkRenderingAttachmentInfo depth{};
     depth.sType       = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
     depth.imageView   = ms ? s.ms_depth.view : s.depth.view;
-    depth.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+    depth.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
     depth.loadOp      = VK_ATTACHMENT_LOAD_OP_CLEAR;
     depth.storeOp     = VK_ATTACHMENT_STORE_OP_STORE;
     depth.clearValue.depthStencil = {0.0f, 0};
@@ -1005,6 +1094,8 @@ void world_begin(Renderer* r, R3& s, FrameInFlight& f) {
     ri.colorAttachmentCount = 1;
     ri.pColorAttachments    = &color;
     ri.pDepthAttachment     = &depth;
+    VkRenderingAttachmentInfo stencil = depth;
+    if (g_stencil) ri.pStencilAttachment = &stencil;
     rb_label_begin(r, cmd, "world3 clear");
     vkCmdBeginRendering(cmd, &ri);
     vkCmdEndRendering(cmd);
@@ -1029,13 +1120,21 @@ void draw_groups(Renderer* r, R3& s, FrameInFlight& f, u32 vi) {
             u32 format = p >= 4 ? 1 : 0;
             if (format != bound) { vkCmdBindVertexBuffers(cmd, 0, 1, format ? &s.qvertices.buffer : &s.vertices.buffer, &zero); bound = format; }
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.pipes[p]);
+            // Its groups that take decals first, writing 0 into the stencil, then those that
+            // take none, writing 1 (3D slice 5).
             u32 first = w.pipeline_first[p], n = w.pipeline_count[p];
-            if (r->multi_draw_indirect) {
-                vkCmdDrawIndexedIndirect(cmd, s.indirect.buffer, (u64)first * kDrawStride, n, kDrawStride);
-                ++draws;
-            } else {
-                for (u32 k = first; k < first + n; ++k, ++draws)
-                    vkCmdDrawIndexedIndirect(cmd, s.indirect.buffer, (u64)k * kDrawStride, 1, kDrawStride);
+            u32 runs[2][2] = {{first, g_stencil ? w.pipeline_decals[p] : n}, {first + w.pipeline_decals[p], n - w.pipeline_decals[p]}};
+            for (u32 k = 0; k < (g_stencil ? 2u : 1u); ++k) {
+                u32 at = runs[k][0], count = runs[k][1];
+                if (g_stencil) vkCmdSetStencilReference(cmd, VK_STENCIL_FACE_FRONT_AND_BACK, k);
+                if (!count) continue;
+                if (r->multi_draw_indirect) {
+                    vkCmdDrawIndexedIndirect(cmd, s.indirect.buffer, (u64)at * kDrawStride, count, kDrawStride);
+                    ++draws;
+                } else {
+                    for (u32 d = at; d < at + count; ++d, ++draws)
+                        vkCmdDrawIndexedIndirect(cmd, s.indirect.buffer, (u64)d * kDrawStride, 1, kDrawStride);
+                }
             }
         }
     }
@@ -1050,6 +1149,21 @@ void draw_rest(Renderer* r, R3& s, FrameInFlight& f, u32 vi) {
     u32 fi = (u32)(&f - r->frames);
     const View3& v = w.views[vi];
     VkDescriptorSet sets[2] = {s.sets[fi][vi], f.textures};
+    // The decals over the opaque (3D slice 5), multiplied first, then over: a box each, its back
+    // faces, where the stencil says the surface takes them.
+    if (u32 nd = w.decals.len) {
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.layout, 0, 2, sets, 0, nullptr);
+        u32 mul = w.decals_multiply;
+        if (mul) {
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.decal_mul);
+            vkCmdDraw(cmd, 36, mul, 0, 0);
+        }
+        if (nd > mul) {
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.decal_alpha);
+            vkCmdDraw(cmd, 36, nd - mul, 0, mul);
+        }
+        KV_COUNTER("3d decals", nd);
+    }
     if (v.env.sky != Sky3::None) {
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.layout, 0, 2, sets, 0, nullptr);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.sky);
@@ -1095,7 +1209,7 @@ void world_view(Renderer* r, R3& s, FrameInFlight& f, u32 vi) {
     VkRenderingAttachmentInfo depth{};
     depth.sType       = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
     depth.imageView   = s.depth.view;
-    depth.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+    depth.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
     depth.loadOp      = shared && !keep ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR;
     depth.storeOp     = VK_ATTACHMENT_STORE_OP_STORE; // debug3 tests against it after the composite
     depth.clearValue.depthStencil = {0.0f, 0};          // reverse-Z: far
@@ -1109,9 +1223,9 @@ void world_view(Renderer* r, R3& s, FrameInFlight& f, u32 vi) {
         }
         depth.imageView = s.ms_depth.view;
         depth.storeOp = split ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE; // its area's alone: the others' stay as world_begin cleared them
-        depth.resolveMode = r->depth_resolve_max ? VK_RESOLVE_MODE_MAX_BIT : VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
+        depth.resolveMode = depth_resolve(r);
         depth.resolveImageView = s.depth.view;
-        depth.resolveImageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+        depth.resolveImageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
     }
     VkRect2D area{{(i32)px.x0, (i32)px.y0}, {px.x1 - px.x0, px.y1 - px.y0}};
     VkRenderingInfo ri{};
@@ -1121,6 +1235,9 @@ void world_view(Renderer* r, R3& s, FrameInFlight& f, u32 vi) {
     ri.colorAttachmentCount = 1;
     ri.pColorAttachments    = &color;
     ri.pDepthAttachment     = &depth;
+    // The stencil (3D slice 5), in the same image: cleared, loaded and stored as the depth is.
+    VkRenderingAttachmentInfo stencil = stencil_of(r, depth);
+    if (g_stencil) ri.pStencilAttachment = &stencil;
     VkViewport vp{(f32)px.x0, (f32)px.y0, (f32)(px.x1 - px.x0), (f32)(px.y1 - px.y0), 0.0f, 1.0f};
     vkCmdBeginRendering(cmd, &ri);
     vkCmdSetViewport(cmd, 0, 1, &vp);
@@ -1135,9 +1252,9 @@ void world_view(Renderer* r, R3& s, FrameInFlight& f, u32 vi) {
     vkCmdEndRendering(cmd);
     // The first pass's stores before the second's loads; the depth (or its resolve) made readable.
     barrier(cmd, kColorStages | kDepthStages, kColorAccess | kDepthAccess, kColorStages | kDepthStages, kColorAccess | kDepthAccess);
-    image_barrier(cmd, s.depth.image, VK_IMAGE_ASPECT_DEPTH_BIT, kDepthStages, kDepthAccess, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
+    image_barrier(cmd, s.depth.image, g_depth_aspect, kDepthStages, kDepthAccess, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
                   kDepthStages | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
-                  VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL);
+                  VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
     color.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
     depth.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
     if (ms) {
@@ -1149,9 +1266,10 @@ void world_view(Renderer* r, R3& s, FrameInFlight& f, u32 vi) {
         depth.resolveMode = VK_RESOLVE_MODE_NONE; // resolved by the first pass, and being read
         depth.resolveImageView = VK_NULL_HANDLE;
     } else {
-        depth.imageLayout = VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL;
+        depth.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
         depth.storeOp = VK_ATTACHMENT_STORE_OP_NONE; // read-only: kept as the first pass stored it
     }
+    stencil = stencil_of(r, depth);
     rb_label_begin(r, cmd, "world3 after the depth");
     vkCmdBeginRendering(cmd, &ri);
     vkCmdSetViewport(cmd, 0, 1, &vp);
@@ -1160,8 +1278,8 @@ void world_view(Renderer* r, R3& s, FrameInFlight& f, u32 vi) {
     vkCmdEndRendering(cmd);
     rb_label_end(r, cmd);
     // The depth an attachment again, for the next view and world_end.
-    image_barrier(cmd, s.depth.image, VK_IMAGE_ASPECT_DEPTH_BIT, kDepthStages | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
-                  0, VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL, kDepthStages, kDepthAccess, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL);
+    image_barrier(cmd, s.depth.image, g_depth_aspect, kDepthStages | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                  0, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, kDepthStages, kDepthAccess, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
     rb_label_end(r, cmd);
 }
 
@@ -1171,10 +1289,10 @@ void world_end(R3& s, FrameInFlight& f) {
     image_barrier(cmd, s.target.image, VK_IMAGE_ASPECT_COLOR_BIT, kColorStages, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
                   VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    image_barrier(cmd, s.depth.image, VK_IMAGE_ASPECT_DEPTH_BIT, VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-                  VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
+    image_barrier(cmd, s.depth.image, g_depth_aspect, VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                  VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
                   VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
-                  VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL);
+                  VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
     // Other layouts were bound, and a resolve may use push constants of the driver's own: the
     // sprites push theirs again (their block is otherwise pushed once a frame, at the sort).
     f.push_stale = true;
@@ -1259,8 +1377,8 @@ void debug_lines(Renderer* r, R3& s, FrameInFlight& f, u32 vi, bool* uploaded) {
     }
     VkDescriptorBufferInfo li{lb.buffer, 0, VK_WHOLE_SIZE}, vi_info{s.views[fi][vi].buffer, 0, VK_WHOLE_SIZE};
     VkDescriptorImageInfo di{};
-    di.imageView = s.depth.view;
-    di.imageLayout = VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL;
+    di.imageView = s.depth.read;
+    di.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
     VkWriteDescriptorSet w[3]{};
     for (u32 i = 0; i < 3; ++i) {
         w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
@@ -1371,7 +1489,8 @@ bool frame3(Renderer* r, FrameInFlight* f, const RenderView& view, Rc3Point at, 
         if (!s->drawing) return false;
         world_begin(r, *s, *f);
         if (!write_particles(r, *s, (u32)(f - r->frames))) { s->world.particles.clear(); s->world.particle_runs.clear(); s->world.particle_items.clear(); s->world.soft_runs = 0; }
-        s->depth_read = s->world.soft_runs > 0; // something reads the opaque's depth: each view's pass is split around it
+        if (!write_decals(r, *s, (u32)(f - r->frames))) { s->world.decals.clear(); s->world.decals_multiply = 0; }
+        s->depth_read = rw3_reads_depth(s->world); // soft particles or decals read the opaque's depth: each view's pass is split around it
         rw3_palette_rows(s->world, (f32*)s->palettes[(u32)(f - r->frames)].mapped, kR3MaxPalette); // the frame's poses, every view's
         for (u32 v = 0; v < s->world.view_count; ++v) {
             const ViewPixels3& px = s->rects[v];

@@ -398,3 +398,26 @@ frame` means of two runs each, the machine at a load average of 4:
   fragments sample it.
 - **The CPU renderer** (1280 x 720, `--particles 1000`): `cpu.render3` 16.6 ms hard, 16.9 ms
   soft, within the runs' noise. It reads the depth its tile already shaded.
+
+### Decals by coverage (milestone 5)
+
+Dec 5, 2026 (TE10). orbit `--demo --decals N` at 1280 x 720 (a world target of 2560 x 1440 at
+four samples, the laptop's scale of 2), on the Radeon 780M: N decals each the whole floor's size,
+alternately alpha and multiply, so each is a layer over most of the screen (the floor is about
+three quarters of it). `gpu frame`, the median of a run's one-second means:
+
+| decals | gpu frame | over none |
+| --- | --- | --- |
+| 0 | 4.18 ms | |
+| 1 | 5.16 ms | 0.98 ms |
+| 4 | 6.82 ms | 2.64 ms |
+| 16 | 11.25 ms | 7.07 ms |
+
+- **A layer over the floor costs about 0.4 ms** past the first ((11.25 - 5.16) / 15): about
+  0.15 ms a million pixels of the target, each a depth load and four neighbours', a box test, and
+  a blend over its four samples where the stencil passes. A decal the size of a scorch mark (a
+  few thousand pixels) is nothing to count; what costs is coverage.
+- **The first decal costs the split** (the samples stored between the passes and the depth
+  resolved, 0.14 ms in "The depth read") and its own layer.
+- **The stencil's own cost is not measured apart**: orbit with no decals (4.18 ms above) draws
+  into D32F and S8 and writes the stencil in its opaque pass.

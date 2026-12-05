@@ -56,14 +56,18 @@ void count_in(RenderWorld3& w, u32 group) {
     if (g.pipeline == kR3PipeBlend) w.blended_dirty = true;
 }
 
-// The group of a mesh slot and a material row: found, or made. A mesh that is gone (kNone)
-// still has a group, which draws nothing.
-u32 group_for(RenderWorld3& w, u32 mesh, u32 material) {
-    u64 key = ((u64)mesh << 32) | material;
+// A group's key: its mesh slot, whether it takes decals (3D slice 5), its material row.
+u64 group_key(u32 mesh, u32 material, bool no_decals) { return ((u64)mesh << 32) | (no_decals ? 0x80000000ull : 0ull) | material; }
+
+// The group of a mesh slot and a material row, taking decals or not: found, or made. A mesh that
+// is gone (kNone) still has a group, which draws nothing.
+u32 group_for(RenderWorld3& w, u32 mesh, u32 material, bool no_decals) {
+    u64 key = group_key(mesh, material, no_decals);
     if (u32* g = w.group_of.find(key)) return *g;
     Group3 g;
     g.mesh = mesh;
     g.material = material;
+    g.no_decals = no_decals;
     g.pipeline = rw3_pipeline_of(w.materials.items[material].desc, w.meshes.is_alive(mesh) ? w.meshes.items[mesh].format : 0);
     u32 id = w.groups.len;
     w.groups.push(g);
@@ -131,7 +135,7 @@ bool rw3_init(RenderWorld3& w, Allocator* general) {
     w.free_qvertices.alloc = w.retiring_qvertices.alloc = general;
     w.groups.alloc = w.draw_order.alloc = general;
     w.debug_lines.alloc = general;
-    w.blended.alloc = w.particles.alloc = w.particle_runs.alloc = w.particle_items.alloc = general;
+    w.blended.alloc = w.particles.alloc = w.particle_runs.alloc = w.particle_items.alloc = w.decals.alloc = general;
     w.instance_dirty.alloc = w.material_dirty.alloc = w.mesh_dirty.alloc = general;
     if (!w.meshes.init(kR3MaxMeshes, general->tag) || !w.materials.init(kR3MaxMaterials, general->tag) ||
         !w.instances.init(kR3MaxInstances, general->tag) || !w.lights.init(kR3MaxLights, general->tag))
@@ -156,7 +160,7 @@ void rw3_free(RenderWorld3& w) {
     w.free_qvertices.free(); w.retiring_qvertices.free();
     w.groups.free(); w.draw_order.free();
     w.debug_lines.free();
-    w.blended.free(); w.particles.free(); w.particle_runs.free(); w.particle_items.free();
+    w.blended.free(); w.particles.free(); w.particle_runs.free(); w.particle_items.free(); w.decals.free();
     w.instance_dirty.free(); w.material_dirty.free(); w.mesh_dirty.free();
 }
 
@@ -242,7 +246,7 @@ void rw3_mesh_destroy(RenderWorld3& w, Handle mesh) {
     // Its groups stop drawing, and a mesh made later in the slot gets groups of its own.
     for (u32 g = 0; g < w.groups.len; ++g) {
         if (w.groups[g].mesh != slot) continue;
-        w.group_of.remove(((u64)slot << 32) | w.groups[g].material);
+        w.group_of.remove(group_key(slot, w.groups[g].material, w.groups[g].no_decals));
         w.groups[g].mesh = kNone;
         w.groups_dirty = w.draws_dirty = true;
     }
@@ -288,7 +292,7 @@ void rw3_material_destroy(RenderWorld3& w, Handle material) {
         RenderInstance3& in = w.instances.items[i];
         if (in.gpu.material != row) continue;
         in.gpu.material = 0;
-        regroup(w, i, group_for(w, w.groups[in.group].mesh, 0));
+        regroup(w, i, group_for(w, w.groups[in.group].mesh, 0, w.groups[in.group].no_decals));
     }
     w.materials.destroy(material);
     mark(w.material_dirty, row);
@@ -319,7 +323,7 @@ void rw3_apply(RenderWorld3& w, Span<const Mesh3Delta> deltas) {
         case Mesh3DeltaKind::Set: {
             const RenderMesh3State& st = d.state;
             u32 material = rw3_material_row_of(w, st.material);
-            u32 group = group_for(w, rw3_mesh_slot_of(w, st.mesh), material);
+            u32 group = group_for(w, rw3_mesh_slot_of(w, st.mesh), material, !st.decals);
             u32 slot;
             RenderInstance3* in;
             if (u32* found = w.instance_of_entity.find(d.entity)) {
@@ -402,6 +406,7 @@ bool draw_before(const RenderWorld3& w, u32 a, u32 b) {
     const Group3& x = w.groups[a];
     const Group3& y = w.groups[b];
     if (x.pipeline != y.pipeline) return x.pipeline < y.pipeline;
+    if (x.no_decals != y.no_decals) return !x.no_decals; // those that take decals first
     if (x.material != y.material) return x.material < y.material;
     if (x.mesh != y.mesh) return x.mesh < y.mesh;
     return a < b;
@@ -418,11 +423,13 @@ void rw3_build_draws(RenderWorld3& w) {
         for (u32 j = i; j > 0 && draw_before(w, w.draw_order[j], w.draw_order[j - 1]); --j) {
             u32 t = w.draw_order[j]; w.draw_order[j] = w.draw_order[j - 1]; w.draw_order[j - 1] = t;
         }
-    for (u32 p = 0; p < kR3Pipelines; ++p) w.pipeline_first[p] = w.pipeline_count[p] = 0;
+    for (u32 p = 0; p < kR3Pipelines; ++p) w.pipeline_first[p] = w.pipeline_count[p] = w.pipeline_decals[p] = 0;
     for (u32 i = 0; i < w.draw_order.len; ++i) {
-        u32 p = w.groups[w.draw_order[i]].pipeline;
+        const Group3& g = w.groups[w.draw_order[i]];
+        u32 p = g.pipeline;
         if (!w.pipeline_count[p]) w.pipeline_first[p] = i;
         ++w.pipeline_count[p];
+        if (!g.no_decals) ++w.pipeline_decals[p];
     }
     w.draws_dirty = false;
 }
@@ -615,6 +622,48 @@ void rw3_particles(RenderWorld3& w, Span<const ParticleRun3> runs, Span<const Pa
     }
     w.particles_dropped = dropped;
     if (w.particles.len || particles.len) ++w.version; // the CPU renderer's picture moves with them
+}
+
+void rw3_decals(RenderWorld3& w, Span<const RenderDecal3> decals) {
+    w.decals.clear();
+    w.decals_multiply = 0;
+    u32 n = decals.len < kR3MaxDecals ? (u32)decals.len : kR3MaxDecals;
+    u32 dropped = (u32)decals.len - n;
+    // The multiply ones first, then the alpha ones, each in the order given: a backend draws them
+    // by two pipelines, one after the other.
+    for (u32 pass = 0; pass < 2; ++pass)
+        for (u32 i = 0; i < n; ++i) {
+            const RenderDecal3& d = decals[i];
+            if ((d.blend == DecalBlend3::Multiply) != (pass == 0)) continue;
+            affine3 to_world = affine3_trs(d.placement);
+            affine3 to_local = inverse(to_world);
+            GpuDecal3 g{};
+            const affine3* xs[2] = {&to_local, &to_world};
+            f32* rows[2] = {g.to_local, g.to_world};
+            for (u32 k = 0; k < 2; ++k) { // three rows of a 3x4 matrix: column j of m is where axis j goes
+                const affine3& x = *xs[k];
+                f32* r = rows[k];
+                r[0] = x.m.x.x; r[1] = x.m.y.x; r[2]  = x.m.z.x; r[3]  = x.t.x;
+                r[4] = x.m.x.y; r[5] = x.m.y.y; r[6]  = x.m.z.y; r[7]  = x.t.y;
+                r[8] = x.m.x.z; r[9] = x.m.y.z; r[10] = x.m.z.z; r[11] = x.t.z;
+            }
+            for (u32 k = 0; k < 4; ++k) g.uv[k] = d.uv[k];
+            g.color[0] = d.color.r; g.color[1] = d.color.g; g.color[2] = d.color.b; g.color[3] = d.color.a;
+            g.material = rw3_material_row_of(w, d.material);
+            g.flags = (pass == 0 ? 1u : 0u) | (d.lit && pass == 1 ? 2u : 0u) | (d.round ? 4u : 0u) | (d.height_fade ? 8u : 0u);
+            g.view_mask = d.view_mask;
+            f32 a0 = d.fade_start, a1 = d.fade_end > d.fade_start + 1e-3f ? d.fade_end : d.fade_start + 1e-3f;
+            g.fade[0] = cos(a0);
+            g.fade[1] = cos(a1);
+            w.decals.push(g);
+            if (pass == 0) ++w.decals_multiply;
+        }
+    if (dropped && (!w.decals_told_at || w.frame >= w.decals_told_at + 60)) {
+        KV_WARN("render3", "%u decals past the %u a frame draws: not drawn", dropped, kR3MaxDecals);
+        w.decals_told_at = w.frame ? w.frame : 1;
+    }
+    w.decals_dropped = dropped;
+    if (w.decals.len || decals.len) ++w.version; // the CPU renderer's picture moves with them
 }
 
 void rw3_build_blended(RenderWorld3& w) {

@@ -151,6 +151,10 @@ struct RenderMesh3State {
     f32        uv[4] = {0.0f, 0.0f, 1.0f, 1.0f};
     kv::color  tint{1.0f, 1.0f, 1.0f, 1.0f};
     f32        pivot[2] = {0.5f, 0.5f};
+    // Whether decals land on it (3D slice 5): false marks its pixels in the stencil as the opaque
+    // pass draws it, and the decal pass leaves them alone (the hero's boots under a blob shadow).
+    // Opaque and cut-out instances only: blended ones never take decals.
+    bool       decals = true;
 };
 
 enum class Mesh3DeltaKind : u8 { Tick, Set, Remove };
@@ -231,6 +235,32 @@ struct ParticleRun3 {
     // Meters over which its quads fade out where they near the opaque behind them, by the view's
     // depth (3D slice 5: soft particles); 0: cut off hard where they meet it.
     f32             soft = 0.0f;
+};
+
+// ---- decals (3D slice 5) --------------------------------------------------------------
+// What decal3 hands the renderer each frame: every decal to draw, replacing the last frame's
+// whole. A decal is a box in the world (its placement: the box's center, turn and size, a unit
+// box scaled) that projects its texture down its -y onto the opaque surfaces inside it, after the
+// opaque and before the sky and the blended list. Blended surfaces, billboards drawn blended and
+// particles never take decals; an instance whose RenderMesh3State::decals is false does not either.
+
+// Alpha: laid over the surface (premultiplied), lit by the view's ambient and suns when `lit`,
+// fogged. Multiply: the surface times its color, unlit, fading to white in fog (a shadow, a stain).
+enum class DecalBlend3 : u8 { Alpha, Multiply };
+
+struct RenderDecal3 {
+    Placement3 placement;                      // the box: its scale the box's size, projecting down its -y
+    Handle     material;                       // render3's: its base color map and base color; null: white
+    f32        uv[4] = {0.0f, 0.0f, 1.0f, 1.0f}; // the texture's rect it shows (x, y, width, height); u along the box's +x, v along its +z
+    kv::color  color{1.0f, 1.0f, 1.0f, 1.0f};  // linear, times the texel; its alpha the decal's strength
+    DecalBlend3 blend = DecalBlend3::Alpha;
+    // The angle fade, radians between the surface's normal and the box's +y: whole up to
+    // `fade_start`, gone at `fade_end` (a decal on a floor that reaches a wall leaves the wall alone).
+    f32        fade_start = 1.0f, fade_end = 1.4f;
+    bool       lit = true;                     // Alpha only
+    bool       round = false;                  // its texel a soft disc of the engine's, not the texture's (blob shadows)
+    bool       height_fade = false;            // fading from whole at the box's top to nothing at its bottom (blob shadows)
+    u32        view_mask = 0xFFFFFFFFu;
 };
 
 // ---- lights (3D slice 2) ---------------------------------------------------------------

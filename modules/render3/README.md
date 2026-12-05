@@ -102,8 +102,22 @@ cell's uv. The CPU renderer keys, sorts and draws them alike. A run with a soft 
 (`ParticleRun3::soft`, meters) fades its quads out where they near the opaque behind them, by
 their gap along the view's forward axis to the opaque depth at the pixel: soft particles.
 
+**Decals** (3D slice 5). `renderer3_decals` hands over the frame's decals (`RenderDecal3`,
+which decal3 sends): boxes that project a texture down their -y onto the opaque surfaces inside
+them. Each is drawn by its box's back faces, with no depth test, after the opaque and before the
+sky and the blended list, multiplied ones first. A pixel makes the opaque surface from the view's
+depth, drops it outside the box, takes a normal from the surface toward its nearer neighbour each
+way (for the angle fade and the light), and blends the texel in: `Alpha` premultiplied over,
+lit by the ambient and the suns and fogged; `Multiply` times the surface, unlit, white in fog.
+The world's depth has a stencil beside it (D32F and S8 where the device has them): an instance
+whose `RenderMesh3State::decals` is false (mesh3's `NoDecals3`) writes a bit there in the opaque
+pass, and the decals leave its pixels alone. A group takes decals or not as a whole, so a mesh
+and material drawn both ways is two groups. The CPU renderer draws the same after each tile's
+opaque shading, its normal the face of the triangle at the pixel. At most `kR3MaxDecals`
+(4,096).
+
 **The depth read** (3D slice 5). A frame with something that reads the opaque's depth (soft
-particles) draws each view in two passes on Vulkan: the opaque and cutout groups, whose depth
+particles, decals) draws each view in two passes on Vulkan: the opaque and cutout groups, whose depth
 (its resolve, under MSAA) is then made readable; then the sky and the blended list, which test
 it and write none while their fragments read it. A frame with no reader draws one pass, as
 before, its picture and cost unchanged. The CPU renderer has the depth already: each tile's
@@ -191,6 +205,7 @@ Header `korvid/render3/render3.h`:
 | `renderer3_view` | function | the view the next frames draw; null for none |
 | `renderer3_views` | function | the views the next frames draw, in order, at most `kR3MaxViews` (3D slice 5) |
 | `renderer3_particles` | function | the frame's particles and their runs (3D slice 5), replacing the last call's |
+| `renderer3_decals` | function | the frame's decals (3D slice 5), replacing the last call's |
 | `renderer3_debug_lines` | function | lines the next frame draws in every view, then forgets (dev and debug builds; `debug3` hands its shapes over through it) |
 | `renderer3_stats`, `Render3Stats` | function, record | instances, groups, draws, meshes, materials, lights, rows uploaded |
 

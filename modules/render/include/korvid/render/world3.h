@@ -43,6 +43,8 @@ constexpr u32 kR3MaxRuns      = 1u << 12; // particle runs a frame
 constexpr u32 kR3ItemParticle = 0x80000000u; // a blended item code: a particle's (or a run's, with kR3ItemGroup)
 constexpr u32 kR3ItemGroup    = 0x40000000u;
 constexpr u32 kR3ItemIndex    = 0x3FFFFFFFu;
+constexpr u32 kR3MaxDecals    = 4096;        // decals a frame (3D slice 5); past it, not drawn
+constexpr u32 kR3StencilNoDecals = 1;        // the stencil bit an instance that takes no decals writes
 
 struct GpuInstance3 {
     f32 prev_pos[4];   // xyz; at the start of the stamped tick
@@ -86,6 +88,20 @@ struct GpuParticleRun3 {
     f32 pivot[4];                      // xy: the quad's center from the particle, in widths and lengths; z its soft distance (m); w unused
 };
 static_assert(sizeof(GpuParticleRun3) == 80, "std430 particle run");
+
+// A decal as the GPU reads it (3D slice 5): the box's world-to-local and local-to-world as three
+// rows of a 3x4 matrix each (local: the unit box, [-0.5, 0.5] each way), its uv rect, its color,
+// its material row, its flags, its mask, and its angle fade as cosines.
+struct GpuDecal3 {
+    f32 to_local[12];
+    f32 to_world[12];
+    f32 uv[4];
+    f32 color[4];      // linear; alpha its strength
+    u32 material, flags, view_mask; // flags: bit 0 multiply, bit 1 lit, bit 2 round, bit 3 height fade
+    f32 pad;
+    f32 fade[4];       // cos(fade_start), cos(fade_end); zw unused
+};
+static_assert(sizeof(GpuDecal3) == 160, "std430 decal row");
 
 struct GpuMaterial3 {
     f32 base_color[4]; // linear
@@ -197,6 +213,7 @@ struct Group3 {
     u32 mesh = 0, material = 0; // slots
     u32 pipeline = 0;
     u32 live = 0;               // instances in it now
+    bool no_decals = false;     // its instances take no decals (3D slice 5): drawn writing the stencil's bit
 };
 
 // A run of the geometry arrays, and when it was let go of (the frame count): reused once the
@@ -232,6 +249,9 @@ struct RenderWorld3 {
     // again only when a group's count goes to or from zero, or a material's pipeline moves.
     Array<u32>     draw_order;
     u32            pipeline_first[kR3Pipelines] = {}, pipeline_count[kR3Pipelines] = {};
+    // Of each pipeline's groups, how many take decals: drawn first; the rest write the stencil's
+    // kR3StencilNoDecals bit (3D slice 5).
+    u32            pipeline_decals[kR3Pipelines] = {};
     bool           draws_dirty = true;
 
     Array<u64>     instance_dirty;     // bit per row
@@ -271,6 +291,11 @@ struct RenderWorld3 {
     Array<u32>             particle_items;
     u32                    particles_dropped = 0;
     u32                    soft_runs = 0;         // runs with a soft distance: the world pass reads the depth for them
+    // The frame's decals (3D slice 5): set whole by rw3_decals, the multiply ones first.
+    Array<GpuDecal3>       decals;
+    u32                    decals_multiply = 0;
+    u32                    decals_dropped = 0;
+    u64                    decals_told_at = 0;
     u64                    particles_told_at = 0; // the frame the dropped particles were last logged (once a second at most)
     u32            frames_in_flight = 2;
     Array<DebugLine3> debug_lines;     // drawn by the next frame with a view, then cleared (dev and debug builds)
@@ -322,6 +347,12 @@ void rw3_build_blended(RenderWorld3& w);
 // The frame's particles (3D slice 5): copied, clamped to kR3MaxParticles and kR3MaxRuns; each
 // particle's `run` set; the runs' materials resolved to rows; their blended items made.
 void rw3_particles(RenderWorld3& w, Span<const ParticleRun3> runs, Span<const Particle3> particles);
+// The frame's decals (3D slice 5): copied, at most kR3MaxDecals (the rest logged and left out),
+// the multiply ones first, each kind in the order given; materials resolved to rows.
+void rw3_decals(RenderWorld3& w, Span<const RenderDecal3> decals);
+// Whether this frame reads the opaque's depth (soft particles, decals): a backend splits each
+// view's pass around it.
+inline bool rw3_reads_depth(const RenderWorld3& w) { return w.soft_runs > 0 || w.decals.len > 0; }
 // The blended items a view sorts: the blended instances', then the particles'.
 inline u32 rw3_blend_items(const RenderWorld3& w) {
     u32 n = w.blended.len + w.particle_items.len;

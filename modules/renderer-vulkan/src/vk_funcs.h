@@ -102,6 +102,7 @@
     X(vkCmdPushConstants)                          \
     X(vkCmdSetViewport)                            \
     X(vkCmdSetScissor)                             \
+    X(vkCmdSetStencilReference)                    \
     X(vkCmdDraw)                                   \
     X(vkCmdDrawIndirect)                           \
     X(vkCmdDrawIndexedIndirect)                    \

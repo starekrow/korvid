@@ -23,6 +23,7 @@
 // emitter's sort forced, for what particles cost (3D slice 5).
 #include "korvid/orbit/module.h"
 #include "korvid/camera3/camera3.h"
+#include "korvid/decal3/module.h"
 #include "korvid/particle3/module.h"
 #include "korvid/core/engine.h"
 #include "korvid/core/format.h"
@@ -70,6 +71,7 @@ struct Game {
     bool   blended = false; // --blended
     u32    particles = 0;   // --particles
     f32    soft = 0.0f;     // --soft: the fountain's soft distance, meters
+    u32    decals = 0;      // --decals: layers of decals over the whole floor (3D slice 5's cost by coverage)
     bool   made = false;
     Handle brazier;                     // the model (an asset)
     u32    brazier_generation = ~0u;    // the one spawned
@@ -275,6 +277,17 @@ void make_scene(TickContext& ctx, Game& g) {
         Handle fx = particle3_effect_create(*ctx.engine, d);
         particle3_play(*ctx.engine, fx, placement3_at(point3{0, 0.5f, -6.0f}), 1); // it loops: it plays on
     }
+    // --decals: N decals each over the whole floor, alternately alpha and multiply, faint: N
+    // layers of the screen's floor for the decal pass (3D slice 5, the cost by coverage).
+    if (g.decals) {
+        decal3_set_cap(*ctx.engine, g.decals);
+        for (u32 i = 0; i < g.decals; ++i) {
+            Decal3 d;
+            d.blend = i & 1 ? DecalBlend3::Multiply : DecalBlend3::Alpha;
+            d.color = i & 1 ? color_rgba(0.9f, 0.95f, 1.0f, 0.1f) : color_rgba(0.5f, 0.6f, 0.9f, 0.05f);
+            decal3_spawn(*ctx.engine, d, placement3_at(point3{0, 0, 0}, quat{}, vec3{2 * kArena, 1.0f, 2 * kArena}));
+        }
+    }
     g.made = true;
     KV_INFO("orbit", "%s. F8 flies the free camera (dev builds).%s%s", g.demo ? "Demo: the player walks itself" : "Arrows walk",
             g.bench ? " Bench boxes bob behind the north wall." : "", g.lights ? " Lights wander the arena." : "");
@@ -434,6 +447,10 @@ bool orbit_startup(Engine& engine, ModuleInstance& self) {
     if (const char* n = frameloop_option(engine, "--soft")) {
         f32 v = strtof(n, nullptr);
         g->soft = v > 0.0f ? v : 0.0f;
+    }
+    if (const char* n = frameloop_option(engine, "--decals")) {
+        long v = strtol(n, nullptr, 10);
+        g->decals = v < 0 ? 0 : v > 4096 ? 4096 : (u32)v;
     }
     if (const char* n = frameloop_option(engine, "--particle-sort"))
         particle3_sort_override(engine, !strcmp(n, "each") ? ParticleSort3::Each : !strcmp(n, "group") ? ParticleSort3::Group : ParticleSort3::Auto);

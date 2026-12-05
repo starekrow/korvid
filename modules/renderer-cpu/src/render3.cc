@@ -51,6 +51,7 @@ struct Cpu3Lit {
     u32  material = 0, slot = 0;
     bool back = false; // seen from behind (two-sided): the normal turned
     f32  soft = 0.0f;  // a soft particle's distance (3D slice 5): it fades where it nears the opaque behind it
+    bool no_decals = false; // its group takes no decals (3D slice 5): a GPU's stencil bit
 };
 
 struct Cpu3 {
@@ -90,6 +91,7 @@ struct Cpu3 {
     u32            opaque_tris = 0;    // `tris` before the blended ones' (3D slice 5)
     Array<u32>     blend_counts, blend_items; // each tile's blended triangles, in the sorted order
     Array<affine3> placed;             // each visible row's world transform, by its place in `order`
+    Array<i32>     decal_rects;        // each decal's pixels in the view, x0 y0 x1 y1 (3D slice 5); empty when it shows none
 #if KV_DEV
     Array<DebugLine3> lines;           // this frame's debug lines, taken from the world
 #endif
@@ -643,6 +645,7 @@ void setup(Renderer* r, Cpu3& s, bool fast) {
         // Its palette is the frame's (render/world3.h): a row resolved at the frame's begin
         // whose joints run past the palette is drawn as cooked.
         bool skinned = (g.flags & kR3Skinned) && mesh.skinned && g.palette < w.palette.len && w.qskin.len >= mesh.first_vertex + mesh.vertex_count;
+        const u32 first_lit = s.lit.len;
         for (u32 i = 0; i + 2 < mesh.index_count; i += 3) {
             ClipVert v[3];
             for (u32 j = 0; j < 3; ++j) {
@@ -711,6 +714,7 @@ void setup(Renderer* r, Cpu3& s, bool fast) {
             }
             setup_tri(s, v, cm, row, k);
         }
+        if (grp.no_decals) for (u32 i = first_lit; i < s.lit.len; ++i) s.lit[i].no_decals = true;
     }
     if (s.opaque_rows >= s.order.len) s.opaque_tris = s.tris.len;
 }
@@ -1120,6 +1124,154 @@ void blend_tile(const Renderer* r, const Cpu3& s, const Cpu3Frame& frame, const 
         }
 }
 
+// The view's fog over a surface at `p` (mesh3.slang's fog_amount).
+f32 fog_amount(const Cpu3& s, vec3 p) {
+    const GpuView3& b = s.block;
+    u32 mode = (u32)b.fog[3];
+    if (mode == 0) return 0.0f;
+    vec3 to = p - s.camera;
+    f32 d = s.ortho ? fabs(dot(to, s.forward)) : length(to);
+    return mode == 1 ? clampf((d - b.fog[0]) / (b.fog[1] - b.fog[0]), 0.0f, 1.0f)
+         : mode == 2 ? 1.0f - exp(-d * b.fog[2])
+                     : 1.0f - exp(-(d * b.fog[2]) * (d * b.fog[2]));
+}
+
+// Each decal's pixels in the view (3D slice 5): its box's corners projected, the whole view
+// where one is behind the camera; and its material made, for the tiles to read.
+void decal_rects(const Renderer* r, Cpu3& s) {
+    const RenderWorld3& w = s.world;
+    s.decal_rects.clear();
+    s.decal_rects.resize_fill(w.decals.len * 4, 0);
+    const f32 vw = (f32)(s.rect.x1 - s.rect.x0), vh = (f32)(s.rect.y1 - s.rect.y0);
+    for (u32 i = 0; i < w.decals.len; ++i) {
+        const GpuDecal3& d = w.decals[i];
+        if (!(d.view_mask & s.v->view_mask)) continue;
+        material3(r, s, d.material, s.fast);
+        f32 lo[2] = {1e30f, 1e30f}, hi[2] = {-1e30f, -1e30f};
+        bool whole = false;
+        for (u32 c = 0; c < 8 && !whole; ++c) {
+            vec3 l{(c & 1) ? 0.5f : -0.5f, (c & 2) ? 0.5f : -0.5f, (c & 4) ? 0.5f : -0.5f};
+            const f32* m = d.to_world;
+            vec4 p{m[0] * l.x + m[1] * l.y + m[2] * l.z + m[3], m[4] * l.x + m[5] * l.y + m[6] * l.z + m[7], m[8] * l.x + m[9] * l.y + m[10] * l.z + m[11], 1.0f};
+            vec4 cp = s.view_proj * p;
+            if (cp.w <= 1e-6f) { whole = true; break; }
+            f32 sx = (f32)s.rect.x0 + (cp.x / cp.w * 0.5f + 0.5f) * vw, sy = (f32)s.rect.y0 + (cp.y / cp.w * 0.5f + 0.5f) * vh;
+            lo[0] = minf(lo[0], sx); lo[1] = minf(lo[1], sy);
+            hi[0] = maxf(hi[0], sx); hi[1] = maxf(hi[1], sy);
+        }
+        i32* o = &s.decal_rects[i * 4];
+        o[0] = whole ? (i32)s.rect.x0 : (i32)kv::floor(lo[0]) - 1;
+        o[1] = whole ? (i32)s.rect.y0 : (i32)kv::floor(lo[1]) - 1;
+        o[2] = whole ? (i32)s.rect.x1 : (i32)kv::floor(hi[0]) + 2;
+        o[3] = whole ? (i32)s.rect.y1 : (i32)kv::floor(hi[1]) + 2;
+        o[0] = o[0] > (i32)s.rect.x0 ? o[0] : (i32)s.rect.x0;
+        o[1] = o[1] > (i32)s.rect.y0 ? o[1] : (i32)s.rect.y0;
+        o[2] = o[2] < (i32)s.rect.x1 ? o[2] : (i32)s.rect.x1;
+        o[3] = o[3] < (i32)s.rect.y1 ? o[3] : (i32)s.rect.y1;
+    }
+}
+
+// The decals over a tile's opaque (3D slice 5), as mesh3.slang's fs_decal and its two blends:
+// the multiplied first, then the alpha ones, in the world's order. A pixel's surface is made from
+// its depth (the samples' nearest, as a GPU's resolve); its normal is the face of the triangle at
+// that sample (a GPU's change across the pixel, without the quad's seams). Under samples, the
+// decal reaches the share of them whose surface takes decals.
+void decal_tile(const Renderer*, const Cpu3& s, u32 tx, u32 ty, u32 tw, u32 th) {
+    const RenderWorld3& w = s.world;
+    const GpuView3& b = s.block;
+    const u32 ns = s.samples;
+    f32* color = (f32*)s.color.data;
+    const f32* depth = (const f32*)s.depth.data;
+    const f32* vd = (const f32*)s.vis_depth.data;
+    const u32* vt = (const u32*)s.vis_tri.data;
+    const CpuLuts& lut = cpu_luts();
+    const f32 vw = (f32)(s.rect.x1 - s.rect.x0), vh = (f32)(s.rect.y1 - s.rect.y0);
+    for (u32 i = 0; i < w.decals.len; ++i) {
+        const GpuDecal3& d = w.decals[i];
+        const i32* rc = &s.decal_rects[i * 4];
+        i32 x0 = rc[0] > (i32)tx ? rc[0] : (i32)tx, x1 = rc[2] < (i32)(tx + tw) ? rc[2] : (i32)(tx + tw);
+        i32 y0 = rc[1] > (i32)ty ? rc[1] : (i32)ty, y1 = rc[3] < (i32)(ty + th) ? rc[3] : (i32)(ty + th);
+        if (x0 >= x1 || y0 >= y1) continue;
+        const Cpu3Mat& m = s.mats[d.material < s.mats.len ? d.material : 0];
+        const f32* tl = d.to_local;
+        vec3 up = normalize(vec3{d.to_world[1], d.to_world[5], d.to_world[9]});
+        const bool multiply = d.flags & 1u, lit = d.flags & 2u, round = d.flags & 4u, height = d.flags & 8u;
+        for (i32 y = y0; y < y1; ++y)
+            for (i32 x = x0; x < x1; ++x) {
+                usize px = (usize)y * s.ww + (usize)x;
+                f32 z = depth[px];
+                if (z <= 0.0f) continue; // reverse-Z: nothing drawn there
+                vec4 h = s.inv_view_proj * vec4{((f32)x + 0.5f - (f32)s.rect.x0) / vw * 2.0f - 1.0f, ((f32)y + 0.5f - (f32)s.rect.y0) / vh * 2.0f - 1.0f, z, 1.0f};
+                vec3 p{h.x / h.w, h.y / h.w, h.z / h.w};
+                vec3 local{tl[0] * p.x + tl[1] * p.y + tl[2] * p.z + tl[3], tl[4] * p.x + tl[5] * p.y + tl[6] * p.z + tl[7],
+                           tl[8] * p.x + tl[9] * p.y + tl[10] * p.z + tl[11]};
+                if (fabs(local.x) > 0.5f || fabs(local.y) > 0.5f || fabs(local.z) > 0.5f) continue;
+                // The samples that take it, and the nearest one's triangle.
+                u32 takes = 0, tri = kCpu3NoTri;
+                f32 near = -1.0f;
+                for (u32 k = 0; k < ns; ++k) {
+                    u32 t = vt[px * ns + k];
+                    if (t == kCpu3NoTri || !s.lit[t].no_decals) ++takes;
+                    if (vd[px * ns + k] > near) { near = vd[px * ns + k]; tri = t; }
+                }
+                if (!takes) continue;
+                vec3 n = -s.forward;
+                if (tri != kCpu3NoTri) {
+                    const Cpu3Tri& t = s.tris[tri];
+                    const Cpu3Lit& l = s.lit[tri];
+                    vec3 c[3];
+                    for (u32 j = 0; j < 3; ++j) c[j] = vec3{l.a[j][4], l.a[j][5], l.a[j][6]} * (1.0f / t.iw[j]);
+                    vec3 f = cross(c[1] - c[0], c[2] - c[0]);
+                    f32 fl = length(f);
+                    if (fl > 1e-20f) n = f * (1.0f / fl);
+                }
+                vec3 to_eye = s.ortho ? -s.forward : s.camera - p;
+                if (dot(n, to_eye) < 0.0f) n = -n;
+                f32 fade = clampf((dot(n, up) - d.fade[1]) / (d.fade[0] - d.fade[1]), 0.0f, 1.0f);
+                f32 texel[4] = {1, 1, 1, 1};
+                if (round) {
+                    f32 t = clampf(1.0f - sqrt(local.x * local.x + local.z * local.z) * 2.0f, 0.0f, 1.0f);
+                    texel[3] = t * t * (3.0f - 2.0f * t);
+                } else if (m.tex[0]) {
+                    cpu3_sample0(m.tex[0]->base, m.smp[0].mag, m.smp[0].wrap_s, m.smp[0].wrap_t, lut, d.uv[0] + (local.x + 0.5f) * d.uv[2],
+                                 d.uv[1] + (local.z + 0.5f) * d.uv[3], texel);
+                }
+                const kv::color& bc = m.d->base_color;
+                f32 col[4] = {texel[0] * bc.r * d.color[0], texel[1] * bc.g * d.color[1], texel[2] * bc.b * d.color[2], texel[3] * bc.a * d.color[3]};
+                f32 a = clampf(col[3] * fade, 0.0f, 1.0f);
+                if (height) a *= clampf(local.y + 0.5f, 0.0f, 1.0f);
+                f32* out = color + px * 4;
+                const f32 share = (f32)takes / (f32)ns;
+                f32 fog = fog_amount(s, p);
+                if (multiply) {
+                    for (u32 q = 0; q < 3; ++q) {
+                        f32 mul = 1.0f + (col[q] - 1.0f) * a;
+                        mul = mul + (1.0f - mul) * fog;
+                        out[q] = out[q] + (out[q] * mul - out[q]) * share;
+                    }
+                    continue;
+                }
+                vec3 cc{col[0], col[1], col[2]}, light = cc;
+                if (lit) {
+                    vec3 amb{b.ambient[0], b.ambient[1], b.ambient[2]};
+                    if (b.ambient_up[3] > 0.5f) {
+                        vec3 g{b.ambient_ground[0], b.ambient_ground[1], b.ambient_ground[2]};
+                        f32 k = dot(n, vec3{b.ambient_up[0], b.ambient_up[1], b.ambient_up[2]}) * 0.5f + 0.5f;
+                        amb = g + (amb - g) * k;
+                    }
+                    light = vec3{amb.x * cc.x, amb.y * cc.y, amb.z * cc.z};
+                    for (u32 k = 0; k < b.suns; ++k) {
+                        f32 nl = clampf(dot(n, vec3{b.sun_dir[k][0], b.sun_dir[k][1], b.sun_dir[k][2]}), 0.0f, 1.0f) / KV_PI;
+                        light = light + vec3{cc.x * b.sun_color[k][0], cc.y * b.sun_color[k][1], cc.z * b.sun_color[k][2]} * nl;
+                    }
+                }
+                light = light + (vec3{b.fog_color[0], b.fog_color[1], b.fog_color[2]} - light) * fog;
+                f32 src[3] = {light.x * a, light.y * a, light.z * a};
+                for (u32 q = 0; q < 3; ++q) out[q] = out[q] + (src[q] + out[q] * (1.0f - a) - out[q]) * share;
+            }
+    }
+}
+
 struct World3Job {
     const Renderer* r;
     const Cpu3*     s;
@@ -1143,6 +1295,7 @@ void world_tiles(u32, u32 begin, u32 end, void* user) {
         u32 tw = tx1 - tx, th = ty1 - ty;
         cpu3_raster_tile(j.frame, j.items + j.starts[t], j.starts[t + 1] - j.starts[t], tx, ty, tw, th);
         shade_tile(j.r, *j.s, tx, ty, tw, th);
+        if (j.s->world.decals.len) decal_tile(j.r, *j.s, tx, ty, tw, th);
         if (j.blend_starts[t + 1] > j.blend_starts[t])
             blend_tile(j.r, *j.s, j.frame, j.blend_items + j.blend_starts[t], j.blend_starts[t + 1] - j.blend_starts[t], tx, ty, tw, th);
     }
@@ -1294,6 +1447,7 @@ bool world(Renderer* r, Cpu3& s, const RenderView& view) {
         for (u32 f = 0; f < 6; ++f) s.sky_faces[f] = s.v->env.sky == Sky3::Cubemap ? texture3(r, s, s.v->env.sky_faces[f]) : nullptr;
         cull(s, view.alpha);
         setup(r, s, fast);
+        decal_rects(r, s);
         raster_world(r, s);
     }
     s.drawn_key = key;
@@ -1400,7 +1554,7 @@ bool frame3(Renderer* r, FrameInFlight* f, const RenderView& view, Rc3Point at, 
     switch (at) {
     case Rc3Point::Destroy:
         free_buffers(r, *s);
-        s->tris.free(); s->bin_counts.free(); s->bin_items.free(); s->blend_counts.free(); s->blend_items.free(); s->order.free(); s->group_start.free(); s->placed.free();
+        s->tris.free(); s->bin_counts.free(); s->bin_items.free(); s->blend_counts.free(); s->blend_items.free(); s->order.free(); s->group_start.free(); s->placed.free(); s->decal_rects.free();
         s->lit.free(); s->texs.free(); s->tex_made.free(); s->mats.free(); s->mat_made.free(); s->lights.free(); s->inst_lights.free();
         rw3_free(s->world);
         s->~Cpu3();
@@ -1462,6 +1616,7 @@ RenderWorld3* r3_world(Renderer* r) {
     g_cpu3->bin_counts.alloc = g_cpu3->bin_items.alloc = g_cpu3->order.alloc = g_cpu3->group_start.alloc = a;
     g_cpu3->blend_counts.alloc = g_cpu3->blend_items.alloc = a;
     g_cpu3->placed.alloc = a;
+    g_cpu3->decal_rects.alloc = a;
     g_cpu3->lit.alloc = g_cpu3->texs.alloc = g_cpu3->tex_made.alloc = g_cpu3->mats.alloc = g_cpu3->mat_made.alloc = a;
     g_cpu3->lights.alloc = g_cpu3->inst_lights.alloc = a;
     g_cpu3->world.frames_in_flight = kFramesInFlight;

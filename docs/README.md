@@ -80,6 +80,7 @@ most.
 | [mesh3](../modules/mesh3/README.md) | The `Mesh3` component, its extract to the renderer, and shapes made in code. |
 | [billboard3](../modules/billboard3/README.md) | Sprites standing in the 3D world, facing the camera or turned about their up axis. |
 | [particle3](../modules/particle3/README.md) | Particles: emitters that spawn, move and fade quads, sorted with everything that blends; cosmetic. |
+| [decal3](../modules/decal3/README.md) | Decals projected onto the opaque world, spawned under a cap, and blob shadows; cosmetic. |
 | [render3](../modules/render3/README.md) | The 3D render interface: meshes, unlit materials, instances by delta, one view, the tonemaps. |
 | [camera3](../modules/camera3/README.md) | The 3D camera: following, orbiting, resolved at the frame's alpha; a free camera in dev builds. |
 | [debug3](../modules/debug3/README.md) | Lines, boxes, spheres and the rest in 3D, in dev and debug builds only. |

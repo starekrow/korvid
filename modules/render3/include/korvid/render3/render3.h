@@ -53,6 +53,13 @@ bool renderer3_palette_set(Renderer* r, Handle owner, u32 node, Span<const affin
 // particles, or the run whole, join each view's blended list.
 void renderer3_particles(Renderer* r, Span<const ParticleRun3> runs, Span<const Particle3> particles);
 
+// ---- decals (3D slice 5) --------------------------------------------------------------
+// The frame's decals (types3.h's RenderDecal3), replacing the last call's whole: decal3 calls it
+// once a frame. Copied; at most kR3MaxDecals (render/world3.h), the rest logged and left out.
+// Drawn after the opaque, onto the opaque surfaces in each box, before the sky and the blended
+// list: the multiply ones, then the alpha ones, each kind in the order given.
+void renderer3_decals(Renderer* r, Span<const RenderDecal3> decals);
+
 // ---- point lights (3D slice 2) --------------------------------------------------------
 // Written by deltas as instances are (types3.h, Light3Delta); light3 turns components into
 // them. The view's own light (the ambient, the directional lights), fog and sky are View3's.

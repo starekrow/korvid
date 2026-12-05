@@ -36,6 +36,7 @@
 #include "korvid/math/math3.h"
 #include "korvid/patherizer/patherizer.h"
 #include "korvid/core/memory.h"
+#include "korvid/decal3/module.h"
 #include <string.h>
 
 namespace kv {
@@ -48,6 +49,7 @@ constexpr f32 kPi     = 3.14159265358979f;
 
 struct Gallery {
     u32 put_mask = 0xFFFFFFFFu; // the view mask put3 gives a mesh unless told one
+    bool put_no_decals = false; // put3's meshes take no decals (3D slice 5)
     Engine*     e = nullptr;
     HostWindow* window = nullptr;
     Renderer*   r = nullptr;
@@ -696,6 +698,7 @@ void put3(Gallery& g, Handle mesh, Handle material, const Placement3& p, u32 vie
     d.state.material = material;
     d.state.placement = p;
     d.state.view_mask = view_mask ? view_mask : g.put_mask;
+    d.state.decals = !g.put_no_decals;
     g.deltas3.push(d);
     g.live3.push(d.entity);
 }
@@ -724,6 +727,7 @@ void clear3(Gallery& g) {
     g.lights3.clear();
     renderer3_view(g.r, nullptr);
     renderer3_particles(g.r, Span<const ParticleRun3>{}, Span<const Particle3>{}); // 3D slice 5
+    renderer3_decals(g.r, Span<const RenderDecal3>{});
 }
 
 void flush3(Gallery& g) {
@@ -1595,6 +1599,73 @@ View3 scene_fog3(Gallery& g, Fog3 mode) {
     return v;
 }
 
+// Decals (3D slice 5) under the studio's light and a linear fog. On the floor at the left, a lit
+// red "F" and a brown stain multiplied in; on the wall, a lit cell of the sheet and a dark disc
+// multiplied, each box turned to project into it; on the staircase at the right, a yellow "F" and
+// a stain over the treads, gone from the risers by the angle fade. In front, three bodies with
+// blob shadows: a sphere floating (its shadow faint), a capsule standing that takes no decals (the
+// shadow on the floor alone), and one that takes them (its feet darkened too). Far back, under
+// the fog, an "F" faded to the fog's color and a stain faded to white.
+View3 scene_decals3(Gallery& g) {
+    Handle floor = lit3(g, "decals floor", color_rgba(0.62f, 0.6f, 0.56f), 0.0f, 0.9f);
+    Handle wall = lit3(g, "decals wall", color_rgba(0.5f, 0.52f, 0.58f), 0.0f, 0.9f);
+    Handle stone = lit3(g, "decals stairs", color_rgba(0.55f, 0.5f, 0.45f), 0.0f, 0.9f);
+    Handle body = lit3(g, "decals body", color_rgba(0.3f, 0.55f, 0.85f), 0.0f, 0.5f);
+    put3(g, g.plane, floor, placement3_at(point3{0, 0, -8}, quat{}, vec3{16, 1, 30}));
+    put3(g, g.box, wall, placement3_at(point3{-2.8f, 1.5f, -4.0f}, quat{}, vec3{6.0f, 3.0f, 0.4f}));
+    for (u32 i = 0; i < 4; ++i) {
+        f32 h = 0.3f * (f32)(i + 1);
+        put3(g, g.box, stone, placement3_at(point3{3.0f, h * 0.5f, -0.3f - 0.6f * (f32)i}, quat{}, vec3{2.0f, h, 0.6f}));
+    }
+    put3(g, g.sphere, body, placement3_at(point3{0.9f, 1.1f, 1.3f}, quat{}, vec3{0.6f, 0.6f, 0.6f}));
+    g.put_no_decals = true;
+    put3(g, g.capsule, body, placement3_at(point3{-0.5f, 0.6f, 1.6f}));
+    g.put_no_decals = false;
+    put3(g, g.capsule, body, placement3_at(point3{-1.9f, 0.6f, 1.6f}));
+    const Handle glyph = material3(g, "decals glyph", color_white(), g.glyph);
+    const Handle disc = material3(g, "decals disc", color_white(), g.disc);
+    const Handle sheet = material3(g, "decals sheet", color_white(), g.sheet, Filter3::Nearest);
+    const quat into_wall = quat_axis_angle(vec3_x(), KV_PI * 0.5f); // the box's +y toward the camera, projecting into the wall
+    auto decal = [](Handle m, point3 at, quat rot, vec3 size, color c, DecalBlend3 blend) {
+        RenderDecal3 d;
+        d.placement = placement3_at(at, rot, size);
+        d.material = m;
+        d.color = c;
+        d.blend = blend;
+        return d;
+    };
+    RenderDecal3 ds[12];
+    u32 n = 0;
+    ds[n++] = decal(glyph, point3{-2.6f, 0.0f, 0.2f}, quat_axis_angle(vec3_y(), 0.3f), vec3{1.4f, 0.6f, 1.4f}, color_rgba(0.9f, 0.15f, 0.1f), DecalBlend3::Alpha);
+    ds[n++] = decal(disc, point3{-1.1f, 0.0f, -0.6f}, quat{}, vec3{1.6f, 0.6f, 1.6f}, color_rgba(0.45f, 0.3f, 0.15f, 0.9f), DecalBlend3::Multiply);
+    ds[n] = decal(sheet, point3{-3.6f, 1.6f, -3.8f}, into_wall, vec3{1.2f, 0.6f, 1.2f}, color_white(), DecalBlend3::Alpha);
+    ds[n].uv[0] = 1.0f / 3.0f; ds[n].uv[2] = 1.0f / 3.0f; // the sheet's middle cell
+    ++n;
+    ds[n++] = decal(disc, point3{-1.5f, 1.4f, -3.8f}, into_wall, vec3{1.4f, 0.6f, 1.4f}, color_rgba(0.1f, 0.1f, 0.2f, 0.8f), DecalBlend3::Multiply);
+    ds[n++] = decal(glyph, point3{3.0f, 0.8f, -1.2f}, quat{}, vec3{1.6f, 2.0f, 2.4f}, color_rgba(1.0f, 0.85f, 0.1f), DecalBlend3::Alpha);
+    ds[n++] = decal(disc, point3{2.5f, 0.6f, -0.9f}, quat{}, vec3{1.2f, 1.6f, 1.2f}, color_rgba(0.4f, 0.25f, 0.1f, 0.9f), DecalBlend3::Multiply);
+    ds[n++] = decal(glyph, point3{2.9f, 0.0f, -9.0f}, quat{}, vec3{2.4f, 0.6f, 2.4f}, color_rgba(0.9f, 0.15f, 0.1f), DecalBlend3::Alpha);
+    ds[n++] = decal(disc, point3{0.9f, 0.0f, -8.0f}, quat{}, vec3{2.4f, 0.6f, 2.4f}, color_rgba(0.2f, 0.1f, 0.05f, 1.0f), DecalBlend3::Multiply);
+    BlobShadow3 blob;
+    blob.radius = 0.45f;
+    blob.strength = 0.7f;
+    blob.height = 2.0f;
+    ds[n++] = decal3_blob(blob, point3{0.9f, 0.8f, 1.3f});
+    ds[n++] = decal3_blob(blob, point3{-0.5f, 0.6f, 1.6f}); // from the capsules' middles: their lower halves in the box
+    ds[n++] = decal3_blob(blob, point3{-1.9f, 0.6f, 1.6f});
+    renderer3_decals(g.r, Span<const RenderDecal3>(ds, n));
+    View3 v = look(point3{0, 3.6f, 7.0f}, point3{0, 0.6f, -2.0f});
+    v.fov_y = 0.95f;
+    studio(v, 2.5f);
+    v.clear = true;
+    v.clear_color = color{0.62f, 0.66f, 0.72f, 1.0f};
+    v.env.fog = Fog3::Linear;
+    v.env.fog_color = color_rgba(0.62f, 0.66f, 0.72f);
+    v.env.fog_start = 6.0f;
+    v.env.fog_end = 24.0f;
+    return v;
+}
+
 // The sky: the gradient with a sharpened horizon, and a cubemap made here (each face its own
 // hue, a grid, a white border) seen across its edges, over a lit floor.
 Handle cube_face(Gallery& g, u32 face) {
@@ -1842,6 +1913,7 @@ int run(int argc, char** argv) {
             scene3("blend3", scene_blend3);
             scene3("billboard3", scene_billboard3);
             scene3("particles3", scene_particles3);
+            scene3("decals3", scene_decals3);
             // 3D slice 5: four views in one frame.
             if (want("views3")) {
                 clear(g); clear3(g); tick(g);

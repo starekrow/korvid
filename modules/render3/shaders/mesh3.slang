@@ -504,6 +504,128 @@ float4 fs_blend(MeshVaryings i, bool front : SV_IsFrontFace) : SV_Target {
     // Additive: its light added to what is behind, none of that taken away.
     return float4(c.rgb * a, (flags & 4u) != 0u ? 0.0 : a);
 }
+
+// ---- decals (3D slice 5) ---------------------------------------------------------------------
+// render/world3.h's GpuDecal3: a box that projects its texture down its -y onto the opaque.
+struct GpuDecal3 {
+    float4 to_local[3];   // world to the unit box, three rows of a 3x4 matrix
+    float4 to_world[3];
+    float4 uv;            // the texture's rect: x, y, width, height
+    float4 color;         // linear; alpha its strength
+    uint   material, flags, view_mask; // flags: 1 multiply, 2 lit, 4 round, 8 height fade
+    float  pad;
+    float4 fade;          // cos(fade start), cos(fade end)
+};
+[[vk::binding(29, 0)]] StructuredBuffer<GpuDecal3> gDecals;
+
+struct DecalVaryings {
+    float4 pos   : SV_Position;
+    float3 world : WORLD;
+    nointerpolation uint index : DECAL;
+};
+
+// The unit box's corners, and its twelve triangles wound counter-clockwise seen from outside.
+// The decal pipelines cull front faces: each box is drawn by its back faces with no depth test,
+// so a camera inside a box still draws it.
+static const uint kBoxIndices[36] = {0, 4, 6, 0, 6, 2, 1, 3, 7, 1, 7, 5, 0, 1, 5, 0, 5, 4,
+                                     2, 6, 7, 2, 7, 3, 0, 2, 3, 0, 3, 1, 4, 5, 7, 4, 7, 6};
+
+float3 row3(float4 r[3], float3 p) { return float3(dot(r[0].xyz, p) + r[0].w, dot(r[1].xyz, p) + r[1].w, dot(r[2].xyz, p) + r[2].w); }
+
+[shader("vertex")]
+DecalVaryings vs_decal(uint vid : SV_VertexID, uint iid : SV_InstanceID, uint base : SV_StartInstanceLocation) {
+    uint index = base + iid;
+    GpuDecal3 d = gDecals[index];
+    uint c = kBoxIndices[vid];
+    float3 local = float3((c & 1u) != 0u ? 0.5 : -0.5, (c & 2u) != 0u ? 0.5 : -0.5, (c & 4u) != 0u ? 0.5 : -0.5);
+    DecalVaryings o;
+    o.world = row3(d.to_world, local);
+    o.pos = (d.view_mask & gView[0].view_mask) != 0u ? clip_of(o.world) : float4(0.0, 0.0, 0.0, 0.0); // not this view's: nothing
+    o.index = index;
+    return o;
+}
+
+// How much of a surface at `world` the view's fog has taken (fogged()'s amount).
+float fog_amount(float3 world) {
+    GpuView3 v = gView[0];
+    uint mode = (uint)v.fog.w;
+    if (mode == 0u) return 0.0;
+    float3 to = world - v.camera.xyz;
+    float d = v.camera.w > 0.5 ? abs(dot(to, v.forward.xyz)) : length(to);
+    return mode == 1u ? saturate((d - v.fog.x) / (v.fog.y - v.fog.x))
+         : mode == 2u ? 1.0 - exp(-d * v.fog.z)
+                      : 1.0 - exp(-(d * v.fog.z) * (d * v.fog.z));
+}
+
+// The surface at a pixel of the view's depth, from its clip xy.
+float3 surface_at(GpuView3 v, float2 ndc, float depth) {
+    float4 h = v.inv_view_proj[0] * ndc.x + v.inv_view_proj[1] * ndc.y + v.inv_view_proj[2] * depth + v.inv_view_proj[3];
+    return h.xyz / h.w;
+}
+
+// A decal's pixel: the opaque surface there made from the view's depth (sample 0's, or the
+// samples' nearest, the resolve), dropped outside the box; its normal from the surface's change
+// toward its nearer neighbour each way (so a silhouette's pixel takes its own surface's), for
+// the angle fade and the light; its texel at level 0 of its map (or the soft
+// disc), times the material's color and the decal's. Multiply: the surface times it, fading to
+// white in fog. Alpha: premultiplied, lit by the ambient and the suns when it asks, fogged. Both
+// leave the target's alpha (the world's coverage) as it is.
+[shader("fragment")]
+float4 fs_decal(DecalVaryings i) : SV_Target {
+    GpuView3 v = gView[0];
+    GpuDecal3 d = gDecals[i.index];
+    int2 px = int2(i.pos.xy);
+    float depth = gDepth3.Load(int3(px, 0));
+    float4 c = clip_of(i.world);
+    float2 ndc = c.xy / c.w;
+    float2 step = float2(ddx_fine(ndc.x), ddy_fine(ndc.y)); // a pixel in clip xy; before any discard
+    if (depth <= 0.0) discard;                 // reverse-Z: nothing drawn there
+    float3 p = surface_at(v, ndc, depth);
+    float3 local = row3(d.to_local, p);
+    if (any(abs(local) > 0.5)) discard;
+    uint tw, th;
+    gDepth3.GetDimensions(tw, th);
+    int2 hi = int2((int)tw - 1, (int)th - 1);
+    float3 l = surface_at(v, ndc - float2(step.x, 0.0), gDepth3.Load(int3(clamp(px - int2(1, 0), int2(0, 0), hi), 0)));
+    float3 r = surface_at(v, ndc + float2(step.x, 0.0), gDepth3.Load(int3(clamp(px + int2(1, 0), int2(0, 0), hi), 0)));
+    float3 u = surface_at(v, ndc - float2(0.0, step.y), gDepth3.Load(int3(clamp(px - int2(0, 1), int2(0, 0), hi), 0)));
+    float3 b = surface_at(v, ndc + float2(0.0, step.y), gDepth3.Load(int3(clamp(px + int2(0, 1), int2(0, 0), hi), 0)));
+    float3 dx = dot(r - p, r - p) < dot(p - l, p - l) ? r - p : p - l;
+    float3 dy = dot(b - p, b - p) < dot(p - u, p - u) ? b - p : p - u;
+    float3 n = cross(dy, dx);
+    float nl = length(n);
+    n = nl > 1e-20 ? n / nl : -v.forward.xyz;
+    float3 to_eye = v.camera.w > 0.5 ? -v.forward.xyz : v.camera.xyz - p;
+    if (dot(n, to_eye) < 0.0) n = -n;
+    float3 up = normalize(float3(d.to_world[0].y, d.to_world[1].y, d.to_world[2].y));
+    float fade = saturate((dot(n, up) - d.fade.y) / (d.fade.x - d.fade.y));
+    GpuMaterial3 m = gMaterials3[d.material];
+    float4 texel;
+    if ((d.flags & 4u) != 0u) {
+        float t = saturate(1.0 - length(local.xz) * 2.0);
+        texel = float4(1.0, 1.0, 1.0, t * t * (3.0 - 2.0 * t));
+    } else if (m.maps[0].slot == 0u) {
+        texel = float4(1.0, 1.0, 1.0, 1.0);
+    } else {
+        float2 uv = d.uv.xy + float2(local.x + 0.5, local.z + 0.5) * d.uv.zw;
+        texel = gTextures[NonUniformResourceIndex(m.maps[0].slot)].SampleLevel(gSamplers3[NonUniformResourceIndex(m.maps[0].sampler)], uv, 0.0);
+    }
+    float4 col = texel * m.base_color * d.color;
+    float a = saturate(col.a * fade);
+    if ((d.flags & 8u) != 0u) a *= saturate(local.y + 0.5);
+    if ((d.flags & 1u) != 0u) {
+        float3 mul = lerp(float3(1.0, 1.0, 1.0), col.rgb, a);
+        return float4(lerp(mul, float3(1.0, 1.0, 1.0), fog_amount(p)), 1.0);
+    }
+    float3 light = col.rgb;
+    if ((d.flags & 2u) != 0u) {
+        float3 amb = v.ambient_up.w > 0.5 ? lerp(v.ambient_ground.rgb, v.ambient.rgb, dot(n, v.ambient_up.xyz) * 0.5 + 0.5) : v.ambient.rgb;
+        light = amb * col.rgb;
+        for (uint k = 0; k < v.suns; ++k) light += col.rgb * (saturate(dot(n, v.sun_dir[k].xyz)) / kPi) * v.sun_color[k].rgb;
+    }
+    light = lerp(light, v.fog_color.rgb, fog_amount(p));
+    return float4(light * a, a);
+}
 #endif
 
 struct MaskOut {

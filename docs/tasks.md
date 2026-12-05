@@ -76,6 +76,7 @@ the [module catalog](README.md#modules) has everything.
 - **Test two shapes against each other without the engine:** [math](../modules/math/README.md#quick-reference), `convex3`, `convex3_distance`, `convex3_cast`, `ray3_convex`
 - **Put sprites under or over the 3D world:** [render3](../modules/render3/README.md), `View3::layer`
 - **Make smoke, sparks or fire in 3D:** [particle3](../modules/particle3/README.md), `Emitter3Desc`, `Effect3`, `particle3_play`
+- **Put a scorch mark, a stain or a blob shadow on the 3D world:** [decal3](../modules/decal3/README.md), `Decal3`, `decal3_spawn`, `BlobShadow3`; [mesh3](../modules/mesh3/README.md), `NoDecals3`
 - **Stand a sprite in the 3D world (a tree, a character, an icon):** [billboard3](../modules/billboard3/README.md), `Billboard3`, `Billboard3Facing`
 - **Draw glass or anything see-through in 3D:** [render3](../modules/render3/README.md#behaviour-worth-knowing), `AlphaMode3::Blend`; [mesh3](../modules/mesh3/README.md), `SortBias3`
 - **Split the screen, or draw a minimap or a second view:** [camera3](../modules/camera3/README.md), `Cameras3`, `Camera3::rect`; [render3](../modules/render3/README.md), `renderer3_views`

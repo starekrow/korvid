@@ -744,3 +744,30 @@ Turned while it was built (milestone 5, its first part: the depth read and soft 
   byte what it was.
 - **orbit gains `--soft M`**, the fountain's soft distance, for the numbers.
 
+Turned while it was built (milestone 5, its second part: the stencil and decals, Dec 5):
+
+- **`Mesh3::decals` is a component, `NoDecals3 { on }`**, as `Mesh3::sort_bias` became
+  `SortBias3`: a game that never sets it hashes and saves what it did. It reaches render3 as
+  `RenderMesh3State::decals`.
+- **"Takes no decals" is a group's**, not an instance's: groups are keyed by it, and the groups
+  that take decals are drawn first within each pipeline. Vulkan draws a pipeline's two ranges with
+  a dynamic stencil reference of 0, then 1; the opaque and mask pipelines write it (bit 0), and the
+  decal pipelines pass where it is 0. Every earlier picture is byte for byte what it was.
+- **The stencil is D32F with S8 where the device draws into it and samples it**, else D32F alone
+  (said once) and every mesh takes decals. The depth is sampled through a view of its depth
+  alone; the combined layouts serve both. Under MSAA the stencil is not resolved where the device
+  allows a resolve of none (else depth and stencil both take sample 0's).
+- **The normal is not the depth's derivatives** (the draft's): at a silhouette a quad's pixels
+  straddle two surfaces, and a blob shadow showed a bright dotted rim about the bodies standing
+  in it. Each pixel takes the surface toward its nearer neighbour each way, four more loads of
+  the depth. The CPU renderer takes the face of the triangle at the pixel, which is the same away
+  from the edges; Vulkan's and its `decals3` are within the perceptual measure (FLIP mean 0.0039).
+- **Spawned decals live in decal3's state, not a cosmetic ktable** (as particle3's one-shots): a
+  spawn needs no row. `decal3_spawn` takes the engine, as `particle3_play` does.
+- **A blob shadow reaches a little past upright** (its fade from 1.5 to 1.9 radians), so a body's
+  side and a wall beside it darken too; it is otherwise the decal the draft says.
+- **The cost by coverage** (`docs/design/render3-notes.md`, "Decals by coverage"): about 0.4 ms
+  a layer over the floor of a 2560 x 1440 target at four samples on the laptop's Radeon 780M,
+  past the first's 1 ms (the split and its layer). orbit gains `--decals N`.
+- **Point lights on particles (TE8) are the third part.**
+

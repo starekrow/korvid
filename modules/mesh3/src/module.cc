@@ -19,6 +19,7 @@ struct SentKTable {
     Array<Transform3> sent_placements;
     Array<Skin3>      sent_skins;
     Array<f32>        sent_bias;   // by row: its SortBias3 as last told (0 without one)
+    Array<u8>         sent_no_decals; // by row: its NoDecals3 as last told (0 without one)
 };
 
 struct Mesh3State {
@@ -31,12 +32,13 @@ struct Mesh3State {
 constinit const FieldDesc     k_mesh3_fields[] = {KV_FIELDS(Mesh3, mesh, material, view_mask)};
 constinit const FieldDesc     k_skin3_fields[] = {KV_FIELDS(Skin3, owner, node)};
 constinit const FieldDesc     k_bias3_fields[] = {KV_FIELDS(SortBias3, meters)};
+constinit const FieldDesc     k_nodecals3_fields[] = {KV_FIELDS(NoDecals3, on)};
 constinit const ComponentDesc k_components[]   = {KV_COMPONENT(Mesh3, k_mesh3_fields), KV_COMPONENT(Skin3, k_skin3_fields),
-                                                  KV_COMPONENT(SortBias3, k_bias3_fields)};
+                                                  KV_COMPONENT(SortBias3, k_bias3_fields), KV_COMPONENT(NoDecals3, k_nodecals3_fields)};
 
 bool is_mesh_ktable(const KTable& t) { return t.has(ComponentType<Transform3>::id) && t.has(ComponentType<Mesh3>::id); }
 
-Mesh3Delta set_delta(Handle h, const Mesh3& m, const Transform3& t, bool snap, const Skin3& skin, f32 bias) {
+Mesh3Delta set_delta(Handle h, const Mesh3& m, const Transform3& t, bool snap, const Skin3& skin, f32 bias, bool no_decals) {
     Mesh3Delta d{};
     d.kind = Mesh3DeltaKind::Set;
     d.entity = h;
@@ -45,6 +47,7 @@ Mesh3Delta set_delta(Handle h, const Mesh3& m, const Transform3& t, bool snap, c
     d.state.placement = t;
     d.state.view_mask = m.view_mask;
     d.state.sort_bias = bias;
+    d.state.decals = !no_decals;
     d.state.snap = snap;
     d.state.skin_owner = skin.owner;
     d.state.skin_node = skin.node;
@@ -58,7 +61,7 @@ void extract(Engine& e, Mesh3State& st, u32 ticks) {
     while (st.ktables.len < e.ktables.len) {
         SentKTable t;
         t.sent.alloc = t.sent_meshes.alloc = t.sent_placements.alloc = t.sent_skins.alloc = st.alloc;
-        t.sent_bias.alloc = st.alloc;
+        t.sent_bias.alloc = t.sent_no_decals.alloc = st.alloc;
         st.ktables.push(t);
     }
     // More than one tick since the last frame: where each row was as the last tick began goes
@@ -72,7 +75,8 @@ void extract(Engine& e, Mesh3State& st, u32 ticks) {
             for (u32 i = 0; i < n; ++i) {
                 if (et.sent[i].is_null() || !table.is_alive(i) || table.handle_at(i) != et.sent[i]) continue;
                 if (component_equal(tschema, &prev[i], &et.sent_placements[i])) continue;
-                out.push(set_delta(et.sent[i], et.sent_meshes[i], prev[i], true, i < et.sent_skins.len ? et.sent_skins[i] : Skin3{}, et.sent_bias[i]));
+                out.push(set_delta(et.sent[i], et.sent_meshes[i], prev[i], true, i < et.sent_skins.len ? et.sent_skins[i] : Skin3{}, et.sent_bias[i],
+                                    et.sent_no_decals[i] != 0));
                 et.sent_placements[i] = prev[i];
             }
         }
@@ -92,7 +96,11 @@ void extract(Engine& e, Mesh3State& st, u32 ticks) {
             et.sent_placements.resize_fill(n, Transform3{});
             et.sent_skins.resize_fill(n, Skin3{});
             et.sent_bias.resize_fill(n, 0.0f);
+            et.sent_no_decals.resize_fill(n, (u8)0);
         }
+        bool undecaled = table.has(ComponentType<NoDecals3>::id);
+        Span<NoDecals3> no_decals;
+        if (undecaled) no_decals = table.rows_of<NoDecals3>();
         bool biased = table.has(ComponentType<SortBias3>::id);
         Span<SortBias3> biases;
         if (biased) biases = table.rows_of<SortBias3>();
@@ -117,15 +125,18 @@ void extract(Engine& e, Mesh3State& st, u32 ticks) {
             bool moved   = !component_equal(tschema, &cur[i], &et.sent_placements[i]);
             Skin3 skin = skinned ? skins[i] : Skin3{};
             f32 bias = biased ? biases[i].meters : 0.0f;
+            u8 nd = undecaled && no_decals[i].on ? 1 : 0;
             bool changed = is_new || !component_equal(mschema, &mesh[i], &et.sent_meshes[i]) ||
-                           skin.owner != et.sent_skins[i].owner || skin.node != et.sent_skins[i].node || bias != et.sent_bias[i];
+                           skin.owner != et.sent_skins[i].owner || skin.node != et.sent_skins[i].node || bias != et.sent_bias[i] ||
+                           nd != et.sent_no_decals[i];
             if (!is_new && !moved && !changed) continue;
             // A move whose previous copy already equals the new placement is a teleport.
             bool snap = moved && !is_new && component_equal(tschema, &cur[i], &prev[i]);
-            out.push(set_delta(table.handle_at(i), mesh[i], cur[i], snap, skin, bias));
+            out.push(set_delta(table.handle_at(i), mesh[i], cur[i], snap, skin, bias, nd != 0));
             et.sent[i] = table.handle_at(i);
             et.sent_skins[i] = skin;
             et.sent_bias[i] = bias;
+            et.sent_no_decals[i] = nd;
             et.sent_meshes[i] = mesh[i];
             et.sent_placements[i] = cur[i];
         }
@@ -157,13 +168,14 @@ bool mesh3_startup(Engine&, ModuleInstance& self) {
 void mesh3_shutdown(Engine&, ModuleInstance& self) {
     Mesh3State* s = self.state_as<Mesh3State>();
     if (!s) return;
-    for (SentKTable& t : s->ktables) { t.sent.free(); t.sent_meshes.free(); t.sent_placements.free(); t.sent_skins.free(); t.sent_bias.free(); }
+    for (SentKTable& t : s->ktables) { t.sent.free(); t.sent_meshes.free(); t.sent_placements.free(); t.sent_skins.free(); t.sent_bias.free(); t.sent_no_decals.free(); }
     s->ktables.free();
     s->deltas.free();
 }
 
 constinit const SystemDesc k_systems[] = {
-    {.name = ".extract", .phase = Phase::Frame, .fn = mesh3_extract, .reads = "*[Mesh3].Transform3, *[Mesh3].Mesh3, *[Skin3].Skin3, *[SortBias3].SortBias3", .main_thread = true},
+    {.name = ".extract", .phase = Phase::Frame, .fn = mesh3_extract, .reads = "*[Mesh3].Transform3, *[Mesh3].Mesh3, *[Skin3].Skin3, *[SortBias3].SortBias3, *[NoDecals3].NoDecals3",
+     .main_thread = true},
 };
 
 } // namespace
