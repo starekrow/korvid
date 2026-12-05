@@ -10,5 +10,7 @@ module "net_tls" {
                     "modules/net_tls/tests/data/server.p12", "modules/net_tls/tests/data/server-chain.p12",
                     "modules/net_tls/tests/data/server-rsa.p12", "modules/net_tls/tests/data/expired.p12",
                     "modules/net_tls/tests/data/future.p12", "modules/net_tls/tests/data/other-name.p12",
-                    "modules/net_tls/tests/data/self.p12" },
+                    "modules/net_tls/tests/data/self.p12", "modules/net_tls/tests/data/inter.pem",
+                    "modules/net_tls/tests/data/client.p12", "modules/net_tls/tests/data/client-other.p12",
+                    "modules/net_tls/tests/data/pins.txt" },
 }
