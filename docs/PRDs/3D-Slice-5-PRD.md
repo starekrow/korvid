@@ -1,0 +1,541 @@
+# 3D Slice 5 — Effects
+
+Dec 4, 2026 · @starekrow · draft
+
+## Goal and exit criteria
+
+Slice 5 draws what is not solid, and draws the world more than once a frame. Blended
+surfaces are drawn far to near after the opaque, with the cases that still go wrong written
+down; sprites stand in the world as billboards; particles are emitted, simulated at the
+frame's rate and drawn as billboards, authored in Effekseer and cooked by goldberg; decals
+are projected onto the opaque world, blob shadows among them; and a frame draws up to four
+views, each into a rectangle of the window with its own camera. The roadmap (`3D-Roadmap.md`,
+"Transparency", "Billboards and sprites in 3D", "Particles", "Decals", "Cameras and views")
+says what each piece grows into; slices 1 to 4 (`3D-Slice-1-PRD.md` to `3D-Slice-4-PRD.md`)
+are what this stands on.
+
+**It is developed on Linux, on Vulkan and the CPU renderer, and the ports catch up.** As
+slice 4 did, it adds to every backend's 3D half: a sort, a pipeline, a pass for decals,
+views. D3D12 is brought along inside the slice, since slice 4 showed its half is Vulkan's
+file with other calls; Metal joins its earlier debts.
+
+The slice proves that the world can look busy without the sim paying for it. If an effect
+cannot reach a game from Effekseer without a hand step, if blended things flicker or swap
+as the camera moves, if ten thousand sparks cost the CPU more than their upload, if a
+particle or a decal can change the state hash, or if a second view costs more than its
+triangles, this is where it shows, before the Blender monitor makes content change under a
+running game.
+
+It is done when:
+
+- warren's torches burn with flame and smoke, the hero's firebolt throws sparks and leaves a
+  scorch mark where it lands, glass lanterns and a glass case are seen through, ferns and
+  roots grow in the deep, and the hero and the walkers stand on blob shadows: the roadmap's
+  scene, without visible sorting errors outside the cases the docs name.
+- `warren --two` is split screen, a second hero on a gamepad or the keyboard, with a minimap
+  over both halves that shows the level from above and each hero as an icon.
+- An effect saved in Effekseer (`.efkefc`) under an asset root is drawn in warren with no
+  step between but the cook; what of it the engine leaves out is said once, by name, at the
+  cook.
+- warren's recording (`round.kvr`, made again for the firebolt) replays to the same hash
+  every tick with effects on and with them off (`--no-fx`): on 1 and 16 threads, in debug
+  and ship, on Vulkan and the CPU renderer (`tools/determinism-check.sh`). Nothing this
+  slice draws is in the hash.
+- The gallery gains `blend3`, `billboard3`, `particles3`, `decals3` and `views3`, with
+  references on Vulkan and the CPU at both settings, inside the perceptual measure of each
+  other.
+- Every earlier gallery scene is what it was, byte for byte where it was exact, but
+  `models3_alpha`, whose blended half is now blended instead of cut out (its references are
+  made again, and the change looked at against the Khronos viewer); orbit's hash at tick
+  600 is unchanged.
+- A second `goldberg cook` of an effect runs no step, and two cooks give the same bytes, on
+  one thread and on every core.
+- Numbers, in the notes: the blended sort for 1,000, 10,000 and 65,536 items; particles'
+  CPU cost a frame for 1,000, 10,000 and 100,000 live; warren's busiest room with every
+  emitter `Each`, every one `Group` and `Auto`; decals' GPU cost by screen coverage;
+  each extra view's cost against the first; all on Vulkan and the CPU renderer.
+
+## Before the slice
+
+Slice 2's milestone 7 is done on Windows (D3D12) and open on Metal; slices 3 and 4 likewise
+(their milestones 8 and 7: Windows done Dec 4, macOS to come). They stay theirs. This
+slice's GPU work is written in Slang for Vulkan first, so D3D12 and Metal get the same
+shader source; D3D12's side is milestone 7, Metal's milestone 8.
+
+Taken here because effects need them, and nothing else is:
+
+- **The world's depth gains a stencil** (D32F to D32F with S8 beside it) for decals' mask
+  (below). Every backend's world target changes once; no picture should.
+- **`View3` becomes one of several.** `renderer3_view` stays, as the first view; a game
+  that draws one view changes nothing.
+- **`camera3`'s one camera becomes up to four.** `camera3_camera(e)` stays, as the first.
+
+## What the code has
+
+- **Materials** (`types3.h`): `AlphaMode3` is `Opaque` and `Mask`. `.mok` keeps glTF's
+  blend (`MokAlpha::Blend`), and `model3` turns it into a mask at a cutoff of 0.5, logged
+  once by name: slice 2 left sorted blending to this slice. `kR3Pipelines` is 8 (opaque,
+  opaque two-sided, mask, mask two-sided; each for `Vertex3` and `Vertex3Q`); a skinned
+  instance is the quantized pipeline's with a flag.
+- **The draw order** is by group (a mesh and a material), groups by pipeline then material:
+  one multi-draw-indirect a pipeline, made again only when a group empties or fills. Nothing
+  is ordered by distance.
+- **One view a frame** (`renderer3_view`, a `View3`): its camera, projection, world layer,
+  clear, exposure, tonemap, view mask, samples, environment and debug view. The cull, scan
+  and scatter run against it; their scratch tables are "per view" in name, one in fact.
+  Slice 1 made `View3` a record so this slice could draw several.
+- **`camera3`** publishes one `Camera3` (`camera3.camera`) and resolves it into the view
+  each frame; `Pointer3` is the ray under the mouse through "the main window's view".
+- **The sprite renderer** sorts within a layer by a key (`SpriteSort`: `Row`, `Key`,
+  `Feet`) in a fifth compute pass of up to 2,048 rows a bucket. Sprite materials
+  (`MaterialDesc`) are a texture, a blend (`Opaque`, `Alpha`, `Additive`), a tint, a filter
+  and a game fragment shader. `anim` plays clips on `Sprite` (uv, tint) and `Transform2`.
+  A sprite has no place in 3D.
+- **The CPU renderer's world** is a visibility pass (four samples a pixel at Good) and a
+  shading of each pixel once, into a float image; blending has no place in it.
+- **Cosmetic state**: a cosmetic ktable or component is never hashed, and a sim system that
+  reads one fails `engine_init`. arcfire's sparks are cosmetic rows stepped on the tick and
+  drawn interpolated; its slice 5 asked whether particles want the render's rate and left
+  the engine's answer open.
+- **Nothing in the repository reads Effekseer**, and the roadmap's open question (which of
+  its nodes, curves and renderers the engine draws) is unanswered.
+
+## The shape
+
+### Where things are
+
+| Module | Holds | Depends on |
+|---|---|---|
+| `render` (`types3.h`, `world3.h`) | `AlphaMode3::Blend`; the views; billboard, particle and decal rows and their GPU records | as now |
+| `render3` and its shaders | the blended list, its sort and its one draw; billboards and particles as quads; the decal pass; several views | as now |
+| `renderer-vulkan`, `renderer-d3d12`, `renderer-metal` | the stencil, the blended pipeline, the decal pass, a cull per view | as now |
+| `renderer-cpu` | the same: blended fragments in order, quads, decals, views | as now |
+| `camera3` | up to four cameras, each a view with a rectangle; the pointer names its view | as now |
+| `mesh3` | `Mesh3::decals`, whether decals land on it; `Mesh3::sort_bias`, a blended instance's sort point moved toward the camera | as now |
+| `billboard3` (new) | `Billboard3`: a row with `Transform3` and `Sprite` drawn standing in the world | `core`, `scene3`, `sprite`, `render3` |
+| `particle3` (new) | effects (`.eok`), `Effect3` emitters, one-shots, the simulation, at the frame's rate, cosmetic | `core`, `math`, `scene3`, `asset`, `render3` |
+| `decal3` (new) | `Decal3`, spawned decals with a cap, `BlobShadow3` | `core`, `scene3`, `render3` |
+| goldberg | the `efk` converter: Effekseer's subset into `.eok` | `particle3`'s format |
+| `tools/viewer3` | an effect played, looped and stepped | as now, `particle3` |
+| `examples/warren` | flame, smoke, the firebolt and its sparks and scorch, glass, foliage, blob shadows, `--two`, the minimap | as now, the three new modules |
+
+The three new modules don't assume each other (the roadmap's rule): a game links
+`billboard3` without particles, `decal3` without either. `particle3` draws through
+`render3`'s particle list, not through `billboard3`'s rows, so ten thousand sparks are not
+ten thousand rows (see "For review"). The effect format lives in `particle3`, as `.mok` lives
+in `mok`, until a second reader wants it in a library of its own.
+
+### Several views
+
+A frame draws up to four views (`kR3MaxViews`), in order. `renderer3_views(r, span)` sets
+them; `renderer3_view(r, v)` stays and means one. `View3` gains:
+
+- **`rect`**: where in the window, as fractions of its size (x, y, width, height; the
+  whole window by default). The aspect is the rectangle's.
+- **`over_previous`**: drawn into the view before it, in the same rectangle, its depth
+  cleared and its color kept, and composited with it: the first-person weapon's case,
+  which no game uses yet. Its near and far are its own: TD22's depth range.
+
+Each view has its own camera, projection, view mask, environment, tonemap, exposure and
+world layer; each is culled, scanned and scattered on its own, so instances, lights and the
+blended list are chosen per view, but rows are uploaded once a frame whatever the views.
+The world target is one, the window's size; each view draws into its rectangle and is
+composited over its rectangle at its layer, views on one layer in their order. Sprite
+layers above the world are drawn once over the whole window, as now: a HUD a half is the
+game's screen sprites. Debug lines are drawn in every view, against that view's depth.
+
+`camera3` holds four `Camera3`s (`camera3.cameras`; `camera3.camera` stays the first) with
+an `enabled` and a `rect` each, and resolves the enabled ones into views. The free camera
+(F8) takes the view under the mouse. `Pointer3` gains `view`, the index of the view under
+the pointer (its ray through that view), so a click in a half is a click in that half's
+world; a recording carries it with the ray.
+
+### Blended surfaces
+
+`AlphaMode3::Blend` is drawn, and `model3` hands glTF's blend through instead of cutting it
+out. Everything blended a view sees is one list: blended instances, blended billboards and
+particles, each an **item**. Per view:
+
+1. **The cull** writes each visible item's key: its distance from the camera along the
+   view's forward axis (an instance's sphere center, a billboard's or a particle's
+   position), as an order-preserving u32, far first. Items are written at the place the
+   scan gives them, not by an atomic, so the list's order before sorting is the same every
+   frame and on every backend: instances, then billboards, then particles.
+2. **A radix sort** of (key, item) on the GPU, stable, so equal keys keep that order: four
+   passes of eight bits. At most `kR3MaxBlended` (65,536) items a view; what the cull would
+   write past it is dropped (particles first, since they come last), counted and logged
+   once a second.
+3. **One draw**: a single pipeline draws the whole list in order, by one multi-draw-indirect
+   with a count from the GPU, an entry per mesh item and an entry per run of quads. The
+   pipeline pulls its vertices and indices itself (as the skin stream is read now), so a
+   mesh of either format, skinned or not, and a quad all go through it; it culls no faces
+   and discards back faces in the shader for single-sided materials; it tests depth and
+   writes none.
+
+**Blending is premultiplied**, one blend state for everything in the list: alpha and
+additive differ only in what the shader writes (additive writes an alpha of 0), so an
+additive spark and an alpha smoke puff sort together without a pipeline change. Fog is
+applied in the shader as for opaque surfaces; an additive surface fades to nothing in fog
+rather than to the fog's color.
+
+**Under MSAA** blended surfaces are drawn into the multisampled target, a fragment a pixel,
+and resolved with the rest. Blended surfaces are lit as opaque ones are (four point lights
+each, chosen in the cull).
+
+**What still goes wrong**, written in `render3`'s "Behaviour worth knowing" with a picture
+of each in `blend3`: two blended meshes that intersect; a large blended mesh around a small
+one (a glass case around a candle: the case's center may be nearer); blended triangles
+within one mesh, drawn in index order; a particle passing through a blended mesh; an alpha
+emitter sorted as a group, whose puffs go in front of or behind a pane all at once. The
+workarounds: split the mesh, cut it out (`Mask`), or move the inner thing's sort point
+(`Mesh3::sort_bias`, meters toward the camera).
+
+### Billboards
+
+A row with `Transform3`, `Sprite` and `Billboard3` is a sprite standing in the world.
+`billboard3.extract` (Frame) writes `Billboard3Delta`s, as `mesh3`'s extract writes
+instances; the renderer keeps them as rows, interpolated as instances are, culled per view,
+and drawn as quads.
+
+- **`Billboard3`**: the facing (`Camera`: spherical, toward the camera's plane; `Axis`:
+  cylindrical, turned about the row's up; `Fixed`: as the row is placed, a sprite lying on
+  a wall), whether it is lit, its pivot (where in the quad the row's position is, the
+  bottom middle for a tree), and the view mask.
+- **From `Sprite`**: the material, the uv rect, the size (now in meters), the tint. `anim`'s
+  uv and tint channels play on it as on any sprite, so a sheet's clip animates a billboard;
+  its position channels write `Transform2`, which a billboard has none of.
+- **The material is the sprite's.** Its texture, filter and tint are read from the sprite
+  material table, which the 3D half binds; `Alpha` and `Additive` join the blended list,
+  `Opaque` is drawn with the cutouts (a mask at 0.5, alpha to coverage under MSAA, depth
+  written), so a forest of cylindrical trees needs no sort. A sprite material's game
+  fragment shader is not run on a billboard; it draws with the engine's, logged once.
+- **Lit** billboards take the ambient, the suns and their four point lights with a normal
+  toward the camera (or the row's forward, for `Fixed`); unlit ones are their texel times
+  their tint. Both are fogged.
+
+The `layer` of a `Sprite` means nothing to a billboard; `sprite`'s extract skips the row
+(it has no `Transform2`), so nothing is drawn twice.
+
+### Particles
+
+`particle3` is the roadmap's particles: emitters with a rate or bursts and a shape,
+particles with a lifetime, a velocity, gravity, drag, and size, color and rotation over
+life, drawn as billboards or stretched along their velocity, soft where they meet the
+opaque. Cosmetic throughout.
+
+**An effect** (`.eok`, cooked) is one or more emitters, each:
+
+| part | what |
+|---|---|
+| timing | a duration and loop, a delay; a rate a second and bursts (a count at a time) |
+| shape | point, sphere, hemisphere, cone (angle), box; from the volume or its surface |
+| start | lifetime, speed, size, rotation and its speed, color: each a constant or a range |
+| motion | gravity (a vector, m/s²), drag, local or world space (whether live particles follow the emitter) |
+| over life | size, color and alpha, rotation speed: curves of up to eight keys, piecewise linear |
+| look | the texture, a flipbook (columns, rows, frames, by life or by rate), the blend (alpha or additive), the facing (camera, axis, velocity-stretched), lit or unlit, the soft distance |
+| sort | `Each` (every particle an item in the blended list) or `Group` (the emitter's particles one item); `Auto` by default: `Group` for additive, `Each` for alpha |
+
+**Running it.** `Effect3{ effect, playing, seed }` on a row with `Transform3` is a placed
+emitter (a torch's flame). `particle3_play(ctx, effect, placement)` is a one-shot (sparks
+where a bolt hit), a row in `particle3`'s cosmetic ktable that goes when its last particle
+does. Live particles are kept by `particle3`, not as rows: a pool an emitter, packed.
+
+**At the frame's rate.** `particle3.step` runs in the Frame cycle, after the frame's
+ticks, by the frame's time, reading emitters' `Transform3` at the frame's alpha: a spark's
+fade and flight are smooth at 144 Hz, which arcfire's question asked for. Emitters are
+spread over the workers, each one's particles in order. Randomness is a counter-based hash
+of the emitter's seed and the particle's index (PCG), never a shared generator, so the
+same frame times give the same particles on any thread count. The gallery and `--screenshot`
+fix the frame time, so their pictures repeat.
+
+**Drawing.** Each frame `particle3` hands the renderer every live particle as a packed
+record (`GpuParticle3`, 48 bytes: position, size, rotation, color, the flipbook frame, the
+emitter's look), written whole into a buffer a frame in flight, as the palette is, an
+emitter's particles together, with a record an emitter (its bounds, its sort, its run).
+The cull puts each `Each` particle, and each `Group` emitter, in a view's blended list;
+the vertex stage makes the quads. At most
+`kR3MaxParticles` (262,144) a frame; past it, emitters are drawn in their order until it is
+full, the rest counted and logged once a second. Soft particles fade by their depth against
+the view's opaque depth, in meters.
+
+**Sorted one by one, or as a group.** Each emitter says how its particles join the blended
+list (the effect's `sort`, above):
+
+- **`Each`**: every particle is an item with its own key, so a smoke puff sorts against a
+  glass pane and against another emitter's puffs on its own. Right for alpha smoke near
+  glass; it costs a key and a place in the sort a particle.
+- **`Group`**: the emitter's live particles are one item, keyed at the center of their
+  bounds, drawn as one run of quads in their pool's order (oldest first). The sort sees one
+  item however many sparks there are. Right for additive sparks and flames, whose order
+  among themselves does not show; an alpha group can sort wrongly against what it
+  overlaps, as a large blended mesh can, and is documented with the failures below.
+- **`Auto`** (the default) is `Group` for an additive emitter and `Each` for an alpha one.
+
+**The game or the player overrides it.** `particle3_sort_override(e, mode)` (and the flag
+`--particle-sort auto|each|group`, and the `particle3.sort` setting a game can put in its
+options) forces every emitter to `Each` or `Group`, or gives each its own choice back
+(`Auto`, the default: no override). A graphics option of "particle quality" on a weak GPU is
+`Group`; a check of sorting errors in the gallery is `Each`. The override is cosmetic and
+read by the frame's extract, so it changes no hash.
+
+**Lit particles** take the ambient, the suns, and the four point lights the cull chose for
+their emitter's bounds: smoke near a torch is lit by the torch.
+
+**Never in the sim.** `Effect3` and the ktable are cosmetic, so a sim system that reads them
+fails `engine_init`. A particle that hurts someone is a game entity. `--no-fx` (the
+`particle3` and `decal3` modules' flag) draws and steps nothing, and the hash must not
+notice.
+
+### Effekseer
+
+**What the slice cooks**: the subset of Effekseer's `.efkefc` that the table above can say.
+An `.efkefc` is a container of chunks, among them the editor's project and the runtime's
+compiled effect. The converter reads whichever turns out steadier across Effekseer versions
+(the draft expects the project, which names every parameter), decided in milestone 4 by
+trying both on files saved by the Effekseer at hand; the version is written in the notes.
+
+Mapped, as the draft expects them to map:
+
+| Effekseer | `.eok` |
+|---|---|
+| a node with a Sprite renderer under the root | an emitter |
+| generation: count, time between, start delay, infinite | rate, bursts, loop |
+| position, rotation, scale: fixed, random, PVA (position, velocity, acceleration) | shape and start, speed, gravity, drag |
+| easing and f-curves on scale and color | curves of up to eight keys, sampled from them |
+| all color: fixed, random, easing, f-curve | color and alpha over life |
+| the sprite's texture, blend (alpha, add), billboard modes, UV: fixed or animation | the look |
+| soft particle distance, lighting (lit or unlit) | the same |
+| (nothing: Effekseer sorts per node) | `sort` is `Auto`; a node's user data or name suffix (`#each`, `#group`) sets it, decided with the subset |
+
+**Left out**, said once a file by node name: Ring, Ribbon, Track and Model renderers;
+distortion; child nodes below the first level that inherit from their parent beyond its
+spawn place (one level of spawn-at-parent is kept: sparks that leave smoke); sounds; the
+material editor's materials; per-node lights; blend modes past alpha and add. If the subset
+turns out too small to make the slice's effects, the fallback the roadmap names is a tuner
+in Krome over `.eok`'s own fields; the slice says which it was.
+
+**goldberg's `efk` converter** is built in, as `gltf` is: one `.efkefc` in, one `.eok` and the
+textures it names (through the texture cook, sRGB, with mipmaps) out; deterministic, the same
+bytes on every platform. Effekseer is MIT; its runtime is not linked or vendored, only its
+file read. The slice's effects are made in Effekseer and committed beside their textures;
+if a sample of Effekseer's is used, its terms are checked and written beside it.
+
+### Decals
+
+`decal3`: a box in the world that projects a texture onto the opaque surfaces inside it.
+
+- **`Decal3`** on a row with `Transform3`: the box is the row's placement (its scale the
+  box's size, projecting down its -y), with the material (a texture and uv rect, a color, a
+  blend: `Alpha` or `Multiply`), an angle fade (from the angle where it starts to fade to
+  where it is gone, against the projection), lit or unlit, and the view mask.
+- **Spawned decals**: `decal3_spawn(ctx, desc, placement, life)` puts one in `decal3`'s
+  cosmetic ktable, of `decal3_cap` rows (256 by default, a flag); a spawn past the cap
+  removes the oldest. A decal with a life fades over its last second.
+- **`BlobShadow3{ radius, strength, height }`** beside a row's `Transform3`: a multiply
+  decal under it each frame, a round soft texture of the engine's, looking straight down,
+  fading as the row rises to `height` above what is under it. It is `Decal3` made for you;
+  it carries a Diablo-like until shadow maps come.
+- **Who receives them**: `Mesh3::decals` (true by default). An instance that says false
+  writes a stencil bit in the opaque pass, and the decal pass leaves its pixels alone, so a
+  blob shadow lands on the floor and not on the hero's boots. Blended things, billboards and
+  particles never receive decals; they are drawn after.
+
+**Drawing**: after the opaque and cutout, before the sky and the blended list (the
+roadmap's frame). Each visible decal's box is drawn by its back faces with no depth test, so
+a camera inside the box still draws it; each pixel reads the view's depth (sample 0 under
+MSAA; see "For review"), makes the world position, drops it if it is outside the box, and
+blends the texel in. Its normal for the angle fade and the light comes from the depth's
+derivatives. `Alpha` decals are lit by the ambient and the suns (the roadmap's), and fogged;
+`Multiply` decals are unlit and fade to white in fog. At most `kR3MaxDecals` (4,096) rows in
+the renderer. Decals as a per-object list read in the material shader (TD16a) are later.
+
+### The CPU renderer
+
+Every piece is drawn, at both settings, within the perceptual measure of Vulkan:
+
+- **Views**: each view's cull and tiles over its rectangle of the float image; the tile
+  cache keys each tile on the views that cover it.
+- **The blended list**: the same keys, sorted on the CPU by the same rule (stable, by key,
+  ties by the cull's order), then each item's triangles or quads rasterized in order into
+  each tile over the shaded opaque, a fragment a pixel, blended in float. At Good the opaque
+  has four samples a pixel and the blended draws one, over the resolved color: an
+  approximation, said in the log once.
+- **Particles** come from the same `particle3` the GPU draws from; soft particles read the
+  pixel's depth.
+- **Decals** after the opaque shading, a pixel at a time, from the depth image; the stencil
+  is a bit beside it.
+
+### viewer3
+
+An `.efkefc` or `.eok` is shown playing, on the ground under the viewer's light: a key
+restarts it, another loops it, another steps a frame; the statistics show its emitters and
+live particles, and what the cook left out. Live as the source is saved, as models are.
+
+### The example
+
+warren gains, in its three levels:
+
+- **Fire**: each torch burns with a flame (additive, unlit) and a smoke (alpha, lit, soft)
+  made in Effekseer (`assets/fx/torch.efkefc`).
+- **The firebolt**: Q, or the gamepad's X, throws a bolt from the hand: a sim projectile (a
+  sphere cast a tick against the level and the bodies, hashed), drawn as an effect; where it
+  lands, sparks and smoke (`assets/fx/impact.efkefc`) and a scorch mark (a spawned decal,
+  across the hit's normal). The recording is made again with bolts in it.
+- **Glass**: lanterns of glass round the deep's torches and a glass case on the crypt's
+  altar with a candle in it, made in Blender by script as the kit is: lit, blended. The case
+  and the candle are the documented failure's example, and its workaround.
+- **Foliage**: ferns as cutout cards and hanging roots in the deep, and grass tufts as
+  cylindrical billboards with an `Opaque` sprite material: the cutout path and alpha to
+  coverage in one place.
+- **Blob shadows** under the hero, the second hero and every walker; their meshes take no
+  decals.
+- **`--two`**: a second hero, by a gamepad or I J K L with U to swing and O to throw, the
+  window split down the middle, a camera each; the mouse clicks in whichever half it is
+  over. **The minimap** (Tab): an orthographic view from above in a corner over both
+  halves, its view mask leaving out the ceiling pieces and the effects and taking in a
+  minimap-only bit, on which each hero is a billboard icon.
+
+The demo (`--demo`) throws a bolt at each crate it picks, so the recording holds sparks,
+scorches and smoke. `--no-fx` turns particles and decals off.
+
+### The gallery
+
+- `blend3`: Khronos's AlphaBlendModeTest; three panes of colored glass at angles,
+  overlapping; a ring of blended spheres around the camera's axis; the four failures above
+  and the workaround beside each.
+- `billboard3`: each facing, lit and unlit, from two cameras; a sheet's frame by `anim`.
+- `particles3`: a fixed effect at a fixed time and seed, alpha and additive, soft against a
+  wall, lit by a point light; one frame and the same effect a second later; smoke behind a
+  glass pane drawn `Each` and `Group`, side by side.
+- `decals3`: alpha and multiply on a floor, a wall and a staircase (the angle fade on the
+  risers), a blob shadow under a body whose mesh takes no decals, one under fog.
+- `views3`: four views: two halves, a minimap in a corner, and a weapon drawn `over_previous`
+  with its own field of view.
+
+## Out of scope
+
+Shadow maps (blob shadows stand in); order-independent transparency, refraction and
+glTF's transmission; GPU particle simulation; collision of particles with the world (a
+particle that must hit something is a game entity); ribbons, trails and mesh particles;
+Effekseer's runtime; decals on blended surfaces, billboards or particles; decals as a
+per-object list (TD16a, P2); particles' sorting within their emitter by any key but
+distance; mouse look and a first-person weapon in a game (the shooter's); views into a
+target other than the window (render to texture); a sprite material's game shader on a
+billboard; anything in Metal's 3D half before the last milestone.
+
+## Requirements
+
+| ID | Requirement | Priority |
+|---|---|---|
+| TE1 | Up to four views a frame, each a rectangle of the window with its own camera, mask, environment and layer; `over_previous` with its own depth range; rows uploaded once | P0 |
+| TE2 | `camera3`: up to four cameras with rectangles; the free camera and the pointer by the view under the mouse; `Pointer3::view` recorded | P0 |
+| TE3 | `AlphaMode3::Blend` drawn: `model3` hands glTF's blend through | P0 |
+| TE4 | The blended list per view: keys from the cull in a fixed order, a stable GPU radix sort, one pipeline and one counted multi-draw for meshes and quads; premultiplied blending for alpha and additive | P0 |
+| TE5 | The cases that still fail, documented with pictures, and `Mesh3::sort_bias` | P0 |
+| TE6 | `billboard3`: sprites in the world, camera-facing, axis-facing and fixed, with the sprite's material, uv, tint and `anim` clips; lit or unlit; fogged | P0 |
+| TE7 | `particle3`: effects of emitters with rates, bursts, shapes, start ranges, gravity, drag, curves over life, flipbooks, facings, soft; at the frame's rate; cosmetic | P0 |
+| TE7a | Each emitter sorted by particle or as a group, `Auto` by blend; an override for every emitter from the game, a flag and a setting; cosmetic | P0 |
+| TE8 | Particles lit by the ambient, the suns and their emitter's four point lights | P1 |
+| TE9 | goldberg's `efk` converter: Effekseer's subset into `.eok`, deterministic, what it leaves out said by name | P0 |
+| TE10 | `decal3`: projected decals, alpha and multiply, angle fade, lit or unlit, fogged; spawned decals under a cap, oldest out | P0 |
+| TE11 | `BlobShadow3`; `Mesh3::decals` by a stencil bit | P0 |
+| TE12 | Vulkan: the stencil, the blended pipeline, quads, the decal pass, a cull per view | P0 |
+| TE13 | The CPU renderer: every piece at both settings, within the perceptual measure of Vulkan | P0 |
+| TE14 | `viewer3`: an effect played, looped and stepped, live | P1 |
+| TE15 | warren: fire, the firebolt with sparks and scorch, glass, foliage, blob shadows, `--two` and the minimap; `--no-fx`; its recording made again | P0 |
+| TE16 | The replay's hash the same with effects on and off, on every thread count, build and backend | P0 |
+| TE17 | The gallery's five scenes; every earlier scene unchanged but `models3_alpha`; orbit's hash unchanged | P0 |
+| TE18 | D3D12: everything Vulkan does; Windows: the build, the cooks' bytes, the replay's hash | P0 |
+| TE19 | Metal: everything Vulkan does; macOS: likewise | P0 |
+| TE20 | READMEs for the three new modules and what changed; numbers in a notes page; the task index; the roadmap corrected where this slice proved it wrong | P1 |
+
+## Milestones
+
+Each leaves the tree building and every example running. The first six are done on Linux.
+
+1. **Views** (TE1, TE2). `View3`'s rectangle and `over_previous`; the cull, scan and
+   scatter per view; four cameras and the pointer's view; the stencil beside the depth;
+   Vulkan and the CPU renderer; the gallery's `views3`; each extra view's cost.
+2. **Blending** (TE3 to TE5). The blended list, its sort and its draw for meshes; `model3`'s
+   blend; Vulkan and the CPU renderer; `blend3` and `models3_alpha` made again; the sort's
+   numbers.
+3. **Billboards** (TE6). `billboard3`, its rows, quads in the opaque-as-cutout path and in
+   the blended list; `billboard3`.
+4. **Particles and Effekseer** (TE7, TE7a, TE8, TE9, TE14). The format first: which of the
+   `.efkefc`'s chunks the converter reads, and the subset, from effects saved by the
+   Effekseer at hand; then `particle3`, the converter, `viewer3`'s effects and
+   `particles3`; the numbers for 1,000 to 100,000 particles.
+5. **Decals** (TE10, TE11). `decal3`, the pass, the stencil mask, blob shadows; `decals3`;
+   the cost by coverage.
+6. **The example and the close, on Linux** (TE15 to TE17, TE20). warren's effects, the
+   firebolt, the glass and foliage, `--two` and the minimap; the recording and the check
+   with `--no-fx`; the notes, the docs, the roadmap.
+7. **D3D12 and Windows** (TE18). From the same Slang source; the gallery against Vulkan's
+   references; the cooks' bytes; the replay's hash.
+8. **Metal and macOS** (TE19). With or after slices 2 to 4's Metal milestones, on its
+   machines.
+
+## For review
+
+Choices the draft made that the slice can still turn:
+
+1. **Names**: `billboard3`, `Billboard3`; `particle3`, `Effect3`, `particle3_play`, `.eok`;
+   `decal3`, `Decal3`, `BlobShadow3`, `decal3_spawn`; `kR3MaxViews`, `kR3MaxBlended`,
+   `kR3MaxParticles`, `kR3MaxDecals`; the `efk` converter; warren's `--two` and `--no-fx`;
+   the gallery's five; the requirement prefix TE.
+2. **Views first.** Everything after is per view (the blended list, decals' culling, soft
+   particles' depth), so building it on one view and widening it later would touch each
+   twice. The cost: the slice's first milestone shows nothing new on screen but a split.
+3. **One blended list for meshes, billboards and particles, and particles sorted either
+   way.** Each emitter sorts its particles one by one (`Each`) or as one item (`Group`),
+   `Auto` choosing by blend, and the game or the player overrides it for every emitter. An
+   alpha particle sorts against a glass pane on its own, where an emitter sorted as one item
+   would put a whole smoke column in front of or behind the glass; additive sparks lose
+   nothing as a group, and a weak GPU can group everything. The cost: two paths through the
+   cull and the draw (a group is a run of quads, which the draw has anyway), and a sort of
+   up to 65,536 items a view when everything is `Each`; the notes measure both.
+4. **One pipeline for everything blended**, pulling its own vertices, with back faces
+   dropped in the shader. The alternative, runs of pipelines known only to the GPU, needs a
+   pipeline change the CPU cannot record without reading the sort back. The cost: no
+   fixed-function face culling and no vertex cache for blended meshes, which are few.
+5. **Premultiplied blending** makes alpha and additive one blend state. A sprite material's
+   `Additive` keeps its look; what changes is only how the shader writes it.
+6. **Billboards take sprite materials**, not `Material3`, so a 2D game's art and its `anim`
+   clips stand in the world unchanged; `Opaque` means cutout. The cost: the 3D half binds the
+   sprite material table, and lighting a billboard has fewer knobs than a lit mesh.
+7. **Particles are `particle3`'s pools, not rows**: rows would make ten thousand sparks ten
+   thousand deltas and table slots a frame. The cost: a particle is not a thing a game can
+   look up; a game that wants one makes an entity.
+8. **Particles at the frame's rate, simulated on the CPU.** Smooth at any refresh, the same
+   on every backend, and the CPU renderer needs nothing of its own. The cost: the CPU steps
+   every particle every frame; GPU simulation waits until the numbers ask for it.
+9. **The Effekseer subset is decided by reading files**, not from its documentation: the
+   draft's mapping is what it expects to find. The milestone's first step reads both of an
+   `.efkefc`'s likely chunks and keeps the steadier.
+10. **Decals read sample 0's depth under MSAA**: a decal's edge on a silhouette is one
+    sample's, not four. Per-sample decals cost four times the pass; the gallery shows whether
+    the edge is seen.
+11. **The stencil for who takes decals**, a bit the opaque pass writes. A view mask bit would
+    need no format change, but masks are the game's; the stencil is the renderer's.
+12. **Blob shadows in `decal3`**, not a module of their own: a blob shadow is a decal placed
+    each frame, and the roadmap retires it when shadow maps come.
+13. **The firebolt is sim**, a projectile in the hash, so the recording holds hits; its
+    effects are not. warren gains a way to attack at range that the Diablo-like wanted
+    anyway.
+14. **Views draw into the window only.** A minimap is a corner of the window, not a texture a
+    game places; render to texture waits for a game that puts a view on a surface in the
+    world.
+
+## Open
+
+- [ ] Which of an `.efkefc`'s chunks the converter reads, and from which Effekseer version
+      its bytes are the same: milestone 4.
+- [ ] Whether the subset makes the slice's three effects, or Krome's tuner is needed: the
+      roadmap's last open question, answered by milestone 4.
+- [ ] What a 65,536-item sort a view costs on the laptop's integrated GPU with every emitter
+      `Each`, against the same scene `Group`: whether `Auto`'s split by blend is the right
+      default (above, 3). Milestone 2's and 4's numbers.
+- [ ] Whether sample 0's depth is enough for decals' edges (above, 10): milestone 5.
+- [ ] The CPU renderer's blended pass at one fragment a pixel over four samples: whether the
+      perceptual measure holds at Good, or the blended list must be drawn a sample at a
+      time.
