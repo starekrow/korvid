@@ -1137,6 +1137,9 @@ bool build_schedule(Engine& e, Span<const ModuleDesc* const> modules) {
             if (!ok) break;
             if (!h.name || !h.fn || !h.event) { KV_ERROR("engine", "module '%s' has a handler with no name, no function or no event", m.name); ok = false; break; }
             const char* name = engine_qualify(m.name, h.name);
+            // A handler that could only name its type (one declared through the C ABI, which has
+            // no EventType<E> to point at) brings an empty slot of its own: filled here.
+            if (*h.event == 0 && h.event_name) *h.event = engine_event_type_id(e, h.event_name);
             if (*h.event == 0) { KV_ERROR("engine", "handler '%s' in module '%s' is on event type '%s', which no module declares", name, m.name, h.event_name ? h.event_name : "?"); ok = false; break; }
             if ((u32)h.phase >= (u32)Phase::Count) { KV_ERROR("engine", "handler '%s' in module '%s' has no phase: say which one it runs in", name, m.name); ok = false; break; }
             if (!(ok = unique(name, m))) break;
