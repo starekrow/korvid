@@ -247,11 +247,12 @@ struct NetTlsOps {
   under one is checked again under the other, and the name and time checks are the
   same either way). One path for all three, and the checks are
   then the engine's to name, not SChannel's numbers to guess at.
-- **Revocation** (Decided 3, to be reviewed later): not checked on either OS in this slice. OpenSSL does not
+- **Revocation** (Decided 3): not checked on either OS in this slice. OpenSSL does not
   check it unless given CRLs; SChannel does by default and may then fetch over the
   network in the middle of a handshake. Off on both, so the two behave alike and no
-  handshake waits on a third host. Said in `net.h`, and a design question for later
-  (OCSP stapling is the shape that costs no fetch).
+  handshake waits on a third host. Said in `net.h`. What comes after, a check that runs
+  beside the connection instead of in front of it, is in
+  [Revocation, later](#revocation-later).
 
 ### Loading OpenSSL (T2, Linux)
 
@@ -447,7 +448,7 @@ counts and times.
 - **Session resumption** and 0-RTT. Each connect is a full handshake; HTTP's pool is the
   first thing that would want resumption, and slice 4 measures whether it does.
 - **Choosing a server identity by SNI**; more than one identity a listener.
-- **Revocation** (Decided 3; an [open question](#open-questions)), **Certificate Transparency**, and the OS's own extra policies
+- **Revocation** (Decided 3; [Revocation, later](#revocation-later)), **Certificate Transparency**, and the OS's own extra policies
   (Windows' certificate pinning rules for its own services).
 - **PEM certificate and key files as an identity**: the design leaves them for when
   someone asks.
@@ -523,9 +524,10 @@ Dec 4, 2026, by the owner, on the first read. Each was proposed by the draft.
 2. **A seventh name, `TlsTruncated`**, for a stream that ends without `close_notify`, so
    HTTP can tell a cut from a broken record.
 3. **No revocation checking on either OS** in this slice, so they behave alike and no
-   handshake fetches from a third host (Windows' default is to check). **To be reviewed
-   again later**: it is a gap in what "checked" means, listed in
-   [Open questions](#open-questions) so it is not forgotten.
+   handshake fetches from a third host (Windows' default is to check). It is a gap in
+   what "checked" means, and it is closed after slice 4 by a check that runs beside the
+   connection, not in front of it, which becomes the default (the owner, Dec 4, on a
+   second read): [Revocation, later](#revocation-later).
 4. **`NetTls` is copied at the request**: one allocation on the main thread a TLS
    request, the size of what was given. Not a configuration registered once and named by
    a handle.
@@ -540,11 +542,76 @@ Dec 4, 2026, by the owner, on the first read. Each was proposed by the draft.
 8. **Windows 10 is TLS 1.2 only**, as SChannel is there; the switch exists to test that
    path on Windows 11. Not run on a Windows 10 machine, as with the catch-up's wait.
 
+## Revocation, later
+
+Dec 4, 2026, from the owner's idea on a second read of Decided 3. Not built in this slice:
+the fetch is HTTP, which is slice 4's, so this is built after it, in a slice or a piece
+of its own. Written here so that what this slice builds leaves room for it.
+
+**A check beside the connection, not in front of it.** A blocking check adds a fetch from
+a third host, 50 ms or more, to every first connection to a server. Instead the
+handshake ends and the stream is the holder's as now, and the revocation check runs at
+the same time; if it says revoked, the connection is shut down. Two verdicts on one
+stream: the handshake's, which gates the connect's completion, and revocation's, which
+can end the stream later. **This is the default** once built, not Off.
+
+```cpp
+enum class NetRevocation : u8 {
+    Parallel,   // the default: reads and writes flow while the check runs
+    GateWrites, // the handshake and reads go on; the outbound ring is not sent until the verdict
+    Off,        // this slice's behaviour
+};
+struct NetTls { ...; NetRevocation revocation = NetRevocation::Parallel; };
+```
+
+- **The window is the cost, and the policy says who pays it.** Until the verdict, what
+  the holder writes goes to a server whose key may be stolen, and a revoked key is that
+  attacker. A program fetching public assets does not care; one sending a login token
+  does, and says `GateWrites`: it waits for the verdict only when it has something to send
+  before the answer comes.
+- **What finishes a job waits for the verdict.** An HTTP `File` sink does not rename its
+  file into place, and a `Memory` sink does not complete, until revocation has answered
+  (or given up, below): a revoked server's body must not land whole and then be
+  undeletable by a later kill. Slice 4 writes that rule; this is why it has it.
+- **A staple first.** A server that staples an OCSP response is checked inline, in the
+  handshake: no fetch, no third host, no window. Only without one is anything fetched.
+- **OCSP and CRLs both.** OCSP is supported on purpose, though it is out of fashion on the
+  public web (at least one large public authority has moved to CRLs alone: to be checked
+  when this is built): a game's own servers and private authorities keep a responder
+  long after browsers stop asking, and a game outlives fashions. CRL distribution points
+  are in from the start too: larger, sharded, valid until their `nextUpdate`, and one
+  fetch covers every server under that issuer.
+- **A cache of what was learned**: by the issuer's key hash and the serial for OCSP, by the
+  distribution point's URL for a CRL. Good until `nextUpdate`; revoked until the
+  certificate expires. In the process first; on disk in the user's cache directory next,
+  so a game's first connection after launch is covered too.
+- **Revoked ends the stream at once**, not in order: what is unread is dropped, and the
+  error is a new name, `Err::TlsRevoked`, with a log line naming the certificate and who
+  said so.
+- **A check that cannot answer lets the connection be**: no route to the responder, a
+  captive portal, a firewall, a time-out. A log line and a count in `/net`, never an
+  error, or the check becomes a way to break every connection.
+- **Per OS.** Windows: `CertGetCertificateChain` with revocation checking, on the thread
+  pool as the lookup's wait is; CryptoAPI fetches and keeps its own URL cache. Linux:
+  OpenSSL parses OCSP responses and CRLs (`OCSP_*`, `X509_CRL_*` in libcrypto) and fetches
+  nothing, so the engine fetches them.
+- **Off the net thread's path, and never about itself.** The fetch is a plain HTTP request
+  on the queue; it is never itself checked for revocation (it is plain HTTP, by design
+  of OCSP and CRLs), or the check would loop.
+- **Tested with a seam**, as lookups are: the test answers for the responder (good,
+  revoked, silent, slow). The toy filter carries a serial number, so the kill and the
+  gate are tested before OpenSSL is behind them.
+
+What this slice leaves room for: `NetConnInfo` and `/net` gain a revocation state (not
+checked, checking, good, revoked, gave up) in that slice; the seam's `step` and session
+need nothing new, since the kill is net's (a failure on the stream) and the gate is net
+holding the outbound ring.
+
 ## Open questions
 
-- **Revocation** (Decided 3): whether to check it, and how. OCSP stapling is the shape
-  that costs no fetch during a handshake; CRLs and live OCSP do. To review after slice 4,
-  when HTTP shows what a game's real connections need.
+- **Revocation's details** ([Revocation, later](#revocation-later)): the disk cache's
+  place and size; how large a CRL a program will fetch; whether `GateWrites` should be
+  the default for a request that carries `Authorization`.
 - **The certificate tool** (Decided 7): its own record when it is taken up.
 
 ## Status
