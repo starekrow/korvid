@@ -380,6 +380,11 @@ bool resolve_and_race(NetState& s, Array<NetDone>& out, NetConn& c, f64 t, const
             count(&s.stats.connects_failed, 1);
             return true;
         }
+        if (!net_deny_filter(found, c.deny, c.info.host, c.port)) {
+            post_c(out, c, IoStatus::Failed, Err::Denied);
+            count(&s.stats.connects_failed, 1);
+            return true;
+        }
         c.race.begin(found, t, &seams);
         c.state = NetConnState::Racing;
     }
@@ -757,6 +762,7 @@ void net_conn_begin(NetState& s, Array<NetDone>& out, Handle h, const NetConnect
     c->in_limit = cmd.in_limit;
     c->out_limit = cmd.out_limit;
     c->nodelay = cmd.nodelay;
+    c->deny = cmd.deny;
     c->info.peer = cmd.to;
     c->port = cmd.port;
     format(c->info.host, sizeof c->info.host, "%s", cmd.host);
@@ -794,6 +800,16 @@ void net_conn_begin(NetState& s, Array<NetDone>& out, Handle h, const NetConnect
             return;
         }
         s.conns.push(c);
+        return;
+    }
+    if (net_addr_classes(cmd.to) & cmd.deny) {
+        NetAddrs one;
+        one.at[0] = cmd.to;
+        one.count = 1;
+        net_deny_filter(one, cmd.deny, cmd.host, cmd.to.port);
+        post_c(out, *c, IoStatus::Failed, Err::Denied);
+        count(&s.stats.connects_failed, 1);
+        conn_free(c);
         return;
     }
     if (!net_connect(cmd.to, &c->sock, &err)) {

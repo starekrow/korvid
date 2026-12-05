@@ -96,7 +96,7 @@ void outcomes(Env& e) {
         const char* all[2];
         ok = ok && http_find_all(resp, "X-A", all, 2) == 2 && !strcmp(all[1], "c");
         // The head as sent: the request line, then Host, User-Agent, Accept, Accept-Encoding, Connection.
-        format(want_head, sizeof want_head, "GET /a/b?c=d HTTP/1.1\nHost: 127.0.0.1:%u\nUser-Agent: korvid\nAccept: */*\nAccept-Encoding: gzip, deflate\nConnection: close\n",
+        format(want_head, sizeof want_head, "GET /a/b?c=d HTTP/1.1\nHost: 127.0.0.1:%u\nUser-Agent: korvid\nAccept: */*\nAccept-Encoding: gzip, deflate\n",
                (unsigned)resp.peer.port);
         ok = ok && !strcmp(got.head, want_head);
         if (!ok) {

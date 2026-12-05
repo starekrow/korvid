@@ -70,6 +70,14 @@ minute. A failure is one log line naming every address and what it said:
 net: connect to both.test:9: timed out ([::1]:9 no answer, 127.0.0.1:9 no answer; after 0.60 s)
 ```
 
+**Refusing address classes.** A connect's `deny` names classes of address it may not
+reach: `kNetDenyLoopback`, `kNetDenyPrivate` (RFC 1918 and `fc00::/7`) and
+`kNetDenyLinkLocal`, or `kNetDenyLocal` for all three. They are dropped from the lookup's
+answer before the race, so a name that resolves to `127.0.0.1` is caught as the literal
+is, and an IPv4 address mapped into IPv6 counts as the IPv4 one. Nothing left is
+`Err::Denied`, with a log line naming what was dropped. `net_addr_classes(a)` says which
+classes an address is in. http's redirect guard is made of it.
+
 **The blocking twin**, `net_connect_now(host, port, &stream, seconds)`, runs the same
 `idna`, lookup and race on the caller's thread, with no queue and no thread, and gives a
 `NetStream`: what `NetSocket`'s blocking calls are, in a type of its own so that TLS goes
@@ -220,7 +228,9 @@ Header `korvid/net/net.h`:
 | `net_lookup(q, req)`, `net_lookup_result(c, &addrs)` | functions | a lookup's request; its answer from a Done completion's bytes |
 | `NetConnectRequest` | record | `host` (a name or a literal) and `port`, or `to`; `seconds` (30: the lookup, every attempt and the handshake), `in_limit`, `out_limit` (256 KiB each), `nodelay` (true), `tls` (null: plain; copied), `priority`, `user`, `owner` (the stream's too) |
 | `net_connect(q, req)` | function | a connect's request, by name with RFC 8305's race; its completion's `made` is the stream |
-| `NetStream`, `net_connect_now(host, port, &stream, seconds, &err, tls)` | record, function | connect by name, waiting, on the caller's thread, with TLS when `tls` is given (its handshake inside `seconds`): `is_open()`, `ended()`, `error()`, `read(buf, cap, seconds)`, `write_now(data, size, seconds)`, `shut_write(seconds)`, `close()`, `peer()`, `local()`, `conn_info(&info)`, `sock`, `tls` |
+| `NetConnectRequest::deny`, `kNetDenyLoopback`, `kNetDenyPrivate`, `kNetDenyLinkLocal`, `kNetDenyLocal` | field, constants | address classes dropped from a connect's answer; none left is `Err::Denied` |
+| `net_addr_classes(a)` | function | the `kNetDeny` classes an address is in; 0 for a public one |
+| `NetStream`, `net_connect_now(host, port, &stream, seconds, &err, tls, deny)` | record, function | connect by name, waiting, on the caller's thread, with TLS when `tls` is given (its handshake inside `seconds`) and `deny` as a connect's: `is_open()`, `ended()`, `error()`, `read(buf, cap, seconds)`, `write_now(data, size, seconds)`, `shut_write(seconds)`, `close()`, `peer()`, `local()`, `conn_info(&info)`, `sock`, `tls` |
 | `NetConnInfo`, `net_conn_info(q, stream, &info)` | record, function | `peer`, `local`, `lookup_seconds`, `connect_seconds`, `host`; TLS's `handshake_seconds`, `tls_version`, `cipher`, `alpn`, `peer_sha256`, `server_name` |
 | `net_set_nodelay(q, stream, on)` | function | TCP_NODELAY, on unless the request said otherwise; done by the thread |
 | `NetListenRequest` | record | `port` (0: the OS picks) and `scope`, or `at`; `backlog` (64), `waiting` (16), `in_limit`, `out_limit` (each connection's), `tls` (copied), `handshake_seconds` (10), `user`, `owner` |

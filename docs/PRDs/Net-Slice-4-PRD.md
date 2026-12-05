@@ -1027,3 +1027,50 @@ H15's `http_get_now`): built on Linux, Dec 5.**
   ok. `render-gate linux`: every picture within tolerance and no validation message; its
   shader check has no baseline on this machine (`--baseline` is run at `main`), and no
   shader source differs from `main`'s.
+
+**Milestone 3, the pool and redirects (H9, H10, H6): built on Linux, Dec 5.**
+
+- **`deny`** on `NetConnectRequest` and `net_connect_now`, with `kNetDenyLoopback`
+  (`0.0.0.0/8` and `::` with the loopbacks, since a connect to either reaches this host),
+  `kNetDenyPrivate`, `kNetDenyLinkLocal` and `kNetDenyLocal` for all three. The classes
+  are dropped from the lookup's answer before the race, and a literal is refused before
+  its connect; an IPv4 address mapped into IPv6 is the IPv4 one's. `net_addr_classes` is
+  public, since http asks it of the address a 3xx came from.
+- **The pool**: as [The pool](#the-pool-h9) has it, with `HttpReuse`, `HttpResend`,
+  `HttpConfig::per_host`, `pool` and `idle`, and `http_pool_close`. The key holds a hash
+  of every field of the request's `NetTls`, not net's canonical bytes, which are net's
+  own. An idle connection the server closes, or sends anything on, is closed at the next
+  pass. The handshake-to-request number is milestone 7's, with sockit2m.
+- **Redirects**: as [Redirects](#redirects-h10) has it, with `HttpRequest::redirects`. A
+  3xx that will be followed is recognised as its head is read, so its body is drained
+  (and not held to the sink's `max_bytes`) rather than kept. Within an origin a URL's
+  `user:password@` is kept for the next hop; across one it is dropped with the secrets.
+  `connect_host` and `connect_to` apply only to the URL's own host and port. A connect
+  that `deny` refuses fails at the stage `Redirect`.
+- **H6**: no pipelining (one exchange a connection at a time, and bytes outside it close
+  the connection), logs escaped and no file named by the server were milestone 1's and
+  stand.
+- **Tests**: net's conn test, on the thread, Inline and through the identity TLS filter:
+  every class told apart (25 addresses), a literal, a name and the twin refused, a
+  lookup's answer with the private addresses dropped connecting to what is left, and
+  with none left `Denied`. http's pool test, on the thread and Inline: reuse with the
+  connect counted; `Close`; `Fresh`; the server's close, HTTP/1.0, `Keep-Alive:
+  timeout=1` and a tolerated head never pooled; a timeout of 2 closing after about a
+  second; a resend for `GET` and for `POST` with `Always`, none for `Never` or a `POST`;
+  two a host with the waiting served `High` before `Low`; three in all with the one used
+  longest ago closed for a fourth; `http_pool_close` by a host it has nothing of and by
+  its own. Redirects: a relative `Location` with dot segments on the same connection with
+  a secret kept; every code's method and body (nine cases); secrets dropped at another
+  origin; a body past `drain_bytes`; a 3xx as the answer with no `Location` and with
+  `redirects` 0; each refusal (another scheme, userinfo, two `Location`s, a loop, one too
+  many, past `url_bytes`); and against the TLS listener, `https` to `http` refused and
+  allowed, and a request's own `tls` to another host refused.
+- **Not tested**: the private-address guard end to end. Every address a test can listen
+  on is loopback, so the 3xx never comes from a public one; `deny` itself is tested in
+  net, and the guard is one line over it.
+- **Verified**: every suite on linux-debug, linux-dev and linux-ship; `http`, `net`,
+  `net_tls`, `inflate`, `platform` and `core` under `address,undefined` and `thread`;
+  `--no-unity` on all three, with `http`, `net` and `platform` run there. `goldberg`'s
+  watch test failed once at dev, as `cli`'s did at milestone 2 and for the same reason: its
+  port is random from 41,000 to 61,000, inside the range for outgoing ports, with 34,108
+  sockets in TIME-WAIT; it passes alone. Neither test links `net`.

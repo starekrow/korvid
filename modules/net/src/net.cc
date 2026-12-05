@@ -659,6 +659,7 @@ bool net_connect_cmd(const NetConnectRequest& req, NetConnectCmd* k, const char*
     k->in_limit = req.in_limit ? req.in_limit : 256 * 1024;
     k->out_limit = req.out_limit ? req.out_limit : 256 * 1024;
     k->nodelay = req.nodelay;
+    k->deny = req.deny;
     return true;
 }
 

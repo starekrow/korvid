@@ -48,6 +48,17 @@ HttpStage http_connect_stage(i32 err) {
     return HttpStage::Connect;
 }
 
+u8 http_follow_bit(u16 code) {
+    switch (code) {
+    case 301: return kHttpFollow301;
+    case 302: return kHttpFollow302;
+    case 303: return kHttpFollow303;
+    case 307: return kHttpFollow307;
+    case 308: return kHttpFollow308;
+    default: return 0;
+    }
+}
+
 void http_xfer_init(HttpXfer& x, const HttpParseSpec& spec, Allocator* alloc, u64 max_bytes) {
     x = HttpXfer{};
     x.alloc = alloc ? alloc : mem_general();
@@ -77,14 +88,22 @@ i32 http_xfer_feed(HttpXfer& x, const u8* in, u32 n, HttpEnd end, u32* consumed)
         case HttpStep::Interim: continue;
         case HttpStep::Head:
             x.head_seen = true;
-            if (x.max_bytes) http_parse_set_max(x.parse, x.max_bytes);
+            if (x.follow & http_follow_bit(x.parse.resp.code)) {
+                for (u32 i = 0; i < x.parse.nhdrs && !x.draining; ++i) x.draining = http_ieq(x.parse.hdrs[i].name, "Location");
+            }
+            if (x.max_bytes && !x.draining) http_parse_set_max(x.parse, x.max_bytes);
             continue;
         case HttpStep::Full: {
+            if (x.draining && x.cap) { // dropped: the room again from its start
+                x.dropped += x.len;
+                x.len = 0;
+                continue;
+            }
             // Room: the first block no bigger than the stated length (64 KiB at most), then doubling.
-            u64 want = x.cap ? x.cap * 2 : kFirstBody;
+            u64 want = x.cap ? x.cap * 2 : (x.draining ? 16 * 1024 : kFirstBody);
             if (!x.cap && x.parse.resp.framing == HttpFraming::Length && !x.parse.coding && x.parse.remaining < want)
                 want = x.parse.remaining ? x.parse.remaining : 1;
-            if (x.max_bytes && want > x.max_bytes + 1) want = x.max_bytes + 1; // one past: the machine says TooBig
+            if (x.max_bytes && !x.draining && want > x.max_bytes + 1) want = x.max_bytes + 1; // one past: the machine says TooBig
             if (want <= x.cap) want = x.cap + 1;
             u8* b = regrow(x.alloc, x.body, x.cap, want);
             if (!b) { x.err = Err::NoMemory; x.why = "no memory for the body"; x.stage = HttpStage::Sink; return -1; }

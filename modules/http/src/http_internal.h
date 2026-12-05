@@ -174,11 +174,20 @@ struct HttpXfer {
     u64        len       = 0, cap = 0;
     u64        max_bytes = 0;       // the sink's
     bool       head_seen = false;   // the final head was read
+    // Redirects: the codes that would be followed (kHttpFollow*). A final head with one of
+    // them and a Location is drained: its body read and dropped (`dropped` counts it), not kept.
+    u8         follow   = 0;
+    bool       draining = false;
+    u64        dropped  = 0;
     // Failed: why.
     i32        err   = 0;
     const char* why  = "";
     HttpStage  stage = HttpStage::None;
 };
+constexpr u8 kHttpFollow301 = 1u << 0, kHttpFollow302 = 1u << 1, kHttpFollow303 = 1u << 2,
+             kHttpFollow307 = 1u << 3, kHttpFollow308 = 1u << 4;
+// The kHttpFollow bit of a code; 0 for one that is not a redirect.
+u8   http_follow_bit(u16 code);
 void http_xfer_init(HttpXfer& x, const HttpParseSpec& spec, Allocator* alloc, u64 max_bytes);
 // Feeds `n` bytes (`end` says whether more will come); *consumed how many were used. 0 more
 // wanted, 1 the response is whole, -1 failed (err, why, stage).

@@ -2,8 +2,8 @@
 // the scripted peer on both loopback addresses; 64 MB each way with every byte checked and
 // neither queue past its limit; backpressure both ways with nothing dropped; a half-close
 // read as the end and still answered; a reset; a close that sends what is queued; refusal,
-// deadline, cancel and drain; a reply read whole in every split of its bytes. Each on the
-// thread and Inline.
+// deadline, cancel and drain; `deny`; a reply read whole in every split of its bytes. Each on
+// the thread and Inline.
 #include "korvid/net/net.h"
 #include "korvid/net_peer/peer.h"
 #include "korvid/core/atomic.h"
@@ -334,6 +334,81 @@ void refused_deadline_cancel_drain(Env& e) {
     KV_CHECK(c, finish(e, peer, 5.0));
 }
 
+// `deny` (net slice 4, H6): each class of address told apart; a literal, a name and the
+// blocking twin refused; a lookup's answer with some addresses dropped connects to what is
+// left, and with none left is Denied.
+i32 mixed_answer(void* user, const char*, u16 port, NetFamily, NetAddrs* out, f64* after) {
+    const char* const* list = (const char* const*)user;
+    out->count = 0;
+    for (u32 i = 0; list[i]; ++i) {
+        NetAddr a;
+        if (net_addr_parse(list[i], &a, port)) out->at[out->count++] = a;
+    }
+    *after = 0.0;
+    return 0;
+}
+
+void deny(Env& e) {
+    TestCtx& c = e.c;
+    struct Row { const char* addr; u8 classes; };
+    const Row rows[] = {
+        {"127.0.0.1", kNetDenyLoopback}, {"127.9.8.7", kNetDenyLoopback}, {"0.0.0.0", kNetDenyLoopback},
+        {"10.1.2.3", kNetDenyPrivate}, {"172.16.0.1", kNetDenyPrivate}, {"172.31.255.255", kNetDenyPrivate},
+        {"172.32.0.1", 0}, {"172.15.0.1", 0}, {"192.168.1.1", kNetDenyPrivate}, {"192.169.0.1", 0},
+        {"169.254.1.1", kNetDenyLinkLocal}, {"8.8.8.8", 0}, {"93.184.216.34", 0},
+        {"::1", kNetDenyLoopback}, {"::", kNetDenyLoopback}, {"::2", 0}, {"fc00::1", kNetDenyPrivate},
+        {"fdff::1", kNetDenyPrivate}, {"fe80::1", kNetDenyLinkLocal}, {"febf::1", kNetDenyLinkLocal},
+        {"fec0::1", 0}, {"2001:db8::1", 0}, {"::ffff:127.0.0.1", kNetDenyLoopback},
+        {"::ffff:192.168.0.1", kNetDenyPrivate}, {"::ffff:8.8.8.8", 0},
+    };
+    for (const Row& r : rows) {
+        NetAddr a;
+        bool parsed = net_addr_parse(r.addr, &a, 80);
+        KV_CHECK(c, parsed && net_addr_classes(a) == r.classes);
+        if (!parsed || net_addr_classes(a) != r.classes) KV_INFO("test", "%s: classes %u, want %u", r.addr, (unsigned)net_addr_classes(a), (unsigned)r.classes);
+    }
+    NetPeer peer;
+    NetPeerStep steps[] = {peer_expect("ping\n"), peer_send("pong\n"), peer_expect_end()};
+    KV_CHECK(c, peer.start(steps, 3));
+    u16 port = peer.at(NetFamily::V4).port;
+    IoCompletion done;
+    // A literal, by address and as the host's text; a name that is loopback.
+    NetConnectRequest r;
+    r.to = peer.at(NetFamily::V4);
+    r.deny = kNetDenyLoopback;
+    KV_CHECK(c, wait_for(e.q, net_connect(e.q, r), &done) && done.status == IoStatus::Failed && done.error == Err::Denied);
+    r = NetConnectRequest{};
+    r.host = "127.0.0.1";
+    r.port = port;
+    r.deny = kNetDenyLocal;
+    KV_CHECK(c, wait_for(e.q, net_connect(e.q, r), &done) && done.status == IoStatus::Failed && done.error == Err::Denied);
+    r.host = "localhost";
+    KV_CHECK(c, wait_for(e.q, net_connect(e.q, r), &done) && done.status == IoStatus::Failed && done.error == Err::Denied);
+    NetStream ns;
+    i32 err = 0;
+    KV_CHECK(c, !net_connect_now("localhost", port, &ns, 5.0, &err, nullptr, kNetDenyLoopback) && err == Err::Denied);
+    // A name whose answer is part private, part loopback: denying the private leaves loopback.
+    const char* mixed[] = {"10.255.0.9", "192.168.77.1", "127.0.0.1", nullptr};
+    NetSeams seams;
+    seams.answer = mixed_answer;
+    seams.user = (void*)mixed;
+    net_set_seams(e.q, seams);
+    r = NetConnectRequest{};
+    r.host = "mixed.test";
+    r.port = port;
+    r.deny = kNetDenyPrivate | kNetDenyLinkLocal;
+    KV_CHECK(c, wait_for(e.q, net_connect(e.q, r), &done) && done.status == IoStatus::Done && !done.made.is_null());
+    Handle s = done.made;
+    KV_CHECK(c, e.q.write(s, "ping\n", 5));
+    u8 got[8] = {};
+    KV_CHECK(c, read_n(e.q, s, got, 5) == 5 && !memcmp(got, "pong\n", 5));
+    e.q.close(s);
+    r.deny = kNetDenyLocal;
+    KV_CHECK(c, wait_for(e.q, net_connect(e.q, r), &done) && done.status == IoStatus::Failed && done.error == Err::Denied);
+    net_set_seams(e.q, NetSeams{});
+    KV_CHECK(c, finish(e, peer, 5.0));
+}
+
 struct Split { Env* e; bool ok; };
 
 // A reply in two pieces (or a byte at a time) is read whole.
@@ -365,6 +440,7 @@ void run(TestCtx& c, NetBackend backend) {
     echo_both_families(e);
     half_close_and_ends(e);
     refused_deadline_cancel_drain(e);
+    deny(e);
     every_split(e);
     backpressure(e);
     bulk(e);

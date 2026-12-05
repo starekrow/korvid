@@ -10,9 +10,9 @@
 //   if (c.request == h && http_result(c, &r) && r.ok()) use(c.bytes);  // NUL-ended, as a file's
 //   c.bytes.free();
 //
-// Built so far (net slice 4, milestones 1 and 2): one exchange a connection, a body from
-// memory, the body into memory. The pool, redirects, the other sinks and bodies, resume,
-// upgrade and proxies come in the milestones after.
+// Built so far (net slice 4, milestones 1 to 3): the pool, redirects, a body from memory,
+// the body into memory. The other sinks and bodies, resume, upgrade and proxies come in the
+// milestones after.
 //
 // Three aims, in the order they win when they pull apart: paranoid (nothing the far end
 // sends decides how much memory is allocated, how long a request lives, where a file is
@@ -181,6 +181,17 @@ struct HttpSink {
     static HttpSink memory(u64 max_bytes = 16u << 20) { HttpSink k; k.max_bytes = max_bytes; return k; }
 };
 
+// Which connection a request goes on.
+enum class HttpReuse : u8 {
+    Pool,  // an idle one of the pool's with the same key, or a new one, pooled after
+    Fresh, // a new one, pooled after
+    Close, // a new one, with Connection: close, never pooled
+};
+// Whether a request that fails on a reused connection before a byte of response is sent once
+// more, on a new one. Safe: GET, HEAD, PUT, DELETE, OPTIONS and TRACE, which a server may
+// receive twice. A failure after the first byte is never resent: the server may have acted.
+enum class HttpResend : u8 { Safe, Never, Always };
+
 // Every field's default is the common case.
 struct HttpRequest {
     const char*            method = "GET";       // any token; copied
@@ -189,6 +200,9 @@ struct HttpRequest {
     HttpBody               body;
     HttpSink               sink;
     HttpTimes              times;
+    u8                     redirects = 5;        // followed at most, then Err::HttpRedirect; 0: a 3xx is the answer
+    HttpReuse              reuse = HttpReuse::Pool;
+    HttpResend             resend = HttpResend::Safe;
     u32                    flags = 0;            // kHttp*
     HttpVersion            version = HttpVersion::V11;
     const NetTls*          tls = nullptr;        // null: the system's roots. Copied
@@ -208,12 +222,22 @@ struct HttpConfig {
     HttpCaps    caps;
     const char* user_agent = "korvid";  // no version: a version is a fingerprint (Decided 12)
     u32         requests = 64;          // requests out at once, the queue's room for them
+    // The pool (H9): connections to one key (the scheme, host, port, TLS settings, and
+    // connect_host or connect_to), and in all, out of net's max_conns. A request with none
+    // free waits, in priority order then the order asked, inside its `connect` time; at
+    // `pool`, the idle connection used longest ago is closed for it.
+    u32         per_host = 6;
+    u32         pool = 24;
+    f64         idle = 90.0;            // an idle connection's life, or the server's Keep-Alive timeout less a second
 };
 
 // http on a tool's own queue, after net_attach: false if net is not attached, the queue
 // has http already, or no room for another provider. http_detach before net_detach.
 bool http_attach(IoQueue& q, Allocator* storage, const HttpConfig& config = HttpConfig{});
 void http_detach(IoQueue& q);
+// Closes the pool's idle connections: every one, or those to `host` (as the URL has it), for
+// a program that has learned the network changed. Connections in use finish their exchange.
+void http_pool_close(IoQueue& q, const char* host = nullptr);
 
 // The request's handle. Null with a log line for a request that cannot be made: no URL, a
 // method that is not a token, a header with a line break or a framing header (H2), more

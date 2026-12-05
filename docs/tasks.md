@@ -28,6 +28,9 @@ the [module catalog](README.md#modules) has everything.
 - **Listen for secure (TLS) connections:** [net_tls](../modules/net_tls/README.md), `NetListenRequest::tls`, `NetIdentity`
 - **Fetch a URL, or post to one, without the frame waiting:** [http](../modules/http/README.md#using-it), `http_get`, `http_post`, `http_request`, `http_result`, `http_failure`
 - **Fetch a URL from a tool, waiting:** [http](../modules/http/README.md#using-it), `http_get_now`, `http_bytes_result`
+- **Reuse connections to a host, or close them when the network changes:** [http](../modules/http/README.md#how-it-works), `HttpRequest::reuse`, `HttpConfig::per_host`, `http_pool_close`
+- **Follow redirects, or say which may be followed:** [http](../modules/http/README.md#how-it-works), `HttpRequest::redirects`, `kHttpAllowDowngrade`, `kHttpAllowPrivate`, `kHttpAnyHost`
+- **Keep a connect off loopback and private addresses:** [net](../modules/net/README.md#how-it-works), `NetConnectRequest::deny`, `kNetDenyLocal`, `net_addr_classes`
 - **Read a URL someone typed, encode a query, or resolve a redirect's `Location`:** [http](../modules/http/README.md#using-it), `http_url_parse`, `http_url_query`, `http_url_resolve`
 - **Run my module's network work on the net thread:** [net](../modules/net/README.md#how-it-works), `NetGuest`, `net_guest_add`, `net_guest_connect`
 - **Decompress a gzip or deflate stream of unknown length in bounded memory:** [inflate](../modules/inflate/README.md#streaming-through-a-window), `InflateWindow`, `inflate_window`

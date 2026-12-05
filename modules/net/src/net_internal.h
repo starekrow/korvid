@@ -76,6 +76,7 @@ struct NetConnectCmd {
     f64     deadline;
     u32     in_limit, out_limit;
     bool    nodelay;
+    u8      deny;           // kNetDeny*
     char    host[256];
     NetTlsConfig* tls;      // the thread's to take
 };
@@ -199,6 +200,7 @@ struct NetConn {
     f64          close_by;       // the holder closed: what is queued goes until then
     u32          in_limit, out_limit;
     bool         nodelay;
+    u8           deny;           // kNetDeny*: classes dropped from the lookup's answer
     bool         in_end;         // the far end's end, handed to the stream
     bool         paused;         // `in` full: the socket not read until the holder makes room
     bool         shut_sent;      // this end's end, said to the peer
@@ -367,6 +369,9 @@ void net_conn_begin(NetState& s, Array<NetDone>& out, Handle h, const NetConnect
 // A guest's connection let go of (guest.cc): closed if up, dropped if its connect is under way.
 void net_guest_conn_drop(NetState& s, NetGuestConn* gc);
 // A request's connect as the thread takes it: false with a log line (`who` names the caller).
+// `deny`'s classes dropped from `a`, with one log line naming what was dropped when any was.
+// False when nothing is left: the connect is Err::Denied.
+bool net_deny_filter(NetAddrs& a, u8 deny, const char* host, u16 port);
 bool net_connect_cmd(const NetConnectRequest& req, NetConnectCmd* k, const char* who);
 bool net_conn_cancel(NetState& s, Array<NetDone>& out, Handle h);
 void net_conns_serve(NetState& s, Array<NetDone>& out, f64 now, bool all, const NetSeams& seams);

@@ -108,6 +108,15 @@ const char* net_tls_backend_name();
 // the whole limit when short of it, so a caller that waits for room sees it grow. Backpressure both ways: at `in_limit` the thread stops reading the
 // socket and TCP's window tells the peer; at `out_limit` write says false. A close hands
 // what is queued to the thread, which sends it for 5 seconds at most.
+// Address classes a connect may refuse (`deny`), and what net_addr_classes says of one.
+constexpr u8 kNetDenyLoopback  = 1u << 0; // 127.0.0.0/8, 0.0.0.0/8, ::1, ::
+constexpr u8 kNetDenyPrivate   = 1u << 1; // RFC 1918 (10/8, 172.16/12, 192.168/16), fc00::/7
+constexpr u8 kNetDenyLinkLocal = 1u << 2; // 169.254.0.0/16, fe80::/10
+constexpr u8 kNetDenyLocal     = kNetDenyLoopback | kNetDenyPrivate | kNetDenyLinkLocal;
+// The kNetDeny classes `a` is in: none for a public address. An IPv4 address mapped into
+// IPv6 (::ffff:a.b.c.d) is the IPv4 one's.
+u8 net_addr_classes(const NetAddr& a);
+
 struct NetConnectRequest {
     const char* host     = nullptr;   // a name or a literal address; copied
     u16         port     = 0;
@@ -116,6 +125,9 @@ struct NetConnectRequest {
     u32         in_limit = 256 * 1024, out_limit = 256 * 1024;
     bool        nodelay  = true;
     const NetTls* tls    = nullptr;   // null: plain TCP. Copied. The handshake is inside `seconds`
+    u8          deny     = 0;         // kNetDeny*: addresses of these classes are dropped from the
+                                      //   lookup's answer (or refuse a literal) before the race;
+                                      //   nothing left is Err::Denied, with a log line
     IoPriority  priority = IoPriority::Normal;
     u64         user     = 0;
     const void* owner    = nullptr;   // the request's, and its stream's: drain closes it
@@ -248,7 +260,8 @@ struct NetStream {
 };
 // False with *err (Err::NoName, Refused, TimedOut, Invalid, idna's NotSupported; with `tls`,
 // NoTls and the Tls names) and one log line naming what was tried. `tls` is copied.
-bool net_connect_now(const char* host, u16 port, NetStream* out, f64 seconds, i32* err = nullptr, const NetTls* tls = nullptr);
+// `deny` as NetConnectRequest's.
+bool net_connect_now(const char* host, u16 port, NetStream* out, f64 seconds, i32* err = nullptr, const NetTls* tls = nullptr, u8 deny = 0);
 
 // ---- For tests (N20) -------------------------------------------------------------------------
 // A lookup's answer given by the test, in place of the platform's helper: `answer` is

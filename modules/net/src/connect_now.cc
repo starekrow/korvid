@@ -180,7 +180,7 @@ void NetStream::conn_info(NetConnInfo* out) const {
     out->local = sock.local;
 }
 
-bool net_connect_now(const char* host, u16 port, NetStream* out, f64 seconds, i32* err, const NetTls* tls) {
+bool net_connect_now(const char* host, u16 port, NetStream* out, f64 seconds, i32* err, const NetTls* tls, u8 deny) {
     out->close();
     if (!host || !*host) { if (err) *err = Err::Invalid; return false; }
     f64 t0 = time_now();
@@ -194,6 +194,11 @@ bool net_connect_now(const char* host, u16 port, NetStream* out, f64 seconds, i3
         KV_INFO("net", "connect to %s:%u: the lookup: %s", host, port, os_error_text(why));
         ascii.free();
         if (err) *err = why;
+        return false;
+    }
+    if (!net_deny_filter(found, deny, host, port)) {
+        ascii.free();
+        if (err) *err = Err::Denied;
         return false;
     }
     NetRace race;
