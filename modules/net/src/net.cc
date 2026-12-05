@@ -268,8 +268,11 @@ void pass(NetState& s, f64* wait_until) {
     if (wake && s.threaded) io_provider_wake(*s.q); // once a pass, however much it moved
 }
 
+thread_local bool t_net_thread = false;
+
 void thread_main(void* arg) {
     NetState& s = *(NetState*)arg;
+    t_net_thread = true;
     io_warn_blocking_on_thread("net"); // one slow call here stalls every connection
     for (;;) {
         f64 t0 = now();
@@ -277,6 +280,7 @@ void thread_main(void* arg) {
         pass(s, &until);
         f64 t1 = now();
         atomic_store(&s.stats.busy_ns, atomic_load(&s.stats.busy_ns, MO_RELAXED) + (u64)((t1 - t0) * 1e9), MO_RELAXED);
+        net_max(&s.stats.longest_pass_ns, (u64)((t1 - t0) * 1e9));
         os_mutex_lock(&s.lock);
         bool stop = s.stop;
         os_mutex_unlock(&s.lock);
@@ -732,6 +736,13 @@ bool net_lookup_result(const IoCompletion& c, NetAddrs* out) {
     return true;
 }
 
+bool net_on_thread() { return t_net_thread; }
+
+void net_max(u64* at, u64 v) {
+    u64 was = atomic_load(at, MO_RELAXED);
+    while (v > was && !atomic_compare_exchange(at, &was, v, true, MO_RELAXED, MO_RELAXED)) {}
+}
+
 bool net_stats(const IoQueue& q, NetStats* out) {
     *out = NetStats{};
     NetState* s = state_of(q);
@@ -754,6 +765,12 @@ bool net_stats(const IoQueue& q, NetStats* out) {
     out->listeners = atomic_load(&s->stats.listeners, MO_RELAXED);
     out->accepted = atomic_load(&s->stats.accepted, MO_RELAXED);
     out->handshakes = atomic_load(&s->stats.handshakes, MO_RELAXED);
+    out->handshake_seconds = (f64)atomic_load(&s->stats.handshake_ns, MO_RELAXED) * 1e-9;
+    out->handshake_longest = (f64)atomic_load(&s->stats.handshake_longest_ns, MO_RELAXED) * 1e-9;
+    out->longest_pass = (f64)atomic_load(&s->stats.longest_pass_ns, MO_RELAXED) * 1e-9;
+    out->tls_steps = atomic_load(&s->stats.tls_steps, MO_RELAXED);
+    out->tls_steps_elsewhere = atomic_load(&s->stats.tls_steps_elsewhere, MO_RELAXED);
+    out->tls_contexts = atomic_load(&s->stats.tls_contexts, MO_RELAXED);
     out->handshakes_failed = atomic_load(&s->stats.handshakes_failed, MO_RELAXED);
     out->requests = s->requests;
     out->completed = s->completed;

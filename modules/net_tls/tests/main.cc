@@ -4,10 +4,12 @@
 
 void test_tls(kv::TestCtx&);
 void test_tls_soak(kv::TestCtx&);
+void test_tls_engine(kv::TestCtx&);
 
 int main() {
     kv::TestCtx c;
     test_tls(c);
+    test_tls_engine(c);
     test_tls_soak(c); // KV_FUZZ_SECONDS only
     int rc = kv::test_report(c, "net_tls_tests");
     kv::mem_shutdown();

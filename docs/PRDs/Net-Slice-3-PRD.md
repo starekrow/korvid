@@ -1,6 +1,6 @@
 # Net Slice 3 — TLS, on Linux and Windows
 
-Dec 4, 2026 · reviewed Dec 4 (see [Decided](#decided)) · milestones 1 to 4 built on Linux Dec 4 (see Status)
+Dec 4, 2026 · reviewed Dec 4 (see [Decided](#decided)) · milestones 1 to 5 built on Linux Dec 4; milestone 5's burst number sends the slice back to review (see Status)
 
 ## Goal and exit criteria
 
@@ -882,3 +882,79 @@ Linux, Dec 4.**
   `--no-unity` for `net`, `net_peer` and `net_tls` in all three; `net` and `net_tls` clean
   under `--sanitize thread` and `--sanitize address,undefined`, the fault sweep at every
   byte included; the ten-minute soaks above.
+
+**Milestone 5, visible and measured (T13, W6, M1): built on Linux, Dec 4. The burst number
+sends the slice back to review before milestone 6.**
+
+- **`/net`** (T13): a connection's line gives its TLS version, cipher and ALPN
+  (`localhost [[::1]:40321]  tls1.3 TLS_AES_256_GCM_SHA384 kv/1  up 0.0 s ...`); its own page
+  adds the handshake's time, the name checked and the peer's certificate's SHA-256. A
+  listener's line says `tls`, `(require peer)` when it does, and its handshakes under way
+  and failed. `/net/tls` is new: `backend openssl, OpenSSL 3.5.5 27 Jan 2026 (libssl.so.3); the
+  system's roots: /usr/lib/ssl/cert.pem and /usr/lib/ssl/certs` and the contexts held; the
+  backend says it through a new `NetTlsBackend::describe`. `/net/stats` adds the handshakes,
+  their average and longest time, the thread's longest pass, and the TLS steps. `NetStats`
+  gains `handshake_seconds`, `handshake_longest`, `longest_pass`, `tls_steps`,
+  `tls_steps_elsewhere`, `tls_contexts`. Tested in an engine with `net_tls`'s module
+  (`net_tls`'s `engine_test.cc`), whose startup installs the backend.
+- **M1**: the net thread marks itself (`thread_local`), and every filter step made off it
+  while it runs is counted: 0 in every test and every sockit2m run on the thread, checked in
+  `net_tls_tests` and in `/net/stats` ("0 of them off the net thread"). **Not done**: the
+  `perf` run the PRD asks for once by hand. `kernel.perf_event_paranoid` is 4 on this
+  machine, so `perf` needs root; it is the owner's to run, or the counter stands for it.
+- **What a context costs** (`net_tls_tests`' log, linux-dev): the system's roots the first
+  time, with `libcrypto` and `libssl` loaded, 6 to 7 ms; the system's roots again 2.3 to
+  2.6 ms (the distribution's bundle, about 150 roots, read and parsed); the test root alone
+  0.1 ms; a listener's identity from PKCS#12 0.8 ms. The queue's connections pay it once
+  for each distinct `NetTls`; a blocking `NetStream` at each connect (M4's change).
+- **Sizes, ship** (`size`, text bytes, against the parent of the slice, `963fd6d4`): `net`
+  54,765 to 71,865, **+17,100**, the seam (the filter's path in `conn.cc`, the handshake,
+  the copy and the contexts, the twin's TLS, `/net`'s lines), carried by every program that
+  links `net`; `net_tls` 14,598, only in a program that names it (Decided 1 holds); `platform`
+  +360; `hello` (which does not link `net`) 1,472,301 to 1,473,189, +888. The CLI's move onto
+  `net` (slice 2, Decided 8) was already 72 KB against 40; this adds 17 more to it.
+- **sockit2m** (W6): `tls bulk`, `tls splice`, `tls handshakes`, `tls handshakes rsa`, `tls
+  burst`, its README's "What it found" with the rows. Linux-dev, 3 s a row, the laptop
+  loaded by another session's build (load average 7 of 16 threads), so read for the shape.
+  Engine mode at 60 Hz: TLS bulk 118.7 MB/s and splice 120.0, the same as plain streams (the
+  tick and the flow mark bound them); the main thread 0.63 ms a tick in the queue's calls,
+  frame p99 under a microsecond, the worst 1.8 ms; 955 handshakes a second with ECDSA and
+  949 with RSA, both ends on the one thread. Direct: TLS bulk 685 MB/s each way and splice
+  701, against plain streams' 2,967 and 1,927 (each byte is encrypted and decrypted at both
+  ends, on one thread); 1,184 and 992 handshakes a second.
+- **`tls burst`, the number this milestone decides on.** One TLS stream alone for half the
+  run, then beside bursts of 64 handshakes at once. Engine mode: the stream holds its rate
+  (14.7 MB/s alone, 15.3 beside, 105%), since the tick bounds it, and the frame does not
+  notice (p99 under a microsecond, the worst 0.68 ms); but **the thread's longest pass is 20
+  ms**, more than a frame, and no other connection is served during it. Direct mode: **the
+  stream falls to 23% of its rate alone** (709 MB/s to 162), 15 to 19% in runs under a
+  heavier load, where passes reached 70 to 85 ms. By [The main thread](#the-main-thread)'s
+  rule, more than halved goes to review.
+- **Why**: a pass serves every connection that is ready, and a handshake step is a
+  millisecond or so of CPU at each end (here both ends are ours, on the one thread, so a
+  game's client would see about half). 64 handshakes ready at once are one pass of 20 ms or
+  more; and a TLS stream's pass is long in itself (9 to 10 ms on average in direct `tls bulk`,
+  where plain streams' is a quarter of a millisecond), since its bytes are crypto on the
+  same thread.
+
+- **Verified**: every suite on linux-debug, linux-dev and linux-ship (`ninja -k 0`);
+  `--no-unity` for `net`, `net_tls` and sockit2m in all three; `net` and `net_tls` clean under
+  `--sanitize thread` and `--sanitize address,undefined`; sockit2m's TLS scenarios in debug,
+  `--quick`, no errors and nothing live at exit.
+
+**For review** (milestone 5): what to do about a pass that holds the thread.
+
+- **A budget a pass for handshakes**, on the one thread: at most a few handshake steps (or
+  a few milliseconds of them) a pass, the rest at once in the next, so the streams are
+  served between. A pass is bounded, the burst takes as long overall, nothing new to
+  start or stop. Not built or measured; the smallest change.
+- **A second thread for handshakes**, as the PRD's "the obvious answer": the handshake
+  states on a thread of their own, a connection handed to the net thread when it is up. A
+  burst no longer touches the streams; a second thread and a hand-over to write and test.
+- **Keep it as it is**: in an engine the stream's rate and the frame are untouched, and a
+  burst of 64 at once is not what a game does; the long pass is the cost, in latency for
+  other connections, of a burst. Direct mode is a tool's case.
+- The same question for a TLS stream's own long passes (direct mode): a byte budget a pass
+  for the filter, as splice has its one queue a pass.
+- And, apart from the burst: `net`'s 17 KB in every program that links it, against the
+  CLI's move.

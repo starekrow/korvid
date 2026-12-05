@@ -161,7 +161,12 @@ private:
 // (splice(s, s)); Conns holds `n` connections open with one busy; Connect opens and closes
 // connections as fast as they complete, 16 at a time. A null queue makes one of its own with
 // net attached (the direct loop); otherwise the platform's, net's engine module attached.
-enum class StreamMode : u8 { Bulk, Lines, Splice, Conns, Connect };
+//
+// With `tls` (net slice 3, W6) every connection is TLS, both ends ours, with the test
+// certificates of modules/net_tls/tests/data: an ECDSA or an RSA key. Burst is one TLS
+// stream as Bulk, alone for the first half and then beside bursts of 64 handshakes at once.
+enum class StreamMode : u8 { Bulk, Lines, Splice, Conns, Connect, Burst };
+enum class StreamTls : u8 { None, Ecdsa, Rsa };
 struct StreamJob {
     struct Client {
         Handle s, req;
@@ -171,6 +176,7 @@ struct StreamJob {
     };
     struct Server { Handle s, splice; };
     StreamMode mode = StreamMode::Bulk;
+    StreamTls  tls = StreamTls::None;
     IoQueue*   q = nullptr;
     IoQueue    own;
     bool       owns = false;
@@ -187,6 +193,14 @@ struct StreamJob {
     u32 steps = 0;
     bool failed = false;
     NetStats stats0, stats1; // the net thread's, at the start and the end
+    // TLS's settings, from the test certificates, while the job runs.
+    IoBytes  tls_root, tls_id;
+    NetTls   tls_client, tls_server;
+    // Burst: the second half's bursts, and the first half's numbers to read them against.
+    int      burst_owner = 0;
+    f64      t_split = 0.0;
+    u64      rx_split = 0, bursts = 0;
+    bool     split = false;
 
     bool begin(StreamMode m, u32 conns, f64 seconds, IoQueue* queue);
     bool done() const;
@@ -199,6 +213,7 @@ private:
     void step_queue();
     void pump_now();
     void step_connects();
+    void step_burst();
     void send(Client& c, u32 id);
     void receive(Client& c, u32 id, const u8* data, u32 len);
 };

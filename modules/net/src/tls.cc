@@ -117,6 +117,7 @@ void* net_tls_context(NetState& s, NetTlsConfig* cfg, const NetTls** kept, const
         return nullptr;
     }
     s.tls_contexts.push(NetTlsContext{cfg, ctx, b});
+    atomic_add_fetch(&s.stats.tls_contexts, (u64)1, MO_RELAXED);
     *kept = &cfg->tls;
     *backend = b;
     return ctx;
@@ -127,6 +128,7 @@ void net_tls_contexts_free(NetState& s) {
         if (c.backend->context_free) c.backend->context_free(c.ctx);
         net_tls_config_free(c.cfg);
     }
+    atomic_store(&s.stats.tls_contexts, (u64)0, MO_RELAXED);
     s.tls_contexts.free();
 }
 

@@ -123,6 +123,7 @@ struct Ossl {
 };
 
 Ossl        g_ossl;
+char        g_roots[300] = "";  // where the system's roots came from, once said
 u32         g_state = 0;  // atomic: 0 not loaded, 1 loaded; the lock is g_loading
 u32         g_loading = 0;
 const char* g_ssl_name = "libssl.so.3";
@@ -232,17 +233,21 @@ bool system_roots(SSL_CTX* ctx) {
     const char* file = env_file ? env_file : o.X509_get_default_cert_file();
     const char* dir = env_dir ? env_dir : o.X509_get_default_cert_dir();
     if (exists(file, false) || exists(dir, true)) {
-        if (!atomic_exchange(&said, 1u, MO_RELAXED))
-            KV_INFO("net_tls", "the system's roots: %s%s%s", exists(file, false) ? file : "", exists(file, false) && exists(dir, true) ? " and " : "",
-                    exists(dir, true) ? dir : "");
+        if (!atomic_exchange(&said, 1u, MO_RELAXED)) {
+            format(g_roots, sizeof g_roots, "%s%s%s", exists(file, false) ? file : "", exists(file, false) && exists(dir, true) ? " and " : "",
+                   exists(dir, true) ? dir : "");
+            KV_INFO("net_tls", "the system's roots: %s", g_roots);
+        }
         return o.SSL_CTX_set_default_verify_paths(ctx) == 1;
     }
     static const char* const kBundles[] = {"/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt",
                                            "/etc/ssl/ca-bundle.pem", "/etc/ssl/cert.pem", "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem"};
     for (const char* b : kBundles) {
         if (!exists(b, false)) continue;
-        if (!atomic_exchange(&said, 1u, MO_RELAXED))
+        if (!atomic_exchange(&said, 1u, MO_RELAXED)) {
+            format(g_roots, sizeof g_roots, "%s (OpenSSL's own is not there)", b);
             KV_INFO("net_tls", "the system's roots: %s (OpenSSL's own, %s, is not there)", b, file ? file : "none");
+        }
         return o.SSL_CTX_load_verify_locations(ctx, b, nullptr) == 1;
     }
     KV_WARN("net_tls", "no system roots found (looked in %s, %s and the distributions' bundles): only a NetTls's own roots can be trusted",
@@ -610,7 +615,12 @@ void end(void* p) {
     mem_free(s);
 }
 
-constinit const NetTlsBackend k_openssl = {"openssl", ctx_make, ctx_free, begin, step, info, end};
+void describe(char* out, u32 cap) {
+    if (!atomic_load(&g_state, MO_ACQUIRE)) { format(out, cap, "%s not loaded yet: at the first TLS context", g_ssl_name); return; }
+    format(out, cap, "%s (%s); the system's roots: %s", g_ossl.version, g_ssl_name, g_roots[0] ? g_roots : "not asked for yet");
+}
+
+constinit const NetTlsBackend k_openssl = {"openssl", ctx_make, ctx_free, begin, step, info, end, describe};
 
 } // namespace
 

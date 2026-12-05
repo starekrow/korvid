@@ -48,6 +48,8 @@ struct NetTlsBackend {
     // TLS's fields of NetConnInfo, once the handshake has ended.
     void  (*info)(void* session, NetConnInfo* out) = nullptr;
     void  (*end)(void* session) = nullptr;
+    // For /net/tls: the library and the roots, in words; may be null. Any thread.
+    void  (*describe)(char* out, u32 cap) = nullptr;
 };
 
 // Installs `backend` for every queue and the blocking twin; null: none again (a test's).

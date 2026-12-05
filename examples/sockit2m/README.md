@@ -61,6 +61,9 @@ primitives can do. `--compare` prints both in one table with a mode column.
 | stream splice | stream bulk with the echo done by `splice(s, s)` on the net thread: no tick touches the echo |
 | stream conns 16, 256, 1024 | that many connections open, one busy: the net thread's time a pass as its wait grows (1024 is left out of `--quick`) |
 | stream connect | connections opened and closed as fast as they complete, 16 at a time |
+| tls bulk, tls splice | stream bulk and stream splice with TLS at both ends (net slice 3; `net_tls`, the test certificates of `modules/net_tls/tests/data`) |
+| tls handshakes, tls handshakes rsa | stream connect with TLS: full handshakes a second, both ends on the one net thread, with an ECDSA P-256 key and with RSA 2048 |
+| tls burst | one TLS stream, alone for the first half of the run, then beside bursts of 64 handshakes at once: the stream's rate in each half, the handshakes a second, the thread's longest pass |
 | datagrams | `--conns` UDP sockets each sending 1,200-byte datagrams (`kNetDatagramSafe`) to one that echoes them, every byte verified: a netcode's shape. At most 64 are out at once, which is what one socket's receive buffer holds at the OS's default. Lost datagrams are counted and are not errors; wrong ones are |
 | both | file reads and the echo together, with the queue's byte budget |
 | both, no budget | the same with the budget lifted: what the budget buys |
@@ -153,6 +156,19 @@ the slow pattern's doing: filling a chunk took long enough that the net thread s
 of `unsent` while the client was still writing in the same tick, so it wrote past the
 mark. Now it reaches the mark in microseconds and the tick moves what the mark allows.
 
+TLS, 2026-12-04 (net slice 3, milestone 5; dev, 3 s a row, the laptop loaded by another
+build at a load average of 7). Engine mode: TLS bulk and splice 119 and 120 MB/s, the same as
+plain streams, since the tick and the flow mark bound them; the main thread 0.6 ms a tick in
+the queue's calls and frame p99 under a microsecond; 955 handshakes a second (ECDSA) and
+949 (RSA), both ends on the one thread. Direct mode: TLS bulk 685 MB/s and splice 701 each
+way against plain streams' 2,967 and 1,927: every byte is encrypted and decrypted at both
+ends on the one thread. 1,184 and 992 handshakes a second. **`tls burst`**: in engine mode
+the stream holds its rate beside the bursts (105%), but the thread's longest pass is about
+20 ms, more than a frame, during which no other connection is served; in direct mode the
+stream falls to 23% of its rate alone (15 to 19% in runs under a heavier load, with
+passes of 70 to 85 ms). A pass serves every connection that is ready, and 64 handshakes
+at both ends are about a millisecond each. The slice's PRD sends that number to review.
+
 The leak check once compared the whole process against a baseline taken after startup,
 and failed every engine-mode scenario by the same 5 allocations (84 KB): the platform's
 D-Bus connection growing its buffers on its own thread after the baseline. Memory the
@@ -189,6 +205,6 @@ where 8 MB costs 5. `docs/design/idle.md` has the design that came of it.
 | file | what |
 |---|---|
 | `src/torture.h`, `src/torture.cc` | `Options`, the pattern, `PumpClock`, the working set, `FsJob`, `SockJob`, `DgramJob`, and the module with its two systems |
-| `src/stream.cc` | `StreamJob`: the socket scenarios on the I/O queue's streams, `net` attached |
+| `src/stream.cc` | `StreamJob`: the socket scenarios on the I/O queue's streams, `net` attached; the TLS scenarios with `net_tls` |
 | `src/main.cc` | the driver (engine or direct), the scenarios, the report, `main` |
 | `include/korvid/sockit2m/module.h` | the record, `sockit2m_set_jobs`, `sockit2m_set_datagrams`, `sockit2m_set_stream`, `sockit2m_allocator` |

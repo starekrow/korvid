@@ -34,6 +34,7 @@
 // --frame-ms (one tick by default): the reads go only through the Work cycle (engine_work,
 // the platform's io_idle unit) in the time each frame has left, so the frame stays at its
 // budget while the disk is kept busy.
+#include "korvid/net_tls/module.h"
 #include "torture.h"
 #include "korvid/sockit2m/module.h"
 #include "korvid/core/atomic.h"
@@ -257,9 +258,10 @@ void scenario_sockets(Driver& d, bool lines, const char* name) {
 // The socket scenarios on the I/O queue's streams (net slice 2, W5): the net thread moves the
 // bytes; the numbers to read against the polled rows are the frame's and the main thread's
 // time in the network's calls.
-void scenario_streams(Driver& d, StreamMode mode, u32 conns, const char* name) {
+void scenario_streams(Driver& d, StreamMode mode, u32 conns, const char* name, StreamTls tls = StreamTls::None) {
     if (!wanted(name)) return;
     StreamJob sj;
+    sj.tls = tls;
     PumpClock clock;
     f64 seconds = g_opt.quick ? 1.0 : g_opt.seconds;
     if (!sj.begin(mode, conns, seconds, d.queue())) { report(name, "could not start", "", "FAILED"); ++g_errors; sj.end(); return; }
@@ -290,11 +292,21 @@ void scenario_streams(Driver& d, StreamMode mode, u32 conns, const char* name) {
         format(note, sizeof note, "rtt avg %.3f ms, max %.2f ms; %s; %s%s", sj.round_trips ? sj.rtt_sum / (f64)sj.round_trips * 1e3 : 0.0, sj.rtt_max * 1e3,
                main, cn, sj.failed ? "; DATA ERRORS" : "");
     } else if (mode == StreamMode::Connect) {
-        format(what, sizeof what, "connects and closes, 16 at a time%s, %.0f s", g_opt.v6 ? " over ::1" : "", seconds);
-        format(numbers, sizeof numbers, "%8.0f connects/s", (f64)sj.connects / s);
-        format(note, sizeof note, "%llu connects; %s; %s%s", (unsigned long long)sj.connects, main, cn, sj.failed ? "; ERRORS" : "");
+        format(what, sizeof what, "connects and closes%s, 16 at a time%s, %.0f s", tls == StreamTls::Rsa ? ", TLS with RSA 2048" : tls != StreamTls::None ? ", TLS with ECDSA P-256" : "",
+               g_opt.v6 ? " over ::1" : "", seconds);
+        format(numbers, sizeof numbers, "%8.0f %s/s", (f64)sj.connects / s, tls != StreamTls::None ? "handshakes" : "connects");
+        format(note, sizeof note, "%llu connects; thread's longest pass %.2f ms; %s; %s%s", (unsigned long long)sj.connects, b.longest_pass * 1e3, main, cn,
+               sj.failed ? "; ERRORS" : "");
+    } else if (mode == StreamMode::Burst) {
+        f64 alone = sj.t_split - sj.t0, beside = sj.t1 - sj.t_split;
+        f64 mb_alone = alone > 0.0 ? (f64)sj.rx_split / 1048576.0 / alone : 0.0, mb_beside = beside > 0.0 ? (f64)(sj.rx - sj.rx_split) / 1048576.0 / beside : 0.0;
+        format(what, sizeof what, "1 TLS stream, then beside bursts of 64 handshakes, %.0f s", seconds);
+        format(numbers, sizeof numbers, "%7.1f MB/s, %7.1f in bursts", mb_alone, mb_beside);
+        format(note, sizeof note, "the stream at %.0f%% of alone; %.0f handshakes/s in %llu bursts; thread's longest pass %.2f ms; %s; %s%s",
+               mb_alone > 0.0 ? 100.0 * mb_beside / mb_alone : 0.0, beside > 0.0 ? (f64)sj.connects / beside : 0.0, (unsigned long long)sj.bursts,
+               b.longest_pass * 1e3, main, cn, sj.failed ? "; DATA ERRORS" : "");
     } else {
-        format(what, sizeof what, "%u streams%s%s x %u KB chunks echoed%s, %.0f s", conns, mode == StreamMode::Conns ? " (one busy)" : "",
+        format(what, sizeof what, "%u %sstreams%s%s x %u KB chunks echoed%s, %.0f s", conns, tls != StreamTls::None ? "TLS " : "", mode == StreamMode::Conns ? " (one busy)" : "",
                g_opt.v6 ? " over ::1" : "", g_opt.chunk_kb, mode == StreamMode::Splice ? " by splice" : "", seconds);
         format(numbers, sizeof numbers, "%8.1f MB/s out %7.1f MB/s back", (f64)sj.tx / 1048576.0 / s, (f64)sj.rx / 1048576.0 / s);
         format(note, sizeof note, "%llu MB verified; %llu writes refused; %s; %s%s", (unsigned long long)(sj.verified / 1048576),
@@ -408,6 +420,11 @@ void run_all(Driver& d) {
     scenario_streams(d, StreamMode::Conns, 256, "stream conns 256");
     if (!g_opt.quick) scenario_streams(d, StreamMode::Conns, 1024, "stream conns 1024");
     scenario_streams(d, StreamMode::Connect, 0, "stream connect");
+    scenario_streams(d, StreamMode::Bulk, g_opt.conns, "tls bulk", StreamTls::Ecdsa);
+    scenario_streams(d, StreamMode::Splice, g_opt.conns, "tls splice", StreamTls::Ecdsa);
+    scenario_streams(d, StreamMode::Connect, 0, "tls handshakes", StreamTls::Ecdsa);
+    scenario_streams(d, StreamMode::Connect, 0, "tls handshakes rsa", StreamTls::Rsa);
+    scenario_streams(d, StreamMode::Burst, 1, "tls burst", StreamTls::Ecdsa);
     scenario_datagrams(d, "datagrams");
     scenario_both(d, g_opt.inflight, "both");
     if (g_opt.budget_kb != 0) { // the same with the byte budget lifted: what the budget buys
@@ -445,6 +462,7 @@ bool run_engine_mode() {
 
 void run_direct_mode() {
     g_mode = "direct";
+    net_tls_use(net_tls_os()); // no engine here to install it: the tls scenarios' backend
     g_base = mem_stats();
     Driver d;
     run_all(d);

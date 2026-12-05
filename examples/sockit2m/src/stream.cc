@@ -10,6 +10,7 @@
 #include "korvid/core/memory.h"
 #include "korvid/core/time.h"
 #include "korvid/net/net.h"
+#include "korvid/core/test.h"
 #include <string.h>
 
 namespace kv {
@@ -41,9 +42,32 @@ struct Timed {
 
 } // namespace
 
+namespace {
+
+IoBytes test_cert(const char* name) {
+    char rel[128], path[1200];
+    format(rel, sizeof rel, "modules/net_tls/tests/data/%s", name);
+    test_source_path(path, sizeof path, rel);
+    IoBytes b;
+    if (!io_read_file(path, &b)) KV_ERROR("sockit2m", "tls: no %s", path);
+    return b;
+}
+
+} // namespace
+
 bool StreamJob::begin(StreamMode m, u32 conns, f64 seconds, IoQueue* queue) {
     mode = m;
     n = conns;
+    if (tls != StreamTls::None) {
+        tls_root = test_cert("root.pem");
+        tls_id = test_cert(tls == StreamTls::Rsa ? "server-rsa.p12" : "server.p12");
+        if (!tls_root.data || !tls_id.data) return false;
+        tls_client.trust = NetTrust::Only;
+        tls_client.roots = Span<const u8>((const u8*)tls_root.data, (u32)tls_root.size);
+        tls_server.identity.pkcs12 = Span<const u8>((const u8*)tls_id.data, (u32)tls_id.size);
+        tls_server.identity.password = "korvid-test";
+    }
+    const NetTls* client_tls = tls != StreamTls::None ? &tls_client : nullptr;
     if (queue) q = queue;
     else {
         if (!own.init(mem_general(), 64, IoBackend::Sync) || !net_attach(own, nullptr, conns * 2 + 64)) return false;
@@ -58,6 +82,7 @@ bool StreamJob::begin(StreamMode m, u32 conns, f64 seconds, IoQueue* queue) {
     lr.waiting = 64;
     lr.backlog = 1024;
     lr.in_limit = lr.out_limit = m == StreamMode::Conns || m == StreamMode::Connect ? kIdleLimit : g_opt.queue_kb * 1024;
+    lr.tls = tls != StreamTls::None ? &tls_server : nullptr;
     Handle lreq = net_listen(*q, lr);
     f64 deadline = time_now() + 5.0;
     while (listener.is_null() && time_now() < deadline) {
@@ -69,11 +94,13 @@ bool StreamJob::begin(StreamMode m, u32 conns, f64 seconds, IoQueue* queue) {
     if (listener.is_null() || !net_listener_info(*q, listener, &li)) { KV_ERROR("sockit2m", "stream: no listener"); return false; }
     port = li.port;
     if (m == StreamMode::Connect) { t0 = time_now(); until = t0 + seconds; return true; }
+    if (m == StreamMode::Burst) n = 1;
     for (u32 i = 0; i < n; ++i) {
         NetConnectRequest r;
         r.to = net_addr_loopback(g_opt.v6 ? NetFamily::V6 : NetFamily::V4, port);
         r.owner = &clients;
         r.user = i;
+        r.tls = client_tls;
         bool busy = m != StreamMode::Conns || i == 0;
         r.in_limit = r.out_limit = busy ? g_opt.queue_kb * 1024 : kIdleLimit;
         clients[i].req = net_connect(*q, r);
@@ -105,6 +132,7 @@ bool StreamJob::begin(StreamMode m, u32 conns, f64 seconds, IoQueue* queue) {
     if (mode == StreamMode::Lines) for (Client& c : clients) c.sent_at = (f64*)mem_alloc(sizeof(f64) * 4096);
     t0 = time_now();
     until = t0 + seconds;
+    t_split = t0 + seconds / 2.0;
     return true;
 }
 
@@ -119,6 +147,7 @@ void StreamJob::step() {
     { Timed timed(calls_seconds); step_queue(); }
     ++steps;
     if (mode == StreamMode::Connect) { step_connects(); return; }
+    if (mode == StreamMode::Burst) step_burst();
     static u8 buf[kStreamReadBuf];
     // The echo server, where the tick echoes: what fits back, read and written.
     if (mode != StreamMode::Splice)
@@ -192,6 +221,28 @@ void StreamJob::receive(Client& c, u32 id, const u8* data, u32 len) {
     verified += len;
 }
 
+// `tls burst`'s second half: 64 handshakes at once, the next 64 when all of those are in;
+// the server closes what it takes beyond the one busy stream.
+void StreamJob::step_burst() {
+    if (!split && time_now() >= t_split) { split = true; rx_split = rx; }
+    reap_all(*q, &burst_owner, [&](const IoCompletion& c) {
+        --in_flight;
+        if (c.status == IoStatus::Done) { ++connects; q->close(c.made); } else { ++g_errors; failed = true; }
+    });
+    reap_all(*q, &servers, [&](const IoCompletion& c) { if (!c.made.is_null()) q->close(c.made); });
+    if (!split || done() || in_flight) return;
+    for (u32 i = 0; i < 64; ++i) {
+        NetConnectRequest r;
+        r.to = net_addr_loopback(g_opt.v6 ? NetFamily::V6 : NetFamily::V4, port);
+        r.owner = &burst_owner;
+        r.tls = &tls_client;
+        r.in_limit = r.out_limit = kIdleLimit;
+        if (net_connect(*q, r).is_null()) break;
+        ++in_flight;
+    }
+    ++bursts;
+}
+
 // `stream connect`: up to 16 connects out at once, each closed as it completes, the server
 // closing what it took.
 void StreamJob::step_connects() {
@@ -205,6 +256,7 @@ void StreamJob::step_connects() {
         r.to = net_addr_loopback(g_opt.v6 ? NetFamily::V6 : NetFamily::V4, port);
         r.owner = &clients;
         r.in_limit = r.out_limit = kIdleLimit;
+        r.tls = tls != StreamTls::None ? &tls_client : nullptr;
         if (net_connect(*q, r).is_null()) break;
         ++in_flight;
     }
@@ -215,7 +267,7 @@ void StreamJob::drain() {
     if (t1 == 0.0) t1 = time_now();
     f64 deadline = time_now() + 2.0;
     for (;;) {
-        bool quiet = mode == StreamMode::Connect ? in_flight == 0 : true;
+        bool quiet = mode == StreamMode::Connect || mode == StreamMode::Burst ? in_flight == 0 : true;
         if (mode != StreamMode::Connect)
             for (u32 i = 0; i < n; ++i) if ((mode != StreamMode::Conns || i == 0) && clients[i].acked != clients[i].sent) quiet = false;
         if (quiet || time_now() > deadline) break;
@@ -238,6 +290,9 @@ void StreamJob::end() {
     if (!listener.is_null()) net_close_listener(*q, listener);
     q->drain(&clients);
     q->drain(&servers);
+    q->drain(&burst_owner);
+    tls_root.free();
+    tls_id.free();
     clients.free();
     servers.free();
     if (chunk) mem_free(chunk);

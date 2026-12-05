@@ -110,6 +110,13 @@ holder never has a stream whose handshake might still fail. The filter is a back
 request with `tls` fails `Err::NoTls`. A request copies its `NetTls`; the thread keeps one
 backend context for each distinct one.
 
+With TLS, `/net/conns` gives each connection's version, cipher and ALPN, and its own page
+the handshake's time, the name checked and the peer's certificate's hash; a listener says
+its handshakes under way and failed; `/net/tls` names the backend, its library and where
+the system's roots came from, and the contexts held; `/net/stats` adds the handshakes, their
+times, the thread's longest pass, and the TLS steps made off the net thread, which must be
+none (the slice's M1).
+
 **Inline.** `NetBackend::Inline` has no thread: each pump does one pass of the thread's
 work without waiting. For a test that wants an order; every test of the module runs both
 ways. It is also what the module does where the thread cannot start, and a warning says
@@ -202,7 +209,7 @@ Header `korvid/net/net.h`:
 | `NetListenRequest` | record | `port` (0: the OS picks) and `scope`, or `at`; `backlog` (64), `waiting` (16), `in_limit`, `out_limit` (each connection's), `tls` (copied), `handshake_seconds` (10), `user`, `owner` |
 | `net_listen(q, req)`, `net_close_listener(q, listener)` | functions | a listen's request (its `made` is the listener); closed, stale at once |
 | `NetListenerInfo`, `net_listener_info(q, listener, &info)` | record, function | `port`, `families`, `at[2]`, `accepted`, `waiting`, `handshaking`, `handshakes_failed` |
-| `NetStats`, `net_stats(q, &stats)` | record, function | `thread`, `passes`, `sleeps`, `busy_seconds`, `main_wakes`, `lookups`, `lookups_failed`, `lookups_cancelled`, `lookups_waiting`, `lookups_running`, `connects`, `connects_failed`, `conns_open`, `listeners`, `accepted`, `handshakes`, `handshakes_failed`, `bytes_in`, `bytes_out`, `requests`, `completed` |
+| `NetStats`, `net_stats(q, &stats)` | record, function | `thread`, `passes`, `sleeps`, `busy_seconds`, `main_wakes`, `lookups`, `lookups_failed`, `lookups_cancelled`, `lookups_waiting`, `lookups_running`, `connects`, `connects_failed`, `conns_open`, `listeners`, `accepted`, `handshakes`, `handshakes_failed`, `handshake_seconds`, `handshake_longest`, `longest_pass`, `tls_steps`, `tls_steps_elsewhere`, `tls_contexts`, `bytes_in`, `bytes_out`, `requests`, `completed` |
 | `NetTls`, `NetTrust`, `NetIdentity` | records, enum | what a caller says about TLS: `server_name`, `trust` (`System`, `SystemAnd`, `Only`; `None` in dev and debug only), `roots` (PEM), `pins` (SPKI SHA-256), `identity` (`pkcs12` and `password`, or `stored`), `alpn`, `require_peer` |
 | `net_tls_backend_name()` | function | the TLS backend installed ("openssl", "schannel"), or null |
 | `NetSeams` (`answer`, `attempt`, `user`), `net_set_seams(q, seams)` | record, function | tests: a lookup's answer given by the test, on the net thread, held back `*after` seconds; an address made silent, or failing after a time |
@@ -211,7 +218,7 @@ Header `korvid/net/tls_backend.h`, for a TLS backend (net_tls) and tests:
 
 | name | kind | what |
 |---|---|---|
-| `NetTlsBackend` | record | `name`; `context(tls, server, &err)`, `context_free`, `begin(ctx, name, peer, server, &err)`, `step(session, io, &flags)`, `info(session, &info)`, `end(session)` |
+| `NetTlsBackend` | record | `name`; `context(tls, server, &err)`, `context_free`, `begin(ctx, name, peer, server, &err)`, `step(session, io, &flags)`, `info(session, &info)`, `end(session)`, `describe(out, cap)` (for `/net/tls`) |
 | `NetTlsIo` | record | one step's buffers: `cin`, `cout` (ciphertext), `pin`, `pout` (plaintext), each with its length and what was used or made; `sock_end`, `shut` |
 | `kNetTlsUp`, `kNetTlsPeerEnd`, `kNetTlsShutSent` | constants | what a step says: the handshake ended, the peer's close came, this end's close is out |
 | `net_tls_use(backend)`, `net_tls_backend()` | functions | install a backend (net_tls's startup; null: none), and the one installed |

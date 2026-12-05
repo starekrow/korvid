@@ -204,6 +204,11 @@ struct NetStats {
     u64  connects = 0, connects_failed = 0, conns_open = 0;
     u64  listeners = 0, accepted = 0;
     u64  handshakes = 0, handshakes_failed = 0;  // TLS, both ends
+    f64  handshake_seconds = 0.0, handshake_longest = 0.0; // the handshakes that ended: their time together, the longest
+    f64  longest_pass = 0.0;   // the thread's longest pass (Inline: the pump's), seconds
+    u64  tls_steps = 0;        // the TLS filter's steps
+    u64  tls_steps_elsewhere = 0; // of those, made off the net thread while it runs: 0, or the main thread did TLS work (M1)
+    u64  tls_contexts = 0;     // TLS contexts held: one for each distinct NetTls
     u64  bytes_in = 0, bytes_out = 0;   // moved by the thread
     u64  requests     = 0;     // begun
     u64  completed    = 0;     // completed through the pump
