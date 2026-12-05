@@ -917,4 +917,60 @@ else there was; 9 was changed at the review.
 
 ## Status
 
-Not started.
+**Milestone 1, the machine with no network (H4, H5, H2's checks, H3's names, H11's
+`InflateWindow`): built on Linux, Dec 5.**
+
+- **`http`** is a module (`core`, `platform`, `idna`, `inflate`; `net` joins at milestone
+  2). Its public header has the URL, the caps, the flags, `HttpResponse` and the stage
+  names. The machine, the request writer and their types are `src/http_internal.h`, as
+  [the module](#the-module-h14) says, until the queue's requests are built on them.
+- **URLs** (H2's checks): the parse, the format with the query struck, the escape, the
+  query, and RFC 3986 5.2's resolution. They are tested against every example in 5.4. A
+  host in brackets must hold a colon. `[1.2.3.4]` is refused, and a zone is refused.
+- **The request's head** (H2): written in the order of
+  [the request's side](#the-requests-side-h2), with every refusal there. A refusal leaves
+  the output untouched.
+- **The response machine** (H4, H5): every row of
+  [Tolerated, and refused](#tolerated-and-refused-h4). Each tolerance is a bit the pool
+  will read, so a connection that needed one is not reused.
+- **Errors**: `HttpTruncated`, `HttpRedirect`, `HttpProxy` and `HashMismatch`, at
+  `Err::Own` + 10 to 13, are in `os_error_test`'s table.
+- **`InflateWindow`** (H11): `inflate_window` over a 32 KiB window. The framings are raw,
+  zlib, gzip (every member, each trailer checked) and `ZlibOrRaw` for HTTP's `deflate`.
+  It is 43 KiB, from the exchange's allocator, and only when a body is coded.
+- **Tests** (H20's first three):
+  - Every table row is run whole, at every 2-split and a byte at a time, each with room
+    for 1, 3 and 65,536 body bytes. That is 21,607 runs. The three must agree, and an
+    exchange's peak, by a counting allocator, must stay within `http_parse_bound(caps)`.
+  - The fuzzer compares against a slow reference decoder written in the test.
+  - `KV_HTTP_FUZZ_DUMP` writes a failing case to a file and `KV_HTTP_CASE` runs it again.
+  - A minute at linux-debug: 9,072,583 cases, none wrong. A minute under
+    `address,undefined`: 1,210,370 cases, none wrong.
+- **Verified**: every suite on linux-debug, linux-dev and linux-ship (`ninja -k 0`).
+  `http`, `net`, `net_tls`, `inflate`, `platform` and `core` pass under
+  `address,undefined` and `thread`. All three build with `--no-unity`. On linux-dev,
+  `cli` and `goldberg watch` failed once, with `cli`'s test port already in use. Both
+  pass alone and neither touches this milestone's code.
+- **Found while testing**, in `inflate`:
+  - **tinfl reads ahead.** At a stream's end, up to a few bytes past it can sit in its
+    bit buffer. The window gives them back, as the gzip trailer's start or, for raw and
+    zlib, as `over`, which the machine refuses as bytes after the body.
+  - miniz's `MZ_ASSERT(!num_bits)` at that point aborted a debug build when a stream's end
+    fell inside one of its reads. The assertion is compiled out. A test puts a stream's end
+    at every byte around the window's edge.
+  - **A match reaching back past the stream's start read the window's unwritten bytes.**
+    tinfl does not check a distance in its wrapping mode, so a crafted body could hand out
+    whatever the window's memory held, including an earlier gzip member's. The window now
+    runs non-wrapping until it first fills, and again from each member's start. Such a
+    match is `Corrupt`, as the one-call forms always said, and a test holds both.
+  - **A failure waited for its output.** Bytes decoded before a fault are handed out
+    first, and a body's end or a chunk's is judged only once the window is empty.
+  - The machine had a chunk stuck once its data was done and the room filled, found by
+    the byte-at-a-time runs.
+- **Left as it is**: tinfl's fast path reads a corrupt table with one code as zero-length
+  literals, where its slow path refuses the table. So a corrupt coded body can fail for
+  another reason, `Malformed` or `TooBig`, depending on where it was cut. It still fails
+  every way and within the caps. The fuzzer and `KV_HTTP_CASE` accept a coded failure
+  whose reason differs, and require the same outcome of everything else. For the same
+  reason a gzip bomb's body, up to the ratio's failure, depends on the cuts, so the table
+  compares bodies only on `Done`.

@@ -11,7 +11,8 @@
     X(NoSpace) X(ReadOnly) X(TooBig) X(TooManyOpen) X(Busy) X(Io) X(Malformed) X(Invalid) \
     X(BadHandle) X(NoMemory) X(NotSupported) X(Cancelled) X(WouldBlock) X(Interrupted) X(TimedOut) \
     X(Pipe) X(AddrInUse) X(Refused) X(Reset) X(NotConnected) X(Unreachable) X(NoName) \
-    X(NoTls) X(TlsUntrusted) X(TlsExpired) X(TlsName) X(TlsPin) X(TlsIdentity) X(TlsProtocol) X(TlsTruncated)
+    X(NoTls) X(TlsUntrusted) X(TlsExpired) X(TlsName) X(TlsPin) X(TlsIdentity) X(TlsProtocol) X(TlsTruncated) \
+    X(HttpTruncated) X(HttpRedirect) X(HttpProxy) X(HashMismatch)
 
 void test_os_error(kv::TestCtx& c) {
     using namespace kv;
@@ -41,6 +42,8 @@ void test_os_error(kv::TestCtx& c) {
     KV_CHECK(c, Err::NoTls == Err::Own + 2 && Err::TlsTruncated == Err::Own + 9);
     KV_CHECK(c, !strcmp(os_error_text(Err::TlsName), "certificate is for another name"));
     KV_CHECK(c, !strcmp(os_error_text(Err::TlsTruncated), "connection ended without TLS close"));
+    KV_CHECK(c, Err::HttpTruncated == Err::Own + 10 && Err::HashMismatch == Err::Own + 13);
+    KV_CHECK(c, !strcmp(os_error_text(Err::HttpRedirect), "redirect refused"));
     // A number nobody named, in either range.
     KV_CHECK(c, !strcmp(os_error_name(-7), "Error") && !strcmp(os_error_name(Err::Own + 4000), "Error"));
     KV_CHECK(c, !strcmp(os_error_text(Err::Own + 4000), "error 1052576"));

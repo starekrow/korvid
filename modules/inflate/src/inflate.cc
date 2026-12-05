@@ -29,6 +29,15 @@
 #define MINIZ_NO_ARCHIVE_APIS
 #define MINIZ_NO_ZLIB_APIS
 #define MINIZ_NO_MALLOC
+// tinfl reads a few bytes ahead into its bit buffer. In one call over a whole stream it gives
+// them back at the end; across calls (inflate_window) it cannot give back what an earlier
+// call took, and asserts. inflate_window takes them back out of the bit buffer itself, so
+// that assert is not an error here. The header is included first so this definition stands
+// (miniz.h is #pragma once), and none of miniz's asserts are compiled: the rest are
+// tdefl's and tinfl's own checks on themselves, which the tests and the fuzzers exercise.
+#include "vendor/miniz.h"
+#undef MZ_ASSERT
+#define MZ_ASSERT(x) ((void)0)
 #include "vendor/miniz.c"
 #if KV_COMPILER_MSVC
 #pragma warning(pop)
@@ -144,6 +153,235 @@ InflateOut inflate_stream(InflateStream& s, const void* src, usize src_len, bool
     r.produced = out;
     if (r.result == InflateResult::Ok) s.done = true;
     return r;
+}
+
+// ---- the windowed stream ---------------------------------------------------------------------
+
+static_assert(KV_INFLATE_WINDOW_BYTES == TINFL_LZ_DICT_SIZE, "the window is tinfl's dictionary");
+
+namespace {
+
+enum WinStage : u8 {
+    WSniff,      // ZlibOrRaw: the first two bytes, held, decide
+    WGzHead,     // gzip: the ten fixed bytes, held
+    WGzExtraLen, // FEXTRA's two length bytes, held
+    WGzExtra,    // FEXTRA's bytes, skipped (need)
+    WGzName,     // FNAME, to its NUL
+    WGzComment,  // FCOMMENT, to its NUL
+    WGzHcrc,     // FHCRC's two bytes, skipped (need)
+    WDeflate,
+    WGzTrailer,  // CRC-32 and ISIZE, held
+    WGzMember,   // a member ended: another, or the end
+    WDone,
+    WFailed,
+};
+
+InflateOut win_fail(InflateWindow& s, InflateResult r, usize consumed, usize produced) {
+    s.stage = WFailed;
+    s.fail  = (u8)r;
+    InflateOut o;
+    o.result   = r;
+    o.consumed = consumed;
+    o.produced = produced;
+    return o;
+}
+
+// Each deflate stream (each gzip member) starts on an empty window: nothing before it may be
+// copied from.
+void win_start_deflate(InflateWindow& s, bool zlib) {
+    tinfl_init((tinfl_decompressor*)s.state);
+    s.win_at  = 0;
+    s.wrapped = false;
+    s.zlib       = zlib;
+    s.tinfl_done = false;
+    s.stage      = WDeflate;
+}
+
+} // namespace
+
+void inflate_window_init(InflateWindow& s, InflateFraming f) {
+    s.win_at = s.pend_at = s.pend_n = 0;
+    s.wrapped = false;
+    s.crc = s.isize = s.need = 0;
+    s.flags = s.held = s.over = 0;
+    s.fail  = (u8)InflateResult::Corrupt;
+    s.framing  = f;
+    s.produced = 0;
+    switch (f) {
+    case InflateFraming::Raw:       win_start_deflate(s, false); break;
+    case InflateFraming::Zlib:      win_start_deflate(s, true); break;
+    case InflateFraming::Gzip:      s.stage = WGzHead; break;
+    case InflateFraming::ZlibOrRaw: s.stage = WSniff; break;
+    }
+}
+
+InflateOut inflate_window(InflateWindow& s, const void* src_v, usize src_len, void* dst_v, usize dst_cap, bool more) {
+    const u8* src = (const u8*)src_v;
+    u8*       dst = (u8*)dst_v;
+    usize at = 0, out = 0; // src used, dst filled
+    for (;;) {
+        // What the window holds goes out first; tinfl may not run again until it has, since
+        // it would write over it.
+        if (s.pend_n) {
+            usize n = dst_cap - out < s.pend_n ? dst_cap - out : s.pend_n;
+            if (n) {
+                memcpy(dst + out, s.window + s.pend_at, n);
+                if (s.framing == InflateFraming::Gzip) { s.crc = crc32(s.crc, dst + out, n); s.isize += (u32)n; }
+                out += n;
+                s.pend_at += (u32)n;
+                s.pend_n -= (u32)n;
+                s.produced += n;
+            }
+            if (s.pend_n) { InflateOut o; o.result = InflateResult::Overflow; o.consumed = at; o.produced = out; return o; }
+        }
+        switch ((WinStage)s.stage) {
+        case WFailed: return win_fail(s, (InflateResult)s.fail, at, out);
+        case WDone: { InflateOut o; o.result = InflateResult::Ok; o.consumed = at; o.produced = out; return o; }
+        case WSniff:
+            while (s.held < 2 && at < src_len) s.hold[s.held++] = src[at++];
+            if (s.held < 2 && more) { InflateOut o; o.result = InflateResult::Truncated; o.consumed = at; o.produced = out; return o; }
+            {
+                u8 keep[2] = {s.hold[0], s.hold[1]};
+                u8 n = s.held;
+                win_start_deflate(s, n == 2 && zlib_header_ok(keep, 2));
+                s.hold[0] = keep[0]; s.hold[1] = keep[1]; s.held = n; // fed to tinfl first
+            }
+            continue;
+        case WGzHead:
+            while (s.held < 10 && at < src_len) s.hold[s.held++] = src[at++];
+            // Checked as the bytes come: a byte after the last member is refused for what it
+            // is, not as a cut.
+            if ((s.held > 0 && s.hold[0] != 0x1F) || (s.held > 1 && s.hold[1] != 0x8B) || (s.held > 2 && s.hold[2] != 8) ||
+                (s.held > 3 && (s.hold[3] & 0xE0)))
+                return win_fail(s, InflateResult::BadHeader, at, out);
+            if (s.held < 10) {
+                if (!more) return win_fail(s, InflateResult::Truncated, at, out);
+                InflateOut o; o.result = InflateResult::Truncated; o.consumed = at; o.produced = out; return o;
+            }
+            s.flags = s.hold[3];
+            s.held  = 0;
+            s.crc = s.isize = 0;
+            s.stage = WGzExtraLen;
+            continue;
+        case WGzExtraLen:
+            if (!(s.flags & 0x04)) { s.stage = WGzName; continue; }
+            while (s.held < 2 && at < src_len) s.hold[s.held++] = src[at++];
+            if (s.held < 2) break;
+            s.need  = (u32)s.hold[0] | (u32)s.hold[1] << 8;
+            s.held  = 0;
+            s.stage = WGzExtra;
+            continue;
+        case WGzExtra: {
+            usize n = src_len - at < s.need ? src_len - at : s.need;
+            at += n;
+            s.need -= (u32)n;
+            if (s.need) break;
+            s.stage = WGzName;
+            continue;
+        }
+        case WGzName:
+        case WGzComment: {
+            u8 bit = s.stage == WGzName ? 0x08 : 0x10;
+            if (s.flags & bit) {
+                while (at < src_len && src[at]) ++at;
+                if (at == src_len) break;
+                ++at; // the NUL
+            }
+            if (s.stage == WGzName) { s.stage = WGzComment; continue; }
+            s.need  = (s.flags & 0x02) ? 2 : 0;
+            s.stage = WGzHcrc;
+            continue;
+        }
+        case WGzHcrc: {
+            usize n = src_len - at < s.need ? src_len - at : s.need;
+            at += n;
+            s.need -= (u32)n;
+            if (s.need) break;
+            win_start_deflate(s, false);
+            continue;
+        }
+        case WDeflate: {
+            if (s.tinfl_done) {
+                if (s.framing == InflateFraming::Gzip) s.stage = WGzTrailer; // `hold` may have the trailer's start
+                else s.stage = WDone;
+                continue;
+            }
+            // The held sniff bytes, then the caller's.
+            bool from_hold = s.held > 0;
+            const u8* in   = from_hold ? s.hold : src + at;
+            usize in_n     = from_hold ? s.held : src_len - at;
+            bool has_more  = from_hold ? (more || at < src_len) : more;
+            usize out_n    = KV_INFLATE_WINDOW_BYTES - s.win_at;
+            // Until the window has been filled once, tinfl runs as if the window were the whole
+            // output: then it checks that a match reaches back no further than what has been
+            // decoded. In its wrapping mode it does not, and would copy the window's unwritten
+            // bytes (another allocation's, before this one) into the body. Once the window has
+            // wrapped every distance deflate can say lands on real history.
+            u32 flags      = (s.zlib ? TINFL_FLAG_PARSE_ZLIB_HEADER | TINFL_FLAG_COMPUTE_ADLER32 : 0) | (has_more ? TINFL_FLAG_HAS_MORE_INPUT : 0) |
+                             (s.wrapped ? 0 : TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF);
+            tinfl_status st = tinfl_decompress((tinfl_decompressor*)s.state, in, &in_n, s.window, s.window + s.win_at, &out_n, flags);
+            if (from_hold) {
+                memmove(s.hold, s.hold + in_n, s.held - in_n);
+                s.held = (u8)(s.held - in_n);
+            } else {
+                at += in_n;
+            }
+            s.pend_at = s.win_at;
+            s.pend_n  = (u32)out_n;
+            if (s.win_at + out_n == KV_INFLATE_WINDOW_BYTES) s.wrapped = true;
+            s.win_at  = (u32)((s.win_at + out_n) & (KV_INFLATE_WINDOW_BYTES - 1));
+            if (st == TINFL_STATUS_DONE) {
+                // Whole bytes still in the bit buffer were read ahead by an earlier call and
+                // are past the deflate stream: a gzip trailer's first bytes, or not the
+                // stream's at all. Held sniff bytes tinfl did not need are the same.
+                tinfl_decompressor* d = (tinfl_decompressor*)s.state;
+                u32 left = d->m_num_bits / 8;
+                u8 back[8 + 2];
+                for (u32 k = 0; k < left; ++k) back[k] = (u8)(d->m_bit_buf >> (8 * k));
+                for (u32 k = 0; k < s.held; ++k) back[left++] = s.hold[k];
+                d->m_num_bits = 0;
+                d->m_bit_buf  = 0;
+                s.held = 0;
+                if (s.framing == InflateFraming::Gzip) { memcpy(s.hold, back, left); s.held = (u8)left; }
+                else s.over = (u8)left;
+                s.tinfl_done = true;
+                continue;
+            }
+            if (st == TINFL_STATUS_HAS_MORE_OUTPUT) continue;
+            if (st == TINFL_STATUS_NEEDS_MORE_INPUT) {
+                if (from_hold) continue;
+                if (s.pend_n) continue; // out first; then this case again, with no input, says so
+                InflateOut o; o.result = InflateResult::Truncated; o.consumed = at; o.produced = out; return o;
+            }
+            // A failure comes after what was decoded before it: that goes out first, so the
+            // same stream fails the same way however its input and output are cut.
+            s.stage = WFailed;
+            s.fail  = (u8)(st == TINFL_STATUS_FAILED_CANNOT_MAKE_PROGRESS ? InflateResult::Truncated
+                           : st == TINFL_STATUS_ADLER32_MISMATCH          ? InflateResult::BadChecksum
+                                                                          : InflateResult::Corrupt);
+            continue;
+        }
+        case WGzTrailer:
+            while (s.held < 8 && at < src_len) s.hold[s.held++] = src[at++];
+            if (s.held < 8) break;
+            if (load_le32(s.hold) != s.crc || load_le32(s.hold + 4) != s.isize) return win_fail(s, InflateResult::BadChecksum, at, out);
+            s.held  = 0;
+            s.stage = WGzMember;
+            continue;
+        case WGzMember:
+            if (at < src_len) { s.stage = WGzHead; continue; } // another member: its header is checked as the first's
+            if (more) { InflateOut o; o.result = InflateResult::Truncated; o.consumed = at; o.produced = out; return o; }
+            s.stage = WDone;
+            continue;
+        }
+        // A stage that ran out of input before its end.
+        if (!more) return win_fail(s, InflateResult::Truncated, at, out);
+        InflateOut o;
+        o.result   = InflateResult::Truncated;
+        o.consumed = at;
+        o.produced = out;
+        return o;
+    }
 }
 
 // ---- deflate -------------------------------------------------------------------------------

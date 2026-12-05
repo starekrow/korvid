@@ -39,6 +39,7 @@ Coverage-guided fuzzing would find what a mutation loop's few seeds never reach.
 | what | owed | from | why it is not in `kormake test` |
 |---|---|---|---|
 | Every fuzz loop for a minute | each loop a slice touches, 60 seconds, `address,undefined`. Last run Nov 28, 2026 (engine slice 16 M2 and M4): JPEG, PNG, BMP, XML, D-Bus, a zip mount clean | engine slice 16, Decided 4 | random by design: a regular run is the same run each time |
+| The HTTP response fuzzer for hours | `KV_FUZZ_SECONDS=3600 http_tests` under `address,undefined`; a minute clean Dec 5, 2026 (net slice 4 M1) | net slice 4, H20 | time |
 | BMP decoder fuzzed for hours | hours under `address,undefined`; then a libFuzzer run | KR51, engine slice 16 | time |
 | PNG decoder fuzzed for hours | as BMP | engine slice 16 | time; PNG had no fuzzer before slice 16 |
 | JPEG decoder fuzzed for hours | as BMP | KR25, engine slice 11 | time |

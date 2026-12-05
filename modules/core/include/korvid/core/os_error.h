@@ -64,6 +64,11 @@ enum : i32 {
     TlsIdentity  = Own + 7,      // the peer refused this end's certificate, or wanted one and had none
     TlsProtocol  = Own + 8,      // the peer is not speaking TLS, or broke it: a bad record, no version in common
     TlsTruncated = Own + 9,      // the connection ended without TLS's close: what came may be cut short
+    // HTTP (http): an exchange that had no coherent answer, past what the names above say.
+    HttpTruncated = Own + 10,    // the connection ended inside a head, or a body whose length was stated
+    HttpRedirect = Own + 11,     // a redirect that may not be followed, or one too many
+    HttpProxy    = Own + 12,     // the proxy refused the request, or wants credentials
+    HashMismatch = Own + 13,     // the content is whole and is not the one asked for
 };
 } // namespace Err
 

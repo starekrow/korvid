@@ -68,6 +68,10 @@ const char* os_error_text(i32 err) {
     case Err::TlsIdentity:  return "certificate refused by peer";
     case Err::TlsProtocol:  return "TLS protocol error";
     case Err::TlsTruncated: return "connection ended without TLS close";
+    case Err::HttpTruncated: return "response cut short";
+    case Err::HttpRedirect: return "redirect refused";
+    case Err::HttpProxy:    return "proxy refused the request";
+    case Err::HashMismatch: return "content does not match its hash";
     default: break;
     }
 #if defined(EWOULDBLOCK) && EWOULDBLOCK != EAGAIN
@@ -122,6 +126,10 @@ const char* os_error_name(i32 err) {
     case Err::TlsIdentity:  return "TlsIdentity";
     case Err::TlsProtocol:  return "TlsProtocol";
     case Err::TlsTruncated: return "TlsTruncated";
+    case Err::HttpTruncated: return "HttpTruncated";
+    case Err::HttpRedirect: return "HttpRedirect";
+    case Err::HttpProxy:    return "HttpProxy";
+    case Err::HashMismatch: return "HashMismatch";
     default: break;
     }
     if (err == Err::Again) return "WouldBlock"; // one thing under two numbers on Windows

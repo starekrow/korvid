@@ -26,6 +26,8 @@ the [module catalog](README.md#modules) has everything.
 - **Connect to a host by name without the frame waiting, and talk over it:** [net](../modules/net/README.md#using-it), `net_connect`, `IoQueue::read`, `IoQueue::write`
 - **Connect securely (TLS) without the frame waiting:** [net_tls](../modules/net_tls/README.md) (Linux; Windows to come), `NetTls`, `NetConnectRequest::tls`
 - **Listen for secure (TLS) connections:** [net_tls](../modules/net_tls/README.md), `NetListenRequest::tls`, `NetIdentity`
+- **Read a URL someone typed, encode a query, or resolve a redirect's `Location`:** [http](../modules/http/README.md#using-it), `http_url_parse`, `http_url_query`, `http_url_resolve` (the requests themselves are still being built)
+- **Decompress a gzip or deflate stream of unknown length in bounded memory:** [inflate](../modules/inflate/README.md#streaming-through-a-window), `InflateWindow`, `inflate_window`
 - **Connect to a host by name from a tool, waiting:** [net](../modules/net/README.md#using-it), `net_connect_now`, `NetStream`
 - **See what the network is doing in a running program:** [net](../modules/net/README.md#how-it-works), `ls /net/conns`, `print /net/stats` in the CLI
 - **Give another module's work to the I/O queue, with a thread of its own:** [platform](../modules/platform/README.md#how-it-works), `IoProvider`, `io_provider_add`, `io_stream_make`
