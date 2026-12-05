@@ -166,7 +166,7 @@ state.listen = net_listen(*io, r);     // its completion: made is the listener, 
 //     if (c.request != state.listen && c.status == IoStatus::Done) add_session(c.made);
 ```
 
-**Ask for TLS** (with [net_tls](../net_tls/README.md) linked; its backends are being built):
+**Ask for TLS** (with [net_tls](../net_tls/README.md) linked; on Linux now):
 
 ```cpp
 NetTls tls;                    // the system's roots; the name is always checked
