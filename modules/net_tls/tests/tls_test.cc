@@ -1,8 +1,8 @@
-// net_tls with OpenSSL (net slice 3, M2: T2, T5, T6, T8): our client and our listener over
-// loopback, with the certificates of tests/data (make-certs.sh). The handshake and its
+// net_tls with OpenSSL (net slice 3, M2 and M3: T2, T5 to T8): our client and our listener
+// over loopback, with the certificates of tests/data (make-certs.sh). The handshake and its
 // info, bytes both ways, each end's close; the name checked against a host name and against
-// an address; each certificate that must fail failing by its own name; what a context
-// refuses. The library missing first, before anything loads it. Each on the thread and
+// an address; each certificate that must fail failing by its own name; SystemAnd, pins,
+// mutual TLS and ALPN; what a context refuses. The library missing first, before anything loads it. Each on the thread and
 // Inline. KV_NET_LIVE=1 adds example.com:443 with the system's roots.
 #include "korvid/net_tls/module.h"
 #include "korvid/core/format.h"
@@ -307,6 +307,162 @@ void failures(Env& e) {
     text.close();
 }
 
+// A pin from tests/data/pins.txt by its name, into `out` (32 bytes).
+bool pin_of(const char* name, u8* out) {
+    Data pins("pins.txt");
+    const char* t = (const char*)pins.b.data;
+    usize len = pins.b.size;
+    for (usize at = 0; at < len;) {
+        usize end = at;
+        while (end < len && t[end] != '\n') ++end;
+        const char* line = t + at;
+        usize n = end - at;
+        at = end + 1;
+        if (n < 66 || line[0] == '#') continue;
+        usize name_len = n - 66;
+        if (strlen(name) != name_len || memcmp(line + 66, name, name_len) != 0) continue;
+        for (u32 i = 0; i < 32; ++i) {
+            auto nib = [](char ch) { return ch <= '9' ? ch - '0' : ch - 'a' + 10; };
+            out[i] = (u8)(nib(line[2 * i]) << 4 | nib(line[2 * i + 1]));
+        }
+        return true;
+    }
+    return false;
+}
+
+// A connection made, and its arrival taken: both closed. False if it did not complete.
+bool made_and_closed(Env& e, IoCompletion& done, const void* owner) {
+    if (done.status != IoStatus::Done) return false;
+    IoCompletion arrived;
+    if (next_for(e.q, owner, &arrived, 1.0) && !arrived.made.is_null()) e.q.close(arrived.made);
+    e.q.close(done.made);
+    return true;
+}
+
+// Milestone 3: SystemAnd, pins, a client's identity and a listener that requires one, ALPN.
+void trust_and_identity(Env& e) {
+    TestCtx& c = e.c;
+    Data root("root.pem"), root2("root2.pem");
+    int owner = 0;
+    NetListenerInfo li;
+    Handle l = listen_tls(e, "server-chain.p12", &owner, &li);
+
+    // SystemAnd: the system's roots and the test's. Without the test's, the system's alone.
+    NetTls and_root;
+    and_root.trust = NetTrust::SystemAnd;
+    and_root.roots = root.span();
+    IoCompletion done = connect_tls(e, "localhost", li.port, and_root);
+    KV_CHECK(c, made_and_closed(e, done, &owner));
+    NetTls and_nothing;
+    and_nothing.trust = NetTrust::SystemAnd;
+    KV_CHECK(c, connect_tls(e, "localhost", li.port, and_nothing).error == Err::TlsUntrusted);
+
+    // Pins: the leaf's, the intermediate's, the root's each pass; another key's fails TlsPin,
+    // a narrowing of a chain that verified, never a trust of its own.
+    u8 pin[32 * 2];
+    const char* good[] = {"server-chain", "inter", "root"};
+    for (const char* name : good) {
+        KV_CHECK(c, pin_of(name, pin));
+        OnlyRoot trust;
+        trust.tls.pins = Span<const u8>(pin, 32);
+        done = connect_tls(e, "localhost", li.port, trust.tls);
+        KV_CHECK(c, made_and_closed(e, done, &owner));
+        if (done.status != IoStatus::Done) KV_ERROR("test", "%s: the pin of %s: %s", e.name, name, os_error_name(done.error));
+    }
+    {
+        OnlyRoot trust;
+        KV_CHECK(c, pin_of("root2", pin) && pin_of("server", pin + 32)); // neither in this chain
+        trust.tls.pins = Span<const u8>(pin, 64);
+        KV_CHECK(c, connect_tls(e, "localhost", li.port, trust.tls).error == Err::TlsPin);
+        KV_CHECK(c, pin_of("inter", pin + 32)); // one of two is enough
+        done = connect_tls(e, "localhost", li.port, trust.tls);
+        KV_CHECK(c, made_and_closed(e, done, &owner));
+        IoCompletion x;
+        while (next_for(e.q, &owner, &x, 0.1)) if (!x.made.is_null()) e.q.close(x.made); // the pinned-out one's arrival
+    }
+    net_close_listener(e.q, l);
+
+    // A listener that requires a client's certificate under the test root.
+    Data server_id("server.p12"), client_id("client.p12"), other_id("client-other.p12");
+    NetTls mutual;
+    mutual.identity.pkcs12 = server_id.span();
+    mutual.identity.password = "korvid-test";
+    mutual.roots = root.span();
+    mutual.require_peer = true;
+    mutual.alpn = "kv/2,kv/1";
+    NetListenRequest lr;
+    lr.tls = &mutual;
+    lr.owner = &owner;
+    IoCompletion ld;
+    KV_CHECK(c, wait_for(e.q, net_listen(e.q, lr), &ld) && ld.status == IoStatus::Done);
+    net_listener_info(e.q, ld.made, &li);
+    u16 port = li.port;
+
+    // With the client's identity: up both ways, each end with the other's certificate's hash,
+    // ALPN the listener's first that the client offers.
+    OnlyRoot as_client;
+    as_client.tls.identity.pkcs12 = client_id.span();
+    as_client.tls.identity.password = "korvid-test";
+    as_client.tls.alpn = "kv/1,kv/2";
+    done = connect_tls(e, "localhost", port, as_client.tls);
+    KV_CHECK(c, done.status == IoStatus::Done);
+    IoCompletion arrived;
+    if (done.status == IoStatus::Done && next_for(e.q, &owner, &arrived)) {
+        NetConnInfo ci, si;
+        u8 zero[32] = {};
+        KV_CHECK(c, net_conn_info(e.q, done.made, &ci) && net_conn_info(e.q, arrived.made, &si));
+        KV_CHECK(c, memcmp(si.peer_sha256, zero, 32) != 0 && memcmp(ci.peer_sha256, si.peer_sha256, 32) != 0);
+        KV_CHECK(c, !strcmp(ci.alpn, "kv/2") && !strcmp(si.alpn, "kv/2"));
+        KV_CHECK(c, e.q.write(done.made, "hi", 2));
+        u8 two[2];
+        KV_CHECK(c, read_n(e.q, arrived.made, two, 2) == 2 && !memcmp(two, "hi", 2));
+        e.q.close(arrived.made);
+        e.q.close(done.made);
+    } else KV_ERROR("test", "%s: mutual: %s", e.name, os_error_name(done.error));
+    as_client.tls.alpn = "kv/1";
+    done = connect_tls(e, "localhost", port, as_client.tls);
+    NetConnInfo ci;
+    KV_CHECK(c, done.status == IoStatus::Done && net_conn_info(e.q, done.made, &ci) && !strcmp(ci.alpn, "kv/1"));
+    made_and_closed(e, done, &owner);
+    as_client.tls.alpn = nullptr; // no ALPN offered: taken, none agreed
+    done = connect_tls(e, "localhost", port, as_client.tls);
+    KV_CHECK(c, done.status == IoStatus::Done && net_conn_info(e.q, done.made, &ci) && ci.alpn[0] == 0);
+    made_and_closed(e, done, &owner);
+    as_client.tls.alpn = "x/9"; // only what the listener does not take: refused
+    KV_CHECK(c, connect_tls(e, "localhost", port, as_client.tls).error == Err::TlsProtocol);
+
+    // Without an identity, and with one under the other root: refused by the listener. In TLS
+    // 1.3 the client's handshake ends before the listener judges its certificate, so the
+    // refusal may come at the stream, after the connect: TlsIdentity either way.
+    OnlyRoot no_id;
+    OnlyRoot wrong_id;
+    wrong_id.tls.identity.pkcs12 = other_id.span();
+    wrong_id.tls.identity.password = "korvid-test";
+    const NetTls* refused[] = {&no_id.tls, &wrong_id.tls};
+    u64 failed_before = 0;
+    net_listener_info(e.q, ld.made, &li);
+    failed_before = li.handshakes_failed;
+    for (const NetTls* t : refused) {
+        done = connect_tls(e, "localhost", port, *t);
+        i32 err = done.error;
+        if (done.status == IoStatus::Done) {
+            u8 b;
+            bool end = false;
+            read_n(e.q, done.made, &b, 1, 2.0, &end);
+            IoStreamInfo si;
+            err = end && e.q.stream_info(done.made, &si) ? si.error : 0;
+            e.q.close(done.made);
+        }
+        KV_CHECK(c, err == Err::TlsIdentity);
+        if (err != Err::TlsIdentity) KV_ERROR("test", "%s: a refused client: %s", e.name, os_error_name(err));
+    }
+    pump_for(e.q, 0.05);
+    net_listener_info(e.q, ld.made, &li);
+    IoCompletion x;
+    KV_CHECK(c, li.handshakes_failed == failed_before + 2 && !next_for(e.q, &owner, &x, 0.05));
+    net_close_listener(e.q, ld.made);
+}
+
 // What a context refuses, at the request's completion.
 void refusals(Env& e) {
     TestCtx& c = e.c;
@@ -329,10 +485,29 @@ void refusals(Env& e) {
     badpass.identity.password = "not it";
     lr.tls = &badpass;
     KV_CHECK(c, wait_for(e.q, net_listen(e.q, lr), &done) && done.status == IoStatus::Failed && done.error == Err::Malformed);
-    NetTls pinned; // milestone 3's, refused until then
-    static const u8 pin[32] = {};
-    pinned.pins = Span<const u8>(pin, 32);
-    KV_CHECK(c, connect_tls(e, "127.0.0.1", 9, pinned).error == Err::NotSupported);
+    NetTls pinned; // a pin is 32 bytes
+    static const u8 pin[33] = {};
+    pinned.pins = Span<const u8>(pin, 33);
+    KV_CHECK(c, connect_tls(e, "127.0.0.1", 9, pinned).error == Err::Invalid);
+    NetTls stored; // Linux holds no identities
+    stored.identity.stored = "0123456789abcdef";
+    KV_CHECK(c, connect_tls(e, "127.0.0.1", 9, stored).error == Err::NotSupported);
+    NetTls client_bad; // a client's identity the password does not open
+    client_bad.identity.pkcs12 = id.span();
+    client_bad.identity.password = "not it";
+    KV_CHECK(c, connect_tls(e, "127.0.0.1", 9, client_bad).error == Err::Malformed);
+    NetTls no_roots; // require_peer with nothing to chain to
+    no_roots.identity.pkcs12 = id.span();
+    no_roots.identity.password = "korvid-test";
+    no_roots.require_peer = true;
+    lr.tls = &no_roots;
+    KV_CHECK(c, wait_for(e.q, net_listen(e.q, lr), &done) && done.status == IoStatus::Failed && done.error == Err::Invalid);
+    char long_name[300];
+    memset(long_name, 'a', sizeof long_name - 1);
+    long_name[sizeof long_name - 1] = 0;
+    NetTls long_alpn;
+    long_alpn.alpn = long_name;
+    KV_CHECK(c, connect_tls(e, "127.0.0.1", 9, long_alpn).error == Err::Invalid);
 }
 
 void run(TestCtx& c, NetBackend backend) {
@@ -342,9 +517,10 @@ void run(TestCtx& c, NetBackend backend) {
     both_ends(e);
     other_servers(e);
     failures(e);
+    trust_and_identity(e);
     refusals(e);
     NetStats st;
-    KV_CHECK(c, net_stats(e.q, &st) && st.handshakes >= 10 && st.handshakes_failed >= 15);
+    KV_CHECK(c, net_stats(e.q, &st) && st.handshakes >= 20 && st.handshakes_failed >= 20);
     e.q.free();
 }
 

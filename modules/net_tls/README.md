@@ -3,11 +3,10 @@
 TLS for [net](../net/README.md)'s connections: the OS's own, behind the queue's stream, so
 a holder reads and writes plaintext exactly as on a plain connection. OpenSSL 3 on Linux,
 found with `dlopen` at the first TLS connection and never linked; SChannel on Windows.
-Planned in [Net Slice 3](../../docs/PRDs/Net-Slice-3-PRD.md). **Built on Linux**, with the
-system's roots or a caller's own, a client's and a listener's handshake, and every check
-named when it fails; pins, a client's identity, `require_peer` and ALPN are refused with
-`Err::NotSupported` until milestone 3. Windows (SChannel) is milestone 6; on any other OS
-a request with `tls` fails `Err::NoTls`.
+Planned in [Net Slice 3](../../docs/PRDs/Net-Slice-3-PRD.md). **Built on Linux**: the
+system's roots, a caller's own or both, pins, a client's and a listener's identity, a
+listener that requires one, ALPN, and every check named when it fails. Windows (SChannel)
+is milestone 6; on any other OS a request with `tls` fails `Err::NoTls`.
 
 ## How it works
 
@@ -45,6 +44,32 @@ r.host = "example.com"; r.port = 443; r.tls = &tls;
 Handle h = net_connect(*io, r);
 ```
 
+**Pin a server's key**, under a chain that still has to verify:
+
+```cpp
+static const u8 pins[32] = {/* SHA-256 of the key's SubjectPublicKeyInfo */};
+NetTls tls;
+tls.pins = Span<const u8>(pins, 32);   // one of the chain's keys must be one of these
+```
+
+**Mutual TLS**: a listener that requires a client's certificate under its own authority,
+and a client that has one.
+
+```cpp
+NetTls server;                         // the listener's
+server.identity.pkcs12 = server_p12; server.identity.password = pass;
+server.roots = our_ca_pem; server.require_peer = true;
+NetTls client;                         // the client's
+client.trust = NetTrust::Only; client.roots = our_ca_pem;
+client.identity.pkcs12 = client_p12; client.identity.password = pass;
+```
+
+The listener's connection's `NetConnInfo::peer_sha256` is the client's certificate's hash:
+who it is, for the owner to judge.
+
+**ALPN**: `tls.alpn = "kv/2,kv/1"` on both ends. A listener takes its own first choice
+that the client offers; `NetConnInfo::alpn` says which.
+
 **A tool with no engine** installs the backend itself: `net_tls_use(net_tls_os())`.
 
 ## Quick reference
@@ -73,6 +98,14 @@ Everything a caller names (`NetTls`, `NetTrust`, `NetIdentity`) is in
 - **The name is always checked**: a host name against the certificate's names (and sent as
   SNI), an address against its IP entries (and no SNI). `NetTls::server_name` checks
   another name than the one connected to.
+- **Pins narrow a chain that verified; they never stand in for one.** A pinned key under a
+  chain to no root still fails `TlsUntrusted`, and `NetTrust::None` with pins is refused.
+- **A listener's refusal of a client's certificate reaches the client late in TLS 1.3**: the
+  client's handshake ends before the listener judges its certificate, so the connect
+  completes and the stream then fails `TlsIdentity` at its first read. In TLS 1.2 the
+  connect itself fails.
+- **A listener with ALPN refuses a client that offers only others** (`TlsProtocol` at the
+  client); a client that offers no ALPN is taken, with none agreed.
 - **Revocation is not checked yet**, on any OS (Net Slice 3, Decided 3). A check beside
   the connection, the default once built, comes after HTTP
   ([Revocation, later](../../docs/PRDs/Net-Slice-3-PRD.md#revocation-later)).

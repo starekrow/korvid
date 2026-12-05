@@ -1,6 +1,6 @@
 # Net Slice 3 — TLS, on Linux and Windows
 
-Dec 4, 2026 · reviewed Dec 4 (see [Decided](#decided)) · milestones 1 and 2 built on Linux Dec 4 (see Status)
+Dec 4, 2026 · reviewed Dec 4 (see [Decided](#decided)) · milestones 1 to 3 built on Linux Dec 4 (see Status)
 
 ## Goal and exit criteria
 
@@ -781,3 +781,47 @@ Linux, Dec 4.**
   `--no-unity` in all three; `platform`, `net` and `net_tls` clean under `--sanitize thread`
   and `--sanitize address,undefined` (OpenSSL is not instrumented; nothing was reported in
   or around it). `net_tls_tests` three times in a row.
+
+**Milestone 3, trust, pins, identities (T6, T7, T8, ALPN): built on Linux, Dec 4.**
+
+- **`SystemAnd`**: the system's roots and the given ones; with none given, the system's
+  alone.
+- **Pins** (T7): once the handshake verifies, the SHA-256 of each `SubjectPublicKeyInfo` in
+  the verified chain (`SSL_get0_verified_chain`), leaf to root, against the pins; none
+  found is `TlsPin` and the handshake is not up, so the connect fails. A length that is not
+  a multiple of 32, or pins under `NetTrust::None`, is `Err::Invalid`. In TLS 1.3 the
+  listener has finished its half when the client finds a pin missing, so it sees the
+  connection cut without TLS's close (`TlsTruncated` in its log): OpenSSL has no way to
+  send the fitting alert after the handshake.
+- **A client's identity**: PKCS#12, as a listener's. `stored` is `Err::NotSupported` on Linux
+  (milestone 6 has Windows' store).
+- **`require_peer`** (T8): the listener's store is its `roots` alone, and a client must send a
+  certificate that chains to it (`SSL_VERIFY_FAIL_IF_NO_PEER_CERT`); its name is not
+  checked, and its hash is the listener's connection's `peer_sha256`. Without `roots`,
+  `Err::Invalid`. **In TLS 1.3 the client learns of a refusal late**: its handshake ends
+  before the listener judges its certificate, so the connect completes and the stream
+  fails `TlsIdentity` at the first read (OpenSSL: "alert certificate required", "alert
+  unknown ca"). The listener counts it and nobody's request sees it. A connect that fails
+  outright in this case would need the client to wait a round trip for the listener's
+  verdict, which TLS 1.3 does not give; the exit criterion holds with "or at the stream".
+- **ALPN**: a client's list sent as offered; a listener picks its own first that the client
+  offers, refuses a client that offers only others (the client's `TlsProtocol`, "alert no
+  application protocol"), and takes one that offers none, with none agreed. A name past
+  255 bytes is `Err::Invalid`. `NetConnInfo::alpn` at both ends.
+- **Errors**: a listener's failure now reads the verify result too, so a client's
+  certificate under another root is `TlsUntrusted` in its log; a client that sent none is
+  "peer did not return a certificate", `TlsProtocol`. Only counted there: no request waits.
+- **Tests** (`net_tls_tests`, 215 checks, thread and Inline, three runs): `SystemAnd` with
+  the test root through the intermediate, and with nothing added (`TlsUntrusted`); a pin
+  of the leaf, of the intermediate and of the root each passing, two of keys not in the
+  chain `TlsPin`, then one of them with one that is; mutual TLS with `client.p12`, each end
+  holding the other's certificate's hash, bytes across, ALPN `kv/2` agreed from a client
+  that offered `kv/1,kv/2` to a listener of `kv/2,kv/1`, `kv/1` from one that offered it
+  alone, none from one that offered none, `TlsProtocol` from one that offered `x/9`; a
+  client with no identity and one under the other root, each `TlsIdentity` and counted once
+  by the listener, nothing on its owner's list. Refusals: a 33-byte pin, `stored` on Linux,
+  a client's identity whose password does not open it, `require_peer` with no roots, an
+  ALPN name of 299 bytes. Every `net` test unchanged.
+- **Verified**: every suite on linux-debug, linux-dev and linux-ship (`ninja -k 0`);
+  `--no-unity` in all three; `net_tls` clean under `--sanitize thread` and `--sanitize
+  address,undefined` (`net` did not change in this milestone).

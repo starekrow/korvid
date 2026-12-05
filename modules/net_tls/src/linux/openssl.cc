@@ -35,7 +35,8 @@ struct SSL_CTX; struct SSL; struct SSL_METHOD; struct SSL_CIPHER; struct BIO; st
 struct X509; struct X509_STORE; struct X509_VERIFY_PARAM; struct EVP_PKEY; struct PKCS12; struct X509_PUBKEY;
 struct OPENSSL_STACK;
 
-constexpr int  kSslVerifyNone = 0, kSslVerifyPeer = 1;
+constexpr int  kSslVerifyNone = 0, kSslVerifyPeer = 1, kSslVerifyFailIfNoPeerCert = 2;
+constexpr int  kAlpnOk = 0, kAlpnFatal = 2, kAlpnNoAck = 3; // SSL_TLSEXT_ERR_*
 constexpr int  kSslErrorWantRead = 2, kSslErrorWantWrite = 3, kSslErrorZeroReturn = 6, kSslErrorSsl = 1, kSslErrorSyscall = 5;
 constexpr int  kCtrlSetMinProto = 123;    // SSL_CTX_set_min_proto_version
 constexpr int  kCtrlChainCert = 89;       // SSL_CTX_add1_chain_cert (larg 1)
@@ -76,6 +77,10 @@ constexpr long kTls12 = 0x0303;
     X(ssl, const SSL_CIPHER*, SSL_get_current_cipher, (const SSL*)) \
     X(ssl, const char*, SSL_CIPHER_get_name, (const SSL_CIPHER*)) \
     X(ssl, X509*, SSL_get1_peer_certificate, (const SSL*)) \
+    X(ssl, OPENSSL_STACK*, SSL_get0_verified_chain, (const SSL*)) \
+    X(ssl, int, SSL_CTX_set_alpn_protos, (SSL_CTX*, const unsigned char*, unsigned)) \
+    X(ssl, void, SSL_CTX_set_alpn_select_cb, (SSL_CTX*, int (*)(SSL*, const unsigned char**, unsigned char*, const unsigned char*, unsigned, void*), void*)) \
+    X(ssl, void, SSL_get0_alpn_selected, (const SSL*, const unsigned char**, unsigned*)) \
     X(crypto, const char*, OpenSSL_version, (int)) \
     X(crypto, const BIO_METHOD*, BIO_s_mem, (void)) \
     X(crypto, BIO*, BIO_new, (const BIO_METHOD*)) \
@@ -87,6 +92,8 @@ constexpr long kTls12 = 0x0303;
     X(crypto, X509*, PEM_read_bio_X509, (BIO*, X509**, void*, void*)) \
     X(crypto, void, X509_free, (X509*)) \
     X(crypto, int, i2d_X509, (X509*, unsigned char**)) \
+    X(crypto, X509_PUBKEY*, X509_get_X509_PUBKEY, (const X509*)) \
+    X(crypto, int, i2d_X509_PUBKEY, (const X509_PUBKEY*, unsigned char**)) \
     X(crypto, X509_STORE*, X509_STORE_new, (void)) \
     X(crypto, int, X509_STORE_add_cert, (X509_STORE*, X509*)) \
     X(crypto, int, X509_VERIFY_PARAM_set1_ip_asc, (X509_VERIFY_PARAM*, const char*)) \
@@ -175,7 +182,40 @@ struct Ctx {
     SSL_CTX* ctx;
     bool     server;
     bool     check_nothing; // NetTrust::None (dev and debug): no verification, a warning a connection
+    Span<const u8> pins;    // the NetTls's, which lives as long as the context
+    u8       alpn[256];     // ALPN's wire form: a length byte, then the name, each; a listener's in its order
+    u32      alpn_len;
 };
+
+// "kv/2,kv/1" in ALPN's wire form. False for a name past 255 bytes or a list past `cap`.
+bool alpn_wire(const char* list, u8* out, u32 cap, u32* len) {
+    *len = 0;
+    for (const char* p = list; *p;) {
+        const char* end = strchr(p, ',');
+        u32 n = end ? (u32)(end - p) : (u32)strlen(p);
+        if (n > 255 || *len + 1 + n > cap) return false;
+        if (n) { out[(*len)++] = (u8)n; memcpy(out + *len, p, n); *len += n; }
+        p += n + (end ? 1 : 0);
+    }
+    return true;
+}
+
+// A listener's choice: its first that the client offers. None: refused (no_application_protocol),
+// since a client that offers ALPN and none we take would talk past us. A client that offers no
+// ALPN at all never comes here, and is taken.
+int alpn_select(SSL*, const unsigned char** out, unsigned char* outlen, const unsigned char* in, unsigned inlen, void* arg) {
+    const Ctx& c = *(const Ctx*)arg;
+    for (u32 i = 0; i < c.alpn_len; i += 1 + c.alpn[i]) {
+        for (u32 j = 0; j < inlen; j += 1u + in[j]) {
+            if (in[j] == c.alpn[i] && j + 1 + in[j] <= inlen && !memcmp(in + j + 1, c.alpn + i + 1, in[j])) {
+                *out = in + j + 1;
+                *outlen = in[j];
+                return kAlpnOk;
+            }
+        }
+    }
+    return c.alpn_len ? kAlpnFatal : kAlpnNoAck;
+}
 
 bool exists(const char* path, bool dir) {
     struct stat st;
@@ -274,12 +314,25 @@ void* ctx_make(const NetTls& tls, bool server, i32* err) {
     if ((*err = load())) return nullptr;
     const Ossl& o = g_ossl;
     o.ERR_clear_error();
-    // What milestone 3 brings, refused until then rather than ignored.
-    const char* later = tls.pins.len ? "pins" : tls.require_peer ? "require_peer" : tls.alpn ? "alpn"
-                      : (!server && (tls.identity.pkcs12.len || tls.identity.stored)) ? "a client's identity" : nullptr;
-    if (later) {
-        KV_WARN("net_tls", "NetTls: %s is not built yet (net slice 3, milestone 3)", later);
-        *err = Err::NotSupported;
+    bool check_nothing = false;
+#if KV_DEV
+    check_nothing = tls.trust == NetTrust::None;
+#endif
+    const char* invalid = nullptr;
+    if (tls.pins.len % 32) invalid = "NetTls::pins is SHA-256 hashes, 32 bytes each";
+    else if (tls.pins.len && check_nothing) invalid = "pins narrow a verified chain, and NetTrust::None verifies nothing";
+    else if (server && tls.require_peer && !tls.roots.len) invalid = "require_peer needs the roots a client's certificate must chain to";
+    else if (!server && tls.require_peer) invalid = "require_peer is a listener's";
+    if (invalid) {
+        KV_WARN("net_tls", "NetTls: %s", invalid);
+        *err = Err::Invalid;
+        return nullptr;
+    }
+    u8 alpn[256];
+    u32 alpn_len = 0;
+    if (tls.alpn && !alpn_wire(tls.alpn, alpn, sizeof alpn, &alpn_len)) {
+        KV_WARN("net_tls", "NetTls::alpn \"%s\": a name past 255 bytes, or the list past 255", tls.alpn);
+        *err = Err::Invalid;
         return nullptr;
     }
     if (server && !tls.identity.pkcs12.len && !tls.identity.stored) {
@@ -290,10 +343,14 @@ void* ctx_make(const NetTls& tls, bool server, i32* err) {
     SSL_CTX* ctx = o.SSL_CTX_new(server ? o.TLS_server_method() : o.TLS_client_method());
     if (!ctx) { *err = Err::NoMemory; return nullptr; }
     bool ok = o.SSL_CTX_ctrl(ctx, kCtrlSetMinProto, kTls12, nullptr) == 1; // 1.2 the floor; nothing lowers it
-    bool check_nothing = false;
-#if KV_DEV
-    check_nothing = tls.trust == NetTrust::None;
-#endif
+    if (ok && server && tls.require_peer) {
+        // A client's certificate must chain to `roots`, and there must be one. Its name is
+        // not checked: who it is is its fingerprint, the owner's to judge (NetConnInfo).
+        X509_STORE* store = o.X509_STORE_new();
+        o.SSL_CTX_set_cert_store(ctx, store);
+        ok = add_roots(store, tls.roots, err);
+        o.SSL_CTX_set_verify(ctx, kSslVerifyPeer | kSslVerifyFailIfNoPeerCert, nullptr);
+    }
     if (ok && !server && !check_nothing) {
         if (tls.trust == NetTrust::Only) {
             X509_STORE* store = o.X509_STORE_new();
@@ -307,13 +364,21 @@ void* ctx_make(const NetTls& tls, bool server, i32* err) {
         }
         o.SSL_CTX_set_verify(ctx, kSslVerifyPeer, nullptr);
     }
-    if (ok && server) ok = use_identity(ctx, tls.identity, err);
+    if (ok && (server || tls.identity.pkcs12.len || tls.identity.stored)) ok = use_identity(ctx, tls.identity, err);
+    if (ok && alpn_len && !server) ok = o.SSL_CTX_set_alpn_protos(ctx, alpn, alpn_len) == 0; // 0 is success here
     if (!ok) {
         if (!*err) *err = Err::Invalid;
         o.SSL_CTX_free(ctx);
         return nullptr;
     }
-    Ctx* c = new (mem_alloc(sizeof(Ctx))) Ctx{ctx, server, check_nothing};
+    Ctx* c = new (mem_alloc(sizeof(Ctx))) Ctx{};
+    c->ctx = ctx;
+    c->server = server;
+    c->check_nothing = check_nothing;
+    c->pins = tls.pins;
+    memcpy(c->alpn, alpn, alpn_len);
+    c->alpn_len = alpn_len;
+    if (server && alpn_len) o.SSL_CTX_set_alpn_select_cb(ctx, alpn_select, c);
     return c;
 }
 
@@ -330,6 +395,7 @@ void ctx_free(void* p) {
 constexpr size_t kFeed = 20 * 1024;
 
 struct Session {
+    const Ctx* ctx;
     SSL* ssl;
     BIO* rb;            // ciphertext in: net's `cin`
     BIO* wb;            // ciphertext out: to net's `cout`
@@ -353,6 +419,7 @@ void* begin(void* ctx, const char* name, const NetAddr& peer, bool server, i32* 
     }
     o.SSL_set_bio(ssl, rb, wb); // the SSL's now
     Session* s = new (mem_alloc(sizeof(Session))) Session{};
+    s->ctx = &c;
     s->ssl = ssl;
     s->rb = rb;
     s->wb = wb;
@@ -395,7 +462,7 @@ void* begin(void* ctx, const char* name, const NetAddr& peer, bool server, i32* 
 i32 failed(Session& s, int code) {
     const Ossl& o = g_ossl;
     char words[200];
-    long v = s.server ? 0 : o.SSL_get_verify_result(s.ssl);
+    long v = o.SSL_get_verify_result(s.ssl); // a listener's too, for a client's certificate under require_peer
     i32 err = Err::TlsProtocol;
     if (v) {
         // X509_V_ERR_*: the certificate's checks, a client's.
@@ -421,6 +488,30 @@ i32 failed(Session& s, int code) {
     return err;
 }
 
+// Pins (T7): the SHA-256 of a SubjectPublicKeyInfo in the verified chain, leaf to root. Run
+// after the chain is verified, never instead of it: a narrowing, not a trust.
+bool pinned(Session& s) {
+    const Ossl& o = g_ossl;
+    OPENSSL_STACK* chain = o.SSL_get0_verified_chain(s.ssl);
+    int n = chain ? o.OPENSSL_sk_num(chain) : 0;
+    for (int i = 0; i < n; ++i) {
+        X509_PUBKEY* pk = o.X509_get_X509_PUBKEY((X509*)o.OPENSSL_sk_value(chain, i));
+        int len = pk ? o.i2d_X509_PUBKEY(pk, nullptr) : 0;
+        if (len <= 0) continue;
+        unsigned char* der = (unsigned char*)mem_alloc((usize)len);
+        if (!der) continue;
+        unsigned char* q = der;
+        o.i2d_X509_PUBKEY(pk, &q);
+        u8 hash[32];
+        sha256(der, (usize)len, hash);
+        mem_free(der);
+        for (u32 k = 0; k + 32 <= s.ctx->pins.len; k += 32)
+            if (!memcmp(hash, s.ctx->pins.data + k, 32)) return true;
+    }
+    KV_INFO("net_tls", "TLS %s %s: no key in its %d certificates is one of the %u pinned", s.server ? "from" : "to", s.who, n, s.ctx->pins.len / 32);
+    return false;
+}
+
 i32 step(void* p, NetTlsIo& io, u32* flags) {
     Session& s = *(Session*)p;
     const Ossl& o = g_ossl;
@@ -438,7 +529,8 @@ i32 step(void* p, NetTlsIo& io, u32* flags) {
     i32 err = 0;
     if (!s.up) {
         int r = o.SSL_do_handshake(s.ssl);
-        if (r == 1) s.up = true;
+        if (r == 1 && s.ctx->pins.len && !pinned(s)) err = Err::TlsPin; // the handshake is not up: the connect fails
+        else if (r == 1) s.up = true;
         else {
             int e = o.SSL_get_error(s.ssl, r);
             if (e != kSslErrorWantRead && e != kSslErrorWantWrite) err = failed(s, e);
@@ -495,6 +587,10 @@ void info(void* p, NetConnInfo* out) {
     out->tls_version = (u16)o.SSL_version(s.ssl);
     const SSL_CIPHER* c = o.SSL_get_current_cipher(s.ssl);
     format(out->cipher, sizeof out->cipher, "%s", c ? o.SSL_CIPHER_get_name(c) : "");
+    const unsigned char* proto = nullptr;
+    unsigned proto_len = 0;
+    o.SSL_get0_alpn_selected(s.ssl, &proto, &proto_len);
+    if (proto && proto_len < sizeof out->alpn) { memcpy(out->alpn, proto, proto_len); out->alpn[proto_len] = 0; }
     if (X509* x = o.SSL_get1_peer_certificate(s.ssl)) {
         unsigned char* der = nullptr;
         int n = o.i2d_X509(x, nullptr);
