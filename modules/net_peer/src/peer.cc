@@ -77,6 +77,52 @@ struct Run {
         return true;
     }
 
+    // Both ways between `s` and a connection to `to`, the faults in the middle: cut_after
+    // ends both (with a reset if asked), flip_at inverts one byte. An end is passed on as a
+    // half-close, a failure as a close.
+    bool relay(const NetAddr& to) {
+        NetSocket up;
+        i32 err = 0;
+        if (!net_connect_now(to, &up, 2.0, &err)) return fail("the relay could not connect on (%s)", os_error_text(err));
+        u8 buf[16384];
+        bool ends[2] = {false, false}; // what came from each: s's, up's
+        NetSocket* side[2] = {&s, &up};
+        for (;;) {
+            if (stopping()) { up.close(); return fail("stopped in a relay after %llu bytes", (unsigned long long)moved); }
+            if (ends[0] && ends[1]) break;
+            NetWaitItem items[2];
+            items[0].fd = s.fd; items[0].want_read = !ends[0]; items[0].want_write = false; items[0].got = 0;
+            items[1].fd = up.fd; items[1].want_read = !ends[1]; items[1].want_write = false; items[1].got = 0;
+            net_wait_many(items, 2, nullptr, kSlice);
+            for (u32 k = 0; k < 2; ++k) {
+                if (ends[k]) continue;
+                NetSocket& from = *side[k];
+                NetSocket& into = *side[1 - k];
+                u32 cap = sizeof buf;
+                if (p.faults.cut_after && cap > p.faults.cut_after - moved) cap = (u32)(p.faults.cut_after - moved);
+                i32 n = from.read(buf, cap);
+                if (n > 0) {
+                    if (p.faults.flip_at && p.faults.flip_at > moved && p.faults.flip_at <= moved + (u64)n) buf[p.faults.flip_at - 1 - moved] ^= 0xFF;
+                    moved += (u64)n;
+                    atomic_add_fetch(k ? &p.sent : &p.received, (u64)n, MO_RELAXED);
+                    if (!into.write_now(buf, (u32)n, 5.0)) { from.close(); into.close(); return true; } // that end went away
+                    if (p.faults.cut_after && moved >= p.faults.cut_after) {
+                        if (p.faults.reset) { s.close_reset(); up.close_reset(); } else { s.close(); up.close(); }
+                        cut = true;
+                        return true;
+                    }
+                } else if (n < 0) {
+                    ends[k] = true;
+                    if (from.error) { s.close(); up.close(); return true; } // a reset: passed on as a close
+                    into.shut_write(1.0);
+                }
+            }
+        }
+        up.close();
+        up.out.free();
+        return true;
+    }
+
     bool step(const NetPeerStep& st) {
         u8 buf[16384];
         switch (st.op) {
@@ -165,6 +211,7 @@ struct Run {
         case NetPeerOp::Reset:
             s.close_reset();
             return true;
+        case NetPeerOp::Relay: return relay(st.to);
         case NetPeerOp::ExpectEnd: {
             for (;;) {
                 if (stopping()) return fail("stopped waiting for the end");
@@ -235,6 +282,7 @@ NetPeerStep peer_shut() { return make(NetPeerOp::Shut); }
 NetPeerStep peer_close() { return make(NetPeerOp::Close); }
 NetPeerStep peer_reset() { return make(NetPeerOp::Reset); }
 NetPeerStep peer_expect_end() { return make(NetPeerOp::ExpectEnd); }
+NetPeerStep peer_relay(const NetAddr& to) { NetPeerStep st = make(NetPeerOp::Relay); st.to = to; return st; }
 
 bool NetPeer::start(const NetPeerStep* script, u32 n, const NetPeerFaults& f, u32 conns) {
     if (n > KV_COUNTOF(steps) || running) return false;

@@ -30,6 +30,7 @@ enum class NetPeerOp : u8 {
     Close,    // close in order (after what is queued)
     Reset,    // close with a reset (SO_LINGER 0): ECONNRESET at the far end
     ExpectEnd,// read until the end, which must come with nothing more
+    Relay,    // connect to `to` and copy both ways until both ends end (net slice 3): the faults apply in the middle
 };
 
 struct NetPeerStep {
@@ -40,6 +41,7 @@ struct NetPeerStep {
     f64         seconds = 0.0;
     u64         offset  = 0;
     u32         split   = 0;
+    NetAddr     to;               // Relay's far end
 };
 
 NetPeerStep peer_expect(const char* text);
@@ -52,6 +54,9 @@ NetPeerStep peer_shut();
 NetPeerStep peer_close();
 NetPeerStep peer_reset();
 NetPeerStep peer_expect_end();
+// Between the far end that connected and `to`: TLS's faults are a relay's, since a recorded
+// handshake cannot be replayed (each side's random differs every time).
+NetPeerStep peer_relay(const NetAddr& to);
 
 // The byte at `at` of the pattern Source sends and Sink checks.
 inline u8 net_peer_pattern(u64 at) { return (u8)((at * 131) ^ (at >> 9) ^ 0x3c); }
@@ -61,6 +66,7 @@ struct NetPeerFaults {
     u64 cut_after    = 0;   // close (or reset, with `reset`) once this many bytes have moved either way; 0: never
     bool reset       = false;
     bool never_reads = false; // takes the connection and reads nothing, ever: its window fills
+    u64 flip_at      = 0;   // a Relay's: the byte at this place, counted from 1 either way, inverted; 0: never
 };
 
 struct NetPeer {

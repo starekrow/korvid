@@ -213,26 +213,32 @@ bool net_stats(const IoQueue& q, NetStats* out);
 // ---- Connect by name, for code that waits (N16, Decided 4) ------------------------------------
 // The same idna, lookup and race on the caller's thread, with no queue and no net thread:
 // for straight-line code and tools. A NetStream means what NetSocket's blocking calls
-// mean, `ended` included; it is its own type so that slice 3 puts TLS behind it with no
-// caller's code changed. Not a queue's stream: no queue, no thread, read by the thread
-// that waits on it. Blocking: a dev or debug build warns when a paced loop's system
-// makes the call.
+// mean, `ended` included; with `tls` its handshake runs on the caller's thread inside
+// `seconds`, and its records go through the installed backend (net_tls) on every read and
+// write, with nothing changed for the caller (net slice 3). Not a queue's stream: no queue,
+// no thread, read by the thread that waits on it. Blocking: a dev or debug build warns when
+// a paced loop's system makes the call. Not to be copied: it owns its TLS session.
+struct NetStreamTls; // connect_now.cc: the backend's session and context, and the ciphertext each way
 struct NetStream {
-    NetSocket sock; // plain TCP in this slice
-    bool    is_open() const { return sock.is_open(); }
-    bool    ended() const { return sock.ended; }
-    i32     error() const { return sock.error; }
+    NetSocket     sock;
+    NetStreamTls* tls = nullptr;  // null: plain TCP
+    bool    is_open() const;
+    bool    ended() const;        // the peer's end was read (with TLS: its close)
+    i32     error() const;        // why it is over, by name; 0 for an end in order
     // Bytes; 0 when the time ran out; -1 when no more will come (seconds < 0: as long as it takes).
-    i32     read(void* buf, u32 cap, f64 seconds = -1.0) { return sock.read(buf, cap, seconds); }
-    bool    write_now(const void* data, u32 size, f64 seconds = -1.0) { return sock.write_now(data, size, seconds); }
-    bool    shut_write(f64 seconds = -1.0) { return sock.shut_write(seconds); }
-    void    close() { sock.close(); sock.out.free(); }
+    i32     read(void* buf, u32 cap, f64 seconds = -1.0);
+    bool    write_now(const void* data, u32 size, f64 seconds = -1.0);
+    bool    shut_write(f64 seconds = -1.0); // with TLS, its close first
+    // With TLS, its close is sent if the kernel takes it at once; then the socket closes.
+    void    close();
     NetAddr peer() const { return sock.peer; }
     NetAddr local() const { return sock.local; }
+    // peer and local, and TLS's fields once the handshake has ended.
+    void    conn_info(NetConnInfo* out) const;
 };
-// False with *err (Err::NoName, Refused, TimedOut, Invalid, idna's NotSupported) and one
-// log line naming what was tried.
-bool net_connect_now(const char* host, u16 port, NetStream* out, f64 seconds, i32* err = nullptr);
+// False with *err (Err::NoName, Refused, TimedOut, Invalid, idna's NotSupported; with `tls`,
+// NoTls and the Tls names) and one log line naming what was tried. `tls` is copied.
+bool net_connect_now(const char* host, u16 port, NetStream* out, f64 seconds, i32* err = nullptr, const NetTls* tls = nullptr);
 
 // ---- For tests (N20) -------------------------------------------------------------------------
 // A lookup's answer given by the test, in place of the platform's helper: `answer` is

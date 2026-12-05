@@ -6,6 +6,12 @@ script against each connection it takes: expect these bytes, send these in piece
 size, wait, shut, close, reset. With faults: a delay before accepting, a cut after N bytes
 either way, a reset in place of a close, a peer that never reads.
 
+**A relay** (net slice 3) stands between two ends of the engine's own, with its faults in
+the middle: it accepts, connects on to `to`, and copies both ways, a half-close passed on,
+cutting after `cut_after` bytes or inverting the byte at `flip_at`. It is how a TLS
+handshake gets a fault in it: a recorded one cannot be replayed, since each side's random
+differs every time.
+
 It is blocking and threaded, as a peer on another machine would be, and never touches a
 queue: it is written on the platform's `NetSocket`, so it tests [net](../net/README.md)
 without sharing its code. It is a module apart from `net` so that no program links it; a
@@ -26,8 +32,8 @@ Header `korvid/net_peer/peer.h`:
 | name | kind | what |
 |---|---|---|
 | `NetPeer` | record | `start(steps, count, faults, connections)`, `finish(seconds)` (true when the script ran to its end), `port()`, `at(family)`, `why`, `received`, `sent`, `taken`, `done` |
-| `NetPeerStep`, `NetPeerOp` | record, enum | `Expect`, `Send` (in pieces, or cut at `split`), `Source` and `Sink` (`net_peer_pattern`), `Echo`, `Wait`, `Shut`, `Close`, `Reset`, `ExpectEnd` |
-| `peer_expect`, `peer_send`, `peer_source`, `peer_sink`, `peer_echo`, `peer_wait`, `peer_shut`, `peer_close`, `peer_reset`, `peer_expect_end` | functions | the steps |
-| `NetPeerFaults` | record | `accept_after`, `cut_after` (bytes either way), `reset` (in place of a close), `never_reads` |
+| `NetPeerStep`, `NetPeerOp` | record, enum | `Expect`, `Send` (in pieces, or cut at `split`), `Source` and `Sink` (`net_peer_pattern`), `Echo`, `Wait`, `Shut`, `Close`, `Reset`, `ExpectEnd`, `Relay` (to `to`) |
+| `peer_expect`, `peer_send`, `peer_source`, `peer_sink`, `peer_echo`, `peer_wait`, `peer_shut`, `peer_close`, `peer_reset`, `peer_expect_end`, `peer_relay(to)` | functions | the steps |
+| `NetPeerFaults` | record | `accept_after`, `cut_after` (bytes either way), `reset` (in place of a close), `never_reads`, `flip_at` (a relay's: the byte at this place, from 1, inverted) |
 | `net_peer_every_split(steps, count, at, bytes, run, user)`, `net_peer_pattern(at)` | functions | a script run once for each place `bytes` can be cut in two and once a byte at a time; the pattern's byte |
 

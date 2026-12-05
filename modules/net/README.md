@@ -146,7 +146,7 @@ i32 k = io->read(state.stream, buf, sizeof buf);   // bytes, 0 none yet, -1 the 
 io->close(state.stream);                // what is queued still goes
 ```
 
-**Connect from straight-line code**, waiting:
+**Connect from straight-line code**, waiting (with `&tls` last for TLS, on the caller's thread):
 
 ```cpp
 NetStream s; i32 err;
@@ -196,7 +196,7 @@ Header `korvid/net/net.h`:
 | `net_lookup(q, req)`, `net_lookup_result(c, &addrs)` | functions | a lookup's request; its answer from a Done completion's bytes |
 | `NetConnectRequest` | record | `host` (a name or a literal) and `port`, or `to`; `seconds` (30: the lookup, every attempt and the handshake), `in_limit`, `out_limit` (256 KiB each), `nodelay` (true), `tls` (null: plain; copied), `priority`, `user`, `owner` (the stream's too) |
 | `net_connect(q, req)` | function | a connect's request, by name with RFC 8305's race; its completion's `made` is the stream |
-| `NetStream`, `net_connect_now(host, port, &stream, seconds, &err)` | record, function | connect by name, waiting, on the caller's thread: `is_open()`, `ended()`, `error()`, `read(buf, cap, seconds)`, `write_now(data, size, seconds)`, `shut_write(seconds)`, `close()`, `peer()`, `local()`, `sock` |
+| `NetStream`, `net_connect_now(host, port, &stream, seconds, &err, tls)` | record, function | connect by name, waiting, on the caller's thread, with TLS when `tls` is given (its handshake inside `seconds`): `is_open()`, `ended()`, `error()`, `read(buf, cap, seconds)`, `write_now(data, size, seconds)`, `shut_write(seconds)`, `close()`, `peer()`, `local()`, `conn_info(&info)`, `sock`, `tls` |
 | `NetConnInfo`, `net_conn_info(q, stream, &info)` | record, function | `peer`, `local`, `lookup_seconds`, `connect_seconds`, `host`; TLS's `handshake_seconds`, `tls_version`, `cipher`, `alpn`, `peer_sha256`, `server_name` |
 | `net_set_nodelay(q, stream, on)` | function | TCP_NODELAY, on unless the request said otherwise; done by the thread |
 | `NetListenRequest` | record | `port` (0: the OS picks) and `scope`, or `at`; `backlog` (64), `waiting` (16), `in_limit`, `out_limit` (each connection's), `tls` (copied), `handshake_seconds` (10), `user`, `owner` |

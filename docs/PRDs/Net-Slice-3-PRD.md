@@ -1,6 +1,6 @@
 # Net Slice 3 — TLS, on Linux and Windows
 
-Dec 4, 2026 · reviewed Dec 4 (see [Decided](#decided)) · milestones 1 to 3 built on Linux Dec 4 (see Status)
+Dec 4, 2026 · reviewed Dec 4 (see [Decided](#decided)) · milestones 1 to 4 built on Linux Dec 4 (see Status)
 
 ## Goal and exit criteria
 
@@ -825,3 +825,60 @@ Linux, Dec 4.**
 - **Verified**: every suite on linux-debug, linux-dev and linux-ship (`ninja -k 0`);
   `--no-unity` in all three; `net_tls` clean under `--sanitize thread` and `--sanitize
   address,undefined` (`net` did not change in this milestone).
+
+**Milestone 4, ends, faults, splice, the twin (T5, T10, T11, T12): built on Linux, Dec 4.**
+
+- **The blocking twin** (T5): `net_connect_now(host, port, &stream, seconds, &err, tls)`, the
+  new last argument null by default, every existing call unchanged. `NetStream` gains an
+  opaque TLS part (the session and `cin` and `cout`), and its `read`, `write_now`,
+  `shut_write` and `close` step the same backend on the caller's thread with the socket's
+  own blocking calls; `conn_info` gives TLS's fields. **Changed from the draft**: a TLS
+  `NetStream` makes its own context at the connect and frees it at the close, rather than
+  a process-wide cache under a lock. A cache would be alive at exit, and every suite's
+  `mem_shutdown` would report it; the twin is for tools that connect a few times, and a
+  context is well under a millisecond here. Under `net_tls_every_connection` the twin goes
+  through the identity filter too, so `net`'s second run covers it.
+- **Splice** (T12) needed nothing new: a TLS stream into a plain one and back terminates
+  TLS, the other way round originates it, each end's filter doing its part. Tested both
+  ways with 1 MB, every byte checked, and the ends carried through: the client's shut is
+  TLS's close at the terminator, a plain end to the echo behind it, and TLS's close back.
+- **The relay** (T11): `net_peer` gains `NetPeerOp::Relay` (`peer_relay(to)`), which accepts,
+  connects on, and copies both ways with a half-close passed on; `cut_after` ends both
+  sides there (with a reset if asked), and a new fault, `flip_at`, inverts one byte, both
+  counted either way.
+- **Every cut and every flip**: a TLS 1.3 handshake between our client and our listener
+  through the relay, and three records each way (100, 300 and 600 bytes) with each end's
+  close: about 6,150 bytes, a little more or less from run to run. On the thread, each
+  byte once cut there and once flipped: 6,156 cuts, 36 clean (all that the client was sent
+  had passed), 3,471 failed at the connect and 2,649 at the stream (`Reset` 2,797,
+  `TlsProtocol` 1,921, `TlsTruncated` 1,402); 6,156 flips, 806 clean (the flip in the
+  client's direction after the listener had sent everything and shut), 3,471 at the
+  connect, 1,879 at the stream (`TlsProtocol` 5,346, and 4 `TimedOut`: a flipped length
+  left the handshake waiting, and the connect's 0.5 s deadline ended it). **No connection
+  ever gave other bytes than were sent, and none stalled.** Inline, every 7th byte, the
+  same. 11.7 s on the thread, 2.9 s Inline; `KV_TLS_FAULT_STRIDE` sets the stride.
+- **Found while writing it**: Inline runs a stream's close at a pump, and the first draft of
+  the test stopped pumping before waiting for the relay, which then waited for ends that
+  never came: 290 ms a case. The test pumps until the relay is done.
+- **The TLS soak** (`net_tls`'s `soak_test.cc`, `KV_FUZZ_SECONDS`): sessions against an echo
+  listener of ours (each connection spliced to itself) and a source listener (a pattern of
+  up to 256 KB, then the close), a third of them through a relay with a random cut or
+  flip; random writes, reads, shuts, closes, cancels (a sixth of the sessions end within a
+  few milliseconds, mid-handshake), drains; queues of 4 KiB to 128 KiB. What must hold:
+  every byte read is the next byte sent, every request completes exactly once, no queue
+  passes its limit, nothing open at the end (closes with bytes queued are given net's 5 s
+  to finish). 30 s on linux-dev: 790 MB read and checked, nothing wrong. **Ten minutes
+  under each sanitizer**, the thread for six and Inline for four: under `thread`, 39,058
+  connects (12,922 through a faulty relay), 64,171 handshakes, 4.6 GB read and checked,
+  4,123 cancels, 9,760 drains; under `address,undefined`, 59,549 connects (19,970 through
+  a faulty relay), 102,353 handshakes, 7.3 GB, 4,977 cancels, 14,925 drains. Nothing
+  wrong, no report. (Connects outnumber completions by what drains dropped, as in slice
+  2's soak.)
+- **Tests** (`net_tls_tests`): splice both ways; the twin with 32 rounds of 16 KiB through an
+  echo, its close read back as the end, `TlsName` and `NoTls` by name, plain as before.
+  14,370 checks with the fault sweep, 18.5 s for the suite on linux-dev. Every `net` test
+  unchanged (915 checks, the twin's cases through the identity filter included).
+- **Verified**: every suite on linux-debug, linux-dev and linux-ship (`ninja -k 0`);
+  `--no-unity` for `net`, `net_peer` and `net_tls` in all three; `net` and `net_tls` clean
+  under `--sanitize thread` and `--sanitize address,undefined`, the fault sweep at every
+  byte included; the ten-minute soaks above.
