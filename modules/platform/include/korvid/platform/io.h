@@ -78,6 +78,7 @@ struct IoBytes {
     u8*        data  = nullptr;
     usize      size  = 0;
     Allocator* alloc = nullptr;
+    usize      cap   = 0; // the block's size when more than size + 1 (an HTTP response's head rides after its body); 0: size + 1
     void free();
 };
 

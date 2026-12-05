@@ -232,6 +232,21 @@ void pass(NetState& s, f64* wait_until) {
         // One answered at once (a literal, localhost) is collected now, not a sleep later.
         if (s.running.len && lookup_poll(s, out, s.running[s.running.len - 1], t)) s.running.pop();
     }
+    // The guests' passes, after the connections they hold are served: what arrived is
+    // theirs to read now, and what they write goes out in the next pass, at once.
+    f64 guests_until = -1.0;
+    os_mutex_lock(&s.guest_lock);
+    s.pass_out = &out;
+    s.pass_seams = seams;
+    for (u32 g = 0; g < kNetGuests; ++g) {
+        if (!s.guest_live[g]) continue;
+        const NetGuest& G = s.guests[g];
+        if (G.pass) G.pass(G.user, now());
+        f64 d = G.deadline ? G.deadline(G.user) : -1.0;
+        if (d >= 0.0 && (guests_until < 0.0 || d < guests_until)) guests_until = d;
+    }
+    s.pass_out = nullptr;
+    os_mutex_unlock(&s.guest_lock);
     atomic_store(&s.stats.lookups_waiting, (u64)s.waiting.len, MO_RELAXED);
     atomic_store(&s.stats.lookups_running, (u64)s.running.len, MO_RELAXED);
     f64 until = -1.0;
@@ -242,6 +257,7 @@ void pass(NetState& s, f64* wait_until) {
     for (const NetLookup& l : s.waiting) if (until < 0.0 || l.deadline < until) until = l.deadline;
     f64 conns_until = net_conns_deadline(s);
     if (conns_until >= 0.0 && (until < 0.0 || conns_until < until)) until = conns_until;
+    if (guests_until >= 0.0 && (until < 0.0 || guests_until < until)) until = guests_until;
     *wait_until = until;
     net_conns_items(s);
     s.item_listens.clear();
@@ -494,6 +510,10 @@ void provider_stop(void* user) {
     // Every connection's socket closed and its stream released (a stream in the outbox,
     // never adopted, is a connection's too: it goes with it). Every listener closed and freed,
     // those the thread had let go of (in the outbox, `gone`) too.
+    for (u32 g = 0; g < kNetGuests; ++g) { // what they hold is closed first, while net's connections are there to close
+        if (s->guest_live[g] && s->guests[g].stop) s->guests[g].stop(s->guests[g].user);
+        s->guest_live[g] = false;
+    }
     net_conns_stop(*s);
     net_listens_stop(*s);
     net_tls_contexts_free(*s); // after every session that was made with one
@@ -521,6 +541,7 @@ void provider_stop(void* user) {
     s->collected.free();
     os_mutex_destroy(&s->lock);
     os_mutex_destroy(&s->hs_lock);
+    os_mutex_destroy(&s->guest_lock);
     for (NetAttached& a : g_nets) if (a.s == s) a = NetAttached{};
     s->~NetState();
     mem_free(s);
@@ -554,6 +575,7 @@ bool net_attach(IoQueue& q, Allocator* storage, u32 max_conns, NetBackend b) {
     s->tls_contexts.alloc = storage;
     os_mutex_init(&s->lock);
     os_mutex_init(&s->hs_lock);
+    os_mutex_init(&s->guest_lock);
     IoProvider p;
     p.name = "net";
     p.user = s;
@@ -565,6 +587,8 @@ bool net_attach(IoQueue& q, Allocator* storage, u32 max_conns, NetBackend b) {
     p.taken = provider_taken;
     s->provider = io_provider_add(q, p);
     if (!s->provider) {
+        os_mutex_destroy(&s->hs_lock);
+        os_mutex_destroy(&s->guest_lock);
         os_mutex_destroy(&s->lock);
         s->~NetState();
         mem_free(s);
@@ -614,6 +638,30 @@ Handle net_lookup(IoQueue& q, const NetLookupRequest& req) {
     return h;
 }
 
+bool net_connect_cmd(const NetConnectRequest& req, NetConnectCmd* k, const char* who) {
+    *k = NetConnectCmd{};
+    if (req.to.family != NetFamily::None) {
+        k->to = req.to;
+        if (!k->to.port) k->to.port = req.port;
+        net_addr_format(k->to, k->host, sizeof k->host, false);
+    } else if (req.host && *req.host) {
+        format(k->host, sizeof k->host, "%s", req.host); // a name, or a literal: the thread's to read
+        k->port = req.port;
+        if (!net_addr_parse(req.host, &k->to, req.port)) k->to = NetAddr{};
+    } else {
+        KV_ERROR("net", "%s: no host and no address", who);
+        return false;
+    }
+    if (!k->to.port && !k->port) { KV_ERROR("net", "%s to %s: no port", who, k->host); return false; }
+    k->tls = net_tls_copy(req.tls, false); // the request's one allocation (Decided 4)
+    if (!k->tls && (req.tls || net_tls_every_connection())) { KV_ERROR("net", "%s to %s: no memory for its TLS settings", who, k->host); return false; }
+    k->deadline = now() + (req.seconds > 0.0 ? req.seconds : 0.0);
+    k->in_limit = req.in_limit ? req.in_limit : 256 * 1024;
+    k->out_limit = req.out_limit ? req.out_limit : 256 * 1024;
+    k->nodelay = req.nodelay;
+    return true;
+}
+
 Handle net_connect(IoQueue& q, const NetConnectRequest& req) {
     NetState* s = state_of(q);
     if (!s) { KV_ERROR("net", "net_connect: net is not attached to this queue"); return Handle{}; }
@@ -621,38 +669,73 @@ Handle net_connect(IoQueue& q, const NetConnectRequest& req) {
     c.kind = NetCmdKind::Connect;
     c.owner = req.owner;
     NetConnectCmd& k = c.connect;
-    if (req.to.family != NetFamily::None) {
-        k.to = req.to;
-        if (!k.to.port) k.to.port = req.port;
-        net_addr_format(k.to, k.host, sizeof k.host, false);
-    } else if (req.host && *req.host) {
-        format(k.host, sizeof k.host, "%s", req.host); // a name, or a literal: the thread's to read
-        k.port = req.port;
-        if (!net_addr_parse(req.host, &k.to, req.port)) k.to = NetAddr{};
-    } else {
-        KV_ERROR("net", "net_connect: no host and no address");
-        return Handle{};
-    }
-    if (!k.to.port && !k.port) { KV_ERROR("net", "net_connect to %s: no port", k.host); return Handle{}; }
+    if (!net_connect_cmd(req, &k, "net_connect")) return Handle{};
     char what[320];
     format(what, sizeof what, "connect %s%s", k.host, req.tls ? " (TLS)" : "");
-    k.tls = net_tls_copy(req.tls, false); // the request's one allocation (Decided 4)
-    if (!k.tls && (req.tls || net_tls_every_connection())) { KV_ERROR("net", "net_connect to %s: no memory for its TLS settings", k.host); return Handle{}; }
     Handle h = io_provider_begin(q, s->provider, what, req.priority, req.user, req.owner);
     if (h.is_null()) { net_tls_config_free(k.tls); return h; }
     net_record_request(*s, h, what, req.seconds);
     start_thread(*s);
     c.h = h;
-    k.deadline = now() + (req.seconds > 0.0 ? req.seconds : 0.0);
-    k.in_limit = req.in_limit ? req.in_limit : 256 * 1024;
-    k.out_limit = req.out_limit ? req.out_limit : 256 * 1024;
-    k.nodelay = req.nodelay;
     os_mutex_lock(&s->lock);
     s->inbox.push(c);
     os_mutex_unlock(&s->lock);
     ++s->requests;
     net_give_work(*s, true);
     return h;
+}
+
+// ---- Guests (guest.h) -------------------------------------------------------------------------
+
+u32 net_guest_add(IoQueue& q, const NetGuest& g) {
+    NetState* s = state_of(q);
+    if (!s) { KV_ERROR("net", "net_guest_add(%s): net is not attached to this queue", g.name); return 0; }
+    os_mutex_lock(&s->guest_lock);
+    u32 id = 0;
+    for (u32 i = 0; i < kNetGuests; ++i) {
+        if (s->guest_live[i]) continue;
+        s->guests[i] = g;
+        s->guest_live[i] = true;
+        id = i + 1;
+        break;
+    }
+    os_mutex_unlock(&s->guest_lock);
+    if (!id) KV_ERROR("net", "net_guest_add(%s): %u guests already", g.name, kNetGuests);
+    return id;
+}
+
+void net_guest_remove(IoQueue& q, u32 guest) {
+    NetState* s = state_of(q);
+    if (!s || !guest || guest > kNetGuests) return;
+    os_mutex_lock(&s->guest_lock); // a pass under way ends first
+    s->guest_live[guest - 1] = false;
+    os_mutex_unlock(&s->guest_lock);
+}
+
+void net_guest_start(IoQueue& q) {
+    NetState* s = state_of(q);
+    if (!s) return;
+    start_thread(*s);
+    net_give_work(*s, true);
+}
+
+void net_guest_wake(IoQueue& q) {
+    if (NetState* s = state_of(q)) net_give_work(*s, false);
+}
+
+NetGuestConn* net_guest_connect(IoQueue& q, u32 guest, const NetConnectRequest& req) {
+    NetState* s = state_of(q);
+    if (!s || !s->pass_out) { KV_ERROR("net", "net_guest_connect: not from a guest's pass"); return nullptr; }
+    NetConnectCmd k;
+    if (!net_connect_cmd(req, &k, "net_guest_connect")) return nullptr;
+    NetGuestConn* g = new (mem_alloc(sizeof(NetGuestConn))) NetGuestConn{};
+    g->net = s;
+    g->guest = guest;
+    net_conn_begin(*s, *s->pass_out, Handle{}, k, nullptr, s->pass_seams, g); // a failure at once is the state's
+    // Begun after this pass served its connections: served in the next, at once. Nothing
+    // else need wake the thread for it (a name the platform answers at once says nothing).
+    net_give_work(*s, false);
+    return g;
 }
 
 Handle net_listen(IoQueue& q, const NetListenRequest& req) {

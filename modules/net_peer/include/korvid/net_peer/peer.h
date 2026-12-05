@@ -31,6 +31,13 @@ enum class NetPeerOp : u8 {
     Reset,    // close with a reset (SO_LINGER 0): ECONNRESET at the far end
     ExpectEnd,// read until the end, which must come with nothing more
     Relay,    // connect to `to` and copy both ways until both ends end (net slice 3): the faults apply in the middle
+    // An HTTP request's head (net slice 4), read to its blank line and kept in NetPeer::head:
+    // `data` is lines, the first the request line exactly, then headers that must be there
+    // ("Name: value", the name in any case) or must not ("!Name"), in any order.
+    ExpectHead,
+    // An HTTP request's body: `size` bytes, equal to `data` (or the pattern from `offset`
+    // when `data` is null); with `piece` 1, chunked, its chunks' data equal to the same.
+    ExpectBody,
 };
 
 struct NetPeerStep {
@@ -57,6 +64,12 @@ NetPeerStep peer_expect_end();
 // Between the far end that connected and `to`: TLS's faults are a relay's, since a recorded
 // handshake cannot be replayed (each side's random differs every time).
 NetPeerStep peer_relay(const NetAddr& to);
+// An HTTP request's head: lines as ExpectHead says ("GET / HTTP/1.1\nHost: h\n!Expect").
+NetPeerStep peer_expect_head(const char* lines);
+// An HTTP request's body, `text` exactly; chunked when `chunked`.
+NetPeerStep peer_expect_body(const char* text, bool chunked = false);
+// One of `size` bytes of the pattern from `offset`.
+NetPeerStep peer_expect_body_pattern(u32 size, u64 offset = 0, bool chunked = false);
 
 // The byte at `at` of the pattern Source sends and Sink checks.
 inline u8 net_peer_pattern(u64 at) { return (u8)((at * 131) ^ (at >> 9) ^ 0x3c); }
@@ -83,6 +96,7 @@ struct NetPeer {
     char          why[200] = {};
     u64           received = 0, sent = 0; // atomic: a test may watch them move
     u32           taken = 0;
+    char          head[4096] = {}; // the last head ExpectHead read, NUL-ended
     u32           stop = 0;          // atomic: finish's, when its time is up
 
     // Listens on both loopback addresses at a port the OS picks, and runs the script on

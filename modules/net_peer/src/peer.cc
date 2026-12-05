@@ -10,13 +10,24 @@
 #include "korvid/core/os_error.h"
 #include "korvid/core/time.h"
 #include <stdarg.h>
+#include <stdlib.h>
 #include <string.h>
 
 namespace kv {
 
 namespace {
 
-constexpr f64 kSlice = 0.02; // the longest a blocking call waits before looking at `stop`
+constexpr f64 kSlice = 0.02;
+
+// ASCII, any case: a header's name.
+bool same_name(const char* a, const char* b, u32 n) {
+    for (u32 i = 0; i < n; ++i) {
+        char x = a[i] >= 'A' && a[i] <= 'Z' ? (char)(a[i] + 32) : a[i];
+        char y = b[i] >= 'A' && b[i] <= 'Z' ? (char)(b[i] + 32) : b[i];
+        if (x != y) return false;
+    }
+    return true;
+} // the longest a blocking call waits before looking at `stop`
 
 struct Run {
     NetPeer&   p;
@@ -123,6 +134,115 @@ struct Run {
         return true;
     }
 
+    // One byte, waiting for it: false at the end or a stop.
+    bool byte(u8* b) {
+        for (;;) {
+            if (stopping()) return false;
+            i32 n = read(b, 1);
+            if (n < 0) return false;
+            if (n == 1) return true;
+        }
+    }
+
+    // A line to its LF, the CR before it dropped: false at the end, or past `cap`.
+    bool line(char* out, u32 cap) {
+        u32 n = 0;
+        for (;;) {
+            u8 b;
+            if (!byte(&b)) return false;
+            if (b == '\n') break;
+            if (n + 1 >= cap) return false;
+            out[n++] = (char)b;
+        }
+        if (n && out[n - 1] == '\r') --n;
+        out[n] = 0;
+        return true;
+    }
+
+    bool exact(const u8* want, u64 offset, u32 size) {
+        u8 b;
+        for (u32 i = 0; i < size; ++i) {
+            if (!byte(&b)) return fail("the end came at byte %u of a body of %u", i, size);
+            u8 w = want ? want[i] : net_peer_pattern(offset + i);
+            if (b != w) return fail("body byte %u is 0x%02x, 0x%02x expected", i, b, w);
+        }
+        return true;
+    }
+
+    bool expect_head(const NetPeerStep& st) {
+        char ln[2048];
+        u32 at = 0;
+        p.head[0] = 0;
+        for (;;) {
+            if (!line(ln, sizeof ln)) return fail("the head ended early, or a line was too long");
+            if (!ln[0]) break;
+            u32 k = (u32)strlen(ln);
+            if (at + k + 2 < sizeof p.head) { memcpy(p.head + at, ln, k); at += k; p.head[at++] = '\n'; p.head[at] = 0; }
+        }
+        // Each wanted line against what came.
+        const char* w = (const char*)st.data;
+        bool first = true;
+        while (*w) {
+            const char* e = strchr(w, '\n');
+            u32 k = e ? (u32)(e - w) : (u32)strlen(w);
+            char want[512];
+            if (k >= sizeof want) return fail("a wanted line is too long");
+            memcpy(want, w, k);
+            want[k] = 0;
+            w += k + (e ? 1 : 0);
+            if (first) {
+                first = false;
+                const char* nl = strchr(p.head, '\n');
+                if (!nl || (u32)(nl - p.head) != k || memcmp(p.head, want, k)) return fail("the request line is not \"%s\": %.80s", want, p.head);
+                continue;
+            }
+            bool absent = want[0] == '!';
+            const char* name = absent ? want + 1 : want;
+            const char* colon = strchr(name, ':');
+            u32 nlen = colon ? (u32)(colon - name) : (u32)strlen(name);
+            const char* value = colon ? colon + 1 : nullptr;
+            while (value && *value == ' ') ++value;
+            bool found = false;
+            for (const char* h = strchr(p.head, '\n'); h && h[1]; h = strchr(h + 1, '\n')) {
+                const char* hn = h + 1;
+                const char* hc = strchr(hn, ':');
+                const char* he = strchr(hn, '\n');
+                if (!hc || (he && hc > he) || (u32)(hc - hn) != nlen || !same_name(hn, name, nlen)) continue;
+                if (!value) { found = true; break; }
+                const char* hv = hc + 1;
+                while (*hv == ' ') ++hv;
+                u32 vlen = (u32)((he ? he : hv + strlen(hv)) - hv);
+                if (vlen == strlen(value) && !memcmp(hv, value, vlen)) { found = true; break; }
+            }
+            if (absent && found) return fail("the head has %.*s, which it should not", (int)nlen, name);
+            if (!absent && !found) return fail("the head has no \"%s\": %.300s", want, p.head);
+        }
+        return true;
+    }
+
+    bool expect_body(const NetPeerStep& st) {
+        const u8* want = (const u8*)st.data;
+        if (st.piece != 1) return exact(want, st.offset, st.size);
+        u32 got = 0;
+        char ln[256];
+        for (;;) {
+            if (!line(ln, sizeof ln)) return fail("a chunk's size line ended early");
+            char* end = nullptr;
+            unsigned long n = strtoul(ln, &end, 16);
+            if (end == ln) return fail("a chunk's size line is not hex: %s", ln);
+            if (!n) break;
+            if (got + n > st.size) return fail("the chunks hold more than %u bytes", st.size);
+            if (!exact(want ? want + got : nullptr, st.offset + got, (u32)n)) return false;
+            got += (u32)n;
+            if (!line(ln, sizeof ln) || ln[0]) return fail("no CRLF after a chunk's data");
+        }
+        if (got != st.size) return fail("the chunks hold %u bytes, %u expected", got, st.size);
+        for (;;) { // the trailer section, to its blank line
+            if (!line(ln, sizeof ln)) return fail("the chunked body did not end");
+            if (!ln[0]) return true;
+        }
+    }
+
     bool step(const NetPeerStep& st) {
         u8 buf[16384];
         switch (st.op) {
@@ -212,6 +332,8 @@ struct Run {
             s.close_reset();
             return true;
         case NetPeerOp::Relay: return relay(st.to);
+        case NetPeerOp::ExpectHead: return expect_head(st);
+        case NetPeerOp::ExpectBody: return expect_body(st);
         case NetPeerOp::ExpectEnd: {
             for (;;) {
                 if (stopping()) return fail("stopped waiting for the end");
@@ -283,6 +405,18 @@ NetPeerStep peer_close() { return make(NetPeerOp::Close); }
 NetPeerStep peer_reset() { return make(NetPeerOp::Reset); }
 NetPeerStep peer_expect_end() { return make(NetPeerOp::ExpectEnd); }
 NetPeerStep peer_relay(const NetAddr& to) { NetPeerStep st = make(NetPeerOp::Relay); st.to = to; return st; }
+NetPeerStep peer_expect_head(const char* lines) { return make(NetPeerOp::ExpectHead, lines, (u32)strlen(lines)); }
+NetPeerStep peer_expect_body(const char* text, bool chunked) {
+    NetPeerStep st = make(NetPeerOp::ExpectBody, text, (u32)strlen(text));
+    st.piece = chunked ? 1 : 0;
+    return st;
+}
+NetPeerStep peer_expect_body_pattern(u32 size, u64 offset, bool chunked) {
+    NetPeerStep st = make(NetPeerOp::ExpectBody, nullptr, size);
+    st.offset = offset;
+    st.piece = chunked ? 1 : 0;
+    return st;
+}
 
 bool NetPeer::start(const NetPeerStep* script, u32 n, const NetPeerFaults& f, u32 conns) {
     if (n > KV_COUNTOF(steps) || running) return false;

@@ -119,7 +119,7 @@ most.
 | [asset_live](../modules/asset_live/README.md) | A dev build's link to a running `goldberg watch`: save a file and the running program reloads it. |
 | [pack](../modules/pack/README.md) | The zip format as Korvid's `.kpak` packs use it. |
 | [net](../modules/net/README.md) | Connections on the I/O queue: a thread of its own does the lookups, connects, listens and every send and receive; a program is answered by completions. |
-| [http](../modules/http/README.md) | An HTTP/1.1 client, being built (net slice 4): so far URLs and the exchange as a machine over buffers. |
+| [http](../modules/http/README.md) | An HTTP/1.1 client on the I/O queue, run on the net thread, and a blocking twin; being built (net slice 4). |
 | [net_peer](../modules/net_peer/README.md) | For tests: a scripted peer on a loopback port that a network test talks to. |
 | [idna](../modules/idna/README.md) | A host name as people write it, as the name DNS has, and back. |
 | [idna_small](../modules/idna_small/README.md) | The small table for idna: names in Latin, Greek, Cyrillic, Chinese, Japanese and Korean, for 3.5 KB. |

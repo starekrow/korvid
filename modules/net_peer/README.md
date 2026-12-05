@@ -32,8 +32,8 @@ Header `korvid/net_peer/peer.h`:
 | name | kind | what |
 |---|---|---|
 | `NetPeer` | record | `start(steps, count, faults, connections)`, `finish(seconds)` (true when the script ran to its end), `port()`, `at(family)`, `why`, `received`, `sent`, `taken`, `done` |
-| `NetPeerStep`, `NetPeerOp` | record, enum | `Expect`, `Send` (in pieces, or cut at `split`), `Source` and `Sink` (`net_peer_pattern`), `Echo`, `Wait`, `Shut`, `Close`, `Reset`, `ExpectEnd`, `Relay` (to `to`) |
-| `peer_expect`, `peer_send`, `peer_source`, `peer_sink`, `peer_echo`, `peer_wait`, `peer_shut`, `peer_close`, `peer_reset`, `peer_expect_end`, `peer_relay(to)` | functions | the steps |
+| `NetPeerStep`, `NetPeerOp` | record, enum | `Expect`, `Send` (in pieces, or cut at `split`), `Source` and `Sink` (`net_peer_pattern`), `Echo`, `Wait`, `Shut`, `Close`, `Reset`, `ExpectEnd`, `Relay` (to `to`); `ExpectHead` (an HTTP request's head: the request line, headers that must be there or must not, kept in `NetPeer::head`) and `ExpectBody` (its body by length or chunked) |
+| `peer_expect`, `peer_send`, `peer_source`, `peer_sink`, `peer_echo`, `peer_wait`, `peer_shut`, `peer_close`, `peer_reset`, `peer_expect_end`, `peer_relay(to)`, `peer_expect_head(lines)`, `peer_expect_body(text, chunked)`, `peer_expect_body_pattern(size, offset, chunked)` | functions | the steps |
 | `NetPeerFaults` | record | `accept_after`, `cut_after` (bytes either way), `reset` (in place of a close), `never_reads`, `flip_at` (a relay's: the byte at this place, from 1, inverted) |
 | `net_peer_every_split(steps, count, at, bytes, run, user)`, `net_peer_pattern(at)` | functions | a script run once for each place `bytes` can be cut in two and once a byte at a time; the pattern's byte |
 

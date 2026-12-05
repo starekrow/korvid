@@ -15,6 +15,7 @@ void test_splice(kv::TestCtx&);
 void test_soak(kv::TestCtx&);
 void test_engine(kv::TestCtx&);
 void test_tls_seam(kv::TestCtx&);
+void test_guest(kv::TestCtx&);
 namespace kv { struct NetTlsBackend; void net_tls_use(const NetTlsBackend*); void net_tls_every_connection(bool); }
 const kv::NetTlsBackend* test_identity_tls();
 bool test_identity_tls_clean();
@@ -26,6 +27,7 @@ void run_all(kv::TestCtx& c) {
     test_conn(c);
     test_listen(c);
     test_splice(c);
+    test_guest(c);
     test_soak(c); // KV_FUZZ_SECONDS only
 }
 

@@ -1,16 +1,28 @@
 // Korvid http: an HTTP/1.1 client (docs/design/net.md; docs/PRDs/Net-Slice-4-PRD.md).
 //
-// Built so far (milestone 1): what a request and a response are, the URL and its helpers,
-// and the caps a response is held to. The exchange itself, written once as a machine over
-// buffers that touches no socket, is the module's own (src/http_internal.h); the queue's
-// requests and the blocking twins are built on it in the milestones after this one.
+// A request on the I/O queue, run on the net thread as a guest of net's (korvid/net/guest.h):
+// the URL's parse, the connect, every byte sent and read, the decoding. The program
+// submits it and reaps a completion on the owner's list, as for a file:
+//
+//   Handle h = http_get(*io, "https://example.com/data.json", &state);
+//   ...                                            // a later tick, from the owner's list:
+//   HttpResponse r;
+//   if (c.request == h && http_result(c, &r) && r.ok()) use(c.bytes);  // NUL-ended, as a file's
+//   c.bytes.free();
+//
+// Built so far (net slice 4, milestones 1 and 2): one exchange a connection, a body from
+// memory, the body into memory. The pool, redirects, the other sinks and bodies, resume,
+// upgrade and proxies come in the milestones after.
 //
 // Three aims, in the order they win when they pull apart: paranoid (nothing the far end
 // sends decides how much memory is allocated, how long a request lives, where a file is
 // written, or which host a secret goes to), correct and tolerant where one reading is
 // possible, and easy at the top.
 #pragma once
+#include "korvid/core/module.h"
 #include "korvid/core/path.h"
+#include "korvid/net/net.h"
+#include "korvid/platform/io.h"
 #include "korvid/platform/net.h"
 
 namespace kv {
@@ -137,6 +149,105 @@ struct HttpResponse {
     u16                    tls_version = 0;
     bool ok() const { return code >= 200 && code < 300; }
 };
+
+// ---- a request ------------------------------------------------------------------------------
+KV_MODULE_DECLARE(http_module);
+
+// How long each part may take, in seconds; 0: no limit. Each ends the request
+// Err::TimedOut with the stage it was in.
+struct HttpTimes {
+    f64 connect    = 30.0; // the lookup, the race and the TLS handshake
+    f64 first_byte = 60.0; // from the request's last byte sent to the response's first
+    f64 head       = 30.0; // from the response's first byte to its head's end
+    f64 stall      = 30.0; // the longest the body may make no progress, either way
+    f64 total      = 0.0;  // the whole request
+    f64 min_rate   = 0.0;  // bytes a second the body must keep up, over each 30 s; 0: off
+};
+
+// What is sent after the head.
+struct HttpBody {
+    enum Kind : u8 { None, Memory, Lent };
+    Kind           kind = None;
+    Span<const u8> data;
+    static HttpBody memory(Span<const u8> d) { HttpBody b; b.kind = Memory; b.data = d; return b; } // copied at the call
+    static HttpBody lent(Span<const u8> d) { HttpBody b; b.kind = Lent; b.data = d; return b; }     // the caller keeps it until the completion
+};
+
+// Where the response's body goes.
+struct HttpSink {
+    enum Kind : u8 { Memory };
+    Kind kind      = Memory;
+    u64  max_bytes = 16u << 20;  // as delivered (decoded): past it the request fails Err::TooBig
+    static HttpSink memory(u64 max_bytes = 16u << 20) { HttpSink k; k.max_bytes = max_bytes; return k; }
+};
+
+// Every field's default is the common case.
+struct HttpRequest {
+    const char*            method = "GET";       // any token; copied
+    const char*            url    = nullptr;     // http or https; copied
+    Span<const HttpHeader> headers;              // after the engine's own, in this order, spelled as given; copied
+    HttpBody               body;
+    HttpSink               sink;
+    HttpTimes              times;
+    u32                    flags = 0;            // kHttp*
+    HttpVersion            version = HttpVersion::V11;
+    const NetTls*          tls = nullptr;        // null: the system's roots. Copied
+    const char*            target = nullptr;     // the request target sent, exactly, in place of the URL's
+    const char*            connect_host = nullptr; // connect here instead of the URL's host; Host, SNI and
+    u16                    connect_port = 0;       //   the certificate's name stay the URL's
+    NetAddr                connect_to;           // or to exactly this address
+    const HttpCaps*        caps = nullptr;       // null: the configuration's
+    Allocator*             alloc = nullptr;      // the completion's bytes; null: general
+    IoPriority             priority = IoPriority::Normal;
+    u64                    user = 0;
+    const void*            owner = nullptr;      // the request's: drain cancels it
+};
+
+// The module's settings: the engine module's, or a tool's queue's at http_attach.
+struct HttpConfig {
+    HttpCaps    caps;
+    const char* user_agent = "korvid";  // no version: a version is a fingerprint (Decided 12)
+    u32         requests = 64;          // requests out at once, the queue's room for them
+};
+
+// http on a tool's own queue, after net_attach: false if net is not attached, the queue
+// has http already, or no room for another provider. http_detach before net_detach.
+bool http_attach(IoQueue& q, Allocator* storage, const HttpConfig& config = HttpConfig{});
+void http_detach(IoQueue& q);
+
+// The request's handle. Null with a log line for a request that cannot be made: no URL, a
+// method that is not a token, a header with a line break or a framing header (H2), more
+// requests out than the configuration allows. Everything else is the completion's.
+Handle http_request(IoQueue& q, const HttpRequest& req);
+Handle http_get(IoQueue& q, const char* url, const void* owner, u64 user = 0);
+Handle http_post(IoQueue& q, const char* url, Span<const u8> body, const char* content_type, const void* owner, u64 user = 0);
+
+// A Done completion's response: any code, 404 included. The head rides in the
+// completion's bytes after the body and its NUL (Decided 8): `r`'s pointers are into
+// them, alive until c.bytes.free(), and bytes.size is the body's. False for a completion
+// that is not an HTTP request's Done.
+bool http_result(const IoCompletion& c, HttpResponse* out);
+// A Failed completion's where and why: no coherent answer was had. `code` is the head's,
+// if one was read. False for a completion that is not an HTTP request's failure (a
+// Cancelled one is not: it has nothing).
+struct HttpFailure {
+    HttpStage   stage = HttpStage::None;
+    u16         code  = 0;
+    i32         error = 0;
+    const char* why   = "";   // the rule broken, in words
+    const char* url   = "";   // the URL, its query struck
+};
+bool http_failure(const IoCompletion& c, HttpFailure* out);
+// As http_result, from bytes alone: a blocking twin's.
+bool http_bytes_result(const IoBytes& b, HttpResponse* out);
+
+// ---- the blocking twin (H15) ------------------------------------------------------------
+// The same exchange on the caller's thread, with no queue and no net thread: a NetStream
+// (net_connect_now) and the same machine. `seconds` is the whole call. True for any
+// coherent answer (a 404 too: http_bytes_result has the code), with the body and the head
+// in `out` as a completion's; false with *err and one log line. Blocking: a paced loop's
+// system that calls it is warned in dev and debug.
+bool http_get_now(const char* url, IoBytes* out, f64 seconds, Allocator* alloc = nullptr, i32* err = nullptr);
 
 // The first header of that name, in any case; null if there is none.
 const char* http_find(const HttpResponse& r, const char* name);

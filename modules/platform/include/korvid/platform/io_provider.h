@@ -140,6 +140,24 @@ u32       io_stream_in_queued(const IoStream* s); // what the holder has not rea
 void      io_stream_splice_end(IoStream* from, IoStream* to);
 void      io_stream_backend_shut(IoStream* s);
 
+// ---- A holder with no handle ----------------------------------------------------------------
+// The holder's calls by pointer, for a holder that is not the queue's: another module's
+// work on the backend's own thread (net's guests, net slice 4). The same rules as the
+// queue's calls (io.h), on whichever one thread holds the stream. io_stream_hold takes the
+// holder's reference, as io_stream_adopt does; io_stream_hold_close gives it back.
+void io_stream_hold(IoStream* s);
+i32  io_stream_hold_read(IoStream* s, void* buf, u32 cap);  // as IoQueue::read: -1 at the end or a failure
+// The first run of what has arrived, not taken: valid until the backend next serves the
+// stream (on the holder's own thread: until it returns to the backend). Then take what was used.
+u32  io_stream_hold_peek(IoStream* s, const u8** data);
+void io_stream_hold_take(IoStream* s, u32 n);
+bool io_stream_hold_write(IoStream* s, const void* data, u32 size);
+u32  io_stream_hold_room(IoStream* s);
+u32  io_stream_hold_unsent(const IoStream* s);
+void io_stream_hold_shut(IoStream* s);
+void io_stream_hold_close(IoStream* s);
+i32  io_stream_hold_error(const IoStream* s); // the failure's, once it has failed; 0 otherwise
+
 // The main thread, from a provider's pump: the handle for a stream the backend made, the
 // holder's from now on (its completion's `made`). The owner's: drain closes it.
 Handle    io_stream_adopt(IoQueue& q, IoStream* s, const void* owner);

@@ -647,9 +647,7 @@ bool out_adopt(IoStream* s, u64 head, u32 need) {
 
 } // namespace
 
-i32 IoQueue::read(Handle stream, void* buf, u32 cap) {
-    IoStream* s = stream_at(*this, stream);
-    if (!s) return -1;
+i32 io_stream_hold_read(IoStream* s, void* buf, u32 cap) {
     if (atomic_load(&s->spliced, MO_ACQUIRE) & kSplicedFrom) return 0; // the splice reads it
     u32 b = atomic_load(&s->backend, MO_ACQUIRE);
     if (b & kFailed) { s->read_failed = true; return -1; }
@@ -676,9 +674,30 @@ i32 IoQueue::read(Handle stream, void* buf, u32 cap) {
     return (i32)n;
 }
 
-bool IoQueue::write(Handle stream, const void* data, u32 size) {
-    IoStream* s = stream_at(*this, stream);
-    if (!s) return false;
+u32 io_stream_hold_peek(IoStream* s, const u8** data) {
+    *data = nullptr;
+    if (atomic_load(&s->spliced, MO_ACQUIRE) & kSplicedFrom) return 0;
+    if (atomic_load(&s->backend, MO_ACQUIRE) & kFailed) return 0;
+    u64 tail = atomic_load(&s->in.tail, MO_ACQUIRE); // the tail first, then the buffer it was written in
+    u64 head = s->in.head;
+    u32 avail = (u32)(tail - head);
+    if (!avail) return 0;
+    const IoBuf* b = atomic_load(&s->in.buf, MO_SEQ_CST);
+    u32 i = (u32)(head % b->cap);
+    *data = b->data + i;
+    return b->cap - i < avail ? b->cap - i : avail;
+}
+
+void io_stream_hold_take(IoStream* s, u32 n) {
+    if (!n) return;
+    atomic_store(&s->in.head, s->in.head + n, MO_SEQ_CST);
+    if (atomic_load(&s->want, MO_SEQ_CST) & kWantRoom) {
+        bits_and(&s->want, ~kWantRoom, MO_SEQ_CST);
+        poke(s);
+    }
+}
+
+bool io_stream_hold_write(IoStream* s, const void* data, u32 size) {
     if (atomic_load(&s->spliced, MO_ACQUIRE) & kSplicedTo) return false; // the splice writes it
     u32 b = atomic_load(&s->backend, MO_ACQUIRE);
     u32 h = atomic_load(&s->holder, MO_RELAXED);
@@ -702,9 +721,7 @@ bool IoQueue::write(Handle stream, const void* data, u32 size) {
     return true;
 }
 
-u32 IoQueue::room(Handle stream) const {
-    IoStream* s = stream_at(*this, stream);
-    if (!s) return 0;
+u32 io_stream_hold_room(IoStream* s) {
     if ((atomic_load(&s->backend, MO_ACQUIRE) & (kFailed | kFailLate)) || (atomic_load(&s->holder, MO_RELAXED) & kIoStreamShut)) return 0;
     if (atomic_load(&s->spliced, MO_ACQUIRE) & kSplicedTo) return 0;
     // What fits now, in the buffer it has or the one on offer: a write of it is never
@@ -722,16 +739,50 @@ u32 IoQueue::room(Handle stream) const {
     return can - used;
 }
 
+u32 io_stream_hold_unsent(const IoStream* s) {
+    return (u32)(atomic_load(&s->out.tail, MO_ACQUIRE) - atomic_load(&s->out.head, MO_ACQUIRE));
+}
+
+void io_stream_hold_shut(IoStream* s) {
+    if (atomic_load(&s->holder, MO_RELAXED) & kIoStreamShut) return;
+    bits_or(&s->holder, kIoStreamShut, MO_SEQ_CST);
+    poke(s);
+}
+
+void io_stream_hold(IoStream* s) { atomic_add_fetch(&s->refs, 1u, MO_ACQ_REL); }
+
+void io_stream_hold_close(IoStream* s) {
+    bits_or(&s->holder, kIoStreamClosed, MO_SEQ_CST);
+    poke(s);
+    stream_unref(s);
+}
+
+i32 io_stream_hold_error(const IoStream* s) {
+    return (atomic_load(&s->backend, MO_ACQUIRE) & (kFailed | kFailLate)) ? atomic_load(&s->error, MO_RELAXED) : 0;
+}
+
+i32 IoQueue::read(Handle stream, void* buf, u32 cap) {
+    IoStream* s = stream_at(*this, stream);
+    return s ? io_stream_hold_read(s, buf, cap) : -1;
+}
+
+bool IoQueue::write(Handle stream, const void* data, u32 size) {
+    IoStream* s = stream_at(*this, stream);
+    return s && io_stream_hold_write(s, data, size);
+}
+
+u32 IoQueue::room(Handle stream) const {
+    IoStream* s = stream_at(*this, stream);
+    return s ? io_stream_hold_room(s) : 0;
+}
+
 u32 IoQueue::unsent(Handle stream) const {
     IoStream* s = stream_at(*this, stream);
-    return s ? (u32)(atomic_load(&s->out.tail, MO_ACQUIRE) - atomic_load(&s->out.head, MO_ACQUIRE)) : 0;
+    return s ? io_stream_hold_unsent(s) : 0;
 }
 
 void IoQueue::shut_write(Handle stream) {
-    IoStream* s = stream_at(*this, stream);
-    if (!s || (atomic_load(&s->holder, MO_RELAXED) & kIoStreamShut)) return;
-    bits_or(&s->holder, kIoStreamShut, MO_SEQ_CST);
-    poke(s);
+    if (IoStream* s = stream_at(*this, stream)) io_stream_hold_shut(s);
 }
 
 void IoQueue::close(Handle stream) {
@@ -740,9 +791,7 @@ void IoQueue::close(Handle stream) {
     if (!slot) return;
     IoStream* s = slot->s;
     streams->destroy(stream);
-    bits_or(&s->holder, kIoStreamClosed, MO_SEQ_CST);
-    poke(s);
-    stream_unref(s);
+    io_stream_hold_close(s);
 }
 
 Handle IoQueue::splice(const IoSpliceRequest& req) {

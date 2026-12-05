@@ -22,7 +22,7 @@ namespace kv {
 
 namespace {
 
-enum Phase : u8 { PHead, PBodyStart, PBody, PTrailer, PFinish, PDone, PFailed };
+enum HttpPhase : u8 { PHead, PBodyStart, PBody, PTrailer, PFinish, PDone, PFailed };
 enum CState : u8 { CSize, CPad, CExt, CLineLf, CData, CDataCr, CDataLf };
 constexpr u64 kMax63 = 0x7FFFFFFFFFFFFFFFull;
 
@@ -582,7 +582,7 @@ HttpStep http_parse(HttpParse& p, const u8* in, u32 in_n, HttpEnd end, u8* dst, 
         return 0;
     };
     for (;;) {
-        switch ((Phase)p.phase) {
+        switch ((HttpPhase)p.phase) {
         case PDone: return out(HttpStep::Done);
         case PFailed: return out(HttpStep::Failed);
 

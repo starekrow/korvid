@@ -9,6 +9,7 @@ void test_request(kv::TestCtx&);
 void test_response(kv::TestCtx&);
 void test_http_fuzz(kv::TestCtx&);
 void test_http_case(kv::TestCtx&);
+void test_client(kv::TestCtx&);
 
 int main() {
     kv::TestCtx c;
@@ -17,6 +18,7 @@ int main() {
     test_response(c);
     test_http_fuzz(c);
     test_http_case(c);
+    test_client(c);
     int rc = kv::test_report(c, "http_tests");
     kv::mem_shutdown();
     return rc;

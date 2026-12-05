@@ -6,6 +6,7 @@
 #pragma once
 #include "korvid/http/http.h"
 #include "korvid/inflate/inflate.h"
+#include "korvid/platform/io.h"
 
 namespace kv {
 
@@ -161,5 +162,34 @@ void     http_parse_free(HttpParse& p);
 // The bytes the machine may hold at most with these caps and a coded body: what the
 // counting allocator in the tests holds each exchange to.
 u64      http_parse_bound(const HttpCaps& caps);
+
+// ---- one exchange's reading, for the guest and the twin alike (exchange.cc) --------------------
+
+// The machine and a Memory sink's body: what arrives fed in, the body grown as it comes
+// (memory follows bytes received: 64 KiB at most before the bytes are there, then doubling).
+struct HttpXfer {
+    HttpParse  parse;
+    Allocator* alloc     = nullptr; // the body's and the result's
+    u8*        body      = nullptr;
+    u64        len       = 0, cap = 0;
+    u64        max_bytes = 0;       // the sink's
+    bool       head_seen = false;   // the final head was read
+    // Failed: why.
+    i32        err   = 0;
+    const char* why  = "";
+    HttpStage  stage = HttpStage::None;
+};
+void http_xfer_init(HttpXfer& x, const HttpParseSpec& spec, Allocator* alloc, u64 max_bytes);
+// Feeds `n` bytes (`end` says whether more will come); *consumed how many were used. 0 more
+// wanted, 1 the response is whole, -1 failed (err, why, stage).
+i32  http_xfer_feed(HttpXfer& x, const u8* in, u32 n, HttpEnd end, u32* consumed);
+void http_xfer_free(HttpXfer& x);
+// A Done completion's bytes: the body (taken from `x`), its NUL, then the head and `url`,
+// as http_result reads them. Empty without memory.
+IoBytes http_xfer_result(HttpXfer& x, const char* url, const NetConnInfo* info, const HttpTook& took);
+// A Failed completion's bytes: no body, the record http_failure reads.
+IoBytes http_failure_bytes(Allocator* alloc, HttpStage stage, u16 code, i32 err, const char* why, const char* url);
+// The stage a connect's failure belongs to: Lookup, Tls or Connect.
+HttpStage http_connect_stage(i32 err);
 
 } // namespace kv

@@ -123,6 +123,17 @@ the system's roots came from, and the contexts held; `/net/stats` adds the hands
 times, the thread's longest pass, and the TLS steps made off the net thread, which must be
 none (the slice's M1).
 
+**Guests** (net slice 4). Another module's work runs on the net thread through
+`korvid/net/guest.h`: a guest's `pass` runs once a pass of the thread's, after the thread's
+connections are served, and it holds connections there that the main thread never sees.
+A guest's connection is made as `net_connect` makes one (idna, the lookup, the race, TLS
+on the handshake thread), and the guest is its stream's holder, on the thread, by
+pointer: `net_guest_read`, `net_guest_peek` and `net_guest_take`, `net_guest_write`. Its
+connect's end is the guest's to see (`net_guest_state`), not a completion. HTTP is the
+guest ([http](../http/README.md)); at most four. The thread holds a lock while guests run, so
+`net_guest_remove` returns only once no pass of that guest is under way, and net's detach
+calls each guest's `stop` before it frees the connections they hold.
+
 **Inline.** `NetBackend::Inline` has no thread: each pump does one pass of the thread's
 work without waiting. For a test that wants an order; every test of the module runs both
 ways. It is also what the module does where the thread cannot start, and a warning says
@@ -229,6 +240,18 @@ Header `korvid/net/tls_backend.h`, for a TLS backend (net_tls) and tests:
 | `kNetTlsUp`, `kNetTlsPeerEnd`, `kNetTlsShutSent` | constants | what a step says: the handshake ended, the peer's close came, this end's close is out |
 | `net_tls_use(backend)`, `net_tls_backend()` | functions | install a backend (net_tls's startup; null: none), and the one installed |
 | `net_tls_every_connection(on)`, `net_tls_every_connection()` | functions | tests: every connection and listener through the installed filter |
+
+Header `korvid/net/guest.h`, for a module whose work runs on the net thread (http) and tests:
+
+| name | kind | what |
+|---|---|---|
+| `NetGuest`, `kNetGuests` | record, constant | `name`, `user`, `pass(user, now)`, `deadline(user)` (the nearest time it has work at, or -1), `stop(user)`; four a queue |
+| `net_guest_add(q, g)`, `net_guest_remove(q, id)` | functions | its id (0: no room); its passes stopped, once the one under way ends |
+| `net_guest_start(q)`, `net_guest_wake(q)` | functions | a pass soon: the main thread's, which starts the net thread; any thread's once it runs |
+| `NetGuestConn`, `net_guest_connect(q, id, req)` | record, function | a connection the guest holds: `req` as `net_connect`'s, from the guest's pass |
+| `net_guest_state(c, &err)`, `net_guest_info(c, &info)` | functions | 0 connecting, 1 up, -1 failed; its `NetConnInfo` once up |
+| `net_guest_read`, `net_guest_peek(c, &data)`, `net_guest_take(c, n)`, `net_guest_write`, `net_guest_room`, `net_guest_unsent`, `net_guest_shut`, `net_guest_error` | functions | the stream's holder's calls, by pointer, on the thread; a peek's run is good until the pass returns |
+| `net_guest_close(c)` | function | what is queued sent, then closed; a connect under way dropped |
 
 The scripted peer the tests talk to is a module of its own, [net_peer](../net_peer/README.md),
 so no program links it.

@@ -1,6 +1,7 @@
 // Korvid net: what the provider, the thread and the module share (net.cc, module.cc).
 #pragma once
 #include "korvid/net/net.h"
+#include "korvid/net/guest.h"
 #include "korvid/net/tls_backend.h"
 #include "korvid/core/array.h"
 #include "korvid/core/os_thread.h"
@@ -173,6 +174,18 @@ enum class NetConnState : u8 {
     Over,       // the socket closed (both ends said theirs, or a failure): waiting for the holder's close
 };
 
+// A guest's connection (guest.h): the guest's record of it, which outlives the NetConn
+// when the connect fails. The thread's (the guest's pass's).
+struct NetGuestConn {
+    struct NetState* net;
+    struct NetConn*  conn;    // while it lives and the guest has not let go
+    IoStream*        stream;  // once up: the guest holds it (io_stream_hold)
+    i32              state;   // 0 connecting, 1 up, -1 failed
+    i32              err;
+    NetConnInfo      info;    // once up
+    u32              guest;
+};
+
 // A connection, the thread's from its connect to its free. Its stream's `user`; what the
 // main thread reads of it (`info`) is written before the stream is handed over.
 struct NetConn {
@@ -227,6 +240,7 @@ struct NetConn {
     i32          hs_result;      // what the handshake came to: 1 up, -1 failed
     i32          hs_err;         // its error; with 1, the stream's, after what came before it
     f64          hs_at;          // when it ended
+    NetGuestConn* gc;            // a guest's: its connect's end is told there, not posted
 };
 
 // A listener's handle, the main thread's: what it names, and whose.
@@ -322,6 +336,13 @@ struct NetState {
     Array<NetRecord> open_streams;  // handed over; a stale one is dropped when /net looks
     u64         pumps = 0, pumps_collected = 0; // M1: the pumps, and those that took the lock
     bool        wake_loop = false; // this pass gave the holder something: wake the main loop once
+    // Guests (guest.h): added and removed by the main thread under `guest_lock`, which the
+    // thread holds while it runs their passes, so a guest removed is never in one.
+    OsMutex     guest_lock;
+    NetGuest    guests[kNetGuests] = {};
+    bool        guest_live[kNetGuests] = {};
+    Array<NetDone>* pass_out = nullptr; // the pass's, while guests run in it: a guest's connect posts there
+    NetSeams    pass_seams;
     // The main thread's own.
     Array<NetDone> collected;
     u64         next_seq = 0;
@@ -341,7 +362,12 @@ const char* net_module_name(u16 by);
 
 // Connections (conn.cc), on the thread (the pump's, Inline).
 void net_give_work(NetState& s, bool from_main);
-void net_conn_begin(NetState& s, Array<NetDone>& out, Handle h, const NetConnectCmd& c, const void* owner, const NetSeams& seams);
+void net_conn_begin(NetState& s, Array<NetDone>& out, Handle h, const NetConnectCmd& c, const void* owner, const NetSeams& seams,
+                    NetGuestConn* gc = nullptr);
+// A guest's connection let go of (guest.cc): closed if up, dropped if its connect is under way.
+void net_guest_conn_drop(NetState& s, NetGuestConn* gc);
+// A request's connect as the thread takes it: false with a log line (`who` names the caller).
+bool net_connect_cmd(const NetConnectRequest& req, NetConnectCmd* k, const char* who);
 bool net_conn_cancel(NetState& s, Array<NetDone>& out, Handle h);
 void net_conns_serve(NetState& s, Array<NetDone>& out, f64 now, bool all, const NetSeams& seams);
 void net_conns_items(NetState& s);  // the next wait's items

@@ -1,13 +1,31 @@
 # http
 
-An HTTP/1.1 client for the engine: a request on the net thread that the frame never waits
-for, and a blocking twin for tools. It is being built in the milestones of
-[Net Slice 4](../../docs/PRDs/Net-Slice-4-PRD.md), and the design is
-[net.md](../../docs/design/net.md)'s. **Built so far: milestone 1, the machine with no
-network.** URLs, the request's head written, the response read and decoded, and the caps
-it is held to. Nothing here opens a socket yet.
+An HTTP/1.1 client for the engine: a request on the I/O queue that the frame never waits
+for, answered on the owner's list as a file's read is, and a blocking twin for tools. It
+is being built in the milestones of [Net Slice 4](../../docs/PRDs/Net-Slice-4-PRD.md),
+and the design is [net.md](../../docs/design/net.md)'s. **Built so far: milestones 1 and
+2.** One exchange a connection, closed after it; a body from memory; the body into
+memory. The pool, redirects, the other sinks and bodies, resume, upgrade and proxies come
+in the milestones after.
 
 ## How it works
+
+**Where it runs.** A request is copied at the call into one block (the URL, the headers,
+a memory body unless it is lent) and handed to http's guest on the net thread
+([net](../net/README.md), `korvid/net/guest.h`). There the URL is parsed (its host through
+idna), the connection made, the head and the body sent, and every byte of the answer read
+and decoded; the main thread's part is the copy and, at the pump, moving what finished
+onto its owner's list. http is a provider of its own on the queue, so its requests have
+their own count (64 on a tool's queue unless `HttpConfig::requests` says, 256 for the
+engine's) and a storm of them refuses no connect.
+
+**What comes back.** A status is an answer: a 404 is `Done`, with `code` 404. `Failed`
+means no coherent answer was had, and `http_failure` says the stage (`Url`, `Lookup`,
+`Connect`, `Tls`, `Send`, `Head`, `Body`, `Decode`, `Sink`), the rule broken in words, and
+the code if a head was read; one log line says the same, with the URL's query struck. The
+head rides in the completion's `bytes` after the body and its NUL, in the one block, and
+`http_result` gives pointers into it: nothing else to free, and `bytes.size` is still the
+body's.
 
 The exchange is one machine over buffers (`src/http_internal.h`). It is handed the bytes
 that arrived and room for the body, and says what happened: more bytes wanted, an interim
@@ -41,21 +59,63 @@ The far end is a stranger, so the machine is strict:
 
 ## Using it
 
-The URL helpers are public now; the requests that use them arrive with milestone 2.
+**Get something.** Ask, and look for the answer on a later tick:
 
 ```cpp
 #include "korvid/http/http.h"
 
+state.req = http_get(*io, "https://example.com/scores.json", &state);
+...                                               // a later tick, from the owner's list:
+IoCompletion c;
+if (io->take(state.req, &c)) {
+    HttpResponse r;
+    HttpFailure f;
+    if (http_result(c, &r) && r.ok()) parse_scores((const char*)c.bytes.data);
+    else if (http_failure(c, &f)) KV_WARN("scores", "%s: %s", http_stage_name(f.stage), f.why);
+    c.bytes.free();                              // the head with it
+}
+```
+
+**Everything else** is a field of `HttpRequest`, each with a default that is the common case:
+
+```cpp
+HttpHeader hs[] = {{"Authorization", token, true}};    // secret: struck from every log
+HttpRequest r;
+r.method = "PUT";
+r.url = url;
+r.headers = hs;
+r.body = HttpBody::memory(Span<const u8>(save, save_len));   // copied at the call; lent() is not
+r.sink = HttpSink::memory(64 * 1024);                        // a bigger answer fails TooBig
+r.times.total = 20.0;
+r.owner = &state;
+Handle h = http_request(*io, r);
+```
+
+**From a tool, waiting:**
+
+```cpp
+IoBytes b;
+i32 err = 0;
+HttpResponse r;
+if (http_get_now(url, &b, 10.0, nullptr, &err) && http_bytes_result(b, &r) && r.ok()) use(b);
+b.free();
+```
+
+**A URL from a player's text** goes through the helpers, never `snprintf`:
+
+```cpp
+LocalPath url;
+url.set("https://api.example/search");
+http_url_query(url, "q", typed);                 // ?q=... escaped
 HttpUrl u;
 const char* why = nullptr;
-if (!http_url_parse(typed, &u, &why)) { KV_WARN("store", "'%s': %s", typed, why); return; }
-LocalPath shown;
-http_url_format(u, shown, /*query=*/false);   // https://api.example/v1/items?[struck]
+if (!http_url_parse(url.c_str(), &u, &why)) KV_WARN("store", "%s", why);
 u.free();
-
-LocalPath next;
-http_url_resolve("https://h/a/b", location, next);   // a Location, as RFC 3986 5.2 resolves it
 ```
+
+A program that asks for `https` names [net_tls](../net_tls/README.md) in its deps; without
+it the request fails `Err::NoTls`. The engine module attaches itself; a tool's queue says
+`http_attach(q, storage)` after `net_attach`, and `http_detach` before `net_detach`.
 
 ## Quick reference
 
@@ -64,6 +124,16 @@ Header `korvid/http/http.h`:
 | name | kind | what |
 |---|---|---|
 | `HttpUrl`, `HttpScheme` | record, enum | scheme, host (ASCII, lower case), port, encoded `target`, `userinfo`; `free()` when done |
+| `http_get(q, url, owner, user)`, `http_post(q, url, body, content_type, owner, user)`, `http_request(q, req)` | functions | a request's handle; null with a log line for one that cannot be made |
+| `HttpRequest` | record | `method`, `url`, `headers`, `body`, `sink`, `times`, `flags`, `version`, `tls`, `target`, `connect_host`, `connect_port`, `connect_to`, `caps`, `alloc`, `priority`, `user`, `owner` |
+| `HttpBody` | record | `memory(span)` (copied), `lent(span)` (kept by the caller until the completion) |
+| `HttpSink` | record | `memory(max_bytes = 16 MB)` |
+| `HttpTimes` | record | `connect` 30 s, `first_byte` 60 s, `head` 30 s, `stall` 30 s, `total` none, `min_rate` off: each ends the request `Err::TimedOut` |
+| `http_result(c, &r)`, `http_bytes_result(b, &r)` | functions | a `Done` completion's response (any code), pointers into its bytes; the same from a twin's bytes |
+| `HttpFailure`, `http_failure(c, &f)` | record, function | a `Failed` completion's `stage`, `code`, `error`, `why`, `url` |
+| `http_get_now(url, &out, seconds, alloc, &err)` | function | the blocking twin: the same machine on a `NetStream`, the whole call in `seconds` |
+| `http_attach(q, storage, config)`, `http_detach(q)`, `HttpConfig` | functions, record | http on a tool's queue, after net; `caps`, `user_agent` (`korvid`), `requests` |
+| `http_module` | module | the engine module: attaches to the platform's queue |
 | `http_url_parse(url, out, why)` | function | an http or https URL; refuses numeric hosts that are not dotted decimal, zones, control bytes, backslashes |
 | `http_url_format(u, out, query)` | function | the URL as text, never the userinfo; `query` false writes `?[struck]` |
 | `http_url_escape(text, out)` | function | one path segment or query value, percent-encoded |
@@ -77,7 +147,7 @@ Header `korvid/http/http.h`:
 | `HttpVersion`, `HttpFraming`, `HttpStage` | enums | what the server said; how the body was delimited; where a request failed |
 | `http_stage_name(s)` | function | `"head"`, `"body"`, ... |
 | `kHttpBare`, `kHttpOwnHost`, `kHttpNoDecode`, `kHttpLenientLines`, `kHttpLenientEnd`, `kHttpAllowUserinfo` | flags | the request's leniencies, each off by default |
-| `kHttpAllowDowngrade`, `kHttpAllowPrivate`, `kHttpAnyHost`, `kHttpKeepMethod`, `kHttpNoErrorBody` | flags | for redirects and sinks, used from milestones 3 and 4 |
+| `kHttpAllowDowngrade`, `kHttpAllowPrivate`, `kHttpAnyHost`, `kHttpKeepMethod`, `kHttpNoErrorBody` | flags | for redirects and sinks, read from milestones 3 and 4 |
 
 Errors, in `core`'s `Err`: `HttpTruncated` (a body cut short), `HttpRedirect`, `HttpProxy`,
 `HashMismatch`; also `Malformed`, `TooBig`, `NotSupported` and `TlsTruncated`.
@@ -91,6 +161,15 @@ Errors, in `core`'s `Err`: `HttpTruncated` (a body cut short), `HttpRedirect`, `
 - **A server's two codings, or a coding it was not offered**, are refused rather than guessed.
   `deflate` is read as zlib or raw, since servers have sent both.
 - **Bytes after a coded body's end** are `Malformed`, not dropped.
+- **One exchange a connection, for now.** Every request says `Connection: close` and
+  closes its connection after; the pool is milestone 3's.
+- **A body's memory follows its bytes**: at most 64 KiB is reserved before they come (less
+  for a smaller stated length), then the block doubles as they do, to the sink's
+  `max_bytes`. A `Content-Length` past it fails before a byte of body is read.
+- **A request moves at most 256 KiB a pass** of the net thread, then asks for another at
+  once, so one download does not hold every other connection up.
+- **Each time limit is the stage's**: a request that dies waiting for its first byte fails
+  at `Head` with `TimedOut`, one whose body stops at `Body`.
 
 ## Not in this module
 
@@ -100,7 +179,8 @@ pipelining, brotli and zstd, retry policy, a form builder, proxies by `https://`
 
 ## Seen in
 
-`tests/` only, until milestone 2.
+`tests/client_test.cc` (every outcome against the scripted peer, on the thread and Inline;
+`KV_NET_LIVE=1` adds a real `https` host).
 
 ## See also
 

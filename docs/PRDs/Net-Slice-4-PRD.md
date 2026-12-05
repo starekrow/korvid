@@ -974,3 +974,56 @@ else there was; 9 was changed at the review.
   whose reason differs, and require the same outcome of everything else. For the same
   reason a gzip bomb's body, up to the ratio's failure, depends on the cuts, so the table
   compares bodies only on `Done`.
+
+**Milestone 2, one exchange on the thread (H14, H1, H3, H7's `memory`, H8's `memory`, H21,
+H15's `http_get_now`): built on Linux, Dec 5.**
+
+- **The guest seam** (`korvid/net/guest.h`), as [A guest on the net
+  thread](#a-guest-on-the-net-thread-h14-net) has it, less `net_guest_start_tls` and
+  `net_guest_hand_over` (milestones 5 and 6) and `deny` (milestone 3). A guest's pass runs
+  after the thread's connections are served, under a lock that `net_guest_remove` takes,
+  so a guest removed is never in a pass. Its connection is a `NetConn` whose connect's end
+  is told to the guest's record (`NetGuestConn`) instead of posted; the record outlives a
+  connection that failed. `net_guest_start` (the main thread's: it starts the net thread)
+  is beside `net_guest_wake` (any thread's).
+- **`platform`'s holder calls by pointer**: `io_stream_hold_read`, `_peek`, `_take`,
+  `_write`, `_room`, `_unsent`, `_shut`, `_close`, `_error`, and `io_stream_hold` for the
+  holder's reference. `IoQueue`'s own stream calls are now these, through the handle.
+  `IoBytes` gains `cap`, the block's size when it is more than `size + 1`: the head after
+  the body (Decided 8) needs it, since `free` gave back `size + 1`.
+- **`http`'s requests**: `http_attach`, the engine module, `http_get`, `http_post`,
+  `http_request` with the fields this milestone reads (`method`, `url`, `headers`, `body`
+  as `memory` or `lent`, `sink` as `memory`, `times`, `flags`, `version`, `tls`, `target`,
+  `connect_host`, `connect_port`, `connect_to`, `caps`, `alloc`, `priority`, `user`,
+  `owner`). `http_result`, `http_failure` and `http_bytes_result`. Every request says
+  `Connection: close` until the pool. A request is checked at the call by writing its
+  head against a stand-in URL; the URL itself is the thread's.
+- **`net_peer`** gains `ExpectHead` and `ExpectBody`.
+- **Found while testing**: a guest's connection made after the pass served the others was
+  not served until something else woke the thread. A name the platform answers at once
+  (`localhost`) sends no wake, so an `https://localhost` request sat until the server's
+  handshake time ran out. `net_guest_connect` now asks for another pass. Net's guest test
+  connects by name and fails without it.
+- **Tests**: net's guest test (both families, by name, refused, closed while connecting,
+  four guests at most, none run after removal, the detach's stop), on the thread, Inline
+  and through the identity TLS filter. `http`'s client test, each on the thread and
+  Inline: a GET with the head checked line by line, a 404, a POST lent and one copied, a
+  chunked answer with a trailer, read to the close, 3 MB, the sink's cap by length and by
+  bytes, not HTTP, two framings, cut in the head and in the body, a reset, refused, two
+  URLs that are not ones, four requests refused at the call, each time limit (`first_byte`,
+  `head`, `stall`, `total`, and `connect` through the seam), a cancel in the inbox, while
+  connecting, waiting and in the body, a drain, a request out at detach, and `https` by
+  name and by `connect_host` against a TLS listener on the same queue with net_tls's
+  certificates, and untrusted with the system's roots. `http_get_now` against the peer.
+  By hand (`KV_NET_LIVE=1`): `https://example.com/`, 200 over TLS 1.3 on IPv6 in 133 ms,
+  and the same from the twin.
+- **Not yet tested**: `min_rate`, whose window is 30 seconds.
+- **Verified**: every suite on linux-debug, linux-dev and linux-ship; `http`, `net`,
+  `net_tls`, `inflate`, `platform` and `core` under `address,undefined` and `thread`.
+  `cli`'s TCP test failed once at ship: it picks its port at random from 42,000 to 62,000,
+  which is inside Linux's range for outgoing ports, and the network suites had left
+  14,709 sockets in TIME-WAIT. It passes once they have gone.
+  `--no-unity` on all three, with `http`, `net` and `platform` run there. `determinism-check`:
+  ok. `render-gate linux`: every picture within tolerance and no validation message; its
+  shader check has no baseline on this machine (`--baseline` is run at `main`), and no
+  shader source differs from `main`'s.

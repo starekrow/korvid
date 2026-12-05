@@ -13,9 +13,10 @@
 namespace kv {
 
 void IoBytes::free() {
-    if (data) alloc->free(alloc, data, size + 1);
+    if (data) alloc->free(alloc, data, cap ? cap : size + 1);
     data = nullptr;
     size = 0;
+    cap = 0;
 }
 
 bool io_read_file(const char* path, IoBytes* out, Allocator* alloc, i32* err) {
