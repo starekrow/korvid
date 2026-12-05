@@ -2,18 +2,13 @@
 //
 // The C structs are the C++ ones byte for byte (asserted below), so a pointer to one is a
 // pointer to the other and nothing is copied across the ABI.
-#include "korvid/sprite/kv_sprite.h"
-#include "korvid/core/abi_table.h"
+#include "korvid_abi/sprite/kv_sprite.h"
+#include "korvid/math/abi.h"
 #include "korvid/sprite/camera.h"
 #include "korvid/sprite/layers.h"
 #include "korvid/sprite/module.h"
 #include "korvid/sprite/world.h"
 
-// The math records live here until math has a table of its own.
-KV_ABI_TYPE_RECORD(kv_vec2);
-KV_ABI_TYPE_RECORD(kv_point2);
-KV_ABI_TYPE_RECORD(kv_rect2);
-KV_ABI_TYPE_RECORD(kv_color);
 KV_ABI_TYPE_RECORD(kv_transform2);
 KV_ABI_TYPE_RECORD(kv_sprite);
 KV_ABI_TYPE_RECORD(kv_camera2);
@@ -23,7 +18,6 @@ namespace kv {
 namespace {
 
 #define KV_CS_SAME(C, CXX, m) (offsetof(C, m) == offsetof(CXX, m) && sizeof(((C*)nullptr)->m) == sizeof(((CXX*)nullptr)->m))
-static_assert(sizeof(kv_vec2) == sizeof(vec2) && sizeof(kv_point2) == sizeof(point2) && sizeof(kv_rect2) == sizeof(rect2) && sizeof(kv_color) == sizeof(color));
 static_assert(sizeof(kv_transform2) == sizeof(Transform2) && alignof(kv_transform2) == alignof(Transform2) &&
               KV_CS_SAME(kv_transform2, Transform2, position) && KV_CS_SAME(kv_transform2, Transform2, rotation) && KV_CS_SAME(kv_transform2, Transform2, scale));
 static_assert(sizeof(kv_sprite) == sizeof(Sprite) && alignof(kv_sprite) == alignof(Sprite) &&
@@ -98,16 +92,11 @@ bool kv_sprite_ctx_layer_set(kv_tick_context* ctx, int32_t layer, float x, float
 
 namespace {
 
-constinit const kv_abi_field k_cs_vec2[]       = {KV_ABI_FIELDS(kv_vec2, x, y)};
-constinit const kv_abi_field k_cs_point2[]     = {KV_ABI_FIELDS(kv_point2, x, y)};
-constinit const kv_abi_field k_cs_rect2[]      = {KV_ABI_FIELDS(kv_rect2, x, y, w, h)};
-constinit const kv_abi_field k_cs_color[]      = {KV_ABI_FIELDS(kv_color, r, g, b, a)};
 constinit const kv_abi_field k_cs_transform2[] = {KV_ABI_FIELDS(kv_transform2, position, rotation, scale)};
 constinit const kv_abi_field k_cs_sprite[]     = {KV_ABI_FIELDS(kv_sprite, material, uv, size, tint, layer, space, anchor, sort, order)};
 constinit const kv_abi_field k_cs_camera2[]    = {KV_ABI_FIELDS(kv_camera2, center, zoom, rotation, follow, offset, bounds, pixel_snap)};
 
 constinit const kv_abi_record k_cs_records[] = {
-    KV_ABI_RECORD(kv_vec2, k_cs_vec2), KV_ABI_RECORD(kv_point2, k_cs_point2), KV_ABI_RECORD(kv_rect2, k_cs_rect2), KV_ABI_RECORD(kv_color, k_cs_color),
     KV_ABI_RECORD(kv_transform2, k_cs_transform2), KV_ABI_RECORD(kv_sprite, k_cs_sprite), KV_ABI_RECORD(kv_camera2, k_cs_camera2),
 };
 

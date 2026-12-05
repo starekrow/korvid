@@ -128,6 +128,13 @@ u64         frameloop_main_skipped(Engine& e);
 bool frameloop_replaying(Engine& e);
 void frameloop_record_note(Engine& e, const char* args);
 
+// Modules beside the linked ones (kv_module_list), started after them in the order given:
+// records made at run time, as a program written against the C ABI makes its own
+// (korvid_abi/frameloop/kv_frameloop.h). Before frameloop_main, at most 32. `release`, if
+// given, is called with `user` once the engine is down and before the memory report (or
+// when the engine's start fails): where the records are freed.
+void frameloop_add_modules(Span<const ModuleDesc* const> modules, void (*release)(void* user) = nullptr, void* user = nullptr);
+
 // For a tool that drives the loop itself: the config the module will use, set before
 // engine_init, and one frame: pump the window, advance the engine by dt, render once.
 void frameloop_set_config(const FrameLoopConfig& config);

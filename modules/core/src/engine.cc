@@ -1285,8 +1285,11 @@ bool assign_heaps(Engine& e, Span<const ModuleDesc* const> modules, const Engine
     return true;
 }
 
+void abi_modules_reset(); // c_module.cc
+
 bool engine_init(Engine& e, Span<const ModuleDesc* const> modules, const EngineConfig& config) {
     KV_ASSERT(e.modules.len == 0);
+    abi_modules_reset(); // records the C ABI built: their handlers' by-name event slots start empty
     if (!check_module_names(modules)) return false;
     // From here on, every module is one record with its parts' tables in it; the parts
     // themselves are kept for their startups and shutdowns.

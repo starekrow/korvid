@@ -2,7 +2,7 @@
 //
 // Two things, for the .cc file behind a kv_*.h header. The casts between C's opaque
 // pointers and the engine's records. And the macros that make the module's kv_abi_table
-// (korvid/core/kv_api.h) from its declarations: a function's row is its name, and the
+// (korvid_abi/core/kv_api.h) from its declarations: a function's row is its name, and the
 // compiler works its signature out from the function itself, so a row can't say anything
 // the header doesn't (docs/principles.md, 10: say it once).
 //
@@ -18,7 +18,7 @@
 // kv_abi_record) or KV_ABI_TYPE_OPAQUE (C sees pointers to it only), at global scope.
 #pragma once
 #include "korvid/core/engine.h"
-#include "korvid/core/kv_engine.h"
+#include "korvid_abi/core/kv_engine.h"
 
 namespace kv {
 
@@ -33,8 +33,8 @@ inline const kv_module*      abi_module(const ModuleDesc* m) { return (const kv_
 // What a C module's state and published resources are typed as: C has no type to give.
 struct AbiState {};
 
-// Before an engine_init over modules kv_module_build made: their handlers' event slots
-// start empty, so each is looked up by name again. kv_engine_create calls it.
+// The by-name event slots of every module kv_module_build made, emptied: engine_init
+// calls it as it starts, so each is looked up again in the engine being made.
 void abi_modules_reset();
 
 // ---- internal: a C type as a kv_abi_type ---------------------------------------------------

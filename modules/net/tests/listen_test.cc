@@ -5,7 +5,7 @@
 // more and what it took stays; drain closes it. Each on the thread and Inline.
 #include "korvid/net/net.h"
 #include "korvid/core/format.h"
-#include "korvid/core/kv_handle.h"
+#include "korvid_abi/core/kv_handle.h"
 #include "korvid/core/log.h"
 #include "korvid/core/os_error.h"
 #include "korvid/core/test.h"

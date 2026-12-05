@@ -54,7 +54,6 @@ kv_engine* kv_engine_create(const kv_module* const* modules, uint32_t count, con
     e->threads = cfg.threads;
     EngineConfig ec;
     ec.seed = cfg.seed;
-    abi_modules_reset();
     if (!engine_init(*e, Span<const ModuleDesc* const>((const ModuleDesc* const*)modules, count), ec)) {
         mem_free(e);
         return nullptr;
@@ -139,7 +138,12 @@ bool       kv_ctx_paused(const kv_tick_context* ctx) { return abi_ctx(ctx).pause
 
 void* kv_ctx_state(kv_tick_context* ctx) {
     TickContext& c = abi_ctx(ctx);
-    return ctx_state_allowed(c, false) ? c.state : nullptr; // C can't say whether it will write: a unit with KV_STATE_READ is on its honour
+    return ctx_state_allowed(c, true) ? c.state : nullptr;
+}
+
+const void* kv_ctx_state_const(kv_tick_context* ctx) {
+    TickContext& c = abi_ctx(ctx);
+    return ctx_state_allowed(c, false) ? c.state : nullptr;
 }
 
 uint32_t kv_ctx_resource_id(kv_tick_context* ctx, const char* name) { return abi_ctx(ctx).resource_id(name); }
@@ -280,7 +284,7 @@ constinit const kv_abi_fn k_ce_fns[] = {
     KV_ABI_FN(kv_engine_ktable_id), KV_ABI_FN(kv_engine_component_id), KV_ABI_FN(kv_engine_event_id),
     KV_ABI_FN(kv_engine_component_info), KV_ABI_FN(kv_engine_event_info), KV_ABI_FN(kv_engine_component_count),
     KV_ABI_FN(kv_entity_spawn), KV_ABI_FN(kv_entity_destroy), KV_ABI_FN(kv_entity_alive), KV_ABI_FN(kv_entity_get),
-    KV_ABI_FN(kv_ctx_engine), KV_ABI_FN(kv_ctx_dt), KV_ABI_FN(kv_ctx_tick), KV_ABI_FN(kv_ctx_paused), KV_ABI_FN(kv_ctx_state),
+    KV_ABI_FN(kv_ctx_engine), KV_ABI_FN(kv_ctx_dt), KV_ABI_FN(kv_ctx_tick), KV_ABI_FN(kv_ctx_paused), KV_ABI_FN(kv_ctx_state), KV_ABI_FN(kv_ctx_state_const),
     KV_ABI_FN(kv_ctx_resource_id), KV_ABI_FN(kv_ctx_ktable_id), KV_ABI_FN(kv_ctx_column), KV_ABI_FN(kv_ctx_alive),
     KV_ABI_FN(kv_ctx_handles), KV_ABI_FN(kv_ctx_live), KV_ABI_FN(kv_ctx_view), KV_ABI_FN(kv_ctx_resource),
     KV_ABI_FN(kv_ctx_emit), KV_ABI_FN(kv_ctx_received), KV_ABI_FN(kv_ctx_schedule_in), KV_ABI_FN(kv_ctx_cancel),

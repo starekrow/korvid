@@ -4,7 +4,7 @@
  * sprite.h), the sprite world's entities outside the schedule (korvid/sprite/world.h),
  * the camera and the layers' scroll. Inside a system a sprite is rows like any other: the
  * columns "Transform2" and "Sprite" of whichever ktable has them, through kv_ctx_column
- * (korvid/core/kv_engine.h), read as kv_transform2 and kv_sprite.
+ * (korvid_abi/core/kv_engine.h), read as kv_transform2 and kv_sprite.
  *
  *   kv_transform2 at;  kv_transform2_init(&at, 0.0f, 0.0f);
  *   kv_sprite look;    kv_sprite_init(&look);
@@ -12,8 +12,8 @@
  *   kv_handle blob = kv_sprite_create(engine, &at, &look);
  */
 #pragma once
-#include "korvid/core/kv_api.h"
-#include "korvid/math/kv_math.h"
+#include "korvid_abi/core/kv_api.h"
+#include "korvid_abi/math/kv_math.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -91,7 +91,7 @@ KV_API kv_camera2* kv_sprite_ctx_camera(kv_tick_context* ctx, bool write);
  * interpolated from the last offset. Inside a unit that writes "sprite.layers". */
 KV_API bool        kv_sprite_ctx_layer_set(kv_tick_context* ctx, int32_t layer, float x, float y, bool snap);
 
-/* sprite's table of the above (korvid/core/kv_api.h). */
+/* sprite's table of the above (korvid_abi/core/kv_api.h). */
 KV_API const kv_abi_table* kv_abi_sprite(void);
 
 #ifdef __cplusplus

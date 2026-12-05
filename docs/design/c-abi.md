@@ -1,9 +1,10 @@
 # The C ABI
 
 Dec 5, 2026. An exploration, on the branch `c_abi`: what a C interface to the engine looks
-like, sketched for core and sprite, with what it asks of kormake and of a Python package
-built on it. Nothing here is decided. The sketch compiles and has tests; the parts marked
-*proposed* are not written.
+like, sketched far enough that `examples/hello_c` is the introduction's game written in
+C against it alone, with what it asks of kormake and of a Python package built on it.
+Little here is decided ([what is](#decided-after-the-first-read)). The sketch compiles,
+has tests and runs; the parts marked *proposed* are not written.
 
 **The goal.** A game can be written in Python against the engine with no glue of its own:
 no extension module, no struct declared twice, no wrapper per engine function. Python is
@@ -23,24 +24,43 @@ says where ([what a foreign language costs](#what-a-foreign-language-costs)).
 
 | file | what |
 |---|---|
-| `modules/core/include/korvid/core/kv_api.h` | the ground: opaque types, `KV_API`, the version, the log, and the tables the ABI describes itself with |
-| `modules/core/include/korvid/core/kv_module.h` | a module declared from C: `kv_module_desc` and its tables, `kv_module_build` |
-| `modules/core/include/korvid/core/kv_engine.h` | making and running an engine, lookups and field tables by name, entities, the tick context |
+| `modules/core/include/korvid_abi/core/kv_api.h` | the ground: opaque types, `KV_API`, the version, the log, and the tables the ABI describes itself with |
+| `modules/core/include/korvid_abi/core/kv_module.h` | a module declared from C: `kv_module_desc` and its tables, `kv_module_build` |
+| `modules/core/include/korvid_abi/core/kv_engine.h` | making and running an engine, lookups and field tables by name, entities, the tick context |
+| `modules/core/include/korvid_abi/core/kv_handle.h` | the 64-bit handle, which the C++ `handle.h` includes from here |
 | `modules/core/include/korvid/core/abi_table.h` | C++, for the `.cc` behind a C header: the casts, and the macros that make a module's table |
 | `modules/core/src/c_module.cc`, `c_engine.cc` | the two headers' implementation, and core's table |
-| `modules/math/include/korvid/math/kv_math.h` | `kv_vec2`, `kv_point2`, `kv_rect2`, `kv_color` |
-| `modules/sprite/include/korvid/sprite/kv_sprite.h`, `src/c_sprite.cc` | the two components as C structs, the sprite world, the camera, layer scroll, sprite's table |
-| `modules/core/tests/c_abi_test.cc`, `modules/sprite/tests/c_sprite_test.cc` | a module built and run through the C calls alone |
+| `modules/math/include/korvid_abi/math/kv_math.h` | `kv_vec2`, `kv_point2`, `kv_rect2`, `kv_color` |
+| `modules/sprite/include/korvid_abi/sprite/kv_sprite.h`, `src/c_sprite.cc` | the two components as C structs, the sprite world, the camera, layer scroll, sprite's table |
+| `modules/platform_hid/include/korvid_abi/platform_hid/kv_input.h`, `src/c_input.cc` | action maps declared and read, keys by name |
+| `modules/asset_render/include/korvid_abi/asset_render/kv_material.h`, `src/c_material.cc` | a material loaded by path, and the handle once it is in |
+| `modules/frameloop/include/korvid_abi/frameloop/kv_frameloop.h`, `src/c_frameloop.cc` | `kv_frameloop_main`: the window, the loop and the linked modules, with C modules added |
+| `modules/core/tests/c_abi_test.cc`, `modules/sprite/tests/c_sprite_test.cc`, `modules/platform_hid/tests/actions_test.cc` | a module built and run through the C calls alone; actions read through them |
+| `examples/hello_c` | hello in C: one `main.c`, no C++ of its own |
+| `examples/toolchain-hello_c` | the C that `main.c` is compiled as, for kormake ([below](#what-kormake-has-to-learn-proposed)) |
 
-`kormake test linux-debug core sprite` and `linux-dev` pass (core: 6712 checks, sprite:
-89). The three C headers compile as C11 under `gcc -std=c11 -Wall -Wextra -pedantic`.
+A C header is `include/korvid_abi/<module>/kv_*.h` in its module, included as
+`"korvid_abi/sprite/kv_sprite.h"`: a tree of its own that mirrors the C++ one.
+
+`kormake test` passes in `linux-debug` and `linux-dev` for core (6714 checks), sprite
+(89), math (131), platform_hid (341) and asset_render (677). `hello_c --run-ticks 60`
+opens its window, loads its material, draws its sprite and exits 0 with nothing leaked.
+A timed run presses no keys: steering and the pulse's scheduled event were not exercised
+in the example itself, only their calls in the tests (`kv_ctx_schedule_in`, `kv_ctx_emit`
+and cancel in core's, the action reads in platform_hid's). `main.c` compiles as
+`-std=c11 -Wall -Wextra -Wpedantic -Wshadow -Werror`, the headers with it.
 Nothing was built for Windows, macOS, iOS or Android: `abi_table.h` leans on `__VA_OPT__`
 recursion and on class template specializations in constant expressions, and cl has
 disagreed with gcc about `constinit` before (`korvid/core/component.h`, `KV_FIELD`).
 
-One line of the engine changed (`modules/core/src/engine.cc`, the handler loop of
-`engine_init`): a handler whose event slot is empty and whose `event_name` is set has the
-type looked up by name. A C handler has no `EventType<E>::id` to point at.
+The engine changed in three places. In `engine_init` (`modules/core/src/engine.cc`), a
+handler whose event slot is empty and whose `event_name` is set has the type looked up by
+name: a C handler has no `EventType<E>::id` to point at. `engine_init` also empties those
+slots of every C module as it starts (`abi_modules_reset`), so an engine made any way,
+frameloop's included, looks them up afresh. And frameloop gained `frameloop_add_modules`:
+modules given at run time, initialized after the linked ones, with a release callback run
+after `engine_shutdown`. `kv_frameloop_main` is that plus `frameloop_main`, and owns the
+modules it is handed.
 
 ## The shape
 
@@ -169,7 +189,8 @@ generic by-field access could replace the accessor; that needs a small change in
 
 ## The ABI describes itself
 
-*This is the part that removes the glue, and the part most worth arguing with.*
+*This is the part that removes the glue. It was the open question of the first draft and is
+now settled: [the tables stay](#decided-after-the-first-read).*
 
 Each module with C headers has one `kv_abi_table` (`kv_abi_core()`, `kv_abi_sprite()`):
 every function with its signature, every record with its fields and offsets, every
@@ -322,7 +343,7 @@ interpreter time if it loops. That is the bargain to explain to people and to me
 
 ## What kormake has to learn (*proposed*)
 
-Three things, each useful without the others.
+Three things, each useful without the others. The first step of the second is written.
 
 **1. A shared library output.** `output = "shared"`: the module's closure linked as one
 `.so`, `.dll` or `.dylib`, exporting what `KV_API` marks, with the generated
@@ -373,25 +394,73 @@ module (`output = "lib"`, linked into the shared library, with a C header and a 
 and a Python module that depends on it. No new mechanism: the table is how Python finds
 the C++ module's functions. This is the case the self-describing ABI pays for best.
 
+**What is written of it.** `language` on a module, for C only
+(`tools/kormake/scripts/emit.lua`, `language_cflags`). The platform toolchains' C flags
+are for vendored libraries: `-w`, gnu11. A game's own C wants the opposite, and
+`examples/toolchain-hello_c` is a module whose `language` table says so: the words to
+take out of the toolchain's `cflags` and the words to add, with a section per platform
+where the compiler differs. `hello_c` names it (`language = "toolchain.hello_c"`), and
+its `main.c` compiles with warnings on and as errors. It is a module in `examples/`
+because it is the example's choice of dialect, not the engine's; a game copies it or
+writes its own. What it is not yet: `provides = "language"`, rules of its own, any
+language but C, or a dependency (the name is looked up among the build's modules, and
+the module itself puts nothing on the link line). The cl section was not run.
+
 The open question for kormake is how far "language" goes. Python needs copy, an optional
 stub rule and a launcher. A compiled language (Zig, Rust) needs its own compile and link
 rules feeding the same closure, which is closer to a second toolchain than to a tool
 rule. The proposal above is enough for interpreted languages and leaves that door alone.
 
+## Decided after the first read
+
+Dec 5, 2026, from the author's notes on the sketch.
+
+**The tables stay.** Two reasons beyond the ones above. A tool that reads them is a small
+kormake module like any other (a binding generator, a stub writer, a checker that compares
+tables with headers), and those are cheap to write here. And doing anything with the
+description is optional: a C program includes the headers and never looks at a table, so
+the tables cost a language that doesn't want them nothing but their bytes.
+
+**`kv_ctx_state_const` goes in** (done). `kv_ctx_state` becomes the write (refused for a unit
+with `KV_STATE_READ`), and `kv_ctx_state_const` the read, returning `const void*`. C then
+says which it means, as `state_as<const T>()` does, and the scheduler's check means as
+much from C as from C++. A binding picks by the unit's declared `state`.
+
+**Whether foreign code may be entered off the main thread is declared, not assumed.**
+The schedule is one case (above: a Python system is `main_thread`). I/O is the other.
+The platform's queue runs tasks on its own workers and finishes work onto completion
+lists (`korvid/platform/io.h`), and anything of the game's that the engine calls from
+there, or from a waker, is called on a thread the language may not survive being entered
+on. So the game, or more likely the language wrapper on its behalf, says once whether it
+is thread-capable: whether its callbacks may run on any thread, or must be brought to
+the main thread and run at the pump. Where it lives is open: a flag on `kv_module_desc`
+is the obvious place for a module's own callbacks, and a wrapper that speaks for every
+module it builds would rather say it once for the process (`kv_engine_config`, or a call
+before the engine starts). The engine's default must be the safe one: not capable, until
+told otherwise. This wants deciding with the C headers for `platform`, where the first
+such callback appears. *(The reading of "I/O completions" here is the sketch author's;
+correct it if the case meant is narrower.)*
+
+**The C headers move to `include/korvid_abi/<module>/kv_*.h`** (done). More places to
+look, and `sprite.h` and its C twin stop being neighbours; but the layout is the one
+`korvid/<m>/` already has, so it is less surprising and no harder to search than the C++
+headers are. A header there is C by where it is, the ABI can be copied out whole, and a
+tool finds it with one glob. `kv_handle.h` moved too, and the C++ `handle.h` includes it
+from there. Nothing changed in kormake: a module's whole `include/` is on the path.
+
 ## Open
 
-- **Is the table worth its machinery?** The alternative is plain C headers and a
-  generator per language. The table costs templates that only gcc has compiled so far.
+- **The table's templates on other compilers.** Only gcc has compiled `abi_table.h`.
 - **Where the tables stop.** Argument names and doc comments are not in them.
 - **Stability.** `KV_ABI_VERSION` is one number for everything. Whether the ABI is
   promised across engine versions, or only within one build of engine and package, is a
   decision. The sketch assumes one build: the package ships its library.
-- **Handler slots.** `abi_modules_reset` clears the by-name event slots before each
-  `kv_engine_create`. An engine started another way over C modules (frameloop, once it
-  has a C header) must call it too, or the slot should move into the engine.
+- **Who owns a built module.** `kv_frameloop_main` takes the modules and frees them
+  after shutdown; `kv_engine_create` leaves them the caller's. Two rules for one object.
+- **hello_c's reach.** It needed action maps, one material call and the frame loop.
+  `asset` has no C header of its own (the material call covers the one load), and audio,
+  text, tilemaps and the rest have none.
 - **Typed resources from C.** By field table, or an accessor per module as sketched.
-- **`kv_ctx_state` and `KV_STATE_READ`.** C can't say it will only read. A second
-  call (`kv_ctx_state_const`) would let the check mean something.
 - **The quick references.** The new headers are not in core's or sprite's README yet;
   `tools/doccheck.sh --module core` lists the ones it sees. Deliberate while this is a sketch.
 - **Other platforms.** Symbol visibility on Windows (`KV_ABI_BUILD`), a static engine
@@ -399,9 +468,9 @@ rule. The proposal above is enough for interpreted languages and leaves that doo
 
 ## Next
 
-1. Read this and decide on the table.
-2. C headers for `frameloop`, `platform_hid`, `asset` and `asset_render`: with those, hello
-   can be written in C against the ABI, as an example in the engine, before any Python.
-3. `output = "shared"` in kormake, and `abi.gen.cc`.
+1. Read `examples/hello_c/src/main.c` beside `examples/hello`: what is awkward there is
+   what the ABI should fix before it grows.
+2. `output = "shared"` in kormake, and `abi.gen.cc`.
+3. Decide where thread capability is declared, with the C header for `platform`.
 4. The Python project: the loader, `Module` and the context, hello, then a stress run for
    the numbers this record doesn't have.

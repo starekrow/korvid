@@ -13,7 +13,7 @@
  * without copying. Nothing here is called once per entity.
  */
 #pragma once
-#include "korvid/core/kv_module.h"
+#include "korvid_abi/core/kv_module.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -92,8 +92,11 @@ KV_API kv_engine* kv_ctx_engine(kv_tick_context* ctx);
 KV_API double     kv_ctx_dt(const kv_tick_context* ctx);     /* seconds: the tick's length in a tick */
 KV_API uint64_t   kv_ctx_tick(const kv_tick_context* ctx);   /* the sim tick */
 KV_API bool       kv_ctx_paused(const kv_tick_context* ctx);
-/* The running module's state (kv_module_set_state), under the unit's declared `state`. */
-KV_API void*      kv_ctx_state(kv_tick_context* ctx);
+/* The running module's state (kv_module_set_state): to write, for a unit whose `state` is
+ * KV_STATE_WRITE, or to read, for one that is KV_STATE_READ or WRITE. Null, logged (dev
+ * builds stop), for a unit that declared less. */
+KV_API void*       kv_ctx_state(kv_tick_context* ctx);
+KV_API const void* kv_ctx_state_const(kv_tick_context* ctx);
 
 /* A resource's id for this context, by name in the name language (".blob.Transform2",
  * "sprite.camera"); 0, logged, for an unknown one. Look it up once and keep it. */

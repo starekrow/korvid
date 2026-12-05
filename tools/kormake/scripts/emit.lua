@@ -440,6 +440,26 @@ function M.run(c, g, opts)
     end
     return table.concat(out, " ")
   end
+  -- A module written in C names a language module (`language = "<module>"`), whose
+  -- `language` table says what its C is compiled with: the toolchain's cflags, less the
+  -- words in `without` (the toolchain's are for vendored C: no warnings), plus `cflags`.
+  -- `platforms[<platform>]` replaces both for one platform.
+  local function language_cflags(inst, base)
+    local name = inst.module.fields.language
+    if type(name) ~= "string" then return base end
+    local rec = c.by_name[name]
+    local lang = rec and rec.fields.language
+    if type(lang) ~= "table" then
+      util.fail("%s: language '%s' is not a module with a language table", inst.module.name, name)
+    end
+    if lang.sources ~= "c" then util.fail("%s: language '%s' compiles '%s' sources, and only \"c\" is built", inst.module.name, name, tostring(lang.sources)) end
+    local sec = (lang.platforms or {})[inst.platform] or lang
+    local drop, words = {}, {}
+    for _, word in ipairs(sec.without or {}) do drop[word] = true end
+    for word in base:gmatch("%S+") do if not drop[word] then words[#words + 1] = word end end
+    for _, word in ipairs(sec.cflags or {}) do words[#words + 1] = word end
+    return table.concat(words, " ")
+  end
   -- extra: `implicit`, a file the compile waits for (a generated source's include);
   -- `flags`, added to the toolchain's (code another program wrote: flags_generated; a
   -- codegen profile; an instruction set's).
@@ -454,12 +474,16 @@ function M.run(c, g, opts)
     local cxxflags = is_c and fl.cflags or fl.cxxflags
     local more = ""
     local add = extra and extra.flags and util.trim(extra.flags) or ""
-    if add ~= "" then
-      cxxflags = cxxflags .. " " .. add
-      if inst.prefix == "" then more = "\n  " .. fvar .. " = " .. cxxflags end
+    local own = false -- the flags are this file's, not the build file's variable
+    if is_c then
+      local with = language_cflags(inst, cxxflags)
+      own = with ~= cxxflags
+      cxxflags = with
     end
+    if add ~= "" then cxxflags = cxxflags .. " " .. add; own = true end
+    if own and inst.prefix == "" then more = "\n  " .. fvar .. " = " .. cxxflags end
     local ov = overrides(inst)
-    if add ~= "" and inst.prefix ~= "" then ov = ov:gsub("\n  " .. fvar .. " = [^\n]*", function() return "\n  " .. fvar .. " = " .. cxxflags end) end
+    if own and inst.prefix ~= "" then ov = ov:gsub("\n  " .. fvar .. " = [^\n]*", function() return "\n  " .. fvar .. " = " .. cxxflags end) end
     local rname = is_c and "c" or "cxx"
     w(string.format("build %s: %s %s%s\n  includes = %s\n  defines = %s%s%s", util.ninja_escape(obj), rule(inst, rname), util.ninja_escape(src),
       extra and extra.implicit and (" | " .. util.ninja_escape(extra.implicit)) or "", includes, defines, ov, more))

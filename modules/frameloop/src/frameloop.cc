@@ -34,6 +34,17 @@ namespace {
 
 // Set by frameloop_main before engine_init; read by startup. Plain static storage.
 FrameLoopConfig g_config;
+// What a host added to the linked modules (frameloop_add_modules), and how it takes them back.
+constinit const ModuleDesc* g_added[32] = {};
+constinit u32               g_added_count = 0;
+constinit void            (*g_added_release)(void*) = nullptr;
+constinit void*             g_added_user = nullptr;
+
+void release_added() {
+    if (g_added_release) g_added_release(g_added_user);
+    g_added_release = nullptr;
+    g_added_count   = 0;
+}
 f64             g_hitch_ms     = 0.0;
 RenderStall     g_stall        = RenderStall::None; // --dev-stall WHERE:SECONDS (dev builds)
 f64             g_stall_s      = 0.0;
@@ -1053,6 +1064,15 @@ u64 frameloop_main_skipped(Engine& e) {
 
 void frameloop_set_config(const FrameLoopConfig& config) { g_config = config; }
 
+void frameloop_add_modules(Span<const ModuleDesc* const> modules, void (*release)(void* user), void* user) {
+    for (const ModuleDesc* m : modules) {
+        if (g_added_count == KV_COUNTOF(g_added)) { KV_ERROR("frameloop", "frameloop_add_modules: more than %u modules added", KV_COUNTOF(g_added)); break; }
+        g_added[g_added_count++] = m;
+    }
+    g_added_release = release;
+    g_added_user    = user;
+}
+
 void frameloop_step(Engine& e, f64 dt) {
     platform_pump(e);
     FrameLoopState* s = engine_module_state_as<FrameLoopState>(e, "frameloop");
@@ -1124,7 +1144,13 @@ int frameloop_run(int argc, char** argv, void*) {
     if (dev_spike_hunting())
         KV_INFO("frameloop", "spike hunt: no memory fills or poison, no guard pages, no event emitters noted; checks, counters and the profiler as ever");
 #endif
-    if (!engine_init(engine, kv_module_list(), engine_config)) {
+    // The linked modules, then the ones a host added (frameloop_add_modules).
+    const ModuleDesc* list[256];
+    u32 list_count = 0;
+    for (const ModuleDesc* m : kv_module_list()) if (list_count < KV_COUNTOF(list)) list[list_count++] = m;
+    for (u32 i = 0; i < g_added_count; ++i) if (list_count < KV_COUNTOF(list)) list[list_count++] = g_added[i];
+    if (!engine_init(engine, Span<const ModuleDesc* const>(list, list_count), engine_config)) {
+        release_added();
         names_shutdown();
         mem_shutdown();
         return 1;
@@ -1141,6 +1167,7 @@ int frameloop_run(int argc, char** argv, void*) {
     }
     replay_finish(engine);
     engine_shutdown(engine);
+    release_added();
     if (prof_enabled()) { prof_collect(); if (g_prof_report) prof_log_summary(10); }
     prof_shutdown();
     names_shutdown();

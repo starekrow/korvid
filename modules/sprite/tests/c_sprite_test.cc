@@ -1,7 +1,7 @@
 // The C ABI sketch (docs/design/c-abi.md): the sprite world, the camera and sprite's table
 // through kv_sprite.h alone.
-#include "korvid/sprite/kv_sprite.h"
-#include "korvid/core/kv_engine.h"
+#include "korvid_abi/sprite/kv_sprite.h"
+#include "korvid_abi/core/kv_engine.h"
 #include "korvid/sprite/module.h"
 #include "korvid/core/test.h"
 #include <string.h>
@@ -42,7 +42,7 @@ void test_c_sprite(kv::TestCtx& c) {
     kv_engine_destroy(e);
 
     const kv_abi_table* t = kv_abi_sprite();
-    KV_CHECK(c, t && !strcmp(t->module, "sprite") && t->fn_count == 13 && t->record_count == 7);
+    KV_CHECK(c, t && !strcmp(t->module, "sprite") && t->fn_count == 13 && t->record_count == 3);
     const kv_abi_const* layer_min = nullptr;
     for (uint32_t i = 0; i < t->const_count; ++i) if (!strcmp(t->consts[i].name, "KV_SPRITE_LAYER_MIN")) layer_min = &t->consts[i];
     KV_CHECK(c, layer_min && layer_min->value == -128);

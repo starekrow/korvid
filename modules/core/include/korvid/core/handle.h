@@ -17,7 +17,7 @@
 // entity that has since died, so check before use. kv_handle.h is the C side and the
 // issuer's API; docs/design/handles.md has the design.
 #pragma once
-#include "korvid/core/kv_handle.h"
+#include "korvid_abi/core/kv_handle.h"
 #include "korvid/core/types.h"
 
 namespace kv {

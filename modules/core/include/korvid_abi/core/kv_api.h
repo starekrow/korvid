@@ -18,7 +18,7 @@
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
-#include "korvid/core/kv_handle.h"
+#include "korvid_abi/core/kv_handle.h"
 
 /* Bumped when a function's signature or a record's layout changes; adding a function,
  * a constant, or a field at the end of a record that carries its own size does not. */

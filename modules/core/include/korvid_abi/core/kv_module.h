@@ -29,7 +29,7 @@
  * Not in the sketch: parts, triggers, CLI commands and mounts, append resources.
  */
 #pragma once
-#include "korvid/core/kv_api.h"
+#include "korvid_abi/core/kv_api.h"
 
 #ifdef __cplusplus
 extern "C" {

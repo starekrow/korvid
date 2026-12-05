@@ -3,7 +3,7 @@
 // the engine's event types by name, state, a published resource and a deferred spawn; run
 // by an engine made through kv_engine.h, twice over; and core's table of its own ABI.
 // Written as C would write it: nothing here but the kv_ headers and the test's own.
-#include "korvid/core/kv_engine.h"
+#include "korvid_abi/core/kv_engine.h"
 #include "korvid/core/test.h"
 #include <string.h>
 
@@ -69,7 +69,22 @@ void ca_on_bump(kv_tick_context* ctx, const void* events, uint32_t count, void*)
 }
 
 // The engine's own event type, which only a name can reach from C.
-void ca_on_spawned(kv_tick_context* ctx, const void*, uint32_t count, void*) { ((CaState*)kv_ctx_state(ctx))->spawned += count; }
+// It says so a tick later, through the timers.
+void ca_on_spawned(kv_tick_context* ctx, const void* events, uint32_t count, void*) {
+    struct Spawned { uint32_t ticket, ktable; kv_handle entity; };
+    CaState* s = (CaState*)kv_ctx_state(ctx);
+    s->spawned += count;
+    CaBump late = {((const Spawned*)events)[0].entity, 99};
+    uint32_t ticket = kv_ctx_schedule_in(ctx, s->bump, &late, sizeof late, 1);
+    uint32_t gone   = kv_ctx_schedule_in(ctx, s->bump, &late, sizeof late, 1);
+    if (!ticket || !kv_ctx_cancel(ctx, gone) || kv_ctx_schedule_in(ctx, s->bump, &late, 3, 1)) s->spawned = 1000; // the second withdrawn; a wrong size refused
+}
+
+// A unit that only reads the state says so, and gets it const.
+void ca_peek(kv_tick_context* ctx, void* user) {
+    const CaState* s = (const CaState*)kv_ctx_state_const(ctx);
+    if (s) *(uint32_t*)user = s->moves;
+}
 
 } // namespace
 
@@ -86,13 +101,16 @@ void test_c_abi(kv::TestCtx& c) {
     kv_ktable_desc ktables[1] = {};
     ktables[0].name = ".mover"; ktables[0].components = "CaPos, CaVel"; ktables[0].capacity = 16;
     const kv_resource_desc resources[] = {{".score", k_ca_score, 1, false}};
-    kv_system_desc systems[1] = {};
+    static uint32_t peeked = 0;
+    kv_system_desc systems[2] = {};
+    systems[1].name = ".peek"; systems[1].phase = KV_PHASE_POST_SIM; systems[1].fn = ca_peek; systems[1].user = &peeked; systems[1].state = KV_STATE_READ;
     systems[0].name = ".move"; systems[0].phase = KV_PHASE_SIM; systems[0].fn = ca_move; systems[0].user = &first_tick;
     systems[0].reads = ".mover.CaVel, .mover.@alive"; systems[0].writes = ".mover.CaPos"; systems[0].emits = "CaBump";
     kv_handler_desc handlers[2] = {};
     handlers[0].name = ".on_bump"; handlers[0].event = "CaBump"; handlers[0].phase = KV_PHASE_POST_SIM; handlers[0].fn = ca_on_bump;
     handlers[0].writes = ".score"; handlers[0].reads = ".mover.@alive";
     handlers[1].name = ".on_spawned"; handlers[1].event = "Spawned"; handlers[1].phase = KV_PHASE_POST_SIM; handlers[1].fn = ca_on_spawned;
+    handlers[1].emits = "CaBump";
     kv_module_desc desc = {};
     desc.struct_size = sizeof desc;
     desc.name = "cgame";
@@ -100,7 +118,7 @@ void test_c_abi(kv::TestCtx& c) {
     desc.components = components; desc.component_count = 2;
     desc.ktables = ktables;       desc.ktable_count = 1;
     desc.resources = resources;   desc.resource_count = 1;
-    desc.systems = systems;       desc.system_count = 1;
+    desc.systems = systems;       desc.system_count = 2;
     desc.handlers = handlers;     desc.handler_count = 2;
     desc.startup = ca_startup;
     desc.user = (void*)&k_ca_pos;
@@ -144,8 +162,10 @@ void test_c_abi(kv::TestCtx& c) {
         const CaPos* pb = (const CaPos*)kv_entity_get(e, b, pos);
         KV_CHECK(c, pa && pa->x > 3.99f && pa->x < 4.01f && pa->y > -4.01f && pa->y < -3.99f);
         KV_CHECK(c, pb && pb->x == 1.0f && pb->y == 2.0f);
-        // Two movers for three ticks and the one the first tick asked for, for two; each said so once a tick.
-        KV_CHECK(c, g_ca_state->moves == 8 && g_ca_state->bumps == 8 && g_ca_state->score.bumps == 8 && g_ca_state->spawned == 1);
+        // Two movers for three ticks and the one the first tick asked for, for two; each said so once a tick,
+        // and the spawn's handler once more, a tick late.
+        KV_CHECK(c, g_ca_state->moves == 8 && g_ca_state->bumps == 9 && g_ca_state->score.bumps == 9 && g_ca_state->spawned == 1);
+        KV_CHECK(c, peeked == 8);
         hashes[run] = kv_engine_hash_state(e);
 
         KV_CHECK(c, kv_entity_destroy(e, b) && !kv_entity_alive(e, b) && !kv_entity_get(e, b, pos) && !kv_entity_destroy(e, b));

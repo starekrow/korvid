@@ -43,6 +43,11 @@ local module_fields = {
   -- ({ wrapv = { "src/flac.cc" } }). isa_sources: sources built again for each instruction
   -- set the toolchain names in `isa` ({ avx2 = { "src/raster.cc" } }).
   codegen = true, codegen_sources = true, isa_sources = true,
+  -- language: a string names the module that says how this module's C is compiled (its
+  -- own code in that language, not a vendored library's); a table is that say:
+  -- { sources = "c", without = { flags taken out of the toolchain's cflags }, cflags = { added },
+  --   platforms = { windows = { without = ..., cflags = ... } } } (emit.lua).
+  language = true,
   test_deps = true, -- modules the module's tests use and it does not, linked into its test only
   -- test_files: files or directories of the source tree its tests read, by their paths from
   -- the root ({ "modules/dejavu/assets/DejaVuSans.ttf" }): a device is given copies.

@@ -6,7 +6,7 @@
 #include "korvid/collision3/module.h"
 #include "korvid/core/engine.h"
 #include "korvid/core/format.h"
-#include "korvid/core/kv_handle.h"
+#include "korvid_abi/core/kv_handle.h"
 #include "korvid/core/log.h"
 #include "korvid/core/memory.h"
 #include "korvid/core/pool.h"

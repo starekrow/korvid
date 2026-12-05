@@ -40,7 +40,7 @@ anything shorter). Pools hand out generational handles over slots on reserved pa
 addresses are stable and a stale handle is caught. Heaps are budgets with soft and hard
 limits that the root assigns to modules. [docs/design/allocators.md](../../docs/design/allocators.md) has the design.
 
-**Handles** (`handle.h`, `kv_handle.h`). One 64-bit value: kind, generation, index. A
+**Handles** (`handle.h`, `korvid_abi/core/kv_handle.h`). One 64-bit value: kind, generation, index. A
 kind is an issuer registered with a resolve function, so anyone can turn a handle into a
 pointer without knowing who made it, and tools can describe it. An issuer may also name
 its handles (`name_of`, `find_name`): `handle_name(h)` is what a material, an asset or an
@@ -243,7 +243,7 @@ Header `korvid/core/array.h`, `map.h`, `hash.h`, `name.h`:
 | `Name` | record | an interned string's 64-bit hash; `is_null`, `==` |
 | `name_intern(s)`, `name_lookup(s)`, `name_str(n)`, `names_shutdown()` | functions | the process table; `NameTable` for one of your own |
 
-Header `korvid/core/handle.h` and `kv_handle.h`:
+Header `korvid/core/handle.h` and `korvid_abi/core/kv_handle.h`:
 
 | name | kind | what |
 |---|---|---|

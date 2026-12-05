@@ -1,6 +1,8 @@
 // Actions: bindings parse (and bad ones are refused with the set unchanged); a button's
 // edges across ticks; an Axis2 from keys, a stick past its dead zone and the d-pad, the
 // strongest winning, clamped to the unit circle; repeat for menus; overrides.
+#include "korvid_abi/platform_hid/kv_input.h"
+#include <string.h>
 #include "korvid/platform_hid/actions.h"
 #include "korvid/platform_hid/input.h"
 #include "korvid/platform/module.h"
@@ -109,5 +111,18 @@ void test_actions(kv::TestCtx& c) {
     KV_CHECK(c, action_pressed(a, confirm) && near(action_axis(a, move).x, 1) && action_down(a, move));
     input_actions_sample(w, in);
     KV_CHECK(c, !action_down(a, confirm) && !action_down(a, move));
+
+    // The same set through the C ABI (korvid_abi/platform_hid/kv_input.h).
+    const kv_actions* ca = kv_input_actions_get((kv_engine*)&e);
+    uint32_t cmove = kv_action_find(ca, "move");
+    input_action_override(e, "move", true, vec2{0, 1});
+    input_actions_sample(w, in);
+    kv_vec2 dir = {0, 0};
+    kv_action_axis(ca, cmove, &dir);
+    KV_CHECK(c, ca && cmove == move && kv_action_down(ca, cmove) && kv_action_pressed(ca, cmove) && !kv_action_released(ca, cmove) && near(dir.y, 1));
+    KV_CHECK(c, kv_action_find(ca, "nothing") == KV_NO_ACTION && !kv_action_down(ca, KV_NO_ACTION) && !strcmp(kv_key_name((uint16_t)Key::Space), "Space"));
+    const kv_action_desc two[] = {{"jump", KV_ACTION_BUTTON, "key Space"}, {"bad", KV_ACTION_BUTTON, "key NoSuchKey"}};
+    KV_CHECK(c, !kv_input_actions((kv_engine*)&e, two, 2) && kv_action_find(ca, "move") == cmove); // refused whole: the set stands
+    KV_CHECK(c, kv_input_actions((kv_engine*)&e, two, 1) && kv_action_find(kv_input_actions_get((kv_engine*)&e), "jump") == 0);
     engine_shutdown(e);
 }
