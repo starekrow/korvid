@@ -1,6 +1,7 @@
 // Korvid net: what the provider, the thread and the module share (net.cc, module.cc).
 #pragma once
 #include "korvid/net/net.h"
+#include "korvid/net/tls_backend.h"
 #include "korvid/core/array.h"
 #include "korvid/core/os_thread.h"
 #include "korvid/core/path.h"
@@ -29,6 +30,30 @@ struct NetLookup {
 
 enum class NetCmdKind : u8 { Lookup, Cancel, Connect, Nodelay, Listen, CloseListen, Taken, Splice };
 
+// ---- TLS (tls.cc) ------------------------------------------------------------------------
+// A NetTls copied whole into one block on the main thread (Decided 4: one allocation): its
+// spans and strings in a fixed order, which is also the key a context is found by.
+struct NetTlsConfig {
+    NetTls tls;     // its pointers into `bytes`
+    bool   server;
+    u64    hash;    // of everything below `server`'s
+    u32    size;    // of `bytes`
+    u8*    bytes;   // the canonical form: just past this record, in the same block
+};
+// The main thread's copy, or null when there is no TLS (`tls` null and not every
+// connection's, net_tls_every_connection).
+NetTlsConfig* net_tls_copy(const NetTls* tls, bool server);
+void          net_tls_config_free(NetTlsConfig* cfg);
+// On the thread: the context for `cfg`, made at its first use and kept until detach. Takes
+// `cfg` (kept as the key, or freed). *kept: the NetTls it was made from, alive with it;
+// *backend: the backend that made it, whose sessions it makes.
+// Null with *err and a log line about `what`.
+struct NetState;
+void* net_tls_context(NetState& s, NetTlsConfig* cfg, const NetTls** kept, const NetTlsBackend** backend, const char* what, i32* err);
+void  net_tls_contexts_free(NetState& s);
+constexpr u32 kNetTlsBuf = 16 * 1024 + 512;  // a record and its overhead, each way
+constexpr u32 kNetHandshakesAtOnce = 32;     // a listener's (Decided 6)
+
 // A listen as asked.
 struct NetListenCmd {
     u16      port;
@@ -36,6 +61,8 @@ struct NetListenCmd {
     NetAddr  at;
     u32      backlog, waiting, in_limit, out_limit;
     u64      user;
+    NetTlsConfig* tls;      // the thread's to take
+    f64      handshake_seconds;
 };
 
 // A connect as asked: the address (or a name: `to` has no family) and the stream's limits.
@@ -46,6 +73,7 @@ struct NetConnectCmd {
     u32     in_limit, out_limit;
     bool    nodelay;
     char    host[256];
+    NetTlsConfig* tls;      // the thread's to take
 };
 
 // What the main thread asks of the thread.
@@ -92,6 +120,12 @@ struct NetListen {
     u8          ready;     // what the last wait found
     bool        closed;    // the holder closed it: taken out of the thread's list in the next pass
     Handle      slot;      // the main thread's: its handle, once the pump has made it
+    // TLS: the context its connections shake hands with, or null.
+    void*       tls_ctx;
+    const NetTlsBackend* tls_b;
+    f64         handshake_seconds;
+    u32         handshaking;        // atomic: accepted, the handshake under way (the thread writes)
+    u64         handshakes_failed;  // atomic
 };
 
 // Connect by name's race (race.cc, RFC 8305): for the thread and the blocking twin alike.
@@ -130,6 +164,7 @@ enum class NetConnState : u8 {
     Resolving,  // the name's lookup under way
     Racing,     // connects to its addresses under way
     Connecting, // the OS's connect under way
+    Handshake,  // TLS's handshake under way: the stream made, not yet the holder's
     Up,         // the stream's two ends served
     Over,       // the socket closed (both ends said theirs, or a failure): waiting for the holder's close
 };
@@ -152,7 +187,7 @@ struct NetConn {
     bool         shut_sent;      // this end's end, said to the peer
     bool         want_write;     // the kernel took less than was queued
     u8           ready;          // what the last wait found (kNetReadable, kNetWritable)
-    u32          poked;          // atomic: the holder did something
+    u32          poked;          // the thread asks itself for another pass (serve_again); the holder's pokes are the stream's
     NetConnInfo  info;
     // By name: the lookup (the platform's helper, or the test's seam), then the race.
     PathBuf      ascii;
@@ -169,6 +204,19 @@ struct NetConn {
     Handle       splice_req;
     u64          spliced;
     bool         shut_after;
+    // TLS: the backend's session between the socket and the rings, and the ciphertext each
+    // way (kNetTlsBuf each, one block). Null `tls`: plain, served straight to and from the rings.
+    const NetTls* tls_conf;      // the context's configuration, alive with it
+    void*        tls_ctx;
+    const NetTlsBackend* tls_b;  // the context's backend
+    void*        tls;
+    u8*          cin;            // ciphertext from the socket, from its start
+    u8*          cout;           // ciphertext for the socket, from its start
+    u32          cin_len, cout_len;
+    bool         sock_end;       // the socket read its peer's end: TLS says whether that is the stream's
+    bool         tls_up;         // the handshake ended
+    bool         tls_shut_sent;  // this end's close is in `cout`, or sent
+    NetListen*   hs_listener;    // accepted, shaking hands: whose arrival it becomes
 };
 
 // A listener's handle, the main thread's: what it names, and whose.
@@ -192,6 +240,14 @@ struct NetCounters { // atomics: written by the thread or the main thread, read 
     u64 lookups, lookups_failed, lookups_cancelled, lookups_waiting, lookups_running;
     u64 connects, connects_failed, conns_open, bytes_in, bytes_out;
     u64 listeners, accepted;
+    u64 handshakes, handshakes_failed;
+};
+
+// A TLS context the thread made, and the configuration it was made for (its key).
+struct NetTlsContext {
+    NetTlsConfig* cfg;
+    void*         ctx;
+    const NetTlsBackend* backend;  // its maker, which frees it
 };
 
 struct NetState {
@@ -220,6 +276,7 @@ struct NetState {
     Array<NetConn*>    item_conns; // whose each item is (null: a listener's, in item_listens)
     Array<NetListen*>  item_listens;
     Array<NetListen*>  listens;
+    Array<NetTlsContext> tls_contexts; // one a configuration, until detach
     // The main thread's: listeners' handles ("net.listener"), and which arrivals are whose
     // until they are taken.
     Pool<NetListenSlot>* listen_pool = nullptr;
@@ -268,6 +325,12 @@ void net_listens_serve(NetState& s, Array<NetDone>& out, bool all);
 void net_listen_close(NetState& s, NetListen* l);
 void net_listens_stop(NetState& s);
 void net_listen_free(NetListen* l);
+// A connection `l` accepted whose handshake ended (or one with none): an arrival for the pump.
+void net_listen_arrival(NetState& s, Array<NetDone>& out, NetListen* l, struct NetConn* c);
+// At its count of arrivals untaken and handshakes under way: accepting stops.
+bool net_listen_full(NetListen* l);
+// The listener is closing: its connections still shaking hands are dropped (conn.cc).
+void net_conns_drop_handshakes(NetState& s, NetListen* l);
 extern const IoStreamOps kNetStreamOps;
 
 } // namespace kv

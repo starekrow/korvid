@@ -60,6 +60,14 @@ const char* os_error_text(i32 err) {
     case EALREADY:        return "already in progress";
     case ENOTSOCK:        return "not a socket";
     case Err::NoName:     return "no such host";
+    case Err::NoTls:        return "no TLS available";
+    case Err::TlsUntrusted: return "certificate not trusted";
+    case Err::TlsExpired:   return "certificate expired or not yet valid";
+    case Err::TlsName:      return "certificate is for another name";
+    case Err::TlsPin:       return "certificate key not pinned";
+    case Err::TlsIdentity:  return "certificate refused by peer";
+    case Err::TlsProtocol:  return "TLS protocol error";
+    case Err::TlsTruncated: return "connection ended without TLS close";
     default: break;
     }
 #if defined(EWOULDBLOCK) && EWOULDBLOCK != EAGAIN
@@ -106,6 +114,14 @@ const char* os_error_name(i32 err) {
     case Err::NotConnected: return "NotConnected";
     case Err::Unreachable:  return "Unreachable";
     case Err::NoName:       return "NoName";
+    case Err::NoTls:        return "NoTls";
+    case Err::TlsUntrusted: return "TlsUntrusted";
+    case Err::TlsExpired:   return "TlsExpired";
+    case Err::TlsName:      return "TlsName";
+    case Err::TlsPin:       return "TlsPin";
+    case Err::TlsIdentity:  return "TlsIdentity";
+    case Err::TlsProtocol:  return "TlsProtocol";
+    case Err::TlsTruncated: return "TlsTruncated";
     default: break;
     }
     if (err == Err::Again) return "WouldBlock"; // one thing under two numbers on Windows

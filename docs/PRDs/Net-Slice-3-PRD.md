@@ -1,6 +1,6 @@
 # Net Slice 3 — TLS, on Linux and Windows
 
-Dec 4, 2026 · reviewed Dec 4 (see [Decided](#decided)) · not started
+Dec 4, 2026 · reviewed Dec 4 (see [Decided](#decided)) · milestone 1 built on Linux Dec 4 (see Status)
 
 ## Goal and exit criteria
 
@@ -616,4 +616,101 @@ holding the outbound ring.
 
 ## Status
 
-Not started.
+**Milestone 1, the seam, the errors and the certificates (T3, T4, T9, Decided 1): built on
+Linux, Dec 4.**
+
+- **The seam** (`korvid/net/tls_backend.h`, `net`'s `tls.cc` and `conn.cc`): a backend is a
+  `NetTlsBackend` installed with `net_tls_use` (the shape of `idna_use`), public so that
+  `net_tls` and a test can each be one; the draft had it internal, as `NetTlsOps`. A
+  session's one call is `step` over a `NetTlsIo`: ciphertext in and out, plaintext in and
+  out, `sock_end` and `shut`, and flags for the handshake's end, the peer's close and this
+  end's. A connection with TLS has `cin` and `cout` of 16.5 KiB each, one block, made by
+  the thread at the handshake; a plain one keeps its direct path, the filter a branch on a
+  pointer. `NetConnState::Handshake` sits between `Connecting` and `Up`: the connect's
+  completion, or a listener's arrival, comes when it ends.
+- **Changed from the draft**: a record's plaintext is not held back until the ring has room
+  for all of it. The filter gives what fits and keeps the rest itself, as OpenSSL does
+  anyway; a ring's span at its wrap can be smaller than any record, so the draft's rule
+  could have stopped a stream for good.
+- **A failure in order** is new in `platform`: `io_stream_fail_in_order(s, err)`. A TLS
+  error after good bytes (a truncation, a bad record) lets the holder read what came
+  first, then -1 with the error; writes are refused at once. `io_stream_fail` stays as it
+  was, at once, for a socket's error. Found by the truncation test: the plaintext before a
+  cut was lost to the holder.
+- **Found while testing**: the TLS path did not say its outbound ring was empty
+  (`io_stream_out_idle`), so the holder's writes never woke the thread; and a splice or a
+  serve that stopped at its round cap with plaintext still held in `cin` had no socket
+  readiness to bring it back, since `cin` full asks the wait for nothing. Both fixed: the
+  idle is said, and a loop stopped at its cap asks for another pass at once.
+- **`NetTls` copied at the request** (Decided 4) into one block whose canonical bytes are
+  also the context's key; the thread keeps one context for each distinct configuration,
+  with the backend that made it, until detach. The copy is made before the request
+  begins, so one the allocator refuses is a null handle and a log line, not a plain connect.
+- **Listeners with TLS**: arrivals after the handshake, `handshake_seconds` (10 s),
+  handshakes under way counted against `waiting` and at most 32 (Decided 6), a failure a
+  log line and a count (`handshakes_failed` on the listener and in `NetStats`), the
+  handshaking ones dropped with the listener. Whether a listener without an identity is
+  refused is the backend's context to say (`Err::Invalid`), so a test's filter needs none.
+- **Errors** (T4): `NoTls`, `TlsUntrusted`, `TlsExpired`, `TlsName`, `TlsPin`,
+  `TlsIdentity`, `TlsProtocol`, `TlsTruncated` (Decided 2), at `Err::Own` + 2 to 9, with
+  their words and names, in `os_error_test`'s table.
+- **`net_tls`** exists, an engine module that installs nothing yet: a request with `tls`
+  fails `Err::NoTls` with or without it until milestone 2. The design record's layer table
+  has it.
+- **Tests** (`tls_seam_test.cc`, thread and Inline): no backend is `NoTls` for a connect and
+  a listen. A **toy filter** of the test's own (an eight-byte hello each way, records of at
+  most 1,000 bytes XORed with 0x5A, a close record) stands where TLS will: our client and
+  our listener, the arrival after the handshake, `NetConnInfo`'s fields and the handle's
+  `tls1.3`, the `NetTls` overwritten by the caller after the call; 1 MB each way at once
+  through 4 KiB queues, every byte checked, neither queue past its limit; each end's
+  close read as the other's end, with an answer after it; one context for a repeated
+  `NetTls`, another for a different ALPN. Against the scripted peer speaking toy by hand:
+  a record then a cut is the record, then `TlsTruncated`; with the close record, the end
+  and no error; an answer that is not toy and one cut short are `TlsProtocol`; silence is
+  `TimedOut` at the connect's 0.3 s; a cancel mid-handshake. A listener's: something else
+  sent, counted, nothing arrives; three silent clients with `waiting` 2, two shaking hands
+  and the third in the backlog, all four closed and counted at 0.3 s; one dropped with the
+  listener. Every session and context ended at the queue's free.
+- **Every suite through the identity filter** (T3): `main.cc` runs every `net` suite a
+  second time with `net_tls_every_connection` and a filter that copies bytes: lookups,
+  names, connections, listeners, splice, the engine's, the soak under `KV_FUZZ_SECONDS`.
+  915 checks, all passing, three runs in a row.
+- **Splice, one queue a pass for both.** At first an 8 MB relay under Inline ran at about
+  1,300 MB/s through the identity filter and 100 MB/s without it: the TLS path stepped
+  `from`'s filter, which reads its socket, after every move of the splice loop (2 to 2.7 MB
+  a pass), where the plain path reads `from` once a pass (64 KB, 128 passes; under Inline a
+  pass is a pump). Giving plain the same refill made Inline fast for both but cost the
+  thread: sockit2m's direct `stream splice` 2,020 MB/s against 2,210, a pass 720 us against
+  265, A/B in turn on this laptop. So both move one queue a pass: the plain path is as it
+  was, and a TLS `from` that moved anything asks for another pass at once, since what its
+  filter holds wakes nothing. The relay test now says passes and KB a pass (about 64 for
+  each); a second A/B with this was taken with the laptop loaded (load 4.5) and only its
+  quiet pair reads: 1,984 against 2,040 MB/s. To measure again on a quiet machine.
+- **Found by the soak under `--sanitize thread`, and older than this slice**: a holder's
+  `IoQueue::close` sets its bit and then pokes, and the poke checked that the backend had
+  not released the stream, then wrote into the `NetConn` (`conn_poke`). Between the two the
+  net thread could see the close, release the stream and free the connection. Now the
+  holder's poke marks the stream, which its own reference keeps alive, and the backend
+  takes the mark (`io_stream_take_poke`, new in `platform`); `conn_poke` only wakes the
+  thread. `IoStreamOps::poke` says what it may touch. The same shape remains on the read
+  side, not fixed: `stream_describe` checks the backend is there, then `conn_describe`
+  reads the connection. Only when a handle is described; noted for net's next look.
+- **Verified**: every suite on linux-debug, linux-dev and linux-ship (`ninja -k 0`), before
+  and after the two fixes above; `--no-unity` in all three; `core`, `platform` and `net`
+  clean under `--sanitize thread` and `--sanitize address,undefined`; the soak, both runs
+  (plain and through the identity filter), two minutes each half under each sanitizer, the
+  race's seed under `thread` again: 5,556 connects and 791 MB read and checked under
+  `thread`, 5,759 and 815 MB under `address,undefined`, nothing wrong, no report.
+  `tools/determinism-check.sh` ok. `tools/render-gate.sh linux`: builds, tests,
+  the gallery 10 of 10 within tolerance, sort checks and arcfire's demo clean; its one
+  failed line is the missing shader baseline, as in slice 2 (no shader changed).
+- **The certificates** (T9, Decided 7): `modules/net_tls/tests/data/make-certs.sh` (OpenSSL
+  3.4 or later) and its set: two roots, an intermediate, servers for `localhost`,
+  `127.0.0.1` and `::1` under the root, through the intermediate and with RSA 2048, one
+  expired (2019 to 2020), one not yet valid (from 2100), one for `other.test`, one
+  self-signed, a client under each root, `pins.txt`. Checked with `openssl verify`: each
+  good one verifies, and each bad one fails with its own reason (expired, not yet valid,
+  self-signed, no issuer, hostname mismatch). No test reads them before milestone 2.
+- **Docs**: `net`'s page (TLS in How it works, Using it, the quick reference with
+  `tls_backend.h`, Behaviour worth knowing), `platform`'s quick reference, a page for
+  `net_tls`, `docs/tasks.md`, the design record's layer table and its Decided.

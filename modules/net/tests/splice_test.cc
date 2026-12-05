@@ -76,6 +76,8 @@ void run(TestCtx& c, NetBackend backend) {
         IoSpliceRequest r;
         r.from = a;
         r.to = b;
+        NetStats st0;
+        net_stats(q, &st0);
         f64 t0 = time_now();
         Handle h = q.splice(r);
         // A second splice of either is refused.
@@ -95,7 +97,11 @@ void run(TestCtx& c, NetBackend backend) {
         KV_CHECK(c, relayed);
         f64 took = time_now() - t0;
         KV_CHECK(c, finish(q, pb) && finish(q, pa));
-        KV_INFO("test", "%s: a splice moved 8 MB in %.3f s (%.0f MB/s), through queues of 64 KiB", name, took, 8.0 / took);
+        NetStats st1;
+        net_stats(q, &st1);
+        u64 passes = st1.passes - st0.passes;
+        KV_INFO("test", "%s: a splice moved 8 MB in %.3f s (%.0f MB/s), through queues of 64 KiB: %llu passes, %.0f KB a pass", name, took,
+                8.0 / took, (unsigned long long)passes, passes ? 8192.0 / (f64)passes : 0.0);
         // Over: the holder's own again. a has its end to read; b took no write of the holder's.
         u8 x[4];
         KV_CHECK(c, q.read(a, x, sizeof x) == -1);

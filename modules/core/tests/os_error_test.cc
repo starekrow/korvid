@@ -10,7 +10,8 @@
     X(NotFound) X(Denied) X(Exists) X(NotDir) X(IsDir) X(NotEmpty) X(NameTooLong) X(CrossDevice) \
     X(NoSpace) X(ReadOnly) X(TooBig) X(TooManyOpen) X(Busy) X(Io) X(Malformed) X(Invalid) \
     X(BadHandle) X(NoMemory) X(NotSupported) X(Cancelled) X(WouldBlock) X(Interrupted) X(TimedOut) \
-    X(Pipe) X(AddrInUse) X(Refused) X(Reset) X(NotConnected) X(Unreachable) X(NoName)
+    X(Pipe) X(AddrInUse) X(Refused) X(Reset) X(NotConnected) X(Unreachable) X(NoName) \
+    X(NoTls) X(TlsUntrusted) X(TlsExpired) X(TlsName) X(TlsPin) X(TlsIdentity) X(TlsProtocol) X(TlsTruncated)
 
 void test_os_error(kv::TestCtx& c) {
     using namespace kv;
@@ -37,6 +38,9 @@ void test_os_error(kv::TestCtx& c) {
     // Err's own: one number on every OS, above anything an OS hands back, with words.
     KV_CHECK(c, Err::Own == 1 << 20 && Err::NoName == Err::Own + 1);
     KV_CHECK(c, !strcmp(os_error_text(Err::NoName), "no such host"));
+    KV_CHECK(c, Err::NoTls == Err::Own + 2 && Err::TlsTruncated == Err::Own + 9);
+    KV_CHECK(c, !strcmp(os_error_text(Err::TlsName), "certificate is for another name"));
+    KV_CHECK(c, !strcmp(os_error_text(Err::TlsTruncated), "connection ended without TLS close"));
     // A number nobody named, in either range.
     KV_CHECK(c, !strcmp(os_error_name(-7), "Error") && !strcmp(os_error_name(Err::Own + 4000), "Error"));
     KV_CHECK(c, !strcmp(os_error_text(Err::Own + 4000), "error 1052576"));

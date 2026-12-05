@@ -46,14 +46,18 @@ that do have one answer: a lookup, a connect, an HTTP exchange.
 
 ```
 http        requests, sinks, redirects, the connection pool      deps: net, inflate
-net         the net thread on the I/O queue, connections, TLS    deps: platform, idna
+net_tls     the OS's TLS behind net's streams                    deps: net
+net         the net thread on the I/O queue, connections         deps: platform, idna
 idna        a name as people write it, to the name DNS has       deps: core
 platform    addresses, sockets (TCP, UDP), lookup, waits         deps: core (as now)
 ```
 
 `platform` keeps its promise of no external library and no thread nobody asked for: the
 CLI's transport and `kpack` are unchanged. A tool that wants a socket links `platform`. A
-game that wants a lobby links `net`. Only what speaks HTTP links `http`. `idna` is apart
+game that wants a lobby links `net`. Only what speaks TLS links `net_tls`, and only what
+speaks HTTP links `http` ([Net Slice 3](../PRDs/Net-Slice-3-PRD.md#decided), Decided 1:
+`net` holds the seam, a request's `NetTls` and the handshake's place in a connection;
+`net_tls` the backends, so a program with a CLI carries none of them). `idna` is apart
 because a tool that connects to an address should not carry it, and its Unicode tables
 are apart from it again (`idna_small`, `idna_full`), linked by the program that wants
 them ([Net Slice 1](../PRDs/Net-Slice-1-PRD.md#idna-the-tables-are-the-programs-choice-n11)).
@@ -378,7 +382,8 @@ struct NetTls {
   them is an errno, and neither is a name that does not resolve (`getaddrinfo` has its
   own numbers). `Err` is errno values today, so it gains names of the engine's own,
   numbered above any OS's range, with words in `os_error_text` like the rest:
-  `NoName`, `NoTls` and the six above.
+  `NoName`, `NoTls` and the six above, and `TlsTruncated` for a stream that ends without
+  TLS's close ([Net Slice 3](../PRDs/Net-Slice-3-PRD.md#decided), Decided 2).
 - **A stream that ends without TLS's close is an error**, not an end, so a body cut short
   by someone in the middle is not mistaken for a whole one.
 
@@ -599,6 +604,16 @@ Dec 3, 2026, by the owner, on local sockets:
   something needs it, with no half-close.
 - **Descriptors stay off the queue**, on `NetSocket` for D-Bus.
 - **A slice of its own** ([Slices](#slices), 7).
+
+Dec 4, 2026, at the review of [Net Slice 3](../PRDs/Net-Slice-3-PRD.md#decided):
+
+- **TLS is a module of its own**, `net_tls`; `net` holds the seam (the layer table above).
+- **`TlsTruncated`** is the seventh TLS name.
+- **Revocation is not checked in that slice**, on either OS; a check beside the connection,
+  not in front of it, comes after HTTP and becomes the default
+  ([Revocation, later](../PRDs/Net-Slice-3-PRD.md#revocation-later)).
+- **Test certificates** are made with the `openssl` command for now; an engine tool that
+  makes roots and peer certificates replaces it later.
 
 ## Open questions
 

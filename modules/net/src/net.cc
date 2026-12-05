@@ -246,7 +246,7 @@ void pass(NetState& s, f64* wait_until) {
     s.item_listens.clear();
     for (u32 i = 0; i < s.items.len; ++i) s.item_listens.push(nullptr);
     for (NetListen* l : s.listens) {
-        if (l->closed || atomic_load(&l->untaken, MO_ACQUIRE) >= l->waiting_limit) continue; // full: the backlog holds the rest
+        if (l->closed || net_listen_full(l)) continue; // full: the backlog holds the rest
         for (Handle fd : l->l.fds) {
             if (!os_handle_open(fd)) continue;
             NetWaitItem it;
@@ -480,12 +480,17 @@ void provider_stop(void* user) {
         os_thread_join(&s->thread);
         s->waker.close();
     }
-    for (NetCmd& c : s->inbox) if (c.kind == NetCmdKind::Lookup) free_lookup(c.lookup);
+    for (NetCmd& c : s->inbox) {
+        if (c.kind == NetCmdKind::Lookup) free_lookup(c.lookup);
+        else if (c.kind == NetCmdKind::Connect) net_tls_config_free(c.connect.tls);
+        else if (c.kind == NetCmdKind::Listen) net_tls_config_free(c.listen.tls);
+    }
     // Every connection's socket closed and its stream released (a stream in the outbox,
     // never adopted, is a connection's too: it goes with it). Every listener closed and freed,
     // those the thread had let go of (in the outbox, `gone`) too.
     net_conns_stop(*s);
     net_listens_stop(*s);
+    net_tls_contexts_free(*s); // after every session that was made with one
     for (NetDone& d : s->outbox) if (d.gone) net_listen_free(d.listener);
     for (NetDone& d : s->finished) if (d.gone) net_listen_free(d.listener);
     s->arrivals.free();
@@ -539,6 +544,7 @@ bool net_attach(IoQueue& q, Allocator* storage, u32 max_conns, NetBackend b) {
     s->item_listens.alloc = s->listens.alloc = storage;
     s->arrivals.alloc = storage;
     s->open_requests.alloc = s->open_streams.alloc = storage;
+    s->tls_contexts.alloc = storage;
     os_mutex_init(&s->lock);
     IoProvider p;
     p.name = "net";
@@ -621,9 +627,11 @@ Handle net_connect(IoQueue& q, const NetConnectRequest& req) {
     }
     if (!k.to.port && !k.port) { KV_ERROR("net", "net_connect to %s: no port", k.host); return Handle{}; }
     char what[320];
-    format(what, sizeof what, "connect %s", k.host);
+    format(what, sizeof what, "connect %s%s", k.host, req.tls ? " (TLS)" : "");
+    k.tls = net_tls_copy(req.tls, false); // the request's one allocation (Decided 4)
+    if (!k.tls && (req.tls || net_tls_every_connection())) { KV_ERROR("net", "net_connect to %s: no memory for its TLS settings", k.host); return Handle{}; }
     Handle h = io_provider_begin(q, s->provider, what, req.priority, req.user, req.owner);
-    if (h.is_null()) return h;
+    if (h.is_null()) { net_tls_config_free(k.tls); return h; }
     net_record_request(*s, h, what, req.seconds);
     start_thread(*s);
     c.h = h;
@@ -645,8 +653,10 @@ Handle net_listen(IoQueue& q, const NetListenRequest& req) {
     char what[96];
     if (req.at.family != NetFamily::None) { char a[kNetAddrText]; net_addr_format(req.at, a, sizeof a); format(what, sizeof what, "listen %s", a); }
     else format(what, sizeof what, "listen port %u%s", req.port, req.scope == NetScope::Any ? ", any interface" : "");
+    NetTlsConfig* tls = net_tls_copy(req.tls, true);
+    if (!tls && (req.tls || net_tls_every_connection())) { KV_ERROR("net", "net_listen: no memory for its TLS settings"); return Handle{}; }
     Handle h = io_provider_begin(q, s->provider, what, IoPriority::Normal, req.user, req.owner);
-    if (h.is_null()) return h;
+    if (h.is_null()) { net_tls_config_free(tls); return h; }
     net_record_request(*s, h, what, 0.0);
     start_thread(*s);
     NetCmd c{};
@@ -662,6 +672,8 @@ Handle net_listen(IoQueue& q, const NetListenRequest& req) {
     k.in_limit = req.in_limit ? req.in_limit : 256 * 1024;
     k.out_limit = req.out_limit ? req.out_limit : 256 * 1024;
     k.user = req.user;
+    k.tls = tls;
+    k.handshake_seconds = req.handshake_seconds;
     os_mutex_lock(&s->lock);
     s->inbox.push(c);
     os_mutex_unlock(&s->lock);
@@ -682,6 +694,8 @@ bool net_listener_info(IoQueue& q, Handle listener, NetListenerInfo* out) {
         if (l->l.families & (1u << i)) out->at[i] = net_addr_loopback(i ? NetFamily::V6 : NetFamily::V4, l->l.port);
     out->accepted = atomic_load(&l->accepted, MO_RELAXED);
     out->waiting = atomic_load(&l->untaken, MO_RELAXED);
+    out->handshaking = atomic_load(&l->handshaking, MO_RELAXED);
+    out->handshakes_failed = atomic_load(&l->handshakes_failed, MO_RELAXED);
     return true;
 }
 
@@ -739,6 +753,8 @@ bool net_stats(const IoQueue& q, NetStats* out) {
     out->bytes_out = atomic_load(&s->stats.bytes_out, MO_RELAXED);
     out->listeners = atomic_load(&s->stats.listeners, MO_RELAXED);
     out->accepted = atomic_load(&s->stats.accepted, MO_RELAXED);
+    out->handshakes = atomic_load(&s->stats.handshakes, MO_RELAXED);
+    out->handshakes_failed = atomic_load(&s->stats.handshakes_failed, MO_RELAXED);
     out->requests = s->requests;
     out->completed = s->completed;
     return true;
