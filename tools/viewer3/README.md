@@ -37,7 +37,9 @@ nearer, F to frame again, not over the panel), and camera3's free camera (F8) an
 
 **The panel** (Krome, `assets/ui/viewer.kim`): the model's statistics (nodes, meshes,
 primitives, colliders, vertices, triangles, materials, textures and their memory, from the `.mok`), the
-debug view, the tonemap and exposure, MSAA, the model's colliders drawn over it (what the
+debug view, the tonemap and exposure, MSAA, a ground grid and the axes (a line a meter on y = 0
+out to ten meters, x red, y green, z blue a meter long, as Effekseer's editor shows them, for
+checking against reference shots; on by default), the model's colliders drawn over it (what the
 cook found by convention, `*_col` nodes and `collider` properties: hulls yellow, boxes
 orange, spheres and capsules green, a mesh collider's triangles blue), the light (a sky-and-ground ambient, a sun with
 its strength and turn, up to four point lights on a ring about the model, turning if asked,

@@ -52,6 +52,7 @@ screen viewer {
                 text "{exposure}" w=36
             }
             prop "MSAA" { checkbox "4x" id=msaa @msaa }
+            prop "Grid" { checkbox "and axes" id=grid @grid }
             prop "Colliders" { checkbox "drawn" id=colliders @colliders }
             prop "Skeleton" { checkbox "drawn" id=skeleton @skeleton }
 

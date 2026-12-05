@@ -613,6 +613,22 @@ void draw_colliders(TickContext& ctx, const Model3& m) {
     }
 }
 
+// The ground's grid and the axes, as Effekseer's editor shows them, for checking an effect or a
+// model against its reference shots: a line a meter on y = 0 out to ten meters each way, and
+// x red, y green, z blue a meter long from the origin, over the grid.
+void draw_grid(TickContext& ctx) {
+    const i32 kReach = 10;
+    Debug3Style st = debug3_style(color_rgba(0.55f, 0.55f, 0.58f), 1.5f, Depth3::Tested);
+    for (i32 k = -kReach; k <= kReach; ++k) {
+        f32 a = (f32)k, r = (f32)kReach;
+        debug3_line(ctx, point3{a, 0.0f, -r}, point3{a, 0.0f, r}, st);
+        debug3_line(ctx, point3{-r, 0.0f, a}, point3{r, 0.0f, a}, st);
+    }
+    debug3_line(ctx, point3{0, 0, 0}, point3{1, 0, 0}, debug3_style(color_rgba(1.0f, 0.15f, 0.15f), 2.0f, Depth3::OnTop));
+    debug3_line(ctx, point3{0, 0, 0}, point3{0, 1, 0}, debug3_style(color_rgba(0.15f, 1.0f, 0.15f), 2.0f, Depth3::OnTop));
+    debug3_line(ctx, point3{0, 0, 0}, point3{0, 0, 1}, debug3_style(color_rgba(0.2f, 0.35f, 1.0f), 2.0f, Depth3::OnTop));
+}
+
 // ---- clips (3D slice 4) ------------------------------------------------------------------------
 
 constexpr f32 kStep = 1.0f / 30.0f;   // a step, paused: a frame of Mixamo's 30
@@ -767,6 +783,7 @@ void viewer_tick(TickContext& ctx) {
         if (!v.framed) { frame_model(v, a->model); v.framed = true; }
     }
 
+    if (flag(e, v.screen, "grid")) draw_grid(ctx);
     if (a && a->state == Model3State::Ready && flag(e, v.screen, "colliders")) draw_colliders(ctx, a->model);
     Animator3* an = a && a->state == Model3State::Ready && !v.root.is_null() ? rows.get<Animator3>(v.root) : nullptr;
     if (an && flag(e, v.screen, "skeleton")) draw_skeleton(ctx, a->model, *an, v.radius);
