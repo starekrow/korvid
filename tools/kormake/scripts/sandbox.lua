@@ -48,6 +48,9 @@ local module_fields = {
   -- { sources = "c", without = { flags taken out of the toolchain's cflags }, cflags = { added },
   --   platforms = { windows = { without = ..., cflags = ... } } } (emit.lua).
   language = true,
+  -- runtime: files of the module that a program linking it needs beside it, copied to bin/
+  -- ({ "src/korvid.py" }): a language's own sources, which nothing compiles.
+  runtime = true,
   test_deps = true, -- modules the module's tests use and it does not, linked into its test only
   -- test_files: files or directories of the source tree its tests read, by their paths from
   -- the root ({ "modules/dejavu/assets/DejaVuSans.ttf" }): a device is given copies.
@@ -110,6 +113,10 @@ local toolchain_fields = {
   -- build_tools the SDK build tools the apk packager runs ("36.0.0"), target_api the API
   -- level it is checked against ("36").
   app_module = true, app_file = true, app_ldflags = true, abi = true, build_tools = true, target_api = true,
+  -- A library a host program loads (a module's output = "shared"): shared_file names it
+  -- ("lib%s.so"), shared_cxxflags are what it and everything it links compile with besides
+  -- the toolchain's own ("-fPIC"), and the `shared` rule links it.
+  shared_file = true, shared_cxxflags = true,
 }
 
 -- What a rule "name" { ... } in exports may set. configs: the configs whose default build

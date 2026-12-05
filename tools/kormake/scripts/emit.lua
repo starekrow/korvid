@@ -20,7 +20,8 @@ local required_fields = { "obj_suffix", "exe_suffix", "lib_file", "flag_include"
 local required_rules = { "cxx", "ar", "link" }
 -- C, for vendored libraries written in it (sqlite): a toolchain that has a `c` rule and a
 -- `cc` compiles a module's .c sources with them, and one without cannot build such a module.
-local optional_rules = { "c" }
+-- shared: a library a host program loads (output = "shared"), on a toolchain that links one.
+local optional_rules = { "c", "shared" }
 
 local function check_toolchain(tc)
   local f = tc.fields
@@ -105,7 +106,15 @@ function M.run(c, g, opts)
   g.ninja = target_flags.tc.probed.ninja
   local function flags(inst)
     if inst.prefix == "" then return target_flags end
-    inst.flags = inst.flags or flags_of(inst.toolchain, inst.config, inst.platform ~= g.platform, inst.platform)
+    if not inst.flags then
+      inst.flags = flags_of(inst.toolchain, inst.config, inst.platform ~= g.platform, inst.platform)
+      -- A shared library's instances: position independent, C++ and C alike.
+      if inst.variant == "pic" then
+        local pic = flag_list(inst.flags.tc.fields.shared_cxxflags)
+        inst.flags.cxxflags = util.trim(inst.flags.cxxflags .. " " .. pic)
+        inst.flags.cflags = util.trim(inst.flags.cflags .. " " .. pic)
+      end
+    end
     return inst.flags
   end
   local function rule(inst, name) return name .. "_" .. flags(inst).tc.tag end
@@ -592,6 +601,26 @@ function M.run(c, g, opts)
     lines[#lines + 1] = "\nnamespace {\nconstinit const kv::ModuleDesc* const k_modules[] = {"
     for _, n in ipairs(names) do lines[#lines + 1] = "    " .. n .. "," end
     lines[#lines + 1] = "};\n}\n\nkv::Span<const kv::ModuleDesc* const> kv_module_list() {\n    return kv::Span<const kv::ModuleDesc* const>(k_modules, KV_COUNTOF(k_modules));\n}"
+    -- A shared library also lists the C ABI's tables (korvid_abi/core/kv_api.h), which is
+    -- how a language that loaded it finds every function it has: a module with an
+    -- include/korvid_abi/ directory has a table, kv_abi_<module>().
+    if inst.module.fields.output == "shared" then
+      local tables = {}
+      local function has_abi(i)
+        if kfs.isdir(util.join(i.module.dir, "include/korvid_abi")) then tables[#tables + 1] = "kv_abi_" .. util.symbol(i.module.name) end
+      end
+      for _, d in ipairs(inst.closure) do has_abi(d) end
+      has_abi(inst)
+      if #tables > 0 then
+        lines[#lines + 1] = '\n#include "korvid_abi/core/kv_api.h"\nextern "C" {'
+        for _, t in ipairs(tables) do lines[#lines + 1] = "KV_API const kv_abi_table* " .. t .. "(void);" end
+        lines[#lines + 1] = "// Up to `cap` tables into `out`, in dependency order; how many there are."
+        lines[#lines + 1] = "KV_API uint32_t kv_abi_list(const kv_abi_table** out, uint32_t cap);"
+        lines[#lines + 1] = "uint32_t kv_abi_list(const kv_abi_table** out, uint32_t cap) {\n    uint32_t n = 0;"
+        for _, t in ipairs(tables) do lines[#lines + 1] = "    if (n < cap) out[n] = " .. t .. "();\n    ++n;" end
+        lines[#lines + 1] = "    return n;\n}\n}"
+      end
+    end
     return table.concat(lines, "\n") .. "\n"
   end
 
@@ -628,6 +657,26 @@ function M.run(c, g, opts)
     end
     -- Assets are not staged here: goldberg cooks them, once per program (cook, below).
     return runtime
+  end
+
+  -- A module's `runtime`: files of its own that a program linking it needs beside it (a
+  -- language's sources: a Python game's .py, the wrapper it imports), each copied to bin/
+  -- under its own name and added to what the module stages.
+  local module_copied = {}
+  local function module_runtime(inst, runtime)
+    for _, rel in ipairs(util.as_list(inst.module.fields.runtime or {})) do
+      local src = abs(inst.module.dir, rel)
+      if not kfs.isfile(src) then util.fail("%s: runtime names '%s', which is not a file of the module", inst.module.name, rel) end
+      local outpath = inst.prefix .. "bin/" .. util.basename(src)
+      if module_copied[outpath] and module_copied[outpath] ~= src then
+        util.fail("%s: runtime file '%s' would be staged over %s", inst.module.name, rel, module_copied[outpath])
+      end
+      if not module_copied[outpath] then
+        module_copied[outpath] = src
+        w(string.format("build %s: copy %s", util.ninja_escape(outpath), util.ninja_escape(src)))
+      end
+      runtime[#runtime + 1] = outpath
+    end
   end
 
   -- Assets. Nothing copies them: goldberg (tools/goldberg, built for the host) cooks the
@@ -811,7 +860,7 @@ function M.run(c, g, opts)
   -- A program's link. What is staged for it is order-only: building the program also
   -- builds what it reads, and a changed asset does not relink it.
   local function link(inst, exe, objs, li, more_ldflags)
-    w(string.format("build %s: %s %s %s%s\n  libs = %s%s%s", util.ninja_escape(exe), rule(inst, "link"), util.ninja_paths(objs),
+    w(string.format("build %s: %s %s %s%s\n  libs = %s%s%s", util.ninja_escape(exe), rule(inst, inst.module.fields.output == "shared" and "shared" or "link"), util.ninja_paths(objs),
       util.ninja_paths(li.libs), #li.staged > 0 and (" || " .. util.ninja_paths(li.staged)) or "", li.flags, overrides(inst),
       more_ldflags and ("\n  ldflags = " .. flags(inst).ldflags .. " " .. more_ldflags) or ""))
   end
@@ -826,6 +875,12 @@ function M.run(c, g, opts)
       for _, d in ipairs(inst.closure) do if d.module.name == tcf.app_module then app = true end end
     end
     inst.is_app = app
+    -- A shared library (output = "shared") is named as the toolchain names one, and its
+    -- link rule is the toolchain's `shared`.
+    if inst.module.fields.output == "shared" then
+      inst.exe_file = tcf.shared_file:format(exe_name(inst))
+      return inst.exe_file, nil
+    end
     inst.exe_file = app and tcf.app_file:format(exe_name(inst)) or (exe_name(inst) .. tcf.exe_suffix)
     return inst.exe_file, app and flag_list(tcf.app_ldflags) or nil
   end
@@ -840,6 +895,7 @@ function M.run(c, g, opts)
     if f.provides == "toolchain" or f.system or f.prebuilt then goto continue end
     if output == "headers" then
       runtime_by_key[inst.key] = stage_runtime(inst, inst.prefix .. "gen/" .. sym)
+      module_runtime(inst, runtime_by_key[inst.key])
       outputs_by_key[inst.key] = runtime_by_key[inst.key]
       goto continue
     end
@@ -886,7 +942,7 @@ function M.run(c, g, opts)
         objs[#objs + 1] = obj
         inst.generated_objs[#inst.generated_objs + 1] = obj
       end
-      if output == "exe" and f.module_list ~= false then
+      if (output == "exe" or output == "shared") and f.module_list ~= false then
         local path = util.join(build, gen .. "/modules.gen.cc")
         kfs.write(path, module_list_source(inst))
         srcs[#srcs + 1] = path
@@ -947,6 +1003,7 @@ function M.run(c, g, opts)
       end
       local runtime = stage_runtime(inst, gen)
       runtime_by_key[inst.key] = runtime
+      module_runtime(inst, runtime)
 
       if output == "lib" then
         if #objs > 0 then
@@ -958,7 +1015,7 @@ function M.run(c, g, opts)
         local outs = { libs_by_key[inst.key] }
         for _, r in ipairs(runtime) do outs[#outs + 1] = r end
         outputs_by_key[inst.key] = outs
-      elseif output == "exe" then
+      elseif output == "exe" or output == "shared" then
         local li = link_inputs(inst)
         inst.extlibs = li.extlibs
         -- Its assets, cooked: building the program builds what it reads. The cook tool's own

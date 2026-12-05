@@ -134,11 +134,16 @@ function M.run(c, platform, config, opts)
 
   -- why: who asked, for messages; parent: that instance (none for a root), which graph
   -- --why walks.
-  local function instance_of(name, plat, conf, why, parent)
+  -- variant: "pic" for a shared library (output = "shared") and everything it links. Those
+  -- are instances of their own, beside the target's, compiled position independent
+  -- (the toolchain's shared_cxxflags) with their outputs under pic/: what goes into an
+  -- executable is not what can go into a library, and the executables keep theirs.
+  local function instance_of(name, plat, conf, why, parent, variant)
     local rec = by_name[name]
     if not rec then util.fail("module '%s' is needed by %s but does not exist", name, why) end
-    if host_only(rec) then plat, conf = host_platform, host_config end
-    local key = name .. "@" .. plat .. "-" .. conf
+    if host_only(rec) then plat, conf, variant = host_platform, host_config, nil end
+    if rec.fields.output == "shared" then variant = "pic" end
+    local key = name .. "@" .. plat .. "-" .. conf .. (variant and ("+" .. variant) or "")
     if g.by_key[key] then
       if visiting[key] then
         local path = {}
@@ -152,14 +157,18 @@ function M.run(c, platform, config, opts)
     end
     if not has_platform(rec, plat) then util.soft_fail("module '%s' (needed by %s) does not support platform '%s'", name, why, plat) end
     local pp = platform_of(plat)
+    if rec.fields.output == "shared" and not (pp.toolchain.fields.shared_file and (pp.toolchain.fields.rules or {}).shared) then
+      util.soft_fail("module '%s' is a shared library, which toolchain '%s' does not link (it has no shared_file, or no shared rule)", name, pp.toolchain.name)
+    end
     -- Outputs: the target's at the build directory's top, the host's (when it is not the
-    -- target) under host/.
+    -- target) under host/, a shared library's and its closure's under pic/.
     local prefix = (plat == platform and conf == config) and "" or "host/"
+    if variant then prefix = prefix .. variant .. "/" end
     -- Selectable: what a command line can name, with a phony of its module's name; the
     -- target's instance, or a host module's only one.
     local inst = { module = rec, platform = plat, config = conf, key = key, deps = {}, tools = {}, why = why, parent = parent, tests = false,
-                   prefix = prefix, toolchain = pp.toolchain, host = (plat == host_platform and conf == host_config),
-                   selectable = (prefix == "" or host_only(rec)) and rec.fields.provides ~= "toolchain"
+                   prefix = prefix, variant = variant, toolchain = pp.toolchain, host = (plat == host_platform and conf == host_config) and not variant,
+                   selectable = (prefix == "" or host_only(rec) or rec.fields.output == "shared") and rec.fields.provides ~= "toolchain"
                      and not rec.fields.system and not rec.fields.prebuilt }
     g.by_key[key] = inst
     g.instances[#g.instances + 1] = inst
@@ -174,14 +183,14 @@ function M.run(c, platform, config, opts)
       if drec and host_only(drec) and not host_only(rec) then
         util.fail("'%s' links '%s', which is built for the host only; name it in tools instead", name, dep)
       end
-      local d = instance_of(dep, plat, conf, name, inst)
+      local d = instance_of(dep, plat, conf, name, inst, variant)
       inst.deps[#inst.deps + 1] = d
       -- An interface: whoever uses it links the backend too, unless this is the backend.
       if interfaces[dep] and rec.fields.provides ~= dep then
         local bound = pp.bindings[dep]
         if not bound then util.soft_fail("'%s' depends on interface '%s' but no backend is bound for %s", name, dep, plat) end
         for _, b in ipairs(bound) do
-          local bi = instance_of(b, plat, conf, name .. " (via interface " .. dep .. ")", inst)
+          local bi = instance_of(b, plat, conf, name .. " (via interface " .. dep .. ")", inst, variant)
           if not util.contains(inst.deps, bi) then inst.deps[#inst.deps + 1] = bi end
         end
       end
@@ -270,7 +279,7 @@ function M.run(c, platform, config, opts)
   g.unavailable = {}
   for _, rec in ipairs(c.modules) do
     local key = rec.name .. "@" .. (host_only(rec) and (host_platform .. "-" .. host_config) or (platform .. "-" .. config))
-    if buildable(rec) and not g.by_key[key] then
+    if buildable(rec) and not g.by_key[key] and not g.by_key[key .. "+pic"] then
       local n_inst, n_order = #g.instances, #g.order
       local ok, err = pcall(instance_of, rec.name, platform, config, "no root (built when named)")
       if not ok then

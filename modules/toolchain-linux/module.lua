@@ -30,10 +30,17 @@ module "toolchain.linux" {
     c    = { command = '$cc $cflags $defines $includes -MMD -MF $out.d -c $in -o $out', depfile = "$out.d", deps = "gcc" },
     ar   = { command = "rm -f $out && $ar crs $out $in" },
     link = { command = "$cxx -o $out -Wl,--start-group $in $libs -Wl,--end-group $ldflags" }, -- a group: render's dispatcher calls the backends that depend on it,
+    -- A library a host program loads (output = "shared"): every archive whole, since what
+    -- calls the C ABI is not in the link to ask for it, and nothing left undefined.
+    shared = { command = "$cxx -shared -o $out -Wl,--whole-archive $in -Wl,--no-whole-archive $libs $ldflags -Wl,--no-undefined" },
   },
   obj_suffix   = ".o",
   exe_suffix   = "",
   lib_file     = "lib%s.a",
+  -- What a shared library and everything in it compile with: position independent, and
+  -- calls within the library bound to it (a function here is not one a host may replace).
+  shared_file     = "lib%s.so",
+  shared_cxxflags = { "-fPIC", "-fno-semantic-interposition" },
   -- Code-generation profiles a module asks for by name (`codegen`). fast: the CPU renderer's
   -- kernels and the games' generated shaders. No -ffp-contract=fast (arm64 always has FMA, and
   -- contraction would make the pictures differ by platform) and never -ffast-math (its

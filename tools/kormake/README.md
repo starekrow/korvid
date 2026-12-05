@@ -415,7 +415,7 @@ the build directory, never in the source tree.
 
 | Field | Meaning |
 | --- | --- |
-| `output` | `"lib"` (the default) is a static library; `"exe"` is an executable; `"headers"` compiles nothing |
+| `output` | `"lib"` (the default) is a static library; `"exe"` is an executable; `"headers"` compiles nothing; `"shared"` is a library a host program loads (a language's interpreter), on a toolchain that has `shared_file` and a `shared` rule. A shared library is linked and staged as an executable is: its module list, its cooked assets, what its modules stage. It and everything it links are instances of their own, compiled with the toolchain's `shared_cxxflags` and built under `pic/` (`build/linux-debug/pic/bin/libhello_python.so`), so no executable's objects change. Its generated module list also has `kv_abi_list()`: the C ABI table of every module in it that has an `include/korvid_abi/` directory |
 | `deps` | Modules this one links, and whose `include/` it sees. A dependency on an interface also links the backend bound for the platform |
 | `provides` | The interface this module implements (`"render"`, `"shader-compile"`), or `"toolchain"` |
 | `platforms` | The platforms the module builds for; the default is all of them. `"host"` builds it only for the machine running the build, whoever asks for it (`kpack`). Linking such a module is an error; name it in `tools` |
@@ -432,6 +432,7 @@ the build directory, never in the source tree.
 | `codegen` | A code-generation profile by name (`"fast"`), or a list of them (`{ "fast", "wrapv" }`), as the toolchain's `codegen_profiles` spell them, for the module's own sources (not its tests). Code built so must share no inline function with the rest of the program (`tools/check-fast-objects.sh`) |
 | `codegen_sources` | A profile for named sources only: `{ wrapv = { "src/flac.cc" } }`, paths from the module's directory. Each source named leaves the module's unity file and compiles alone, with the module's `codegen` and then the profile's flags; a name that is not one of the module's sources is an error. Every toolchain has `fast` and `wrapv` (signed arithmetic that wraps: `-fwrapv`, and on cl `/d2UndefIntOverflow-`) |
 | `language` | How the module's own C is compiled, where the toolchain's C flags are for vendored libraries and silence warnings. A string names a module in the build (`language = "toolchain.hello_c"`). A table makes this module one: `{ sources = "c", without = { "-w" }, cflags = { "-std=c11", "-Wall", "-Werror" }, platforms = { windows = { without = { "/W0" }, cflags = { "/W4", "/WX" } } } }`. The naming module's `.c` files compile with the toolchain's `cflags` less the words in `without`, then `cflags`; a platform with a section of its own takes that section in place of the top level. Only `sources = "c"` is built (`examples/toolchain-hello_c`, `docs/design/c-abi.md`) |
+| `runtime` | Files of the module that a program linking it needs beside it, copied to `bin/` under their own names: `{ "src/korvid.py" }`. For sources nothing compiles (a Python game's `.py`, the wrapper it imports). Two modules staging different files of one name are an error |
 | `isa_sources` | Sources built again for an instruction set the toolchain names in `isa`: `{ avx2 = { "src/raster.cc" } }`. A copy is compiled with the set's flags and `KV_ISA_<SET>=1`; the module's other sources see `KV_HAS_ISA_<SET>=1` where the copy exists, and choose at run time |
 | `engine_module` | The module registers a `ModuleDesc`. Each executable gets a generated `gen/<exe>/modules.gen.cc` listing every engine module in its closure, in dependency order |
 | `module_list` | `false`: the executable writes its own module list |
@@ -459,7 +460,7 @@ and Ninja). For a toolchain that serves several platforms there are also `per_pl
 `ndk` (the Android NDK version the `android` probe finds) and `os_min`, along with
 `package` (`"app"`, `"iosapp"` or `"apk"`), `test_runner` and `test_jobs`. A toolchain
 whose applications are libraries the OS loads (Android) says so with `app_module`,
-`app_file` and `app_ldflags`, and packages them with `abi`, `build_tools` and `target_api`. `modules/toolchain-linux/module.lua` is the plain case.
+`app_file` and `app_ldflags`, and packages them with `abi`, `build_tools` and `target_api`. One that links a library for a host program to load (a module's `output = "shared"`) names it with `shared_file` (`"lib%s.so"`), gives what it and its closure compile with besides the toolchain's flags in `shared_cxxflags` (`"-fPIC"`), and has a `shared` rule. `modules/toolchain-linux/module.lua` is the plain case.
 Another module that sets one of these is an error, as is a `per_platform` section that
 sets anything else.
 

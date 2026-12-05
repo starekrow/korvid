@@ -38,6 +38,7 @@ says where ([what a foreign language costs](#what-a-foreign-language-costs)).
 | `modules/core/tests/c_abi_test.cc`, `modules/sprite/tests/c_sprite_test.cc`, `modules/platform_hid/tests/actions_test.cc` | a module built and run through the C calls alone; actions read through them |
 | `examples/hello_c` | hello in C: one `main.c`, no C++ of its own |
 | `examples/toolchain-hello_c` | the C that `main.c` is compiled as, for kormake ([below](#what-kormake-has-to-learn-proposed)) |
+| `examples/hello_python`, `examples/pykorvid` | hello in Python, and the one-file wrapper it imports ([Python, tried](#python-tried)) |
 
 A C header is `include/korvid_abi/<module>/kv_*.h` in its module, included as
 `"korvid_abi/sprite/kv_sprite.h"`: a tree of its own that mirrors the C++ one.
@@ -236,7 +237,10 @@ at the price of saying them twice) and the comments, so a Python stub file for a
 editor's completion still wants a tool that reads the headers. That tool is optional and
 runs on the developer's machine, not in the path of running a game.
 
-## The Python package (*proposed*)
+## The Python package (*proposed*, before it was tried)
+
+What was then written, and what it changed in this plan, is in
+[Python, tried](#python-tried).
 
 Not in the engine: a project of its own beside it, `korvid-python`, with a `korvid.config`
 pointing here like any game's. It holds two modules.
@@ -411,6 +415,107 @@ stub rule and a launcher. A compiled language (Zig, Rust) needs its own compile 
 rules feeding the same closure, which is closer to a second toolchain than to a tool
 rule. The proposal above is enough for interpreted languages and leaves that door alone.
 
+## Python, tried
+
+Dec 5, 2026. `examples/hello_python` is hello in Python, and `examples/pykorvid` the
+wrapper it imports: one file, `korvid.py`, standard library only. They are examples here
+while the shape is being found; the plan above still has them leave for a project of
+their own.
+
+    kormake build linux-debug hello_python
+    python3 build/linux-debug/pic/bin/hello_python.py
+
+**What runs.** The window, the material, the sprite and a clean exit, in `linux-debug`
+and `linux-dev` (`--run-ticks`). No key was pressed, as for `hello_c`. The calls a timed
+run does not reach were driven from a script over `kv_engine_create`: a system emitting
+each tick, its handler, `schedule_in` landing on the tick asked for, `cancel`, and an
+exception raised in a system. That script is not in the tree.
+
+**The wrapper is two layers, and only one is written by hand.**
+
+- *The bindings* are made at import from `kv_abi_list()`: 77 functions, 24 records and
+  the constants of six modules, with nothing in `korvid.py` naming any of them. A new C
+  header in the engine reaches Python with no change to the wrapper. What is written out
+  is the seven records the tables are made of and the order of `KV_ABI_*`, since a table
+  cannot be read with what it describes. `c.kv_sprite_init`, `c.kv_sprite`,
+  `c.KV_PHASE_SIM` are the C names, unchanged, so the C headers are the reference.
+- *The game's side* is about 250 lines: `Module` with decorators, `Engine`, `Context`,
+  `run`. It knows core's vocabulary (a module's tables, columns, events) and nothing of
+  sprite, input or assets: `hello_python.py` calls those as `c.kv_action_axis` and
+  `c.kv_asset_load_material`. That is the line worth holding. A hand-written layer per
+  engine module is the glue this record set out to avoid; where a module's C functions
+  read badly from Python, the fix belongs in the C header, where every language gets it.
+
+**What made the hand-written layer small.**
+
+- Names instead of ids. `ctx.column(".blob", "Transform2")` looks both up and keeps them
+  per engine, so the game has no state record of ids, which is a third of `main.c`.
+- Enumerators by the end of their names: `phase="sim"` is `KV_PHASE_SIM` from the table.
+- `Record.make(...)` runs the record's `_init` function when the table has one, then
+  sets the fields named: `c.kv_sprite.make(size=(128, 128), layer=1)`.
+- A callback is a closure, so `user` goes unused and module state is Python's own.
+
+**What the ABI should change, found by writing it.**
+
+- *A component does not name its record.* `Transform2` is `kv_transform2` only by
+  spelling, and the wrapper guesses it (snake case, then a size check), falling back to
+  a class made from the engine's field table, where `position` is two floats and not a
+  `kv_point2`. `kv_type_info` should carry the record's name when a C header has one.
+- *Inline functions do not exist to an FFI.* `kv_handle_index` is `static inline`; the
+  wrapper does the mask itself from `KV_HANDLE_INDEX_BITS`, now a constant in core's
+  table. Anything a binding needs is an exported function or a constant.
+- *`kv_abi_table` is typed as a record and listed as none.* The wrapper treats a record
+  no table lists as opaque. The tables should describe themselves, or call it opaque.
+- *Two calls to learn a size.* `kv_ctx_alive` and `kv_ctx_handles` are called with no
+  buffer to get the row count, then again. A row count on its own is the cheaper ask.
+- *Strings.* `char*` in is `str` and `bytes` alike and out is `str`, done generically
+  from the signature. A struct's `const char*` field is not: it takes `bytes`
+  (`c.kv_action_desc(b"move", ...)`). The table does not say which strings the engine
+  copies, so the wrapper keeps every array and string it hands over for the module's life.
+- *Exceptions.* None may cross C. The wrapper catches in every callback, logs the
+  traceback through `kv_log`, asks the engine to quit and raises it again from `run()`.
+  A failed startup returns false. This works and is the wrapper's to own.
+
+**What it costs.** One Python system, one emit and one handler: about 5 microseconds a
+frame in `linux-dev` and 7 in `linux-debug`, over 2000 frames, on this machine, with no
+rows touched. That is the price of entering Python twice and nothing else; a loop over
+rows in Python pays per row, and numpy over `column()` was not tried. Every Python
+system is `main_thread`, and what the game keeps in Python (`actions` in hello) is
+outside the state hash: [what a foreign language costs](#what-a-foreign-language-costs)
+stands as written.
+
+**What kormake learned for it.**
+
+- `output = "shared"`: linked and staged as an executable is, by the toolchain's `shared`
+  rule (Linux only so far: every archive whole, nothing undefined).
+- *Its own objects.* Linux objects are built for executables and cannot go into a
+  library (thread-local storage, for one). A shared library and its closure are
+  instances of their own, compiled with `shared_cxxflags` (`-fPIC
+  -fno-semantic-interposition`) under `pic/`. The executables' objects are untouched; the
+  engine compiles twice in a tree that has both. Every symbol is exported, not only
+  `KV_API`'s: visibility is not yet narrowed.
+- `kv_abi_list()` is generated with the module list, from which modules have an
+  `include/korvid_abi/` directory. No `c_abi = true` field was needed.
+- `runtime` on a module: files copied beside the programs that link it. That is how
+  `korvid.py` and `hello_python.py` get next to the library, and it stands in for the
+  language rules proposed above. A `.py` is edited in `src/` and staged by a build.
+- No `output = "app"`, no `kormake run`, no `language = "python"`: the game is a shared
+  library with a script beside it, started with `python3`.
+
+**What the engine learned.** On Linux, when the engine is in a shared library the program
+is the library: `libhello_python.so` finds `hello_python.assets` and `shaders/` beside
+itself, not beside `python3` (`modules/platform/src/linux/paths_linux.cc`). Other
+platforms still look beside the executable.
+
+**Open, from this.**
+
+- Whether a game is the library (as here: one engine per game, holding what its
+  `module.lua` depends on) or loads one shared `pykorvid` library, as first proposed.
+  Per game was simpler: its deps say what is linked and its assets cook as any program's.
+- Staging by copy means an edit needs a build before it runs. A link, or running from
+  `src/` with the library named by `KORVID_LIB`, would not.
+- Packaging (`kormake package`) and tests for a shared module were not looked at.
+
 ## Decided after the first read
 
 Dec 5, 2026, from the author's notes on the sketch.
@@ -470,7 +575,9 @@ from there. Nothing changed in kormake: a module's whole `include/` is on the pa
 
 1. Read `examples/hello_c/src/main.c` beside `examples/hello`: what is awkward there is
    what the ABI should fix before it grows.
-2. `output = "shared"` in kormake, and `abi.gen.cc`.
+2. Act on [what the wrapper asked for](#python-tried): a record named by each component
+   and event type, the inline handle functions, a size-only form of the two calls that
+   fill a buffer.
 3. Decide where thread capability is declared, with the C header for `platform`.
-4. The Python project: the loader, `Module` and the context, hello, then a stress run for
-   the numbers this record doesn't have.
+4. Python beyond hello: a component declared in Python, a stepped loop for a notebook or
+   a test, numpy over a column, and a stress run with real rows.
