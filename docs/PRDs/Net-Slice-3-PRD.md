@@ -1,0 +1,552 @@
+# Net Slice 3 — TLS, on Linux and Windows
+
+Dec 4, 2026 · reviewed Dec 4 (see [Decided](#decided)) · not started
+
+## Goal and exit criteria
+
+The third slice of the networking design ([docs/design/net.md](../design/net.md), slice 3
+of its seven): **a connection that is encrypted and checked**, client and server, with
+the OS's TLS where the OS has one. On Windows that is SChannel. On Linux it is OpenSSL 3,
+found with `dlopen` at the first TLS connect and never linked: the one external
+dependency in the design, decided Dec 2 ([net.md, Decided](../design/net.md#decided)).
+Apple and Android are slice 5.
+
+TLS goes **behind the stream** ([Net Slice 2, Decided 2](Net-Slice-2-PRD.md#decided)): a
+holder reads and writes plaintext through `IoQueue::read` and `write` exactly as it does
+for plain TCP, and the handshake, the records and the close are the net thread's. The
+blocking `NetStream` gets the same, with no existing caller's code changed (slice 2,
+Decided 4). No HTTP: slice 4, written on this.
+
+[Net Slice 2](Net-Slice-2-PRD.md) is what this stands on, with its Windows catch-up
+(Decided 11 there): SChannel is written on a machine that compiles it, not blind.
+
+It is done when:
+
+- A connect with `tls` set to the defaults reaches a real host on port 443 by name, on
+  Linux and on Windows, with the system's roots, the name checked, TLS 1.3 where both
+  ends have it, and the stream reads and writes plaintext as a plain one does (T3, T5).
+- A program that links `net` and never asks for TLS never loads `libssl`, has no TLS code
+  in it ([Decided](#decided) 1), and its ship size says so (T1, T2).
+- On a Linux machine without `libssl.so.3`, a TLS connect fails with `Err::NoTls` and one
+  log line naming the library looked for; plain connects are unaffected (T2).
+- Each check fails with its own name and a log line saying which: a certificate with no
+  path to a root (`TlsUntrusted`), expired or not yet valid (`TlsExpired`), for another
+  name (`TlsName`), a chain without the pinned key (`TlsPin`), a server that refused our
+  identity (`TlsIdentity`), and a peer that is not speaking TLS or breaks it
+  (`TlsProtocol`). Every one tested on both OSes against the checked-in certificates
+  (T4, T7, T9).
+- Verification cannot be turned off in a ship build: `NetTrust::None` does not compile
+  there, and in dev and debug it logs a warning on every connection (T6).
+- `SystemAnd` and `Only` with a test's root, pins, and mutual TLS each work as a client
+  and as a server, on both OSes, and the two OSes' ends talk to each other (T6, T7, T8).
+- A listener with a `NetTls` hands its owner only connections whose handshake finished;
+  a failed handshake is a log line and a count, and a client that stalls in it is closed
+  at the listener's handshake deadline without holding anything else up (T8).
+- A stream that ends without TLS's close is an error, not an end; `shut_write` sends the
+  close and the stream still reads; `close` sends what is queued, then the close (T10).
+- With the scripted peer relaying between two of our ends, a cut at every byte of a
+  handshake and of a few records, and a flipped byte at each, every request completes
+  exactly once with an error named above, and nothing leaks (T11).
+- `splice` moves a TLS stream to a plain one and back: a terminator and an originator,
+  each one request (T12).
+- `NetConnInfo` and `/net` say the version, the cipher, the protocol agreed, the peer's
+  certificate's SHA-256 and the handshake's time (T13).
+- The main thread makes no TLS call: no handshake step, no record, no root loaded on it,
+  shown by the counters and once by `perf` (M1 again, below).
+- sockit2m has TLS scenarios, and its README their numbers: throughput against plain
+  streams, handshakes a second, and a frame's p99 with handshakes running (W6).
+
+## What the code has
+
+Checked Dec 4 on `network` (963fd6d4).
+
+| ID | Where | What is there now |
+|---|---|---|
+| T1 | net `module.lua` | `deps = { "core", "platform", "idna" }`. Nothing about TLS. kormake builds a module as one unity object and has no dead-code pass in ship (slice 2's Status, milestone 6): whatever of a module is linked is all of it |
+| T1 | — | `hello` ship with `cli` on `net` (branch `cli-on-net`) is 71,818 bytes over the parent against Decided 8's 40 KB: the CLI's move is back at review. Anything this slice adds to `net` is added to that number |
+| T2 | core, platform | No dynamic loader. `dlopen` and `LoadLibrary` appear only in `renderer-vulkan`'s platform files |
+| T2 | this machine | `libssl.so.3` and `libcrypto.so.3`, OpenSSL 3.5.5; **no OpenSSL headers** (`/usr/include/openssl` is absent). The `openssl` command is there |
+| T3 | net `net.h` | `NetConnectRequest` and `NetListenRequest` have no `tls`; the header says slice 3 adds it with a default |
+| T3 | net `conn.cc` | `receive` reads the socket straight into the inbound ring (`io_stream_in_span`, `io_stream_in_commit`); `send` sends straight from the outbound one (`io_stream_out_peek`, `send_some`, `io_stream_out_consume`). No place between socket and ring for a transform |
+| T3 | net `conn.cc`, `splice_run` | Moves `from`'s inbound ring to `to`'s outbound one (`io_stream_splice_move`), then `send`s: ring to ring, so a filter behind `send` and `receive` serves it unchanged |
+| T4 | core `os_error.h` | `Err::Own` (1 << 20) and one name past it, `NoName`. The design's `NoTls` and six `Tls*` names are not there |
+| T5 | net `NetStream` | Holds a `NetSocket` and forwards its blocking calls; "slice 3 puts TLS behind it" |
+| T8 | net `listen.cc` | An accepted connection is up at once (`net_conn_accepted`) and posted as an arrival in the same pass |
+| T11 | net_peer `peer.h` | A scripted peer on a loopback port: expect, send in pieces, cut, reset, echo, source, sink; faults `accept_after`, `cut_after`, `reset`, `never_reads`. No relay: it is always the far end, never between two |
+| T13 | net `NetConnInfo` | peer, local, lookup and connect seconds, host. No TLS fields |
+| T13 | net `mount.cc` | `/net/conns/N` shows the peer, uptime and bytes |
+| — | core `sha256.h`, `base64.h` | The hash for a certificate's fingerprint and a pin; base64 for PEM if the engine reads one itself |
+
+## The main thread
+
+The slice 2 rule holds unchanged: **the main thread does only what cannot be done
+anywhere else** ([Net Slice 2, The main thread](Net-Slice-2-PRD.md#the-main-thread)).
+For TLS that is less than it sounds, because the holder sees plaintext rings it already
+had.
+
+| on the main thread | what it is | cost |
+|---|---|---|
+| submitting with `tls` | the `NetTls` copied into the command with the host name: its strings, `roots`, `pins` and the identity's bytes in one block | one allocation, the size of what the caller gave (a few KB with private roots, under 300 bytes without) |
+| `read`, `write` | as slice 2: a copy into or out of a plaintext ring | unchanged. A TLS stream costs the holder nothing more a byte |
+| `net_conn_info`, `/net` | the TLS fields, written by the thread before the stream is handed over | a copy, when asked |
+
+**What is the thread's**: loading `libssl` and the system's roots, every context and
+credential, every handshake step, every record each way, every check, the close, every
+log line. A blocking call on the net thread warns as before (`io_warn_blocking_on_thread`);
+`dlopen` and the first root store load are both blocking file reads, and are allowed
+once each, on the thread, marked as meant.
+
+**What a handshake costs the thread** is CPU, a millisecond or two of it for a full
+handshake with an RSA key, during which every other connection waits for its pass. That
+is what the design accepted by putting TLS on one thread (net.md, Decided: "a net thread
+on the queue"). The slice measures the thread's longest pass with 64 handshakes at once
+and a busy stream beside them, and a frame's p99 meanwhile (W6). If the stream's
+throughput falls by more than half during a burst of handshakes, Status says so and it
+goes to review; a second thread for handshakes is the obvious answer and is not built
+here.
+
+## What is built
+
+### TLS as a module of its own (T1)
+
+**The backends live in a new module, `net_tls`, and `net` holds only the
+seam** (Decided 1), as `idna` holds the seam and `idna_small` and `idna_full` the tables ([Net Slice
+1, N11](Net-Slice-1-PRD.md#idna-the-tables-are-the-programs-choice-n11)). The design put
+TLS in `net`. The reason to move it is slice 2's ship-size number: every program with a
+CLI would carry the TLS code if it were in `net`, and kormake removes nothing a module
+links. A program that wants TLS lists `net_tls`; one that asks for TLS without it gets
+`Err::NoTls` and a log line naming the module, at the request's completion.
+
+```
+net_tls   the TLS filter: OpenSSL (Linux), SChannel (Windows); the contexts     deps: net, core, platform
+net       NetTls on the requests, the filter seam, connections                  deps: core, platform, idna
+```
+
+- `net`'s side is a table of functions a backend fills (below), registered when
+  `net_tls`'s engine module starts, or by `net_tls_attach(q)` for a tool's queue, and
+  for the blocking twin by being linked (a static registration, as `idna_full`'s tables
+  are found).
+- Everything a caller names (`NetTls`, `NetTrust`, `NetIdentity`, the info's fields) is in
+  `net.h`, so code that asks for TLS compiles whether or not the module is linked.
+- What this changes in the design record is one line of its layer table and the
+  sentence that TLS is `net`'s; the slice changes them (R15).
+
+### What a caller says (T3, T6)
+
+The design's `NetTls`, unchanged but for spelling out the identity:
+
+```cpp
+enum class NetTrust : u8 {
+    System,        // the OS's roots
+    SystemAnd,     // the OS's roots, and `roots`
+    Only,          // `roots` alone: a private authority, a test's
+#if KV_DEV || KV_DEBUG
+    None,          // nothing checked: dev and debug only, a warning every connection
+#endif
+};
+struct NetIdentity {                       // this end's certificate and key
+    Span<const u8> pkcs12;                 // a PKCS#12 blob, with
+    const char*    password = nullptr;     //   its password, or
+    const char*    stored   = nullptr;     // the name of one the OS holds: a thumbprint in the
+                                           //   Windows store "MY"; on Linux, not supported
+};
+struct NetTls {
+    const char*    server_name = nullptr;  // null: the host connected to. SNI, and the name checked
+    NetTrust       trust = NetTrust::System;
+    Span<const u8> roots;                  // PEM, for SystemAnd and Only
+    Span<const u8> pins;                   // SHA-256 of a SubjectPublicKeyInfo, 32 bytes each: the chain must hold one
+    NetIdentity    identity;               // a client's for mutual TLS; a listener's always
+    const char*    alpn = nullptr;         // protocols offered (client) or accepted (server), comma separated
+    bool           require_peer = false;   // a listener's: a client must present a certificate chaining to `roots`
+};
+
+struct NetConnectRequest { ...; const NetTls* tls = nullptr; };   // null: plain TCP
+struct NetListenRequest  { ...; const NetTls* tls = nullptr;  f64 handshake_seconds = 10.0; };
+```
+
+- **Copied at the request**, every span with it, so the caller's `NetTls` may go when the
+  call returns. The thread keeps one context per distinct configuration (below), so a
+  thousand connects with the same `NetTls` load roots once.
+- **`server_name`** for a literal address: no SNI is sent (RFC 6066 forbids an address
+  there), and the certificate is checked for that address in its IP entries.
+- **`seconds`** on a connect covers the lookup, the race and the handshake together, as
+  the design has it. `NetConnInfo` says how each part spent it.
+- **TLS 1.2 is the floor**, 1.3 where both ends have it. No option lowers it.
+- **No option skips the name check** but `None`. OpenSSL checks no name unless asked
+  (`SSL_set1_host`); the engine always asks.
+
+### The filter seam (T3, net)
+
+The design's seam is "a stream that can start, read some, write some and close", with two
+shapes: a filter between the engine's socket and the rings (SChannel, OpenSSL, and later
+Android's `SSLEngine`), and a backend that owns the connection (Network.framework,
+slice 5). This slice builds the first and leaves room for the second.
+
+```cpp
+// net_internal.h: what a TLS backend gives net. Every call on the net thread.
+struct NetTlsOps {
+    void* (*context)(const NetTls& tls, bool server, i32* err);   // one per configuration; cached by net
+    void  (*context_free)(void* ctx);
+    void* (*begin)(void* ctx, const char* ascii_name, const NetAddr& peer, i32* err);
+    // The handshake and the records, as buffers: ciphertext in from the socket, out to it;
+    // plaintext in from the holder's ring, out to it. Each returns what it used and made,
+    // and whether it wants to read, to write, or is done; an error is one of Err's Tls* names.
+    NetTlsStep (*step)(void* s, NetTlsIo& io);
+    void  (*shut)(void* s);                                       // queue the close
+    void  (*info)(void* s, NetConnInfo* out);
+    void  (*end)(void* s);
+};
+```
+
+- **`conn.cc` gains two ciphertext buffers a TLS connection**, one each way, of one
+  record's size and its overhead (16 KiB and 256 bytes; SChannel's `cbMaximumMessage`
+  where it says otherwise), allocated by the thread with the stream's rings and freed with
+  them. `receive` reads the socket into the inbound ciphertext buffer and steps the
+  filter, which writes plaintext into the ring's span; `send` steps the filter from the
+  outbound ring's peek into the outbound ciphertext buffer, then sends that. A plain
+  connection keeps the direct path it has: the filter is a branch on a pointer, not an
+  indirection on every connection.
+- **Backpressure stays honest.** At `in_limit` the filter is not stepped and the socket is
+  not read, as now; `in_limit` and `out_limit` count plaintext, which is what the holder
+  sees. A record is never half-handed to the ring: the ring has room for a record's
+  plaintext or the step waits.
+- **The handshake is a state of the connection** (`NetConnState::Handshake`, between
+  `Connecting` and `Up`), served by the same pass and the same wait. The connect completes
+  when it ends: the holder never has a stream whose handshake might still fail.
+- **The race is not changed.** It races TCP connects; the winner then shakes hands. A
+  handshake failure is the connect's failure, not a reason to try the next address: a
+  certificate that is wrong at one address of a name is wrong for the name.
+- **Splice is not changed**: it moves ring to ring, and each end's filter does its part.
+  `splice(tls, plain)` terminates TLS and `splice(plain, tls)` originates it (T12).
+- **Milestone 1 builds the seam with an identity filter** (copies bytes, does no TLS) that
+  only tests register, and runs every `net` suite through it. A seam that changes no
+  behaviour is shown so before a cipher is behind it.
+
+### Contexts and roots (T2, T5)
+
+- **One context per configuration**, kept by the thread in a small table keyed by the
+  `NetTls`'s bytes (hashed, then compared). A context holds the trust store with the
+  system's roots and any `roots` given, the identity, the ALPN list and the version
+  floor. Contexts live until `net_detach`; there are a handful in any real program. The
+  blocking twin has a table of its own, process-wide, under a lock held to find and to
+  insert only.
+- **Linux**: an `SSL_CTX` from `TLS_method()`, `SSL_CTX_set_default_verify_paths`, which
+  reads `SSL_CERT_FILE` and `SSL_CERT_DIR` when set and the distribution's paths when not.
+  **Decided 5**: if that leaves the store empty (OpenSSL built with another
+  `OPENSSLDIR`, as the Steam runtime's can be), the bundle paths the distributions use are
+  tried in order (`/etc/ssl/certs/ca-certificates.crt`, `/etc/pki/tls/certs/ca-bundle.crt`,
+  `/etc/ssl/cert.pem`) and the one used is logged once. `roots` are added with
+  `PEM_read_bio_X509` into the store.
+- **Windows**: an `SCH_CREDENTIALS` credential (not `SCHANNEL_CRED`: TLS 1.3 needs the
+  new one), with `SCH_CRED_MANUAL_CRED_VALIDATION`: SChannel shakes hands, and the engine
+  checks the chain itself with `CertGetCertificateChain` and
+  `CertVerifyCertificateChainPolicy(CERT_CHAIN_POLICY_SSL)` for the name. For `Only`,
+  the chain is built by an engine of its own (`CertCreateCertificateChainEngine` with
+  `hExclusiveRoot`, a store of `roots` alone); for `SystemAnd`, by the system's engine
+  first and, when that finds no trusted root, by the `Only` engine (an untrusted root
+  under one is checked again under the other, and the name and time checks are the
+  same either way). One path for all three, and the checks are
+  then the engine's to name, not SChannel's numbers to guess at.
+- **Revocation** (Decided 3, to be reviewed later): not checked on either OS in this slice. OpenSSL does not
+  check it unless given CRLs; SChannel does by default and may then fetch over the
+  network in the middle of a handshake. Off on both, so the two behave alike and no
+  handshake waits on a third host. Said in `net.h`, and a design question for later
+  (OCSP stapling is the shape that costs no fetch).
+
+### Loading OpenSSL (T2, Linux)
+
+- **`dlopen("libssl.so.3", RTLD_NOW | RTLD_LOCAL)`** and `libcrypto.so.3` beside it, at the
+  first TLS request's context, on the thread (or the blocking twin's caller). Never at
+  init: a program that makes no TLS connection never maps it.
+- **No OpenSSL header is needed to build**, and none is on this machine. `net_tls`
+  declares the functions it uses as pointers (about forty: the `SSL_`, `SSL_CTX_`, `BIO_`,
+  `X509_`, `PEM_`, `PKCS12_` and `ERR_` calls the filter makes) and the few constants
+  behind OpenSSL's macros (`SSL_CTX_set_min_proto_version` is `SSL_CTX_ctrl` with 123,
+  `SSL_set_tlsext_host_name` is `SSL_ctrl` with 55), which 3.x keeps as ABI. Each pointer
+  is looked up once; one that is missing fails the load with `Err::NoTls` and a line
+  naming the symbol.
+- **OpenSSL 1.1 is not loaded** in this slice: Decided Dec 2 makes it the next step if a
+  target turns up without 3. The names that differ between them (`SSL_get1_peer_certificate`
+  is 3's, `SSL_get_peer_certificate` 1.1's) are kept in one table so that step is small.
+- **The filter is OpenSSL with memory BIOs**: a `BIO_s_mem` each way, fed from and drained
+  into `conn.cc`'s ciphertext buffers. OpenSSL never sees the socket.
+- **A loader in `net_tls`, not in `platform`**: one user, so it stays where it is used
+  (`os_library_open`, `os_library_symbol`, `os_library_close`, POSIX and Win32 halves).
+  It moves to `platform` when a second module wants one.
+
+### Errors (T4, core)
+
+`Err` gains the design's names past `Own`, with words in `os_error_text` and names in
+`os_error_name`:
+
+| name | means | words |
+|---|---|---|
+| `NoTls` | no TLS here: the library missing (Linux), or `net_tls` not linked | "no TLS available" |
+| `TlsUntrusted` | no path from the peer's certificate to a root trusted | "certificate not trusted" |
+| `TlsExpired` | a certificate in the chain is expired or not yet valid | "certificate expired or not yet valid" |
+| `TlsName` | the certificate is for another name | "certificate is for another name" |
+| `TlsPin` | no key in the chain is one of the pins | "certificate key not pinned" |
+| `TlsIdentity` | the peer refused this end's certificate, or wanted one and had none | "certificate refused by peer" |
+| `TlsProtocol` | the peer is not speaking TLS, or broke it: a bad record, no version in common | "TLS protocol error" |
+| `TlsTruncated` | the stream ended without TLS's close (Decided 2) | "connection ended without TLS close" |
+
+- **Translated once, per backend**: OpenSSL's `X509_V_ERR_*` from `SSL_get_verify_result`
+  and its alerts; SChannel's `SEC_E_*` and the chain's `CERT_TRUST_*` flags. Each backend
+  has one table, and a test for each row on the OS it is for.
+- **The log line says more than the name**: which certificate (its subject and SHA-256),
+  what it was checked against, and the backend's own words (`ERR_error_string_n`,
+  `FormatMessage`).
+
+### A client's connection (T3, T5, T13)
+
+`net_connect` with `tls`: lookup, race, then the handshake. The completion's `made` is
+the stream, up and checked. A failure is one log line, as connects already have, with the
+step that failed:
+
+```
+connect to example.com:443: TLS: certificate is for another name ([2606:4700::1]:443, wants example.com, has *.example.net; after 0.08 s)
+```
+
+`NetConnInfo` gains what the design lists:
+
+```cpp
+struct NetConnInfo { ...;
+    f64  handshake_seconds = 0.0;
+    u16  tls_version = 0;             // 0x0303 for 1.2, 0x0304 for 1.3; 0: not TLS
+    char cipher[48] = {};             // "TLS_AES_128_GCM_SHA256"
+    char alpn[32] = {};               // agreed, or empty
+    u8   peer_sha256[32] = {};        // of the peer's certificate, DER
+    char server_name[256] = {};       // sent as SNI and checked (ASCII)
+};
+```
+
+The handle describes itself with the version:
+`platform.stream#4:2 net tls1.3 example.com:443 [2606:4700::1], opened by updater`.
+
+### Pins (T7)
+
+A pin is the SHA-256 of a certificate's `SubjectPublicKeyInfo` (as HPKP had it, and as
+`openssl x509 -pubkey | openssl pkey -pubin -outform der | sha256sum` prints it). The
+check runs after the chain is verified, never instead of it, and passes if any
+certificate in the verified chain has a pinned key: a leaf's, an intermediate's or the
+root's. A pin is a narrowing, not a trust: a pinned key under `System` still needs a
+path to a system root.
+
+### Mutual TLS and the server side (T7, T8)
+
+- **An identity** is a PKCS#12 blob and its password on both OSes (`PKCS12_parse`;
+  `PFXImportCertStore` with `PKCS12_NO_PERSIST_KEY`, so the key never reaches the disk),
+  or on Windows a thumbprint in the user's `MY` store, which is how a key that never
+  leaves the OS is used. `stored` on Linux is `Err::NotSupported` with a log line.
+- **A listener with `tls`** must have an identity; without one the listen completes Failed
+  (`Err::Invalid`). With `require_peer` a client must present a certificate that chains to
+  `roots`, checked as a client checks a server, but with no name: who it is is the
+  certificate's fingerprint, in `NetConnInfo`, for the owner to judge.
+- **An arrival is posted when its handshake ends.** Until then the connection is the
+  thread's: no request, no completion, no handle. A failed handshake is a log line and a
+  count (`NetStats::handshakes_failed`), and nothing on the owner's list.
+- **Handshakes do not hold the listener up**: a client that connects and says nothing is
+  closed at `handshake_seconds`. **Decided 6**: at most 32 handshakes under way a
+  listener; past that the thread stops accepting, and the OS's backlog holds the rest,
+  as `waiting` already does. Both counts are in `net_listener_info` and `/net`.
+- **ALPN on a listener** is the list it accepts, in its order of preference; a client
+  that offers none of them is refused (`TlsProtocol`), one that offers no ALPN at all is
+  taken.
+- **One identity a listener.** Choosing one by the client's SNI is not in this slice.
+
+### The ends of a TLS stream (T10)
+
+- **`shut_write`** sends TLS's `close_notify`, then shuts the socket's write side, and the
+  stream still reads. TLS 1.3 makes each direction's close its own; on 1.2 both OpenSSL
+  and SChannel keep reading after sending it, which the tests show on each.
+- **The peer's `close_notify`** is the stream's end (`read` says -1), and the stream still
+  takes writes, as a plain half-close does.
+- **The socket's end without `close_notify`** is `Err::TlsTruncated`, the stream's error,
+  so a body cut short by someone in the middle is never taken for a whole one. HTTP
+  (slice 4) is the reason, and decides there what it makes of a server that does this
+  after a `Content-Length` was met.
+- **`close`** hands what is queued to the thread, which sends it, then `close_notify`, for
+  the 5 seconds a plain close has. It does not wait for the peer's.
+
+### The blocking twin (T5)
+
+```cpp
+bool net_connect_now(const char* host, u16 port, NetStream* out, f64 seconds, i32* err = nullptr,
+                     const NetTls* tls = nullptr);
+```
+
+`NetStream` holds its socket and, when `tls` was given, a filter session and its two
+buffers, and its `read`, `write_now`, `shut_write` and `close` go through it. Every
+existing call compiles and behaves as before. The handshake runs on the caller's thread
+inside `seconds`. Listeners stay on the queue: there is no blocking TLS listener.
+
+### The scripted peer as a relay (T11)
+
+`net_peer` gains **`relay(to)`**: it accepts, connects to `to`, and copies both ways,
+with its faults applied in the middle: `cut_after N` either way, and a new one,
+`flip_at N`, which inverts one byte. With a TLS listener of ours at one end and a TLS
+client of ours at the other, `net_peer_every_split`'s shape runs a handshake and three
+records cut at every byte and flipped at every byte. A recorded handshake cannot be
+replayed (each side's random differs every time), so a relay is the way to put faults in
+one.
+
+**What the tests check**: every connect completes exactly once; its error is one of the
+names above (`TlsProtocol` for a flip, `TlsTruncated` or `Reset` for a cut after the
+handshake, the handshake's failure for a cut during it, and never `Done` with altered
+bytes); no stream, context or buffer is left; the listener's failure count matches.
+
+### Test certificates (T9)
+
+A script, `modules/net_tls/tests/data/make-certs.sh`, made with the `openssl` command and
+run by hand, writes the set the tests use, which is checked in with it (the tables in
+slice 1 were made the same way: made, not written):
+
+| file | what |
+|---|---|
+| `root.pem`, `root2.pem` | two test authorities |
+| `inter.pem` | an intermediate under `root` |
+| `server.p12`, `server-chain.p12` | `localhost`, `127.0.0.1` and `::1`, under `root` directly and through `inter`; ECDSA P-256 |
+| `server-rsa.p12` | the same, RSA 2048: both key types on both OSes |
+| `expired.p12`, `future.p12` | valid until 2020; valid from 2100 |
+| `other-name.p12` | `other.test`, under `root` |
+| `self.p12` | self-signed, under nothing |
+| `client.p12`, `client-other.p12` | a client's identity under `root`, and one under `root2` |
+| `pins.txt` | each key's SPKI SHA-256 |
+
+Every good certificate is valid until 2125, so the set does not go stale under the tests.
+The PKCS#12 files use AES and PBKDF2 (OpenSSL 3's default), which Windows 10 1709 and
+later import. The script and its outputs are the tests' alone; no shipped program reads
+them.
+
+### Visible (T13, M1)
+
+```
+/net/conns/4       example.com:443 [2606:4700::1] tls1.3 TLS_AES_128_GCM_SHA256 http/1.1  up 12.4 s  in 1.2 MB  out 340 B  opened by updater
+/net/listeners/1   ::1 port 8443 tls (require peer)  3 accepted, 0 waiting, 1 handshaking, 2 failed  opened by goldberg
+/net/tls           backend openssl 3.5.5 (libssl.so.3), 2 contexts, roots from /etc/ssl/certs (147)
+/net/stats         ... handshakes, handshakes_failed, handshake time (total, longest), bytes in records each way
+```
+
+`/net/tls` on Windows names SChannel and the OS build. `NetStats` gains the handshake
+counts and times.
+
+### sockit2m (W6)
+
+- `tls bulk`: `stream bulk` with TLS on both ends (our listener, our client), against the
+  plain row. Direct and engine mode.
+- `tls handshakes`: connects a second with an ECDSA and with an RSA identity, full
+  handshakes only.
+- `tls burst`: 64 handshakes at once beside one `tls bulk` stream: the stream's
+  throughput during the burst, the thread's longest pass, a frame's p99 and worst in
+  engine mode. The number for [The main thread](#the-main-thread)'s rule of a half.
+- `--compare` prints the TLS rows beside the plain ones.
+
+## Out of scope
+
+- **HTTP** (slice 4). **Apple and Android TLS** (slice 5).
+- **Session resumption** and 0-RTT. Each connect is a full handshake; HTTP's pool is the
+  first thing that would want resumption, and slice 4 measures whether it does.
+- **Choosing a server identity by SNI**; more than one identity a listener.
+- **Revocation** (Decided 3; an [open question](#open-questions)), **Certificate Transparency**, and the OS's own extra policies
+  (Windows' certificate pinning rules for its own services).
+- **PEM certificate and key files as an identity**: the design leaves them for when
+  someone asks.
+- **OpenSSL 1.1** (Decided Dec 2: the next step if needed).
+- **Moving the CLI, `asset_live` or goldberg onto TLS.** goldberg to a devkit is the
+  design's reason for mutual TLS, and goes on it once the CLI's move is settled at slice
+  2's review. Nothing here depends on that settlement.
+- **Local sockets with TLS**: slice 7's, if anything asks; a local socket is the user's
+  own already.
+- **A second thread for handshakes**: measured here, built if the numbers say so.
+
+## Requirements
+
+| ID | Requirement | Priority |
+|---|---|---|
+| T1 | `net_tls` a module of its own (Decided 1); a program without it carries no TLS code and gets `Err::NoTls` with the module named | P0 |
+| T2 | OpenSSL 3 by `dlopen` at the first TLS context, no headers needed to build; `Err::NoTls` naming the library or the symbol; Decided 5's root fallbacks | P0 |
+| T3 | The filter seam in `conn.cc`: ciphertext buffers, the `Handshake` state, plaintext limits; plain connections unchanged; proven first with an identity filter | P0 |
+| T4 | `Err`'s TLS names with words and names; each backend's translation table, each row tested | P0 |
+| T5 | A client's TLS connection on the queue and on `NetStream`: SNI, the name always checked (IP entries for a literal), TLS 1.2 floor, 1.3 where both ends have it | P0 |
+| T6 | `NetTrust`: `System`, `SystemAnd`, `Only`; `None` only in dev and debug, a warning every connection | P0 |
+| T7 | Pins; mutual TLS with PKCS#12, and a Windows stored identity | P0 |
+| T8 | Listeners with TLS: arrivals after the handshake, `handshake_seconds`, at most 32 handshaking (Decided 6), `require_peer`, ALPN | P0 |
+| T9 | The test certificates: the script and its checked-in outputs, valid until 2125; an engine tool replaces the script later (Decided 7) | P0 |
+| T10 | The ends: `close_notify` on `shut_write` and `close`, the peer's as the end, `TlsTruncated` without it | P0 |
+| T11 | `net_peer`'s relay with `cut_after` and `flip_at`; every cut and flip of a handshake and three records; a soak with TLS connects in it | P0 |
+| T12 | `splice` between a TLS stream and a plain one, both ways | P1 |
+| T13 | `NetConnInfo`'s TLS fields; the handle's description; `/net/tls`, the listeners' handshake counts, `NetStats` | P1 |
+| M1 | No TLS work on the main thread, counted and shown once by `perf` | P0 |
+| W6 | sockit2m's TLS scenarios and their numbers | P1 |
+| W7 | SChannel on Windows: every test above, on Windows 11; Windows 10's TLS 1.2 by `KV_NET_TLS13=0` (Decided 8) | P0 |
+| W8 | Interop by hand: our client against `openssl s_server` and a real host; `openssl s_client` and `curl` against our listener; Linux's client against Windows' listener and back | P0 |
+| W1 | Every game's demo hashes and render-gate's pictures as they were | P0 |
+| R15 | A module page for `net_tls`; `net`'s page and quick reference with its header; `docs/tasks.md` gains its lines; `docs/design/net.md` brought in line with what the review decides; `tools/doccheck.sh` reports nothing new | P0 |
+
+## Milestones
+
+1. **The seam, the errors and the certificates** (T3 with an identity filter, T4's names,
+   T9, Decided 1's module with nothing in it): every `net` suite through the identity filter,
+   thread and Inline. The certificate set made and checked in.
+2. **OpenSSL, both ends** (T2, T5, T6 `System` and `Only`, T8 without `require_peer`): the
+   loader, contexts, the filter, a client and a listener of ours talking; the name check;
+   `NoTls` with the library renamed away. By hand: `example.com:443`, `openssl s_server`,
+   `openssl s_client`, `curl`.
+3. **Trust, pins, identities** (T6 `SystemAnd`, T7, T8 `require_peer`, ALPN): each
+   failure name against its certificate.
+4. **Ends, faults, splice, the twin** (T10, T11, T12, T5's `NetStream`): the relay and
+   every cut and flip; the soak with TLS in it, ten minutes under each sanitizer.
+5. **Visible and measured** (T13, W6, M1): `/net`, the counters, sockit2m's rows, the ship
+   sizes with and without `net_tls`, the first context's cost (roots loaded) and a
+   cached one's. **The burst number decides** whether the slice goes on as written or
+   goes to review for a second thread.
+6. **SChannel** (W7, W8's Windows half): the same tests on the Windows laptop, the two OSes
+   talking to each other both ways, Windows 10's path by its switch.
+
+**Verification.** `kormake test` on linux-debug, linux-dev and linux-ship after every
+milestone, every suite (`ninja -k 0`). `net`, `net_tls` and `platform` under `--sanitize
+address,undefined` and `--sanitize thread` after every milestone; OpenSSL is not
+instrumented, so a report inside it is read, not suppressed. `--no-unity` in all three.
+`tools/determinism-check.sh` and `tools/render-gate.sh linux` after milestone 1 (it
+changes `conn.cc` and `os_error.h`) and at the end. On Windows, windows-debug, windows-dev
+and windows-ship after milestone 6, every suite at the root.
+
+## Decided
+
+Dec 4, 2026, by the owner, on the first read. Each was proposed by the draft.
+
+1. **TLS in a module of its own, `net_tls`**, not in `net`, which holds the seam. Slice 2's
+   ship-size miss is the reason: a program with a CLI does not carry TLS code it never
+   calls. The design record's layer table changes to say so. (A dead-code pass in
+   kormake's ship builds would reach the same end for every module, and is its own piece
+   of work.)
+2. **A seventh name, `TlsTruncated`**, for a stream that ends without `close_notify`, so
+   HTTP can tell a cut from a broken record.
+3. **No revocation checking on either OS** in this slice, so they behave alike and no
+   handshake fetches from a third host (Windows' default is to check). **To be reviewed
+   again later**: it is a gap in what "checked" means, listed in
+   [Open questions](#open-questions) so it is not forgotten.
+4. **`NetTls` is copied at the request**: one allocation on the main thread a TLS
+   request, the size of what was given. Not a configuration registered once and named by
+   a handle.
+5. **Linux's root fallbacks** when OpenSSL's own paths give nothing, the one used logged
+   once.
+6. **32 handshakes at once a listener**, then no accepting until one ends.
+7. **Test certificates checked in**, valid until 2125, made for now by a script with the
+   `openssl` command. **Later, an engine tool makes them**: roots, intermediates and
+   peer certificates, correctly formed, so that making test (or private-authority)
+   certificates needs no OpenSSL. Not in this slice; when it exists the script is
+   replaced by it and the set made again.
+8. **Windows 10 is TLS 1.2 only**, as SChannel is there; the switch exists to test that
+   path on Windows 11. Not run on a Windows 10 machine, as with the catch-up's wait.
+
+## Open questions
+
+- **Revocation** (Decided 3): whether to check it, and how. OCSP stapling is the shape
+  that costs no fetch during a handshake; CRLs and live OCSP do. To review after slice 4,
+  when HTTP shows what a game's real connections need.
+- **The certificate tool** (Decided 7): its own record when it is taken up.
+
+## Status
+
+Not started.
