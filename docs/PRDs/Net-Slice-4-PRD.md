@@ -1074,3 +1074,83 @@ H15's `http_get_now`): built on Linux, Dec 5.**
   watch test failed once at dev, as `cli`'s did at milestone 2 and for the same reason: its
   port is random from 41,000 to 61,000, inside the range for outgoing ports, with 34,108
   sockets in TIME-WAIT; it passes alone. Neither test links `net`.
+
+**Milestone 4, sinks, bodies and files (H7, H8, H12, H15's rest): built on Linux, Dec 5.**
+
+- **Sinks** (H7): `memory`, `file`, `chunks` with `http_read`, `conn` and `discard`, each
+  with `max_bytes`, and `http_head` and `http_progress` before the completion. The machine
+  writes into the exchange's room for every sink but `memory`: a block of the file
+  thread's, the `chunks` stream's inbound queue directly, or scratch. With no room the net
+  thread stops reading the socket, and `stall` does not run while the sink is behind.
+- **Bodies** (H8): `memory`, `lent`, `file`, `pieces` with `http_send`, `http_send_room`
+  and `http_send_end` (chunked, or a `Content-Length` when its size is said), and `conn`.
+  `Expect: 100-continue` as [the request's side](#the-requests-side-h2) has it. A final
+  answer that comes before the body is all sent stops the body and costs the connection.
+  A body in pieces or from a stream is never sent twice: no resend, and a 307 or 308 is
+  refused. A file body is read again from its start for either.
+- **A chunks sink and a body in pieces are a stream's two queues** (`io_stream_make`,
+  held by the main thread with the holder's calls by pointer), with no new lock: the
+  owner reads and writes them by the request's handle, and a read or write that makes
+  room pokes the guest.
+- **`conn` sinks and bodies are copied at the queue's pump, on the main thread**, through
+  the same two queues. That is a copy on the main thread that the PRD's table did not
+  list. It costs what an owner calling `http_read` and `write` would. The other way is
+  the net thread taking over the stream's holder side, as a splice does, which needs a
+  seam in `net`. **This is the owner's call**; nothing else depends on it.
+- **The file thread** (H12, Decided 2): `src/files.cc`. It is started at the first job,
+  takes 64 KiB blocks (16 in all, per queue), and wakes the guest when a block comes back
+  or a job moves on. A download is written to `<path>.part`, hashed as it is written,
+  synced (unless `sync` is off), then renamed, and the directory flushed. A mismatch
+  removes the part. An answer that is not 2xx keeps its body to `error_body` and never
+  opens the part. Past that, the answer completes with what was kept and the connection
+  goes. `HttpLand` is the landing alone, and the twin lands with it on its own thread.
+- **Decided 4**: a request with a hash, a `Range` header or a `file` sink sends no
+  `Accept-Encoding`, and a hash is of the body as delivered. `docs/design/net.md` now says
+  so, and says where the file thread is (Decided 2).
+- **`platform`** gains `IoFileWriter::sync`, `IoFileReader` (`open`, `size`, `read_at`,
+  `close`) and `io_sync_dir`.
+- **The twins** (H15): `http_download_now`, `http_each_now` and `http_request_now` with
+  `HttpResult`, and `http_get_now` on them. All four follow redirects now. The redirect
+  rules moved out of the guest into `HttpChain` (`http_chain_url`, `http_chain_direct`,
+  `http_chain_follow`), which both use. `http_request_now` refuses a `pieces` or `conn`
+  body and a `chunks` or `conn` sink (`Err::NotSupported`): the twin has no queue.
+- **`resume`** is in `HttpSink::file` but not yet read. Until milestone 5, a cut removes
+  the part.
+- **Found while testing**: a download that failed or was cancelled completed before the
+  file thread had removed its part. A request for the same path made at once could open
+  its part, then lose it to the old one's cleanup. Such a completion now waits for the
+  removal. The test that found it checks the part is gone the moment the completion comes.
+- **Tests** (`tests/sinks_test.cc`), on the thread and Inline:
+  - Discard and memory with a hash, and the wrong one.
+  - A 1 MB chunks sink read 3,000 bytes at a time. Before any read, `http_progress` says
+    no more than the queue's 16 KiB arrived and `http_head` has the head. A chunks sink's
+    failure reaches the reader.
+  - gzip by length and deflate chunked, into memory and into a file.
+  - A 3 MB download with and without a hash.
+  - What leaves the file as it was and no part behind: the wrong hash, a 404 with its
+    body and with `kHttpNoErrorBody`, a cut, past `max_bytes`, a directory that is not
+    there.
+  - A file body, one that is not there, and one sent again after a 307.
+  - Pieces sized and chunked, one that ends short, and chunked to HTTP/1.0 refused at the
+    call.
+  - A stream as the body, and an answer into a stream checked byte for byte by a third
+    peer.
+  - Expect three ways: a 100, a 401 instead with no body sent, and no answer for a second.
+  - The twins: a download with its hash, a 404 that lands nothing, pieces to a callback,
+    a POST of a file through a 307 by `http_request_now`, a 301 by `http_get_now`, and a
+    chunks sink refused.
+- **Not tested**: a file body that changes size under the send, which the file thread
+  checks by reading one byte past the size. A full disk (`Err::NoSpace` at `Sink`). The
+  counting allocator's bound with the file thread's blocks: they are the queue's, 1 MiB
+  at most, not an exchange's.
+- **Owner's call**: a `conn` sink or body is a stream on the main queue, and the guest
+  cannot reach it from the net thread. The provider's pump copies between the two on the
+  main thread, as the `chunks` and `pieces` streams are read and written there. That
+  costs a copy and a main-queue turn per piece; the other way is a stream the net thread
+  owns, which the PRD does not settle.
+- **Verified**: every suite on linux-debug, linux-dev and linux-ship; `http`, `net`,
+  `net_tls`, `inflate`, `platform` and `core` under `address,undefined` and `thread`;
+  `--no-unity` on all three, with `http`, `net` and `platform` run there. At dev,
+  `asset`'s glyph check failed once and passes alone, and `goldberg`'s watch test failed
+  once, for the port reason of milestone 3, then crashed once (signal 11) and passed the
+  four times after. Neither links `http`, and `platform` only gained functions.

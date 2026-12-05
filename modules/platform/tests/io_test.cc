@@ -316,6 +316,20 @@ void test_io_now(kv::TestCtx& c) {
     KV_CHECK(c, w.open(path) && w.print("P6\n%u %u\n", 3u, 2u) && w.write("abc", 3) && w.close());
     KV_CHECK(c, io_read_file(path, &got) && got.size == 10 && memcmp(got.data, "P6\n3 2\nabc", 10) == 0);
     got.free();
+    // Synced, then read back at offsets, past the end, and again from the start.
+    KV_CHECK(c, w.open(path) && w.write("0123456789", 10) && w.sync() && w.close());
+    io_sync_dir(dir.c_str());
+    {
+        IoFileReader r;
+        char buf[8] = {};
+        KV_CHECK(c, r.open(path) && r.size == 10);
+        KV_CHECK(c, r.read_at(buf, 4, 6) == 4 && !memcmp(buf, "6789", 4) && r.read_at(buf, 4, 10) == 0);
+        KV_CHECK(c, r.read_at(buf, 3, 0) == 3 && !memcmp(buf, "012", 3));
+        r.close();
+        IoFileReader none;
+        KV_CHECK(c, !none.open(missing) && none.error != 0 && none.read_at(buf, 1, 0) < 0);
+        none.close();
+    }
     format(missing, sizeof missing, "%s/no/such/dir/x", dir.c_str());
     IoFileWriter bad;
     KV_CHECK(c, !bad.open(missing) && !bad.write("x", 1) && !bad.close() && bad.error != 0);

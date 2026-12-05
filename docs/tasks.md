@@ -27,7 +27,10 @@ the [module catalog](README.md#modules) has everything.
 - **Connect securely (TLS) without the frame waiting:** [net_tls](../modules/net_tls/README.md) (Linux; Windows to come), `NetTls`, `NetConnectRequest::tls`
 - **Listen for secure (TLS) connections:** [net_tls](../modules/net_tls/README.md), `NetListenRequest::tls`, `NetIdentity`
 - **Fetch a URL, or post to one, without the frame waiting:** [http](../modules/http/README.md#using-it), `http_get`, `http_post`, `http_request`, `http_result`, `http_failure`
-- **Fetch a URL from a tool, waiting:** [http](../modules/http/README.md#using-it), `http_get_now`, `http_bytes_result`
+- **Fetch a URL from a tool, waiting:** [http](../modules/http/README.md#using-it), `http_get_now`, `http_request_now`, `http_bytes_result`
+- **Download a file so it lands whole, checked against its hash:** [http](../modules/http/README.md#using-it), `http_download`, `HttpSink::file`, `HttpRequest::sha256`, `http_download_now`
+- **Stream a response as it comes, or upload in pieces:** [http](../modules/http/README.md#using-it), `HttpSink::chunks`, `http_read`, `HttpBody::pieces`, `http_send`, `http_head`, `http_progress`
+- **Upload a file, or a stream's bytes, over HTTP:** [http](../modules/http/README.md#how-it-works), `HttpBody::file`, `HttpBody::conn`, `HttpRequest::expect`
 - **Reuse connections to a host, or close them when the network changes:** [http](../modules/http/README.md#how-it-works), `HttpRequest::reuse`, `HttpConfig::per_host`, `http_pool_close`
 - **Follow redirects, or say which may be followed:** [http](../modules/http/README.md#how-it-works), `HttpRequest::redirects`, `kHttpAllowDowngrade`, `kHttpAllowPrivate`, `kHttpAnyHost`
 - **Keep a connect off loopback and private addresses:** [net](../modules/net/README.md#how-it-works), `NetConnectRequest::deny`, `kNetDenyLocal`, `net_addr_classes`

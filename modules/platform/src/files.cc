@@ -87,6 +87,39 @@ bool IoFileWriter::print(const char* fmt, ...) {
     return write(buf, (usize)n);
 }
 
+bool IoFileWriter::sync() {
+    BlockingCall blocking("IoFileWriter::sync", "");
+    if (!os_handle_open(file) || error) { if (!error) error = EBADF; return false; }
+    return os_file_sync(file, &error);
+}
+
+bool IoFileReader::open(const char* path) {
+    BlockingCall blocking("IoFileReader::open", path);
+    error = 0;
+    size = 0;
+    LocalPath tree;
+    if (io_tree_of(path, tree)) { error = EINVAL; file = Handle{}; return false; } // the tree's files are the queue's to read
+    file = os_file_open(path, false, &error);
+    if (!os_handle_open(file)) return false;
+    if (!os_file_size(file, &size, &error)) { os_file_close(file); file = Handle{}; return false; }
+    return true;
+}
+
+i64 IoFileReader::read_at(void* buf, usize n, u64 at) {
+    if (!os_handle_open(file) || error) { if (!error) error = EBADF; return -1; }
+    return os_file_read_at(file, buf, n, at, &error);
+}
+
+void IoFileReader::close() {
+    if (os_handle_open(file)) os_file_close(file);
+    file = Handle{};
+}
+
+void io_sync_dir(const char* dir) {
+    BlockingCall blocking("io_sync_dir", dir);
+    os_dir_sync(dir && *dir ? dir : ".");
+}
+
 bool IoFileWriter::close() {
     if (os_handle_open(file)) os_file_close(file);
     file = Handle{};

@@ -428,8 +428,12 @@ pack. A tool mounts nothing.
 **Blocking files**, for tools, startup, shutdown and tests (a tick uses the queue):
 `io_read_file(path, &bytes)` reads a whole file into an `IoBytes` (a NUL after the bytes,
 so text is a C string; `free()` returns them), `io_write_file(path, data, size)` writes one
-whole, and an `IoFileWriter` (`open`, `write`, `print`, `close`, a failure that sticks)
-writes one in pieces. `io_is_file` and `io_is_dir` say what a path names. Each that can fail
+whole, and an `IoFileWriter` (`open`, `write`, `print`, `sync`, `close`, a failure that
+sticks) writes one in pieces. An `IoFileReader` (`open`, its `size` at open, `read_at`,
+`close`) reads one at any offset, for a reader that goes back to the start or checks that
+a file did not grow. A file that must survive a power cut is written to a temporary name,
+`sync`ed, renamed with `io_rename`, and the directory flushed with `io_sync_dir`.
+`io_is_file` and `io_is_dir` say what a path names. Each that can fail
 takes a last `i32* err`: an errno on every OS, set on failure, with `Err`'s names for the
 common ones (the numbers differ from OS to OS; `os_error_name` and `os_error_text` say one).
 A dev or debug build warns when a system of a paced loop (the frame loop's) makes one of
@@ -489,6 +493,7 @@ Header `korvid/platform/io.h`:
 | `IoQueue::splice(req)`, `IoSpliceRequest` (`from`, `to`, `shut_after`, `priority`, `user`, `owner`) | method, record | everything `from` receives written to `to` by their backend until `from` ends; then `to` shut; the completion's `written` the count. While it runs the holder's read of `from` says 0 and its write to `to` false |
 | `IoQueue::pending()` | method | queued, in flight, on the workers, or a provider's |
 | `io_read_file(path, &bytes, alloc, &err)`, `io_write_file`, `io_copy_file`, `io_stat_file`, `io_read_each` | functions | the blocking twins of the queue's requests, for tools, startup and tests |
+| `IoFileWriter`, `IoFileReader`, `io_sync_dir(dir)` | records, function | a file written in pieces (`open`, `write`, `print`, `sync`, `close`), read at any offset (`open`, `size`, `read_at`, `close`), each with a failure that sticks; a rename into a directory flushed (nothing on Windows) |
 | `io_make_dirs`, `io_remove`, `io_remove_tree`, `io_rename`, `io_make_temp_dir`, `io_list_files`, `io_current_dir`, `io_is_file`, `io_is_dir` | functions | directories and names, blocking; each that can fail takes a last `i32* err` |
 | `io_lock_file(path, who, &lock, holder, cap, &err)`, `io_unlock_file(lock)` | functions | a lock between processes by a file's name, asked for without waiting; `EWOULDBLOCK` and the holder's line when another has it |
 | `io_warn_blocking_on_thread(name)`, `io_blocking_meant(on)` | functions | a thread that must never block (`net`'s): a blocking call on it warns in a dev or debug build, once a call; its own wait says it is meant |

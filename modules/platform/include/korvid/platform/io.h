@@ -549,8 +549,24 @@ struct IoFileWriter {
     bool open(const char* path);
     bool write(const void* data, usize size);
     bool print(const char* fmt, ...) KV_PRINTF(2, 3); // formatted, up to 4 KiB a call
+    bool sync();                                       // what was written, on the disk (fsync; F_FULLFSYNC on Apple)
     bool close();                                      // false if anything failed
 };
+// A file read in pieces at any offset, now: for a reader that goes back to the start (a
+// request's body sent again) or reads past where the size said (a file that grew). A
+// failure sticks, as the writer's.
+struct IoFileReader {
+    Handle file;
+    i32    error = 0;
+    u64    size  = 0;  // at open
+    bool open(const char* path);
+    i64  read_at(void* buf, usize n, u64 at); // the count, 0 at the end, -1 failed (error)
+    void close();
+};
+// That a rename into `dir` is on the disk: the directory's own entry flushed (POSIX;
+// nothing on Windows, whose rename writes through). After io_rename, for a file that must
+// be there after a power cut.
+void io_sync_dir(const char* dir);
 
 // A file that ships with the program, by its name under the program's own directory
 // ("shaders/sprite.spv"): beside the executable on the desktop, in an Apple bundle's

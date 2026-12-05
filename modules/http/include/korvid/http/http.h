@@ -10,9 +10,9 @@
 //   if (c.request == h && http_result(c, &r) && r.ok()) use(c.bytes);  // NUL-ended, as a file's
 //   c.bytes.free();
 //
-// Built so far (net slice 4, milestones 1 to 3): the pool, redirects, a body from memory,
-// the body into memory. The other sinks and bodies, resume, upgrade and proxies come in the
-// milestones after.
+// Built so far (net slice 4, milestones 1 to 4): the pool, redirects, every body and sink,
+// a download landing whole with its hash, and the blocking twins. Resume, upgrade and
+// proxies come in the milestones after.
 //
 // Three aims, in the order they win when they pull apart: paranoid (nothing the far end
 // sends decides how much memory is allocated, how long a request lives, where a file is
@@ -164,22 +164,67 @@ struct HttpTimes {
     f64 min_rate   = 0.0;  // bytes a second the body must keep up, over each 30 s; 0: off
 };
 
-// What is sent after the head.
+// A size not said: a body in pieces sent chunked.
+constexpr u64 kHttpSizeUnknown = ~0ull;
+
+// What is sent after the head (H8). Memory, Lent and File are sent with a Content-Length and
+// sent again on a resend or a 307; Conn and Pieces are chunked (or a Content-Length, for
+// pieces whose size is said) and never sent twice. A body that is chunked cannot go to a
+// peer of HttpVersion::V10: such a request is refused at the call.
 struct HttpBody {
-    enum Kind : u8 { None, Memory, Lent };
+    enum Kind : u8 { None, Memory, Lent, File, Conn, Pieces };
     Kind           kind = None;
-    Span<const u8> data;
+    Span<const u8> data;                    // Memory, Lent
+    const char*    path = nullptr;          // File: read on http's file thread; copied
+    Handle         stream;                  // Conn: one of the owner's streams, read to its end
+    u64            size = kHttpSizeUnknown; // Pieces: the bytes the owner will send, if it knows
     static HttpBody memory(Span<const u8> d) { HttpBody b; b.kind = Memory; b.data = d; return b; } // copied at the call
     static HttpBody lent(Span<const u8> d) { HttpBody b; b.kind = Lent; b.data = d; return b; }     // the caller keeps it until the completion
+    // Its size at open is the Content-Length; a file that changes size under the send fails the request.
+    static HttpBody file(const char* path) { HttpBody b; b.kind = File; b.path = path; return b; }
+    // Read at the queue's pump, the owner's thread, as the owner would: the owner does not
+    // read it while the request is out.
+    static HttpBody conn(Handle stream) { HttpBody b; b.kind = Conn; b.stream = stream; return b; }
+    // What the owner gives with http_send, ended by http_send_end.
+    static HttpBody pieces(u64 size = kHttpSizeUnknown) { HttpBody b; b.kind = Pieces; b.size = size; return b; }
 };
 
-// Where the response's body goes.
+// Where the response's body goes (H7). `max_bytes`, as delivered (decoded), is on every one:
+// past it the request fails Err::TooBig. None (0) unless said, but for Memory. A consumer
+// that is slow slows the download: the thread stops reading the socket.
 struct HttpSink {
-    enum Kind : u8 { Memory };
-    Kind kind      = Memory;
-    u64  max_bytes = 16u << 20;  // as delivered (decoded): past it the request fails Err::TooBig
+    enum Kind : u8 { Memory, File, Chunks, Conn, Discard };
+    Kind        kind      = Memory;
+    u64         max_bytes = 16u << 20;
+    const char* path   = nullptr;     // File: the file landed; copied
+    bool        resume = true;        // File: a cut keeps what came, for the next request (milestone 5; until then the part is removed)
+    bool        sync   = true;        // File: fsync before the rename
+    u32         limit  = 256 * 1024;  // Chunks: the queue http_read drains
+    Handle      stream;               // Conn: one of the owner's streams, written at its pace
+    // Into `alloc`: the completion's bytes, NUL-ended as a file's.
     static HttpSink memory(u64 max_bytes = 16u << 20) { HttpSink k; k.max_bytes = max_bytes; return k; }
+    // Written beside the path (`<path>.part`) on http's file thread, hashed as it is written,
+    // and renamed over `path` when whole and, with a sha256 given, matching: a reader sees
+    // the old file or the new. A response that is not 2xx never touches either: its body
+    // comes back in the completion's bytes, up to the caps' error_body (none with
+    // kHttpNoErrorBody). The result has the size and the SHA-256.
+    static HttpSink file(const char* path, bool resume = true, bool sync = true) {
+        HttpSink k; k.kind = File; k.max_bytes = 0; k.path = path; k.resume = resume; k.sync = sync; return k;
+    }
+    // A bounded queue the owner drains with http_read, as a stream's read. What is still in
+    // it when the request completes may be read until the completion is reaped.
+    static HttpSink chunks(u32 limit = 256 * 1024) { HttpSink k; k.kind = Chunks; k.max_bytes = 0; k.limit = limit; return k; }
+    // Another of the owner's streams' outbound queue, at its pace, written at the queue's pump
+    // as the owner would: the request completes once the last byte is in that queue. The
+    // owner does not write it while the request is out.
+    static HttpSink conn(Handle stream) { HttpSink k; k.kind = Conn; k.max_bytes = 0; k.stream = stream; return k; }
+    // Nowhere: counted, and hashed when a sha256 is given.
+    static HttpSink discard() { HttpSink k; k.kind = Discard; k.max_bytes = 0; return k; }
 };
+
+// Expect: 100-continue: the body waits for the 100 (or a final response, which then costs
+// no upload) for 1 second, then goes anyway. Auto: for a body whose size is said and past 1 MB.
+enum class HttpExpect : u8 { Auto, Never, Always };
 
 // Which connection a request goes on.
 enum class HttpReuse : u8 {
@@ -201,6 +246,8 @@ struct HttpRequest {
     HttpSink               sink;
     HttpTimes              times;
     u8                     redirects = 5;        // followed at most, then Err::HttpRedirect; 0: a 3xx is the answer
+    const u8*              sha256 = nullptr;     // 32 bytes the body as delivered must hash to, else Err::HashMismatch; copied
+    HttpExpect             expect = HttpExpect::Auto;
     HttpReuse              reuse = HttpReuse::Pool;
     HttpResend             resend = HttpResend::Safe;
     u32                    flags = 0;            // kHttp*
@@ -245,6 +292,31 @@ void http_pool_close(IoQueue& q, const char* host = nullptr);
 Handle http_request(IoQueue& q, const HttpRequest& req);
 Handle http_get(IoQueue& q, const char* url, const void* owner, u64 user = 0);
 Handle http_post(IoQueue& q, const char* url, Span<const u8> body, const char* content_type, const void* owner, u64 user = 0);
+// A GET into a File sink at `path`, checked against `sha256` (32 bytes, copied) if given.
+Handle http_download(IoQueue& q, const char* url, const char* path, const void* owner, const u8* sha256 = nullptr, u64 user = 0);
+
+// ---- while it is out ------------------------------------------------------------------------
+// The final head, once it is in (a redirect's is not): valid until the request is reaped.
+// False before, and for a handle that is not an HTTP request's.
+bool http_head(IoQueue& q, Handle request, HttpResponse* out);
+// Where a request is: atomics the thread keeps, read when asked.
+struct HttpProgress {
+    HttpStage stage    = HttpStage::None; // Connect, Send, Head, Body, then Sink or Hash while a file lands
+    u64       sent     = 0;               // the body's bytes sent
+    u64       received = 0;               // the body's bytes delivered (decoded)
+    u64       length   = 0;               // the Content-Length, when said (length_known)
+    bool      length_known = false;
+};
+bool http_progress(IoQueue& q, Handle request, HttpProgress* out);
+// A Chunks sink's bytes, as a stream's read: the count, 0 for none now, -1 at the body's end
+// or the request's failure. Until the completion is reaped.
+i32  http_read(IoQueue& q, Handle request, void* buf, u32 cap);
+// A Pieces body's bytes, as a stream's write: false, and nothing taken, when they do not fit
+// now (http_send_room says what does) or the request is over. http_send_end ends the body;
+// with a size said, sending more than it, or ending short of it, fails the request.
+bool http_send(IoQueue& q, Handle request, const void* data, u32 size);
+u32  http_send_room(IoQueue& q, Handle request);
+void http_send_end(IoQueue& q, Handle request);
 
 // A Done completion's response: any code, 404 included. The head rides in the
 // completion's bytes after the body and its NUL (Decided 8): `r`'s pointers are into
@@ -272,6 +344,24 @@ bool http_bytes_result(const IoBytes& b, HttpResponse* out);
 // in `out` as a completion's; false with *err and one log line. Blocking: a paced loop's
 // system that calls it is warned in dev and debug.
 bool http_get_now(const char* url, IoBytes* out, f64 seconds, Allocator* alloc = nullptr, i32* err = nullptr);
+// A download to a file, landing whole as a File sink's does; `sha256` (32 bytes) checked if
+// given. True for a 2xx landed; false for anything else, with *err (Err::HashMismatch, or
+// for an answer that is not 2xx, Err::Io with the code in the log line).
+bool http_download_now(const char* url, const char* path, f64 seconds, const u8* sha256 = nullptr, i32* err = nullptr);
+// The body in pieces, each handed to fn as it is decoded; fn returning false stops it (not a
+// failure). True for any coherent answer, a 404 included: the pieces are its body.
+bool http_each_now(const char* url, bool (*fn)(void* user, const u8* data, usize n), void* user, f64 seconds, i32* err = nullptr);
+// A twin's whole answer: `bytes` holds a Memory sink's body and the head, as a completion's;
+// `response` points into it. free() when done.
+struct HttpResult {
+    IoBytes      bytes;
+    HttpResponse response;
+    void free() { bytes.free(); response = HttpResponse{}; }
+};
+// Everything: any HttpRequest but a Pieces or Conn body, or a Chunks or Conn sink (refused,
+// Err::NotSupported). Redirects, the codings, a file landed whole and the hash, with no pool:
+// a connection a call. The times are the request's, `total` the whole call's.
+bool http_request_now(const HttpRequest& req, HttpResult* out, i32* err = nullptr);
 
 // The first header of that name, in any case; null if there is none.
 const char* http_find(const HttpResponse& r, const char* name);

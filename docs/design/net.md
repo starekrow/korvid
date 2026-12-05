@@ -423,11 +423,16 @@ struct HttpRequest {
 | sink | the body goes | the completion has |
 |---|---|---|
 | `Memory` (the default) | into `alloc`, up to `max_bytes` (16 MB unless said) | `bytes`, NUL-ended as a file's are |
-| `File` | to a path, written beside itself and renamed when whole | the size and the SHA-256 |
+| `File` | to a path, written beside itself and renamed when whole, on a file thread of http's | the size and the SHA-256 |
 | `Conn` | into another connection's outbound queue, at that connection's pace | the count |
-| `Chunks` | onto a bounded list the owner drains each tick (`http_chunks`) | the count |
+| `Chunks` | onto a bounded list the owner drains each tick (`http_read`) | the count |
+| `Discard` | nowhere: counted, and hashed when asked | the count |
 
 A slow consumer of `Conn` or `Chunks` slows the download: the net thread stops reading.
+A `File` sink's writes, hash, `fsync` and rename, and a file body's reads, are a thread of
+http's own, handed 64 KiB blocks by the net thread: an `fsync` or the hash of a large patch
+in the net thread's pass would stall every other connection ([Net Slice
+4](../PRDs/Net-Slice-4-PRD.md#decided), Decided 2).
 The blocking twins are `http_get_now`, `http_download_now` (to a file) and `http_each_now`
 (each piece to a function, as `io_read_each`).
 
@@ -455,8 +460,10 @@ split at every boundary:
   and anything the caller marked private dropped when the host changes; https to http
   refused unless asked for. The completion has the final URL.
 - **Encodings**: `gzip` and `deflate` asked for and decoded by the `inflate` module,
-  which needs a streaming entry point it does not have yet (it inflates buffer to
-  buffer). The hash and a `Range` are of the bytes as sent.
+  through a 32 KiB window (`InflateWindow`). The hash is of the body as delivered, and a
+  request with a hash, a `Range` or a `File` sink asks for no coding, so the same file
+  hashes the same whatever the server does ([Net Slice
+  4](../PRDs/Net-Slice-4-PRD.md#decided), Decided 4).
 - **Resume**: a `File` sink with `resume` keeps its partial file, asks for the rest with
   `Range` and `If-Range` on the validator it saved, and starts over cleanly if the
   server sends the whole thing or the file changed.

@@ -5,6 +5,8 @@
 // a byte at a time, and must get the same answer every way.
 #pragma once
 #include "korvid/http/http.h"
+#include "korvid/core/array.h"
+#include "korvid/core/sha256.h"
 #include "korvid/inflate/inflate.h"
 #include "korvid/platform/io.h"
 
@@ -13,6 +15,9 @@ namespace kv {
 // ---- the request's head --------------------------------------------------------------------
 
 enum class HttpBodyKind : u8 { None, Length, Chunked };
+
+constexpr u64 kHttpExpectAuto = 1u << 20; // Expect: 100-continue on a body past this, by default
+constexpr f64 kHttpExpectWait = 1.0;      // how long the body waits for the 100
 
 // What the writer needs of a request. The checks are the request's side of the PRD (H2): a
 // method is a token of 32 bytes at most, a header's name a token and its value without CR,
@@ -165,8 +170,10 @@ u64      http_parse_bound(const HttpCaps& caps);
 
 // ---- one exchange's reading, for the guest and the twin alike (exchange.cc) --------------------
 
-// The machine and a Memory sink's body: what arrives fed in, the body grown as it comes
-// (memory follows bytes received: 64 KiB at most before the bytes are there, then doubling).
+// The machine and the body's room. A Memory sink's body is grown as it comes (memory follows
+// bytes received: 64 KiB at most before the bytes are there, then doubling). Any other sink
+// is the caller's room (`ext`): the caller says where the next bytes go, and takes what was
+// written there each time feed returns.
 struct HttpXfer {
     HttpParse  parse;
     Allocator* alloc     = nullptr; // the body's and the result's
@@ -174,6 +181,11 @@ struct HttpXfer {
     u64        len       = 0, cap = 0;
     u64        max_bytes = 0;       // the sink's
     bool       head_seen = false;   // the final head was read
+    bool       pick      = false;   // feed returns 2 at the final head (a redirect's aside): the caller chooses the sink
+    bool       ext       = false;   // the room is the caller's
+    u8*        ext_dst   = nullptr;
+    u32        ext_cap   = 0, ext_len = 0; // the room, and what is in it
+    u64        delivered = 0;       // the body's bytes as delivered, every sink (a drained redirect's not)
     // Redirects: the codes that would be followed (kHttpFollow*). A final head with one of
     // them and a Location is drained: its body read and dropped (`dropped` counts it), not kept.
     u8         follow   = 0;
@@ -190,8 +202,12 @@ constexpr u8 kHttpFollow301 = 1u << 0, kHttpFollow302 = 1u << 1, kHttpFollow303 
 u8   http_follow_bit(u16 code);
 void http_xfer_init(HttpXfer& x, const HttpParseSpec& spec, Allocator* alloc, u64 max_bytes);
 // Feeds `n` bytes (`end` says whether more will come); *consumed how many were used. 0 more
-// wanted, 1 the response is whole, -1 failed (err, why, stage).
+// wanted, 1 the response is whole, -1 failed (err, why, stage), 2 the final head is in (with
+// `pick`: choose the sink, then feed the rest), 3 the caller's room is full (`ext`: take what
+// is in it and give more, then feed the rest).
 i32  http_xfer_feed(HttpXfer& x, const u8* in, u32 n, HttpEnd end, u32* consumed);
+// Appends to the Memory body (an error body kept from a File sink's answer). False without memory.
+bool http_xfer_append(HttpXfer& x, const u8* data, u32 n);
 void http_xfer_free(HttpXfer& x);
 // A Done completion's bytes: the body (taken from `x`), its NUL, then the head and `url`,
 // as http_result reads them. Empty without memory.
@@ -200,5 +216,85 @@ IoBytes http_xfer_result(HttpXfer& x, const char* url, const NetConnInfo* info, 
 IoBytes http_failure_bytes(Allocator* alloc, HttpStage stage, u16 code, i32 err, const char* why, const char* url);
 // The stage a connect's failure belongs to: Lookup, Tls or Connect.
 HttpStage http_connect_stage(i32 err);
+// The final head alone, as http_head reads it: a result's bytes with no body.
+IoBytes http_head_bytes(const HttpParse& p, const char* url, Allocator* alloc);
+
+// ---- a request's hops (exchange.cc), for the guest and the twin alike ---------------------
+
+// What each hop sends, changed by a redirect (Redirects, H10).
+struct HttpChain {
+    const char*       method = "GET";
+    bool              body   = false;  // the hop sends the request's body (a redirect to GET drops it)
+    Array<HttpHeader> hdrs;            // the caller's, less what a change of origin dropped
+    LocalPath         url_text;        // the hop's URL: the caller's, then each Location resolved
+    LocalPath         carry;           // userinfo kept across a redirect within the origin
+    u32               hops = 0;        // redirects followed
+    Array<u64>        seen;            // each hop's method and URL
+    u8                deny = 0;        // kNetDeny*: the redirect's guard
+    char              first_host[kHttpHostMax] = {};
+    u16               first_port = 0;
+    void free() { hdrs.free(); seen.free(); }
+};
+// What the request says of redirects.
+struct HttpChainRules {
+    u8   redirects = 5;
+    u32  flags     = 0;
+    bool has_tls   = false;  // the request's own tls
+    bool body_once = false;  // a body that cannot be sent twice (Conn, Pieces): a 307 or 308 is refused
+    u32  url_bytes = 8 * 1024;
+};
+// The hop's URL from url_text, the userinfo carried; the first hop's host noted. False with *why.
+bool http_chain_url(HttpChain& c, HttpUrl* u, const char** why);
+// Whether connect_host and connect_to apply: the hop is to the first's host and port.
+bool http_chain_direct(const HttpChain& c, const HttpUrl& u);
+// A 3xx with a Location, from `peer`: the next hop made ready (url_text, method, headers,
+// body), or false with *why (Err::HttpRedirect). `p` is the 3xx's machine, `cur` its URL.
+bool http_chain_follow(HttpChain& c, const HttpParse& p, const HttpUrl& cur, const NetAddr& peer, const HttpChainRules& r, const char** why);
+// Whether the request's method may be sent twice (HttpResend::Safe).
+bool http_safe_method(const char* method);
+
+// ---- a file landed whole (files.cc) ------------------------------------------------------------
+
+// `<path>.part` written and hashed, then synced and renamed over `path`. The file thread's,
+// and the twin's on its own thread.
+struct HttpLand {
+    LocalPath    path, part;
+    IoFileWriter w;
+    Sha256       sha;
+    u64          size = 0;
+    bool         open_ = false;
+    bool open(const char* path, i32* err);
+    bool write(const void* data, usize n, i32* err);
+    // Synced (with `sync`), closed, hashed into `hash`, checked against `expect` (32 bytes, or
+    // null), renamed. False with *err, *stage (Sink or Hash) and *why; the part is then removed.
+    bool finish(bool sync, const u8* expect, u8 hash[32], i32* err, HttpStage* stage, const char** why);
+    void abort(); // closed, the part removed
+};
+
+// The file thread (Decided 2): a File sink's writes, hash, fsync and rename, and a file
+// body's reads, off the net thread. Started at the first job. The net thread hands it 64 KiB
+// blocks, 16 in all: none free is the backpressure, and the socket is not read meanwhile.
+// The thread wakes the guest whenever a block comes back or a job moves on.
+struct HttpFiles;
+struct HttpJob;
+constexpr u32 kHttpBlock  = 64 * 1024;
+constexpr u32 kHttpBlocks = 16;
+HttpFiles* http_files_make(IoQueue* q);
+void       http_files_free(HttpFiles* f);  // jobs left are aborted, the thread joined
+// A File sink: the part opened at once. A file body: opened, its size read, then read ahead.
+HttpJob*   http_job_sink(HttpFiles* f, const char* path, bool sync, const u8* expect);
+HttpJob*   http_job_body(HttpFiles* f, const char* path);
+u8*        http_job_block(HttpFiles* f);                 // a free block, or null
+void       http_job_unblock(HttpFiles* f, u8* block);    // a block back, unused or sent
+void       http_job_put(HttpJob* j, u8* block, u32 len); // a sink's: written in order
+void       http_job_finish(HttpJob* j);                  // a sink's: the last block put
+u32        http_job_next(HttpJob* j, u8** block);        // a body's: the next block read, or 0
+void       http_job_rewind(HttpJob* j);                  // a body's: from its start again
+void       http_job_abort(HttpJob* j);                   // a sink's: the part removed, then Failed (Cancelled)
+enum class HttpJobState : u8 { Pending, Open, Done, Failed };
+// Where it is; Open: *size (a body's at open); Done: a sink landed (*hash), a body read to its
+// size and checked not to have grown; Failed: *err, *stage, *why.
+HttpJobState http_job_state(HttpJob* j, u64* size, u8 hash[32], i32* err, HttpStage* stage, const char** why);
+void       http_job_drop(HttpJob* j); // the net thread lets go: a sink not finished is aborted, its part removed
 
 } // namespace kv
