@@ -45,8 +45,18 @@ not over its view), and the hero turns to it. A bolt is sim, in the hash: a row 
 `warren.bolt` flying straight, a sphere cast a tick against the level, the bodies, the props
 and the lift. Where it lands, sparks (a one-shot) and a scorch mark (a spawned decal across the
 surface, for half a minute); in flight it glows (an effect on a row under it). None of that is
-read by the sim. `--no-fx` turns decals and particles off; the hash does not notice. Glass and
-foliage are still to come.
+read by the sim. `--no-fx` turns decals and particles off; the hash does not notice.
+
+**Glass and foliage** (`assets/props`). Lanterns of glass hang round the deep's torches, and a
+glass case stands on the crypt's altar with a candle in it, its flame blended too: a small
+blended thing inside a large one, `render3`'s documented failure. The case's middle is nearer
+the camera than the flame's, so the case would draw last and its far panes over the flame; the
+flame's `SortBias3` (0.6 m toward the camera) draws it after the case. The deep has ferns at
+the foot of its walls and roots hanging from the gallery's edge, both cards cut out at half
+their texture's alpha (glTF's `MASK`), and grass tufts about the ferns and along its south
+wall: cylindrical billboards (`billboard3`, `Axis`) of an `Opaque` sprite material, so cut
+out too, with alpha to coverage under MSAA and no sort. All of it is cosmetic scenery, placed
+by the game at each level's build (`warren.scenery`, `warren.grass`).
 
 **The effects are stand-ins for now**: Effekseer's own samples (CC0), copied unchanged into
 `assets/fx` as `torch.efkefc`, `bolt.efkefc` and `impact.efkefc`, until effects made for warren
@@ -92,6 +102,14 @@ entities: spawn points (class `spawn`), doors (class `trigger`: `to` the level, 
 spawn point there, `height` its height), crates (class `prop`), the lift (class `lift`: its
 box is the lift when it is up; `rest` and `travel` in seconds) and the torches (class
 `light`). They were first written by `make_maps.py`; they are Tiled's from there.
+
+**The props** (`assets/props`: `lantern`, `case`, `candle`, `flame`, `fern`, `roots`) are
+made by script in Blender (`make_props.py`, which paints the fern's and the roots' textures
+too) and committed exported as `props.glb`, as the kit is; the game places each by its node's
+name:
+
+    blender -b --factory-startup --python examples/warren/assets/props/make_props.py
+    tools/blend-export.sh examples/warren/assets/props/props.blend examples/warren/assets/props/props.glb
 
 **The glTF-scene map** (`assets/maps/crypt.glb`) is a scene made in Blender by script
 (`make_crypt.py`) and committed exported beside its `.blend`, as the kit is. Its drawn

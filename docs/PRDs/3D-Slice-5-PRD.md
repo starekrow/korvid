@@ -475,7 +475,7 @@ Each leaves the tree building and every example running. The first six are done 
    firebolt, the glass and foliage, `--two` and the minimap; the recording and the check
    with `--no-fx`; the notes, the docs, the roadmap. (Under way: its first part, the blob
    shadows, `--no-fx`, `--two` and the minimap, Dec 5; its second, the fire and the firebolt with
-   Effekseer's samples standing in, Dec 5.)
+   Effekseer's samples standing in, Dec 5; its third, the glass and the foliage, Dec 5.)
 7. **D3D12 and Windows** (TE18). From the same Slang source; the gallery against Vulkan's
    references; the cooks' bytes; the replay's hash.
 8. **Metal and macOS** (TE19). With or after slices 2 to 4's Metal milestones, on its
@@ -847,3 +847,24 @@ Turned while it was built (milestone 6, its second part: the fire and the firebo
 - **Twice, a replay stalled loading the crypt** (frames drawn, the level never built), both right
   after the cook rules changed and with effects on; ten replays since have not, and nothing was
   found holding it. Watched for in the check's runs.
+
+Turned while it was built (milestone 6, its third part: the glass and the foliage, Dec 5):
+
+- **One model of props**, made by script in Blender as the kit is (`assets/props/make_props.py`,
+  exported to `props.glb`): `lantern`, `case`, `candle`, `flame`, `fern`, `roots`, a top-level node
+  each, whose primitives the game places as rows of `warren.scenery` at each level's build. The
+  fern's and the roots' textures are painted by the script and packed. Blender 5.3's glTF exporter
+  writes `BLEND` for a material drawn blended with an alpha under 1, and `MASK` (cutoff 0.5) for an
+  image's alpha through a greater-than node; `use_backface_culling` off is `doubleSided`.
+- **The glass is double-sided**, so a pane seen through another is drawn: within one mesh the
+  triangles go in index order (the documented failure); at warren's distance nothing wrong was
+  seen in its pictures, which were not looked at close.
+- **The candle's flame is a node of its own**, blended and emissive, so the sort bias is the
+  flame's alone (`SortBias3` 0.6 m): the case and the candle are the failure's example in the game,
+  drawn with its workaround.
+- **Solid iron tops read as black squares** from warren's high camera; the lantern's top and the
+  case's rim are frames, so the glass shows from above.
+- **Grass tufts are billboards of a texture warren paints** (blades from the bottom, cut out), an
+  `Opaque` sprite material facing `Axis`, lit, out of the minimap: the cutout path and alpha to
+  coverage in one place, as the draft asked.
+- **The deep only, for the foliage and the lanterns** (the draft's); the crypt has the case.

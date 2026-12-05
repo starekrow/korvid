@@ -37,6 +37,8 @@
 // The torches burn, and Q (or a pad's West) throws a firebolt: a sim row flying straight, cast
 // against the world each tick; where it lands, sparks and a scorch, which the sim never reads.
 // The effects are Effekseer's samples standing in (assets/fx/SAMPLES.md), played fitted.
+// Glass lanterns hang round the deep's torches and a glass case with a candle stands on the
+// crypt's altar (assets/props, from Blender); ferns, roots and grass tufts grow in the deep.
 #include "korvid/warren/module.h"
 #include "korvid/anim3/anim3.h"
 #include "korvid/asset/scope.h"
@@ -108,6 +110,10 @@ constexpr u32 kHeroes = 2; // --two: a second hero, on the right half of the win
 constexpr u32 kMaskMap = 1u << 8;
 constexpr color kDark{0.02f, 0.02f, 0.03f, 1.0f};
 constexpr u32 kBolts = 16;
+// The glass and foliage (3D slice 5): props.glb's nodes, placed by name.
+enum Prop : u32 { PropLantern, PropCase, PropCandle, PropFlame, PropFern, PropRoots, PropKinds };
+constexpr const char* k_prop_nodes[PropKinds] = {"lantern", "case", "candle", "flame", "fern", "roots"};
+constexpr u32 kPropParts = 4, kScenery = 64, kGrass = 96;
 constexpr f32 kBoltSpeed = 12.0f, kBoltLife = 1.5f, kBoltRadius = 0.15f, kThrowWait = 0.45f; // m/s, s, m, s
 
 // The levels: a name to ask for, and the cooked level; its navmesh is beside it (.nok).
@@ -171,6 +177,13 @@ struct Game {
     // The hero (3D slice 4): its model and sword, held by each level's scope so a level is
     // not built before them; what of them is drawn; its clips; the sword's grip in the hand.
     Handle hero_model, sword_model;
+    // The glass and foliage (3D slice 5): their model, held by each level's scope as the
+    // hero's is, and each prop's primitives once it is in; the grass's sprite material.
+    Handle props_model;
+    Handle prop_mesh[PropKinds][kPropParts], prop_material[PropKinds][kPropParts];
+    u32    prop_parts[PropKinds] = {};
+    bool   props_in = false;
+    Handle grass_material;
     Handle hero_mesh, hero_material;
     u32    hero_node = kAnim3None;
     u32    clip_idle = kAnim3None, clip_walk = kAnim3None, clip_run = kAnim3None, clip_swing = kAnim3None;
@@ -592,6 +605,90 @@ void on_loading(TickContext& ctx, Span<const LevelLoading> loads) {
         // for them, so the sim never starts a level without its clips.
         asset_scope_add(*ctx.engine, l.scope, g.hero_model);
         asset_scope_add(*ctx.engine, l.scope, g.sword_model);
+        asset_scope_add(*ctx.engine, l.scope, g.props_model);
+    }
+}
+
+// The glass and foliage's model, once built (each level's scope held it): each prop's primitives
+// by its node's name.
+void props_ready(Engine& e, Game& g) {
+    if (g.props_in) return;
+    const Model3Asset* pa = model3_asset(e, g.props_model);
+    if (!pa || pa->state != Model3State::Ready) { KV_ERROR("warren", "the props are not in with the level: no glass or foliage"); return; }
+    const Model3& m = pa->model;
+    for (u32 k = 0; k < PropKinds; ++k) {
+        u32 n = model3_node_find(m, name_intern(k_prop_nodes[k]));
+        if (n == kAnim3None) { KV_WARN("warren", "the props have no node '%s'", k_prop_nodes[k]); continue; }
+        for (u32 i = 0; i < m.nodes[n].primitive_count && g.prop_parts[k] < kPropParts; ++i, ++g.prop_parts[k]) {
+            g.prop_mesh[k][g.prop_parts[k]] = m.primitives[m.nodes[n].first_primitive + i].mesh;
+            g.prop_material[k][g.prop_parts[k]] = m.primitives[m.nodes[n].first_primitive + i].material;
+        }
+    }
+    g.props_in = true;
+}
+
+// A prop placed: a row of warren.scenery for each of its primitives, with a sort bias (meters
+// toward the camera) for what is blended.
+void place_prop(KTable& scenery, const Game& g, Prop k, const Placement3& at, f32 bias = 0.0f) {
+    for (u32 i = 0; i < g.prop_parts[k]; ++i) {
+        SortBias3 sb;
+        sb.meters = bias;
+        scenery.spawn(Transform3{at}, mesh3_of(g.prop_mesh[k][i], g.prop_material[k][i]), sb);
+    }
+}
+
+// The deep's ferns, where its walls meet the floor (x, z; the floor is at 0), and its roots,
+// hanging from the gallery's edge (2 m up, its edge at z 6).
+constinit const float k_deep_ferns[][2] = {{2.7f, 17.3f}, {13.2f, 17.2f}, {13.3f, 9.7f}, {10.6f, 17.4f}, {2.6f, 12.4f}, {5.2f, 17.5f}};
+constinit const float k_deep_roots[][2] = {{2.6f, 6.08f}, {3.5f, 6.08f}, {6.9f, 6.08f}};
+
+// The level's scenery (3D slice 5): lanterns of glass round the deep's torches, ferns and
+// roots in it and grass tufts about the ferns and along its south wall (cylindrical billboards
+// of an opaque sprite material: cut out, no sort); in the crypt a glass case on the altar with
+// a candle in it, its flame biased toward the camera so it draws after the case. Cosmetic.
+void place_scenery(TickContext& ctx, Game& g, const char* level) {
+    KTable& scenery = *ctx.write_ktable("warren.scenery");
+    KTable& grass = *ctx.write_ktable("warren.grass");
+    scenery.destroy_all();
+    grass.destroy_all();
+    if (!g.props_in) return;
+    if (!strcmp(level, "deep")) {
+        KTable& lights = *ctx.write_ktable("level3.light");
+        for (u32 i = 0; i < lights.rows(); ++i)
+            if (lights.is_alive(i)) place_prop(scenery, g, PropLantern, placement3_at(lights.get<Transform3>(lights.handle_at(i))->position));
+        Rng rng = Rng::seeded(0x9a55, 5);
+        Sprite tuft;
+        tuft.material = g.grass_material;
+        Billboard3 board;
+        board.facing = Billboard3Facing::Axis;
+        board.lit = true;
+        board.pivot = vec2{0.5f, 0.0f};
+        board.view_mask = ~kMaskMap;
+        auto put_tuft = [&](f32 x, f32 z) {
+            f32 s = rng.range(0.75f, 1.25f);
+            tuft.size = vec2{0.5f * s, 0.36f * s};
+            f32 v = rng.range(0.8f, 1.0f);
+            tuft.tint = color_rgba(v, v, v * 0.9f);
+            grass.spawn(transform3_at(point3{x, 0.0f, z}), tuft, board);
+        };
+        for (const auto& f : k_deep_ferns) {
+            place_prop(scenery, g, PropFern, placement3_at(point3{f[0], 0.0f, f[1]}, quat_axis_angle(vec3_y(), rng.range(0.0f, 6.28f)), vec3_one() * rng.range(0.85f, 1.2f)));
+            for (u32 t = 0; t < 5; ++t) {
+                f32 a = rng.range(0.0f, 6.28f), r = rng.range(0.45f, 0.95f);
+                put_tuft(f[0] + cos(a) * r, f[1] + sin(a) * r);
+            }
+        }
+        for (f32 x = 3.2f; x < 13.0f; x += rng.range(0.6f, 1.3f)) put_tuft(x, 17.6f + rng.range(-0.15f, 0.15f));
+        for (const auto& r : k_deep_roots)
+            place_prop(scenery, g, PropRoots, placement3_at(point3{r[0], 2.0f, r[1]}, quat_axis_angle(vec3_y(), rng.range(0.0f, 6.28f))));
+    } else if (!strcmp(level, "crypt")) {
+        // The altar's top (make_crypt.py): 1.4 m up, its middle at (-4.9, 0).
+        Placement3 on_altar = placement3_at(point3{-4.9f, 1.4f, 0.0f});
+        place_prop(scenery, g, PropCase, on_altar);
+        place_prop(scenery, g, PropCandle, on_altar);
+        // The case's middle is nearer the camera than the flame's for most views, so unbiased the
+        // case would draw last and its back panes over the flame: the documented failure.
+        place_prop(scenery, g, PropFlame, on_altar, 0.6f);
     }
 }
 
@@ -770,6 +867,8 @@ void on_build(TickContext& ctx, Span<const LevelBuild> builds) {
         else g.round = Span<const DemoStep>();
 
         hero_ready(e, g);
+        props_ready(e, g);
+        place_scenery(ctx, g, name);
         KTable& players = *ctx.write_ktable("warren.player");
         bool again = !strcmp(b.entry, "reload") && players.valid(g.player[0]);
         if (again) { KV_INFO("warren", "the level again: the player stays where it stood"); continue; }
@@ -1076,9 +1175,42 @@ bool warren_startup(Engine& engine, ModuleInstance& self) {
     scorch.name = "warren.scorch";
     g->scorch = renderer_texture_create(r, scorch);
     renderer_texture_upload(r, g->scorch, kScorch, kScorch, char_px, sizeof char_px);
+    // A grass tuft (3D slice 5): blades from the bottom, leaning, tapering to points, cut out at
+    // half their alpha: an Opaque sprite material, which a billboard draws as a cutout.
+    constexpr u32 kTuft = 64;
+    static u8 tuft_px[kTuft * kTuft * 4];
+    Rng blades = Rng::seeded(0x67a55, 3);
+    f32 base[12], lean[12], tall[12];
+    for (u32 i = 0; i < 12; ++i) base[i] = blades.range(0.2f, 0.8f), lean[i] = blades.range(-0.35f, 0.35f), tall[i] = blades.range(0.5f, 0.97f);
+    for (u32 y = 0; y < kTuft; ++y)
+        for (u32 x = 0; x < kTuft; ++x) {
+            f32 u = ((f32)x + 0.5f) / (f32)kTuft, v = 1.0f - ((f32)y + 0.5f) / (f32)kTuft; // v up from the bottom row
+            u8* px = tuft_px + (y * kTuft + x) * 4;
+            px[0] = 40; px[1] = 92; px[2] = 26; px[3] = 0;
+            for (u32 i = 0; i < 12; ++i) {
+                if (v > tall[i]) continue;
+                f32 t = v / tall[i];
+                f32 at = base[i] + lean[i] * t * t, half = 0.035f * (1.0f - t) + 0.004f;
+                if (fabs(u - at) < half) {
+                    f32 shade = 0.55f + 0.45f * t;
+                    px[0] = (u8)(48.0f * shade); px[1] = (u8)(120.0f * shade); px[2] = (u8)(30.0f * shade); px[3] = 255;
+                }
+            }
+        }
+    TextureDesc grass_tex;
+    grass_tex.name = "warren.grass";
+    Handle gt = renderer_texture_create(r, grass_tex);
+    renderer_texture_upload(r, gt, kTuft, kTuft, tuft_px, sizeof tuft_px);
+    MaterialDesc grass;
+    grass.name = "warren.grass";
+    grass.texture = gt;
+    grass.blend = BlendMode::Opaque;
+    grass.filter = TextureFilter::Linear;
+    g->grass_material = renderer_material_create(r, grass);
     g->font = asset_load_font(engine, KV_DEJAVU_SANS, 22.0f);
     g->hero_model = model3_load(engine, "warren/hero/hero.mok");
     g->sword_model = model3_load(engine, "warren/hero/sword.mok");
+    g->props_model = model3_load(engine, "warren/props/props.mok");
     g->hand = name_intern("mixamorig:RightHand");
     if (g->font.is_null() || !input_actions(engine, g->two ? Span<const InputActionDesc>(k_actions_two) : Span<const InputActionDesc>(k_actions))) return false;
     LevelConfig levels;
@@ -1107,6 +1239,9 @@ constinit const KTableDesc k_ktables[] = {
     {.name = ".bolt", .components = "Transform3, Bolt", .capacity = kBolts},
     {.name = ".boltfx", .components = "Transform3, Local3, Parent, Effect3", .capacity = kBolts, .cosmetic = true},
     {.name = ".fire", .components = "Transform3, Effect3", .capacity = kTorches, .cosmetic = true},
+    // The glass and foliage (3D slice 5): props.glb's pieces, and the grass's billboards.
+    {.name = ".scenery", .components = "Transform3, Mesh3, SortBias3", .capacity = kScenery, .cosmetic = true},
+    {.name = ".grass", .components = "Transform3, Sprite, Billboard3", .capacity = kGrass, .cosmetic = true},
     {.name = ".prop", .components = "Transform3, Collider3, Mesh3", .capacity = kProps},
     {.name = ".trigger", .components = "Transform3, Collider3", .capacity = kTriggers},
     {.name = ".lift", .components = "Transform3, Collider3, Mesh3", .capacity = 2},
@@ -1134,7 +1269,7 @@ constinit const HandlerDesc k_handlers[] = {
     {.name = ".door", KV_ON(Overlap3Begin, on_door), .phase = Phase::Sim},
     {.name = ".loading", KV_ON(LevelLoading, on_loading), .phase = Phase::Sim},
     {.name = ".build", KV_ON(LevelBuild, on_build), .phase = Phase::Sim,
-     .writes = ".player, .part, .shadow, .icon, .bolt, .fire, .prop, .trigger, .lift, .mob, .mobpart, level3.root, level3.piece, level3.light, camera3.camera, camera3.cameras, audio3.listener, nav3.query",
+     .writes = ".player, .part, .shadow, .icon, .bolt, .fire, .scenery, .grass, .prop, .trigger, .lift, .mob, .mobpart, level3.root, level3.piece, level3.light, camera3.camera, camera3.cameras, audio3.listener, nav3.query",
      .appends = "audio3.sounds"},
 };
 

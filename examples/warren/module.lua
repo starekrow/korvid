@@ -9,7 +9,8 @@
 -- (anim3), idling, walking, running and swinging; the bench's walkers are the same character.
 -- Since 3D slice 5 everyone stands on a blob shadow (decal3), --two is split screen with a second
 -- hero, Tab shows a minimap whose icons are billboards (billboard3), the torches burn and Q throws a
--- firebolt that leaves sparks and a scorch (particle3, decal3).
+-- firebolt that leaves sparks and a scorch (particle3, decal3); glass lanterns, a glass case, ferns,
+-- roots and grass from Blender's props and billboards.
 module "warren" {
   output        = "exe",
   engine_module = true,

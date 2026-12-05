@@ -1,0 +1,8 @@
+{
+  "//": "warren's glass and foliage (3D slice 5): props.glb cooks to props.mok; it is made by make_props.py in Blender, by way of props.blend, committed exported so no build needs Blender. The script and the .blend do not cook.",
+  "rules": [
+    { "match": "*.blend",  "meta": { "cook": false } },
+    { "match": "*.blend1", "meta": { "cook": false } },
+    { "match": "*.py",     "meta": { "cook": false } }
+  ]
+}
