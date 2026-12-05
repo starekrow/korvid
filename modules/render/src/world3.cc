@@ -577,7 +577,7 @@ void rw3_particles(RenderWorld3& w, Span<const ParticleRun3> runs, Span<const Pa
         if (w.particles.len + n > kR3MaxParticles) { dropped += n - (kR3MaxParticles - w.particles.len); n = kR3MaxParticles - w.particles.len; }
         if (!n) continue;
         u32 index = w.particle_runs.len;
-        bool group = in.sort == ParticleSort3::Group;
+        bool group = in.sort == ParticleSort3::Group || in.ribbon; // a ribbon is drawn whole
         if (group && room < 1) { dropped += n; continue; } // the blended list is full: this run is not drawn
         if (!group && room < n) { dropped += n - room; n = room; } // as many of its particles as the list holds
         if (!n) continue;
@@ -586,12 +586,19 @@ void rw3_particles(RenderWorld3& w, Span<const ParticleRun3> runs, Span<const Pa
         g.first = w.particles.len;
         g.count = n;
         g.material = rw3_material_row_of(w, in.material);
-        g.flags = (in.facing == ParticleFacing3::Velocity ? 1u : 0u) | (group ? 2u : 0u);
+        g.flags = (in.facing == ParticleFacing3::Velocity ? 1u : 0u) | (group ? 2u : 0u) | (in.facing == ParticleFacing3::Axis ? 4u : 0u) | (in.ribbon ? 8u : 0u);
         g.cols = in.cols ? in.cols : 1;
         g.rows = in.rows ? in.rows : 1;
         g.view_mask = in.view_mask;
         g.stretch = in.stretch;
         g.center[0] = in.center[0]; g.center[1] = in.center[1]; g.center[2] = in.center[2]; g.center[3] = in.radius;
+        {
+            vec3 a{in.axis[0], in.axis[1], in.axis[2]};
+            f32 al = length(a);
+            a = al > 1e-6f ? a * (1.0f / al) : vec3{0.0f, 1.0f, 0.0f};
+            g.axis[0] = a.x; g.axis[1] = a.y; g.axis[2] = a.z;
+        }
+        g.pivot[0] = in.pivot[0]; g.pivot[1] = in.pivot[1];
         w.particle_runs.push(g);
         Particle3* dst = w.particles.push_n(n);
         for (u32 k = 0; k < n; ++k) { dst[k] = particles[in.first + k]; dst[k].run = index; }

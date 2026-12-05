@@ -933,6 +933,7 @@ i32 run_model_cook(Proc& pr, const Array<const char*>& argv, const Array<const c
     const char* asset = argv[2];
     CookNames names{meta("GOLDBERG_META_LAYERS"), meta("GOLDBERG_META_SURFACES")};
     if (!strcmp(pr.builtin, "gltf")) return cook_gltf(in, asset, pr.run_dir.c_str(), names, o);
+    if (!strcmp(pr.builtin, "efk")) return cook_efk(in, asset, pr.run_dir.c_str(), o);
     if (!strcmp(pr.builtin, "level") || !strcmp(pr.builtin, "level3")) {
         CookLevel level;
         level.names = names;
@@ -959,7 +960,7 @@ i32 run_builtin(Proc& pr, const Array<const char*>& argv, const Array<const char
         u32 n = (u32)strlen(text);
         memcpy(pr.err.push_n(n), text, n);
     };
-    if (argv.len >= 3 && (!strcmp(pr.builtin, "gltf") || !strcmp(pr.builtin, "ktex") || !strcmp(pr.builtin, "blend") || !strcmp(pr.builtin, "level") || !strcmp(pr.builtin, "level3"))) return run_model_cook(pr, argv, env);
+    if (argv.len >= 3 && (!strcmp(pr.builtin, "gltf") || !strcmp(pr.builtin, "ktex") || !strcmp(pr.builtin, "blend") || !strcmp(pr.builtin, "level") || !strcmp(pr.builtin, "level3") || !strcmp(pr.builtin, "efk"))) return run_model_cook(pr, argv, env);
     if (!strcmp(pr.builtin, "svg") && argv.len >= 3) return run_svg(pr, argv);
     if (strcmp(pr.builtin, "kim") || argv.len < 3) { say("no such built-in converter\n"); return 1; }
     const char* in = argv[1];
@@ -1814,6 +1815,8 @@ bool load_app(GoldbergState& s, Engine& e) {
     lua_setfield(L, -2, "level");
     lua_pushfstring(L, "%d.%d", (int)KV_LEVEL_COOK_VERSION, (int)KV_GLTF_COOK_VERSION);
     lua_setfield(L, -2, "level3");
+    lua_pushfstring(L, "%d", (int)KV_EFK_COOK_VERSION);
+    lua_setfield(L, -2, "efk");
     lua_setfield(L, -2, "builtins");
     lua_newtable(L);
     for (u32 i = 0; i < EvCount; ++i) { lua_pushstring(L, kEvNames[i]); lua_rawseti(L, -2, (lua_Integer)i); }

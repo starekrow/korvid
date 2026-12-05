@@ -23,6 +23,7 @@ constexpr u32 KV_GLTF_COOK_VERSION = 4; // 2: generated tangents' handedness as 
 constexpr u32 KV_KTEX_COOK_VERSION = 1;
 constexpr u32 KV_LEVEL_COOK_VERSION = 2; // the `level` and `level3` cooks; the gltf cook's version is in their keys too. 2: the navmesh
 constexpr u32 KV_BLEND_COOK_VERSION = 2; // 2: armatures and actions
+constexpr u32 KV_EFK_COOK_VERSION = 9;   // the efk cook (3D slice 5): an Effekseer .efkefc to an .eok. 2: aspect; 3: axis, pivot, length curve; 4: circles; 5 to 7: children, turns, ribbons, tracks; 8: scalings from zero; 9: tracks u across
 
 // The names a collider's `layer` and `surface` properties may use, from the asset's metadata
 // ("layers" and "surfaces" in a .berg): "ground=1, wall=2, prop=4", a name and its bits or
@@ -85,6 +86,17 @@ i32 cook_level(const char* in, const char* asset, const char* out_dir, const Coo
 //
 // The map's own properties are the level's. 0, or 1 when it failed (said why).
 i32 cook_level3(const char* in, const char* asset, const char* out_dir, const CookLevel& level, const CookOut& o);
+
+// An image's bytes (PNG or JPEG) as a .ktex with its mip levels, sRGB (`color`) or linear, into
+// `out`; false (and said, naming `what`) when it does not decode. For the cooks beside this one.
+bool cook_image_ktex(const u8* data, usize size, const char* what, bool color, Array<u8>& out, const CookOut& o);
+// `bytes` written to `path`, its folders made. False when it could not be.
+bool cook_write_file(const char* path, const Array<u8>& bytes);
+
+// An Effekseer effect (.efkefc, 3D slice 5; efk_cook.cc) as an .eok: the nodes particle3 can
+// play become emitters, their textures <stem>/<name>.ktex beside it; what it leaves out is said,
+// once a kind, by node. 0, or 1 when it failed (said why).
+i32 cook_efk(const char* in, const char* asset, const char* out_dir, const CookOut& o);
 
 // slot: "color" (sRGB, mips in linear light) or "data" (linear); mips: whether to make them.
 i32 cook_ktex(const char* in, const char* out_dir, const char* slot, bool mips, const CookOut& o);

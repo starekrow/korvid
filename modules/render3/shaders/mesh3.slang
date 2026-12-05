@@ -174,6 +174,43 @@ float half_bits(uint h) {
     return asfloat(sign | ((e + 112u) << 23) | (m << 13));
 }
 
+// A ribbon's corner (3D slice 5): of the quad from point `i` to the next of its strip (none past
+// its strip's last: then every corner is at `i`, no area), its width there across the view or
+// along the point's own way (its velocity), u its rotation, v across.
+MeshVaryings ribbon_vertex(GpuParticleRun3 run, uint i, uint corner) {
+    GpuView3 v = gView[0];
+    Particle3 a = gParticles[i];
+    bool open = (a.frame & 1u) == 0u && i + 1u < run.first + run.count;
+    static const uint2 kAt[6] = {uint2(0, 0), uint2(1, 0), uint2(1, 1), uint2(0, 0), uint2(1, 1), uint2(0, 1)}; // (which point, which edge)
+    uint2 at = kAt[corner];
+    uint k = open && at.x == 1u ? i + 1u : i;
+    Particle3 p = gParticles[k];
+    uint prev = (p.frame & 2u) != 0u ? k : k - 1u;
+    uint next = (p.frame & 1u) != 0u ? k : k + 1u;
+    float3 along = gParticles[next].position_size.xyz - gParticles[prev].position_size.xyz;
+    float3 side = p.velocity_rot.xyz;
+    if (dot(side, side) < 1e-12) {
+        float3 to_eye = v.camera.w > 0.5 ? -v.forward.xyz : v.camera.xyz - p.position_size.xyz;
+        side = cross(along, to_eye);
+        float sl = length(side);
+        side = sl > 1e-6 ? side / sl : v.right.xyz;
+    }
+    float edge = (float)at.y - 0.5;
+    float3 world = open ? p.position_size.xyz + side * ((edge + run.pivot.x) * p.position_size.w) : a.position_size.xyz;
+    float2 uv = float2((float)at.y, p.velocity_rot.w); // as Effekseer: u across, left to right; v along
+    MeshVaryings o;
+    o.pos = clip_of(world);
+    o.world = world;
+    o.normal = -v.forward.xyz;
+    o.tangent = float4(0.0, 0.0, 0.0, 0.0);
+    o.uv0 = uv;
+    o.uv1 = uv;
+    o.color = p.color * gMaterials3[run.material].base_color;
+    o.material = run.material;
+    o.row = kR3Culled;
+    return o;
+}
+
 // A particle's corner (3D slice 5): its quad in the view's plane, turned by its rotation, or
 // stretched along its velocity as the screen sees it; its flipbook cell's uv; its color; a
 // normal toward the camera; no instance row, so no point lights.
@@ -189,11 +226,12 @@ MeshVaryings particle_vertex(uint code, uint vid) {
     }
     Particle3 p = gParticles[index];
     run = gParticleRuns[p.run];
+    if ((run.flags & 8u) != 0u) return ribbon_vertex(run, index, vid % 6u);
     static const float2 kCorner[6] = {float2(-0.5, -0.5), float2(0.5, -0.5), float2(0.5, 0.5), float2(-0.5, -0.5), float2(0.5, 0.5), float2(-0.5, 0.5)};
     float2 c = kCorner[vid % 6u];
     float size = p.position_size.w;
     float3 ax = v.right.xyz, ay = v.up.xyz;
-    float ly = size;
+    float ly = size * p.aspect;
     if ((run.flags & 1u) != 0u) { // along the velocity seen on the screen
         float3 vel = p.velocity_rot.xyz;
         float3 seen = vel - v.forward.xyz * dot(vel, v.forward.xyz);
@@ -201,14 +239,23 @@ MeshVaryings particle_vertex(uint code, uint vid) {
         if (sl > 1e-5) {
             ay = seen / sl;
             ax = cross(ay, -v.forward.xyz);
-            ly = size + length(vel) * run.stretch;
+            ly = size * p.aspect + length(vel) * run.stretch;
+        }
+    } else if ((run.flags & 4u) != 0u) { // along the run's axis, turned about it toward the camera
+        float3 to_eye = v.camera.w > 0.5 ? -v.forward.xyz : v.camera.xyz - p.position_size.xyz;
+        float3 axis = dot(p.velocity_rot.xyz, p.velocity_rot.xyz) > 1e-12 ? normalize(p.velocity_rot.xyz) : run.axis.xyz; // its own, else the run's
+        float3 side = cross(axis, to_eye);
+        float sl = length(side);
+        if (sl > 1e-6) {
+            ay = axis;
+            ax = side / sl;
         }
     } else {
         float cs = cos(p.velocity_rot.w), sn = sin(p.velocity_rot.w);
         float3 rx = ax * cs + ay * sn, ry = ay * cs - ax * sn;
         ax = rx; ay = ry;
     }
-    float3 world = p.position_size.xyz + ax * (c.x * size) + ay * (c.y * ly);
+    float3 world = p.position_size.xyz + ax * ((c.x + run.pivot.x) * size) + ay * ((c.y + run.pivot.y) * ly);
     uint cell = p.frame % max(run.cols * run.rows, 1u);
     float2 uv = float2(((float)(cell % run.cols) + c.x + 0.5) / (float)run.cols, ((float)(cell / run.cols) + 0.5 - c.y) / (float)run.rows);
     MeshVaryings o;

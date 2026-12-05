@@ -35,6 +35,7 @@
 #include "korvid/mesh3/mesh3.h"
 #include "korvid/scene/parent.h"
 #include "korvid/model3/model3.h"
+#include "korvid/particle3/module.h"
 #include "korvid/mok/mok.h"
 #include "korvid/platform/io.h"
 #include "korvid/platform/paths.h"
@@ -109,6 +110,13 @@ struct Viewer {
     const char* shot = nullptr;
     u32       shot_wait = 0;
     bool      shot_taken = false;
+    // An effect (3D slice 5): an .efkefc cooked by the watch, or an .eok; played from a row at
+    // the origin. R starts it over; Space stops and starts its emission.
+    bool      effect_mode = false;
+    bool      effect_look = false; // the panel set as Effekseer's editor looks: no sky, no tonemap (its colors are added as they are)
+    Handle    effect, effect_row;
+    bool      fx_playing = true, r_was = false, space_was = false;
+    u32       fx_frames = 0, fx_quiet = 0; // frames since it began; frames with nothing alive
 };
 
 const char* ext_of(const char* p) {
@@ -150,6 +158,7 @@ bool start_watch(Viewer& v, const char* source) {
     out.setf("%s/out", work.c_str());
     state.setf("%s/state.json", work.c_str());
     root.setf("view=%s", dir.c_str());
+    const char* cooked = v.effect_mode ? "eok" : "mok";
     io_make_dirs(out.c_str());
     goldberg_path(goldberg);
     const char* argv[] = {goldberg.c_str(), "watch", "--root", root.c_str(), "--out", out.c_str(), "--state", state.c_str()};
@@ -160,7 +169,7 @@ bool start_watch(Viewer& v, const char* source) {
     v.disk_root.setf("%s/view", out.c_str());
     io_make_dirs(v.disk_root.c_str());
     v.asset_root.set("view/");
-    v.asset.setf("view/%s.mok", stem.c_str());
+    v.asset.setf("view/%s.%s", stem.c_str(), cooked);
     format(v.cook_line, sizeof v.cook_line, "cooking %s", source);
     KV_INFO("viewer3", "watching %s with goldberg; the cook is %s", dir.c_str(), out.c_str());
     return true;
@@ -180,7 +189,10 @@ void drain_watch(Viewer& v) {
         const char* line = v.out_tail.data + start;
         if (*line) {
             KV_INFO("viewer3", "goldberg: %s", line);
-            if (!strncmp(line, "goldberg: view:", 15) || strstr(line, "fail") || strstr(line, "error")) format(v.cook_line, sizeof v.cook_line, "%s", line);
+            // The watch cooks the whole folder: a line about another of its files is not this one's.
+            bool about = !strncmp(line, "goldberg: view:", 15);
+            bool ours = about && !strncmp(line + 15, v.src_file.c_str(), v.src_file.len()) && line[15 + v.src_file.len()] == ':';
+            if (ours || (!about && (strstr(line, "fail") || strstr(line, "error")))) format(v.cook_line, sizeof v.cook_line, "%s", line);
         }
         start = i + 1;
     }
@@ -313,8 +325,14 @@ void read_mok(Engine& e, Viewer& v, IoBytes& b) {
 // reloaded, and model3 builds the model again. The .mok's bytes are read for the panel.
 void look(Engine& e, Viewer& v) {
     IoQueue* q = platform_io(e);
+    // An effect: loaded once its .eok is there; particle3 builds it again when the cook writes it.
+    auto load = [&]() {
+        if (v.effect_mode) v.effect = particle3_effect_load(e, v.asset.c_str());
+        else v.model = model3_load(e, v.asset.c_str());
+        v.loading = true;
+    };
     if (!q || v.disk_root.empty()) {
-        if (!v.loading && !v.asset.empty()) { v.model = model3_load(e, v.asset.c_str()); v.loading = true; }
+        if (!v.loading && !v.asset.empty()) load();
         return;
     }
     bool mok_again = false;
@@ -329,8 +347,8 @@ void look(Engine& e, Viewer& v) {
         bool first = w.mtime == 0;
         w.mtime = c.stat.mtime_ns;
         if (i == 0) {
-            mok_again = true;
-            if (!v.loading) { v.model = model3_load(e, v.asset.c_str()); v.loading = true; continue; }
+            mok_again = !v.effect_mode;
+            if (!v.loading) { load(); continue; }
         }
         if (!first || i == 0) asset_reload(e, w.asset.c_str());
     }
@@ -405,7 +423,7 @@ void settings(Engine& e, Viewer& v, Camera3& cam) {
     env.sky = flag(e, s, "sky") ? Sky3::Gradient : Sky3::None;
     env.sky_fog = env.fog != Fog3::None;
     cam.clear = true;
-    cam.clear_color = color_rgba(0.08f, 0.08f, 0.09f);
+    cam.clear_color = v.effect_mode ? color_rgba(0.004f, 0.004f, 0.005f) : color_rgba(0.08f, 0.08f, 0.09f); // an effect on near black, as Effekseer's editor shows one
 }
 
 // ---- the tick -------------------------------------------------------------------------------
@@ -654,6 +672,51 @@ void draw_skeleton(TickContext& ctx, const Model3& m, const Animator3& a, f32 si
     }
 }
 
+// The effect (3D slice 5): its row at the origin once it is built, again when R starts it over
+// and when it has played out (as Effekseer's editor replays one); Space stops and starts its
+// emission; the status line counts it.
+void effect_tick(TickContext& ctx, Viewer& v) {
+    Engine& e = *ctx.engine;
+    KTable& rows = *ctx.write_ktable("viewer3.effect");
+    if (!v.effect_look && !v.screen.is_null() && krome_settled(e)) {
+        krome_set_bool(e, v.screen, "sky", false);
+        krome_set(e, v.screen, "tonemap", "none");
+        v.effect_look = true;
+    }
+    const ParticleEffect3* fx = v.loading ? particle3_effect(e, v.effect) : nullptr;
+    const Input* in = ctx.resource<const Input>("input.state");
+    bool r = in && in->sampled.down(Key::R), space = in && in->sampled.down(Key::Space);
+    // Played out: nothing alive a while after it began, and still playing.
+    if (particle3_alive(e)) v.fx_quiet = 0;
+    else if (v.fx_frames > 10) ++v.fx_quiet;
+    bool again = (r && !v.r_was) || (v.fx_playing && v.fx_quiet > 30);
+    if (space && !v.space_was) v.fx_playing = !v.fx_playing;
+    v.r_was = r;
+    v.space_was = space;
+    if (fx && (v.effect_row.is_null() || again)) {
+        if (!v.effect_row.is_null()) ctx.destroy(v.effect_row);
+        Effect3 ef;
+        ef.effect = v.effect;
+        ef.seed = 1;
+        v.effect_row = rows.spawn(transform3_at(point3{}), ef);
+        v.fx_frames = 0;
+        v.fx_quiet = 0;
+    }
+    if (Effect3* ef = v.effect_row.is_null() ? nullptr : rows.get<Effect3>(v.effect_row)) ef->playing = v.fx_playing;
+    if (fx) ++v.fx_frames;
+    char status[256];
+    if (!v.loading) format(status, sizeof status, "%s", v.cook_line[0] ? v.cook_line : "no effect");
+    else if (particle3_effect_failed(e, v.effect)) format(status, sizeof status, "%s did not load (see the log)", v.asset.c_str());
+    else if (!fx) format(status, sizeof status, "loading %s. %s", v.asset.c_str(), v.cook_line);
+    else format(status, sizeof status, "%u emitters, %u particles%s; R again, Space %s. %s", fx->emitters.len, particle3_alive(e),
+                v.fx_playing ? "" : " (stopped)", v.fx_playing ? "stops" : "starts", v.cook_line);
+    if (strcmp(status, v.sent_status)) {
+        memcpy(v.sent_status, status, sizeof status);
+        krome_set(e, v.screen, "status", status);
+        krome_set(e, v.screen, "title", v.title.empty() ? "viewer3" : v.title.c_str());
+    }
+}
+
 void viewer_tick(TickContext& ctx) {
     Viewer& v = ctx.state_as<Viewer>();
     Engine& e = *ctx.engine;
@@ -662,16 +725,18 @@ void viewer_tick(TickContext& ctx) {
     // The panel first: what is sent before its screen is built, its own model would replace.
     if (!krome_ready(e, v.screen)) return;
     if (!v.asset.empty()) look(e, v);
+    if (v.effect_mode) effect_tick(ctx, v);
 
     // The model: spawned once built, and again each time it is built anew.
     KTable& rows = *ctx.write_ktable("viewer3.model");
-    const Model3Asset* a = v.loading ? model3_asset(e, v.model) : nullptr;
+    const Model3Asset* a = v.loading && !v.effect_mode ? model3_asset(e, v.model) : nullptr;
     char status[256];
-    if (!a) format(status, sizeof status, "%s", v.cook_line[0] ? v.cook_line : "no model: give a .blend, .gltf, .glb or .mok");
+    if (v.effect_mode) status[0] = 0;
+    else if (!a) format(status, sizeof status, "%s", v.cook_line[0] ? v.cook_line : "no model: give a .blend, .gltf, .glb or .mok");
     else if (a->state == Model3State::Pending) format(status, sizeof status, "loading %s", v.asset.c_str());
     else if (a->state == Model3State::Failed) format(status, sizeof status, "%s did not load (see the log)", v.asset.c_str());
     else format(status, sizeof status, "built %u time%s. %s", a->generation + 1, a->generation ? "s" : "", v.cook_line);
-    if (strcmp(status, v.sent_status)) {
+    if (!v.effect_mode && strcmp(status, v.sent_status)) {
         memcpy(v.sent_status, status, sizeof status);
         krome_set(e, v.screen, "status", status);
         krome_set(e, v.screen, "title", v.title.empty() ? "viewer3" : v.title.c_str());
@@ -764,6 +829,14 @@ void viewer_tick(TickContext& ctx) {
         else if (Transform3* tr = lights.get<Transform3>(v.points[i])) { tr->position = at; lights.get<Light3>(v.points[i])->candela = cd; }
     }
 
+    // --shot: an effect --clip-time seconds after it began (half a second without it).
+    if (v.shot && v.effect_mode && !v.shot_taken && v.fx_frames == (v.clip_time >= 0.0f ? (u32)(v.clip_time * 60.0f + 0.5f) : 30u)) {
+        if (Renderer* r = renderer_get(e)) renderer_screenshot(r, v.shot);
+        v.shot_taken = true;
+        v.shot_wait = 30;
+        KV_INFO("viewer3", "shot: %s", v.shot);
+    }
+    if (v.shot && v.effect_mode && particle3_effect_failed(e, v.effect)) { KV_ERROR("viewer3", "--shot: the effect did not load"); engine_request_quit(e); }
     // --shot: once the model is drawn and the panel settled, a picture, then out.
     if (v.shot && a && a->state == Model3State::Ready && krome_settled(e) && !v.shot_taken) {
         if (++v.shot_wait == 30) {
@@ -817,23 +890,25 @@ bool viewer_startup(Engine& engine, ModuleInstance& self) {
         v->src_dir.setf("%s/", dir.c_str());
         v->src_stem.set(stem.c_str());
         v->src_file.setf("%s%s", stem.c_str(), ext);
-        if (!strcmp(ext, ".mok")) {
+        v->effect_mode = !strcmp(ext, ".efkefc") || !strcmp(ext, ".eok");
+        if (v->effect_mode) { v->target = point3{0, 1.0f, 0}; v->radius = 4.0f; v->distance = 16.0f; v->yaw = -0.85f; } // where Effekseer's editor stands: as far, on the -x, +z side
+        if (!strcmp(ext, ".mok") || !strcmp(ext, ".eok")) {
             v->disk_root.set(dir.c_str());
             v->asset_root.set("view/");
-            v->asset.setf("view/%s.mok", stem.c_str());
-        } else if (!strcmp(ext, ".blend") || !strcmp(ext, ".gltf") || !strcmp(ext, ".glb")) {
+            v->asset.setf("view/%s%s", stem.c_str(), ext);
+        } else if (!strcmp(ext, ".blend") || !strcmp(ext, ".gltf") || !strcmp(ext, ".glb") || !strcmp(ext, ".efkefc")) {
             if (frameloop_flag(engine, "--no-watch")) {
                 // A watch already running: its output is the work tree start_watch would make.
                 LocalPath exe_dir;
                 platform_exe_dir(exe_dir);
                 v->disk_root.setf("%s../viewer3/%016llx/out/view", exe_dir.c_str(), (unsigned long long)hash_str(src));
                 v->asset_root.set("view/");
-                v->asset.setf("view/%s.mok", stem.c_str());
+                v->asset.setf("view/%s.%s", stem.c_str(), v->effect_mode ? "eok" : "mok");
             } else if (!start_watch(*v, src)) {
                 return false;
             }
         } else {
-            KV_ERROR("viewer3", "%s: give a .blend, .gltf, .glb or .mok", src);
+            KV_ERROR("viewer3", "%s: give a .blend, .gltf, .glb or .mok, or an .efkefc or .eok", src);
             return false;
         }
         // The cooked files' folder at /assets/view.
@@ -865,12 +940,13 @@ void viewer_shutdown(Engine& engine, ModuleInstance& self) {
 constinit const KTableDesc k_ktables[] = {
     {.name = ".model", .components = "Transform3, Local3, Parent, Mesh3, Skin3, Animator3", .capacity = 16384, .cosmetic = true},
     {.name = ".lights", .components = "Transform3, Light3", .capacity = kPoints, .cosmetic = true},
+    {.name = ".effect", .components = "Transform3, Effect3", .capacity = 4, .cosmetic = true},
 };
 
 constinit const SystemDesc k_systems[] = {
     {.name = ".tick", .phase = Phase::Sim, .fn = viewer_tick,
      .reads = "input.state, ExitRequested",
-     .writes = ".model, .lights, camera3.camera",
+     .writes = ".model, .lights, .effect, camera3.camera",
      .appends = "debug3.shapes",
      .before = "anim3.advance", // the keys' plays and steps, then the tick's time
      .main_thread = true},

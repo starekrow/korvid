@@ -159,13 +159,17 @@ struct Particle3 {
     float4 position_size;   // xyz, size
     float4 color;
     float4 velocity_rot;    // xyz, rotation
-    uint   frame, run, pad0, pad1;
+    uint   frame, run;
+    float  aspect;          // height over width
+    uint   pad1;
 };
 struct GpuParticleRun3 {
-    uint   first, count, material, flags; // flags: 1 Velocity, 2 Group
+    uint   first, count, material, flags; // flags: 1 Velocity, 2 Group, 4 Axis, 8 Ribbon
     uint   cols, rows, view_mask;
     float  stretch;
     float4 center;                        // xyz, radius
+    float4 axis;                          // Axis: xyz, unit
+    float4 pivot;                         // xy: the quad's center from the particle, in widths and lengths
 };
 static const uint kR3ItemParticle = 0x80000000u;
 static const uint kR3ItemGroup    = 0x40000000u;
@@ -176,8 +180,9 @@ static const uint kR3ItemIndex    = 0x3FFFFFFFu;
 
 // A particle's sphere: its quad's half diagonal, and a stretched one's length.
 float particle_radius(Particle3 p, GpuParticleRun3 run) {
-    float r = p.position_size.w * 0.7072;
+    float r = p.position_size.w * 0.7072 * max(p.aspect, 1.0);
     if ((run.flags & 1u) != 0u) r += length(p.velocity_rot.xyz) * run.stretch * 0.5;
+    r += (abs(run.pivot.x) + abs(run.pivot.y) * p.aspect) * p.position_size.w;
     return r;
 }
 #endif

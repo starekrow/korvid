@@ -78,12 +78,14 @@ static_assert(sizeof(GpuBillboard3) == 48, "std430 billboard row");
 
 // A particle run as the GPU reads it (3D slice 5).
 struct GpuParticleRun3 {
-    u32 first, count, material, flags; // flags: bit 0 Velocity, bit 1 Group
+    u32 first, count, material, flags; // flags: bit 0 Velocity, bit 1 Group, bit 2 Axis, bit 3 Ribbon
     u32 cols, rows, view_mask;
     f32 stretch;
     f32 center[4];                     // xyz, radius
+    f32 axis[4];                       // Axis: xyz, unit; w unused
+    f32 pivot[4];                      // xy: the quad's center from the particle, in widths and lengths; zw unused
 };
-static_assert(sizeof(GpuParticleRun3) == 48, "std430 particle run");
+static_assert(sizeof(GpuParticleRun3) == 80, "std430 particle run");
 
 struct GpuMaterial3 {
     f32 base_color[4]; // linear

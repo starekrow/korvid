@@ -22,7 +22,9 @@
     "ktex":     { "runtime": true },
     "level3":   { "runtime": false },
     "lok":      { "runtime": true },
-    "nok":      { "runtime": true }
+    "nok":      { "runtime": true },
+    "efk":      { "runtime": false },
+    "effect":   { "runtime": true }
   },
 
   "converters": {
@@ -32,7 +34,8 @@
     "blend": { "from": "blend", "to": "model", "builtin": "blend", "outputs": ["{stem}.mok", "?{stem}/*.ktex"] },
     "ktex":  { "from": "texture3", "to": "ktex", "builtin": "ktex", "outputs": ["{stem}.ktex"] },
     "level3_map":   { "from": "level3.map", "to": "lok", "builtin": "level3", "outputs": ["{stem}.lok", "?{stem}.nok"] },
-    "level3_scene": { "from": "level3.scene", "to": "lok", "builtin": "level", "outputs": ["{stem}.lok", "?{stem}.nok", "{stem}.mok", "?{stem}/*.ktex"] }
+    "level3_scene": { "from": "level3.scene", "to": "lok", "builtin": "level", "outputs": ["{stem}.lok", "?{stem}.nok", "{stem}.mok", "?{stem}/*.ktex"] },
+    "efk":   { "from": "efk", "to": "effect", "builtin": "efk", "outputs": ["{stem}.eok", "?{stem}/*.ktex"] }
   },
 
   "rules": [
@@ -66,6 +69,8 @@
     { "match": "*.blend@",        "meta": { "cook": false } },
     { "match": "*.mok",           "meta": { "type": "model" } },
     { "match": "*.ktex",          "meta": { "type": "ktex" } },
+    { "match": "*.efkefc",        "meta": { "type": "efk" } },
+    { "match": "*.eok",           "meta": { "type": "effect" } },
     { "match": "*.lok",           "meta": { "type": "lok" } },
     { "match": "*.nok",           "meta": { "type": "nok" } },
 

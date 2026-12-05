@@ -682,3 +682,14 @@ Turned while it was built (milestone 4, its first part: the runtime, Dec 4):
 - [x] The CPU renderer's blended pass at one fragment a pixel over four samples: it does not
       hold the measure; blended a sample at a time over the resolved opaque, it does (Dec 4,
       milestone 2).
+
+To revisit (milestone 4, its second part: the converter, Dec 4):
+
+- **Gamma-space blending, for Effekseer's look.** Effekseer adds colors as they are encoded;
+  render3 adds linear light. Laser02's (128, 128, 255) glows reach white in two or three
+  overlaps there, a white core with blue edges; here they stay a blue haze. A throwaway test
+  (each fragment encoded before it blends, the composite decoding) matched Effekseer's picture.
+  Two ways, not chosen: a view's color space (a view blends encoded values, viewer3's effect
+  mode turning it on; small, exact, but lit surfaces in that view blend so too), or an effects
+  layer (gamma-blended materials into a target of their own, laid over the linear world; right
+  in one view, a larger change on every backend).

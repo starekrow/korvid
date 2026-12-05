@@ -167,9 +167,10 @@ struct Mesh3Delta {
 // frame's whole. A particle is a quad in the view's plane (or stretched along its velocity), of
 // its run's material (render3's, blended), drawn in the blended list.
 
-// How a run's quads stand: facing the camera, turned by `rotation`; or along the velocity seen
-// on the screen, `stretch` times the speed longer.
-enum class ParticleFacing3 : u8 { Camera, Velocity };
+// How a run's quads stand: facing the camera, turned by `rotation`; along the velocity seen
+// on the screen, `stretch` times the speed longer; or along the run's `axis`, turned about it
+// toward the camera (a beam, a Y-axis billboard).
+enum class ParticleFacing3 : u8 { Camera, Velocity, Axis };
 // How a run's particles join the blended list: each one an item with its own distance (Each),
 // or the run one item at its bounds' center, its particles drawn in list order (Group). Auto is
 // particle3's to settle: Group for additive, Each for the rest.
@@ -184,7 +185,8 @@ struct Particle3 {
     f32 rotation;    // radians, in the view's plane, for Camera
     u32 frame;       // the flipbook cell, row by row
     u32 run;         // its run's place in the frame's runs (set by the renderer)
-    u32 pad[2];
+    f32 aspect;      // its height over its width (1: square); a stretched one's length is times it too
+    u32 pad;
 };
 static_assert(sizeof(Particle3) == 64, "the GPU's particle row");
 
@@ -195,6 +197,14 @@ struct ParticleRun3 {
     ParticleSort3   sort = ParticleSort3::Each; // Each or Group (Auto is drawn as Each)
     u8              cols = 1, rows = 1;   // its texture's flipbook cells
     f32             stretch = 0.0f;       // Velocity: seconds of travel the quad's length adds
+    f32             axis[3] = {0.0f, 1.0f, 0.0f}; // Axis: the quads' length along it, in the world (need not be unit)
+    f32             pivot[2] = {0.0f, 0.0f};      // the quad's center from the particle, in widths and lengths (0.5 y: its base at the particle)
+    // A ribbon (drawn whole, as a Group): its particles points of strips, each from one to the
+    // next. Its particles' fields then: size the width there; velocity the width's way (zero:
+    // across the view); rotation the texture's v there (u runs across, 0 to 1 left to right);
+    // frame bit 0 its strip's last point, bit 1 its first. pivot[0] moves the strip across
+    // itself, in widths.
+    bool            ribbon = false;
     f32             center[3] = {0.0f, 0.0f, 0.0f}; // its particles' bounds this frame: a Group's sort point and its cull
     f32             radius = 0.0f;
     u32             view_mask = 0xFFFFFFFFu;

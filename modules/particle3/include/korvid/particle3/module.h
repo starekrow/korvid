@@ -30,7 +30,18 @@ struct Effect3 {
 // no room (256 effects). particle3_effect_destroy ends it: what plays it stops at once.
 Handle particle3_effect_create(Engine& e, const Effect3Desc& desc);
 void   particle3_effect_destroy(Engine& e, Handle effect);
+// The effect, or null while a loaded one is not in yet, or for a stale handle.
 const ParticleEffect3* particle3_effect(Engine& e, Handle effect);
+
+// The effect at `path`, a cooked .eok (an asset path: "warren/fx/torch.eok", which goldberg's efk
+// converter makes from an Effekseer .efkefc); the same path is the same handle. Built on the main
+// thread once its bytes and its textures are in, and built again when any of them changes (a
+// save in Effekseer): what plays it starts over. Rows and one-shots that name it before it is in
+// wait for it. Null when the module is not up or there is no room.
+Handle particle3_effect_load(Engine& e, const char* path);
+// Whether a loaded effect is built (true for one made from a description), and whether it failed.
+bool   particle3_effect_ready(Engine& e, Handle effect);
+bool   particle3_effect_failed(Engine& e, Handle effect);
 
 // A one-shot: `effect` played once at `at` (sparks where a bolt hit), with `seed`, until it is
 // done. From any Frame system, or outside the schedule; the main thread only.

@@ -33,8 +33,9 @@ struct ParticleCurve3 {
 };
 
 // Where an emitter spawns, in its own space: its origin; in a sphere (or on its surface), a
-// hemisphere above its xz plane, a cone about +y (`angle` its half angle), or a box.
-enum class EmitterShape3 : u8 { Point, Sphere, Hemisphere, Cone, Box };
+// hemisphere above its xz plane, a cone about +y (`angle` its half angle), a box, or on a circle
+// about one of its axes (its way out away from the center: a splash, Effekseer's circle spawn).
+enum class EmitterShape3 : u8 { Point, Sphere, Hemisphere, Cone, Box, Circle };
 
 struct ParticleRange3 {
     f32 lo = 0.0f, hi = 0.0f; // a value spawned uniformly between them
@@ -52,24 +53,31 @@ struct Emitter3Desc {
     u32              max_particles = 1024;     // alive at once; a spawn past it is skipped
     // Where and which way.
     EmitterShape3    shape = EmitterShape3::Point;
-    f32              radius = 0.0f;            // Sphere, Hemisphere, Cone: meters
+    f32              radius = 0.0f;            // Sphere, Hemisphere, Cone, Circle: meters
     f32              angle = 0.5f;             // Cone: its half angle, radians
     vec3             box{1.0f, 1.0f, 1.0f};    // Box: its size
     bool             surface = false;          // Sphere, Hemisphere: on the surface, not inside
+    u32              circle_steps = 0;         // Circle: spawns at this many even angles in turn (0: at random angles)
+    u8               circle_axis = 2;          // Circle: the axis it goes about, 0 x, 1 y, 2 z
+    vec3             offset{0.0f, 0.0f, 0.0f}; // the shape's center in the emitter's space
     // A particle at its spawn.
     ParticleRange3   lifetime{1.0f, 1.0f};     // seconds
     ParticleRange3   speed{1.0f, 1.0f};        // m/s, along the shape's way out (+y for a Box)
     ParticleRange3   size{0.2f, 0.2f};         // meters across
+    f32              aspect = 1.0f;            // a particle's height over its width
     ParticleRange3   rotation{0.0f, 0.0f};     // radians
     ParticleRange3   spin{0.0f, 0.0f};         // radians a second
     kv::color        color_lo{1.0f, 1.0f, 1.0f, 1.0f}, color_hi{1.0f, 1.0f, 1.0f, 1.0f}; // linear, a mix between them
+    vec3             velocity_lo{0.0f, 0.0f, 0.0f}, velocity_hi{0.0f, 0.0f, 0.0f}; // m/s, each axis between them, added to the shape's way out (Effekseer's PVA)
     // Its motion.
     vec3             gravity{0.0f, 0.0f, 0.0f}; // m/s^2
     f32              drag = 0.0f;               // the speed's fraction lost a second
     bool             world_space = true;        // false: its particles move with the emitter
     // Over its life.
     ParticleCurve3   size_over_life;            // one component: times its size
-    ParticleCurve3   color_over_life;           // four: times its color
+    ParticleCurve3   length_over_life;          // one component: times its length (height) alone, the size curve then its width's; none: the size curve's
+    ParticleCurve3   color_over_life;           // four: times its color, or (color_absolute) its color
+    bool             color_absolute = false;    // color_over_life is the color itself, not a multiplier
     // Its look.
     Handle           texture;                   // the renderer's (sRGB); null: a white square
     bool             nearest = false;           // its texture sampled nearest
@@ -77,12 +85,30 @@ struct Emitter3Desc {
     u32              frames = 1;                // cells it plays
     f32              fps = 0.0f;                // cells a second; 0: the cells over its life
     bool             additive = false;          // added to what is behind, else blended over it
-    ParticleFacing3  facing = ParticleFacing3::Camera;
+    ParticleFacing3  facing = ParticleFacing3::Camera; // Axis: along `axis` turned by each particle's 3D turn
     f32              stretch = 0.0f;            // Velocity: seconds of travel its length adds
+    vec3             axis{0.0f, 1.0f, 0.0f};    // Axis: its length along this, in the emitter's space
+    f32              pivot[2] = {0.0f, 0.0f};   // the quad's center from the particle, in widths and lengths (0.5 y: its base at it)
     bool             lit = false;               // lit by the view's ambient and suns, else unlit
     f32              soft = 0.0f;               // meters it fades over against the opaque (not drawn yet: milestone 4's end)
     ParticleSort3    sort = ParticleSort3::Auto; // Each, Group, or Auto (Group if additive, else Each)
     u32              view_mask = 0xFFFFFFFFu;
+    // Its parent (Effekseer's node tree): an emitter earlier in the effect each of whose particles
+    // runs this one, its timing (delay, duration, rate, bursts) from that particle's birth, its
+    // particles spawned where it is, in its space (the topmost emitter's world_space rules; this
+    // one's own is not read). -1: the effect's own, from the effect's start.
+    i32              parent = -1;
+    bool             follow_parent = false;     // its particles move as their parent moves, else stay where they spawned
+    bool             turn_with_parent = true;   // its particles start turned as their parent is (their offset and way out too)
+    bool             die_with_parent = false;   // its particles go when their parent does
+    bool             hidden = false;            // drawn not at all: it runs for its children
+    vec3             turn_lo{0.0f, 0.0f, 0.0f}, turn_hi{0.0f, 0.0f, 0.0f}; // a particle's 3D turn at its spawn, radians about x, y, z (z first, then x, then y), each between them
+    vec3             turn_speed{0.0f, 0.0f, 0.0f}; // radians a second about its x, y, z: its particles' turn in 3D (what children, Axis quads and ribbon widths take)
+    // A ribbon: its particles drawn as strips, one through the particles of each of its parent's
+    // particles (of the effect's own: one strip), oldest to newest; a particle's size its width.
+    bool             ribbon = false;
+    bool             ribbon_faces_camera = true; // its width across the view, else along each point's turned x axis
+    f32              ribbon_taper[3] = {1.0f, 1.0f, 1.0f}; // its width times these at its newest point, its middle, its oldest
 };
 
 struct Effect3Desc {
@@ -97,10 +123,21 @@ struct ParticleEffect3 {
     Name                name;
     Array<Emitter3Desc> emitters;   // names cleared
     Array<Handle>       materials;  // one an emitter
+    Array<Handle>       textures;   // what an .eok's build made, to destroy (an effect made from a description owns none)
 };
 
 bool particle3_effect_make(ParticleEffect3& out, Renderer* r, const Effect3Desc& desc, Allocator* alloc);
 void particle3_effect_free(ParticleEffect3& e, Renderer* r);
+
+// Reads a texture's cooked bytes (a .ktex) by its asset path; false when there are none. The
+// bytes are the callee's, valid until the next call.
+using Particle3ReadFn = bool (*)(void* user, const char* asset_path, const u8** data, usize* size);
+
+// An effect from an .eok's bytes (korvid/mok/eok.h): its emitters as descriptions, each texture
+// read through `read` once by path and made a renderer texture. False with `why` when the .eok is
+// refused; a texture that will not read is left out (its emitter draws white squares), logged.
+bool particle3_effect_from_eok(ParticleEffect3& out, Renderer* r, const u8* eok, usize size, Particle3ReadFn read, void* user,
+                               Allocator* alloc, const char** why);
 
 // A particle as the simulation keeps it.
 struct Particle3State {
@@ -108,14 +145,29 @@ struct Particle3State {
     f32  age = 0.0f, life = 1.0f;
     f32  size = 0.0f, rotation = 0.0f, spin = 0.0f;
     f32  color[4] = {};
+    quat turn;               // its 3D turn in the emitter's space
+    u32  serial = 0;         // its emitter's count when it spawned
+    u32  source = ~0u;       // its parent particle's serial (~0u: the effect's own)
+};
+
+// What an emitter spawns from: the effect itself (an emitter's `own`), or a parent particle (a
+// child emitter's `sources`, one a live parent, in its serial order). Its clock and spawn state.
+struct ParticleSource3 {
+    u32  parent = ~0u;       // the parent particle's serial
+    f32  time = 0.0f;        // since it began (the effect, or the parent's birth)
+    f32  owed = 0.0f;        // the rate's particles not yet spawned
+    u32  cycle = 0, next_burst = 0;
+    vec3 position, moved;    // the parent's place, and how far it moved this step
+    quat turn;               // the parent's turn
+    quat turned;             // how far it turned this step (applied before the old turn)
+    bool alive = true;       // false: its parent is gone (it spawns this step, then goes)
 };
 
 struct EmitterRun3 {
-    f32                   time = 0.0f;  // since the effect began
-    f32                   owed = 0.0f;  // the rate's particles not yet spawned
-    u32                   cycle = 0, next_burst = 0;
-    u32                   spawned = 0;  // the serial of the next particle
-    Array<Particle3State> particles;    // in spawn order
+    ParticleSource3        own;          // a top emitter's
+    Array<ParticleSource3> sources;      // a child emitter's
+    u32                    spawned = 0;  // the serial of the next particle
+    Array<Particle3State>  particles;    // in spawn order
 };
 
 // One playing effect.

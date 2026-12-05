@@ -460,8 +460,9 @@ void cull(Cpu3& s, f32 alpha) {
         } else {
             const Particle3& pt = w.particles[code & kR3ItemIndex];
             run = &w.particle_runs[pt.run];
-            f32 rad = pt.size * 0.7072f;
+            f32 rad = pt.size * 0.7072f * (pt.aspect > 1.0f ? pt.aspect : 1.0f);
             if (run->flags & 1u) rad += length(vec3{pt.velocity[0], pt.velocity[1], pt.velocity[2]}) * run->stretch * 0.5f;
+            rad += (fabs(run->pivot[0]) + fabs(run->pivot[1]) * pt.aspect) * pt.size;
             sp = sphere3{point3{pt.position[0], pt.position[1], pt.position[2]}, rad};
         }
         if (!(run->view_mask & s.v->view_mask) || !frustum3_sphere(f, sp)) continue;
@@ -515,13 +516,61 @@ void particle_quads(Renderer* r, Cpu3& s, u32 k, u32 code, bool fast) {
         const Cpu3Mat& cm = material3(r, s, row, fast);
         const Material3Desc& mat = *cm.d;
         f32 ta = cm.row[0][0], tb = cm.row[0][1], tc = cm.row[0][2], td = cm.row[0][3], te = cm.row[0][4], tf = cm.row[0][5];
+        if (run.flags & 8u) { // a ribbon: the quad from this point to the next of its strip, as mesh3.slang's ribbon_vertex
+            u32 i = first + n;
+            if ((p.frame & 1u) || i + 1 >= run.first + run.count) continue;
+            ClipVert q[4];
+            const u32 at[4][2] = {{0, 0}, {1, 0}, {1, 1}, {0, 1}}; // (which point, which edge)
+            for (u32 j = 0; j < 4; ++j) {
+                u32 pt = i + at[j][0];
+                const Particle3& pk = w.particles[pt];
+                u32 prev = (pk.frame & 2u) ? pt : pt - 1, next = (pk.frame & 1u) ? pt : pt + 1;
+                vec3 pos{pk.position[0], pk.position[1], pk.position[2]};
+                vec3 along = vec3{w.particles[next].position[0], w.particles[next].position[1], w.particles[next].position[2]} -
+                             vec3{w.particles[prev].position[0], w.particles[prev].position[1], w.particles[prev].position[2]};
+                vec3 side{pk.velocity[0], pk.velocity[1], pk.velocity[2]};
+                if (dot(side, side) < 1e-12f) {
+                    vec3 to_eye = s.ortho ? -s.forward : s.camera - pos;
+                    side = cross(along, to_eye);
+                    f32 sl = length(side);
+                    side = sl > 1e-6f ? side * (1.0f / sl) : s.right;
+                }
+                f32 edge = (f32)at[j][1] - 0.5f;
+                vec3 wp = pos + side * ((edge + run.pivot[0]) * pk.size);
+                vec4 c = s.view_proj * vec4{wp.x, wp.y, wp.z, 1.0f};
+                q[j].c[0] = c.x; q[j].c[1] = c.y; q[j].c[2] = c.z; q[j].c[3] = c.w;
+                f32 u = (f32)at[j][1], v = pk.rotation; // as Effekseer: u across, left to right; v along
+                q[j].a[0] = ta * u + tb * v + tc;
+                q[j].a[1] = td * u + te * v + tf;
+                q[j].a[2] = pk.color[0] * mat.base_color.r;
+                q[j].a[3] = pk.color[1] * mat.base_color.g;
+                q[j].a[4] = pk.color[2] * mat.base_color.b;
+                q[j].a[5] = pk.color[3] * mat.base_color.a;
+                f32* a = q[j].a + 6;
+                a[0] = u; a[1] = v; a[2] = u; a[3] = v;
+                a[4] = wp.x; a[5] = wp.y; a[6] = wp.z;
+                a[7] = -s.forward.x; a[8] = -s.forward.y; a[9] = -s.forward.z;
+                a[10] = a[11] = a[12] = a[13] = 0.0f;
+            }
+            ClipVert t0[3] = {q[0], q[1], q[2]}, t1[3] = {q[0], q[2], q[3]};
+            setup_tri(s, t0, cm, row, k);
+            setup_tri(s, t1, cm, row, k);
+            continue;
+        }
         vec3 ax = s.right, ay = s.up;
-        f32 size = p.size, ly = size;
+        f32 size = p.size, ly = size * p.aspect;
         vec3 vel{p.velocity[0], p.velocity[1], p.velocity[2]};
         if (run.flags & 1u) {
             vec3 seen = vel - s.forward * dot(vel, s.forward);
             f32 sl = length(seen);
-            if (sl > 1e-5f) { ay = seen * (1.0f / sl); ax = cross(ay, -s.forward); ly = size + length(vel) * run.stretch; }
+            if (sl > 1e-5f) { ay = seen * (1.0f / sl); ax = cross(ay, -s.forward); ly = size * p.aspect + length(vel) * run.stretch; }
+        } else if (run.flags & 4u) {
+            vec3 axis{run.axis[0], run.axis[1], run.axis[2]};
+            if (dot(vel, vel) > 1e-12f) axis = normalize(vel); // its own
+            vec3 to_eye = s.ortho ? -s.forward : s.camera - vec3{p.position[0], p.position[1], p.position[2]};
+            vec3 side = cross(axis, to_eye);
+            f32 sl = length(side);
+            if (sl > 1e-6f) { ay = axis; ax = side * (1.0f / sl); }
         } else {
             f32 cs = cos(p.rotation), sn = sin(p.rotation);
             vec3 rx = ax * cs + ay * sn, ry = ay * cs - ax * sn;
@@ -533,7 +582,7 @@ void particle_quads(Renderer* r, Cpu3& s, u32 k, u32 code, bool fast) {
         ClipVert q[4];
         for (u32 j = 0; j < 4; ++j) {
             f32 cx = corner[j][0], cy = corner[j][1];
-            vec3 wp = vec3{p.position[0], p.position[1], p.position[2]} + ax * (cx * size) + ay * (cy * ly);
+            vec3 wp = vec3{p.position[0], p.position[1], p.position[2]} + ax * ((cx + run.pivot[0]) * size) + ay * ((cy + run.pivot[1]) * ly);
             vec4 c = s.view_proj * vec4{wp.x, wp.y, wp.z, 1.0f};
             q[j].c[0] = c.x; q[j].c[1] = c.y; q[j].c[2] = c.z; q[j].c[3] = c.w;
             f32 u = ((f32)(cell % cols) + cx + 0.5f) / (f32)cols, v = ((f32)(cell / cols) + 0.5f - cy) / (f32)rows;

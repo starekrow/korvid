@@ -1,4 +1,4 @@
-// viewer3: the model viewer. `viewer3 FILE` (a .blend, .gltf, .glb or .mok), or
+// viewer3: the model viewer. `viewer3 FILE` (a .blend, .gltf, .glb or .mok; an .efkefc or .eok), or
 // `viewer3 --asset PATH` for a model in its own tree; frameloop's options after.
 // `viewer3 KIT.glb --tileset` writes a kit's Tiled tileset beside it and exits.
 #include "korvid/frameloop/frameloop.h"
