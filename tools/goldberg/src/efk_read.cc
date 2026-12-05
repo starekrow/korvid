@@ -827,50 +827,53 @@ bool efk_ribbon(EfkR& r, EfkNode* n) {
 }
 
 // EffectNodeRing::LoadSingleParameter, read as version `v`.
-bool efk_ring_single(EfkR& r, i32 v) {
-    i32 type = 0;
+bool efk_ring_value(EfkR& r, i32 v, EfkRingValue* out) {
     bool uses = false;
-    if (!efk_i32(r, &type)) return false;
-    switch (type) {
-    case 0: return efk_skip(r, 4);
-    case 1: return efk_skip(r, 8);
-    case 2: {
-        EfkEasingF e;
-        return efk_float_easing(r, v, &e, &uses);
-    }
-    default: return efk_unknown(r, "ring value type", type);
+    if (!efk_i32(r, &out->type)) return false;
+    switch (out->type) {
+    case 0: return efk_f32(r, &out->fixed);
+    case 1: return efk_randf(r, &out->random);
+    case 2: return efk_float_easing(r, v, &out->easing, &uses);
+    default: return efk_unknown(r, "ring value type", out->type);
     }
 }
+
+bool efk_randv2(EfkR& r, EfkRandV2* v) { return efk_f32s(r, v->max, 2) && efk_f32s(r, v->min, 2); }
 
 // EffectNodeRing::LoadLocationParameter.
-bool efk_ring_location(EfkR& r) {
-    i32 type = 0;
-    if (!efk_i32(r, &type)) return false;
-    switch (type) {
-    case 0: return efk_skip(r, 8);  // a 2D vector
-    case 1: return efk_skip(r, 48); // three random 2D vectors
-    case 2: return efk_skip(r, 44); // easing_vector2d
-    default: return efk_unknown(r, "ring location type", type);
+bool efk_ring_location(EfkR& r, EfkRingLocation* out) {
+    if (!efk_i32(r, &out->type)) return false;
+    switch (out->type) {
+    case 0: return efk_f32s(r, out->fixed, 2);
+    case 1: return efk_randv2(r, &out->p) && efk_randv2(r, &out->v) && efk_randv2(r, &out->a);
+    case 2: return efk_randv2(r, &out->start) && efk_randv2(r, &out->end) && efk_f32s(r, out->speed, 3);
+    default: return efk_unknown(r, "ring location type", out->type);
     }
 }
 
-// EffectNodeRing::LoadRendererParameter, after the type.
-bool efk_ring(EfkR& r) {
-    if (!efk_skip(r, 8)) return false; // rendering order, billboard
+// EffectNodeRing::LoadRendererParameter, after the type. Before 1500 the shape was a viewing
+// angle; efk_read reads 1500 on, where a version below 15 cannot occur.
+bool efk_ring(EfkR& r, EfkNode* n) {
+    EfkRing& g = n->ring;
+    if (!efk_skip(r, 4) || !efk_i32_in(r, &g.billboard, 0, 4, "billboard type")) return false; // rendering order, billboard
+    g.ending_angle.fixed = 360.0f;
     if (r.v >= 15) {
-        i32 shape = 0;
-        if (!efk_i32(r, &shape)) return false;
-        if (shape == 1) { // crescent: starting and ending fade, angles
-            if (!efk_skip(r, 8) || !efk_ring_single(r, r.v) || !efk_ring_single(r, r.v)) return false;
-        } else if (shape != 0) {
-            return efk_unknown(r, "ring shape", shape);
+        if (!efk_i32(r, &g.shape)) return false;
+        if (g.shape == 1) {
+            if (!efk_f32(r, &g.starting_fade) || !efk_f32(r, &g.ending_fade) ||
+                !efk_ring_value(r, r.v, &g.starting_angle) || !efk_ring_value(r, r.v, &g.ending_angle))
+                return false;
+        } else if (g.shape != 0) {
+            return efk_unknown(r, "ring shape", g.shape);
         }
     }
-    if (!efk_skip(r, 4)) return false; // vertex count
-    if (!efk_ring_single(r, kEfkV15)) return false; // the viewing angle, always as version 15
-    if (!efk_ring_location(r) || !efk_ring_location(r) || !efk_ring_single(r, r.v)) return false;
-    EfkColor color;
-    return efk_color(r, &color) && efk_color(r, &color) && efk_color(r, &color);
+    if (!efk_i32_in(r, &g.vertex_count, 0, 65536, "ring vertex count")) return false;
+    EfkRingValue viewing; // the old viewing angle, always as version 15
+    if (!efk_ring_value(r, kEfkV15, &viewing)) return false;
+    if (!efk_ring_location(r, &g.outer) || !efk_ring_location(r, &g.inner) ||
+        !efk_ring_value(r, r.v, &g.center_ratio))
+        return false;
+    return efk_color(r, &g.outer_color) && efk_color(r, &g.center_color) && efk_color(r, &g.inner_color);
 }
 
 // EffectNodeModel::LoadRendererParameter, after the type.
@@ -926,7 +929,7 @@ bool efk_renderer(EfkR& r, EfkNode* n) {
     switch (n->type) {
     case EfkNodeType::Sprite: return efk_sprite(r, n);
     case EfkNodeType::Ribbon: return efk_ribbon(r, n);
-    case EfkNodeType::Ring: return efk_ring(r);
+    case EfkNodeType::Ring: return efk_ring(r, n);
     case EfkNodeType::Model: return efk_model(r);
     case EfkNodeType::Track: return efk_track(r, n);
     default: return true;

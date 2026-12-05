@@ -109,6 +109,17 @@ struct Emitter3Desc {
     bool             ribbon = false;
     bool             ribbon_faces_camera = true; // its width across the view, else along each point's turned x axis
     f32              ribbon_taper[3] = {1.0f, 1.0f, 1.0f}; // its width times these at its newest point, its middle, its oldest
+    // A ring (Effekseer's): each particle drawn as a strip of `ring_segments` straight pieces
+    // around its local +z, in its xy plane, from ring_angles[0] to ring_angles[1] (radians from
+    // its +y toward -x), its alpha rising over the first ring_fades[0] radians and falling over
+    // the last ring_fades[1]. Across the strip the texture's u runs from its outer edge (0) to its
+    // inner (1), its v around it (0 to 1). ring_shape over life, four components: the outer
+    // edge's radius and height, then the inner's; radii in widths (its size; along y times its
+    // aspect), heights in meters along its z. Drawn as a ribbon, whole (a Group).
+    u32              ring_segments = 0;         // 0: not a ring
+    f32              ring_angles[2] = {0.0f, 6.2831853f};
+    f32              ring_fades[2] = {0.0f, 0.0f};
+    ParticleCurve3   ring_shape;
 };
 
 struct Effect3Desc {

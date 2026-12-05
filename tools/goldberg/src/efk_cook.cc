@@ -4,8 +4,8 @@
 // nothing), a child emitter spawning from its parent's particles; color textures are .ktex files
 // beside the .eok. What the subset leaves out is said once a kind, with the nodes it touched.
 //
-// The subset (docs/PRDs/3D-Slice-5-PRD.md, "Effekseer"): sprites, ribbons and tracks, under any
-// nodes. Generation (count, time between spawns, offset; infinite loops), the parent's count
+// The subset (docs/PRDs/3D-Slice-5-PRD.md, "Effekseer"): sprites, ribbons, rings and tracks,
+// under any nodes. Generation (count, time between spawns, offset; infinite loops), the parent's count
 // times the child's; life; following, turning with and dying with the parent (its binds);
 // translation Fixed, PVA, or Easing (as a velocity); spawn at a point, in a sphere, or on a
 // circle (its steps or at random; a line as a sphere about it), turned outward when the shape
@@ -16,8 +16,11 @@
 // out (a color curve over life); a ribbon's color and its edges', a track's sizes and six colors
 // (its center middle's color, the rest's alphas as a texture of its own); the color texture with
 // its filter, a flipbook (UV animation); blend, add (others as blend); sprites facing the camera,
-// along the velocity, about their Y axis, or fixed; the lighting material as lit. Left out: models and
-// rings, force fields, material files, distortion, sounds, collisions, GPU
+// along the velocity, about their Y axis, or fixed; a ring's pieces, arc and fades, its edges'
+// radii and heights over life (Fixed, PVA, Easing; the scale's z on its heights), its three
+// colors and center as a texture of its own (its color texture turned into it), drawn fixed as
+// its turn has it; the lighting material as lit. Left out: models, force fields, material files,
+// distortion, sounds, collisions, GPU
 // particles, UV kinds but the flipbook, F-curve and NURBS motion; Effekseer blends in gamma
 // space, render3 in linear light.
 //
@@ -256,13 +259,152 @@ u32 track_texture(EfkCook& c, u32 i) {
     return at;
 }
 
-// Whether node `i` draws in the subset: a rendered sprite, ribbon or track it can draw. With
+// A ring color's gamma bytes: fixed, or a random's or an easing's middle; others white (noted).
+void ring_color(EfkCook& c, u32 i, const EfkColor& col, f32 out[4]) {
+    auto set = [&](const EfkRgba& x) { out[0] = x.r; out[1] = x.g; out[2] = x.b; out[3] = x.a; };
+    auto mix = [&](const EfkRgba& a, const EfkRgba& b, f32 f[4]) { f[0] = (a.r + b.r) * 0.5f; f[1] = (a.g + b.g) * 0.5f; f[2] = (a.b + b.b) * 0.5f; f[3] = (a.a + b.a) * 0.5f; };
+    switch (col.type) {
+    case 0: set(col.fixed); break;
+    case 1:
+        mix(col.random.max, col.random.min, out);
+        note(c, i, "a ring's random colors: their middles");
+        break;
+    case 2: {
+        f32 a[4], b[4];
+        mix(col.easing.start.max, col.easing.start.min, a);
+        mix(col.easing.end.max, col.easing.end.min, b);
+        for (u32 q = 0; q < 4; ++q) out[q] = (a[q] + b[q]) * 0.5f;
+        note(c, i, "a ring's eased colors: as at their middle");
+        break;
+    }
+    default:
+        out[0] = out[1] = out[2] = out[3] = 255.0f;
+        note(c, i, "a ring's F-curve or gradient colors: white");
+        break;
+    }
+}
+
+// A ring's look as the texture of its strip (u across it from its outer edge to its inner, v
+// around it): its outer, center and inner colors blended as Effekseer's vertices blend them (in
+// gamma, the center at its center ratio), times its color texture turned a quarter (Effekseer's u
+// runs around a ring, its v from the outer edge, 0, through the center, 0.5, to the inner, 1).
+// Its asset path's offset in the .eok's strings; kEokNone when it would not write.
+u32 ring_texture(EfkCook& c, u32 i) {
+    const EfkNode& n = c.fx.nodes[i];
+    const EfkRing& g = n.ring;
+    f32 col[3][4];
+    ring_color(c, i, g.outer_color, col[0]);
+    ring_color(c, i, g.center_color, col[1]);
+    ring_color(c, i, g.inner_color, col[2]);
+    f32 ratio = g.center_ratio.type == 0 ? g.center_ratio.fixed
+              : g.center_ratio.type == 1 ? mid(g.center_ratio.random)
+              : (mid(g.center_ratio.easing.start) + mid(g.center_ratio.easing.end)) * 0.5f;
+    if (g.center_ratio.type != 0) note(c, i, "a ring's random or eased center: its middle");
+    f32 sc = 1.0f - (ratio < 0.0f ? 0.0f : ratio > 1.0f ? 1.0f : ratio); // the center from the outer edge, 0..1
+
+    // Its color texture, decoded, if it has one.
+    Array<u8> src;
+    src.alloc = mem_general();
+    u32 sw = 0, sh = 0;
+    i32 ti = n.renderer.color_texture;
+    if (ti >= 0 && (u32)ti < c.fx.color_textures.len) {
+        const char* rel = efk_color_texture(c.fx, (u32)ti);
+        char path[800], what[300];
+        format(path, sizeof path, "%s%s%s", c.in_dir.c_str(), c.in_dir.empty() ? "" : "/", rel);
+        for (char* p = path; *p; ++p) if (*p == '\\') *p = '/';
+        format(what, sizeof what, "texture '%s'", rel);
+        IoBytes file;
+        if (!io_read_file(path, &file)) {
+            efk_say(c.o, "texture '%s': cannot read it; its ring is drawn without it", rel);
+        } else {
+            if (c.o.use) {
+                char use[800];
+                format(use, sizeof use, "%s%s%s", c.asset_dir.c_str(), c.asset_dir.empty() ? "" : "/", rel);
+                for (char* p = use; *p; ++p) if (*p == '\\') *p = '/';
+                c.o.use(c.o.user, use);
+            }
+            if (!cook_image_rgba(file.data, file.size, what, &sw, &sh, src, c.o)) sw = sh = 0;
+            file.free();
+        }
+    }
+    // Bilinear, wrapping: Effekseer's (u, v) in the texture.
+    auto sample = [&](f32 u, f32 v, f32 out[4]) {
+        f32 x = u * (f32)sw - 0.5f, y = v * (f32)sh - 0.5f;
+        f32 fx = floorf(x), fy = floorf(y);
+        f32 ax = x - fx, ay = y - fy;
+        i32 x0 = (i32)fx, y0 = (i32)fy;
+        auto wrap = [](i32 k, u32 m) { i32 r = k % (i32)m; return (u32)(r < 0 ? r + (i32)m : r); };
+        for (u32 q = 0; q < 4; ++q) out[q] = 0.0f;
+        for (u32 k = 0; k < 4; ++k) {
+            u32 px = wrap(x0 + (i32)(k & 1), sw), py = wrap(y0 + (i32)(k >> 1), sh);
+            f32 wgt = ((k & 1) ? ax : 1.0f - ax) * ((k >> 1) ? ay : 1.0f - ay);
+            const u8* s = src.data + ((usize)py * sw + px) * 4;
+            for (u32 q = 0; q < 4; ++q) out[q] += (f32)s[q] * wgt;
+        }
+    };
+    const u32 W = 256;                                 // across: fine enough for a center near an edge
+    const u32 H = sw ? (sw < 16 ? 16 : sw > 1024 ? 1024 : sw) : 4; // around: the texture's width
+    Array<u8> px;
+    px.alloc = mem_general();
+    u8* o = px.push_n((usize)W * H * 4);
+    for (u32 y = 0; y < H; ++y)
+        for (u32 x = 0; x < W; ++x) {
+            f32 s = ((f32)x + 0.5f) / (f32)W;
+            f32 f, v;
+            const f32 *a, *b;
+            if (s < sc) { f = sc > 0.0f ? s / sc : 1.0f; a = col[0]; b = col[1]; v = 0.5f * f; }
+            else { f = sc < 1.0f ? (s - sc) / (1.0f - sc) : 0.0f; a = col[1]; b = col[2]; v = 0.5f + 0.5f * f; }
+            f32 t[4] = {255.0f, 255.0f, 255.0f, 255.0f};
+            if (sw) sample(((f32)y + 0.5f) / (f32)H, v, t);
+            for (u32 q = 0; q < 4; ++q) {
+                f32 x8 = (a[q] + (b[q] - a[q]) * f) * t[q] / 255.0f;
+                o[q] = (u8)(x8 <= 0.0f ? 0.0f : x8 >= 255.0f ? 255.0f : x8 + 0.5f);
+            }
+            o += 4;
+        }
+    src.free();
+    Array<u8> ktex;
+    ktex.alloc = mem_general();
+    ktex_make(px.data, W, H, KtexFormat::RGBA8_SRGB, true, ktex);
+    px.free();
+    char file_path[900], asset_path[900];
+    format(file_path, sizeof file_path, "%s/%s/ring.%u.ktex", c.out_dir, c.stem.c_str(), i);
+    if (c.asset_dir.empty()) format(asset_path, sizeof asset_path, "%s/ring.%u.ktex", c.stem.c_str(), i);
+    else format(asset_path, sizeof asset_path, "%s/%s/ring.%u.ktex", c.asset_dir.c_str(), c.stem.c_str(), i);
+    u32 at = kEokNone;
+    if (cook_write_file(file_path, ktex)) at = c.eok.str(asset_path);
+    else { efk_say(c.o, "cannot write %s", file_path); c.failed = true; }
+    ktex.free();
+    return at;
+}
+
+// A ring's single value (an angle, its center) as one number: fixed, or a random's or an
+// easing's middle (noted).
+f32 ring_value(EfkCook& c, u32 i, const EfkRingValue& v, const char* what) {
+    switch (v.type) {
+    case 0: return v.fixed;
+    case 1: { char t[96]; format(t, sizeof t, "a ring's random %s: its middle", what); note(c, i, t); return mid(v.random); }
+    default: { char t[96]; format(t, sizeof t, "a ring's eased %s: its middle", what); note(c, i, t); return (mid(v.easing.start) + mid(v.easing.end)) * 0.5f; }
+    }
+}
+
+// A ring edge's radius (k 0) or height (k 1) at t in [0, 1] of a life of `life` frames.
+f32 ring_location_at(const EfkRingLocation& l, u32 k, f32 t, f32 life) {
+    auto m = [&](const EfkRandV2& r) { return (r.max[k] + r.min[k]) * 0.5f; };
+    switch (l.type) {
+    case 0: return l.fixed[k];
+    case 1: { f32 f = t * life; return m(l.p) + m(l.v) * f + 0.5f * m(l.a) * f * f; }
+    default: return m(l.start) + (m(l.end) - m(l.start)) * ease(l.speed, 0, t);
+    }
+}
+
+// Whether node `i` draws in the subset: a rendered sprite, ribbon, ring or track it can draw. With
 // `say`, why not, noted.
 bool draws(EfkCook& c, u32 i, bool say) {
     const EfkNode& n = c.fx.nodes[i];
-    if (n.type != EfkNodeType::Sprite && n.type != EfkNodeType::Ribbon && n.type != EfkNodeType::Track) {
+    if (n.type != EfkNodeType::Sprite && n.type != EfkNodeType::Ribbon && n.type != EfkNodeType::Track && n.type != EfkNodeType::Ring) {
         if (say && n.type != EfkNodeType::None)
-            note(c, i, n.type == EfkNodeType::Ring ? "a ring: left out" : n.type == EfkNodeType::Model ? "a model: left out" : "a node of an unknown kind: left out");
+            note(c, i, n.type == EfkNodeType::Model ? "a model: left out" : "a node of an unknown kind: left out");
         return false;
     }
     if (!n.rendered) return false;
@@ -475,37 +617,37 @@ void emitter_of(EfkCook& c, u32 i, bool drawn, i32 parent, u32 parent_max, EokEm
     // Each axis's start (lo, hi) and its value over life as a fraction of its start's middle.
     struct Axis {
         f32 lo = 1.0f, hi = 1.0f, v = 0.0f, a = 0.0f, end = 1.0f;
-    } ax[2];
+    } ax[3]; // x, y, and z (a ring's heights)
     const EfkEasingF* single = nullptr;
     const EfkEasingV3* vec = nullptr;
     switch (sc.type) {
     case EfkScalingType::None: break;
     case EfkScalingType::Fixed:
-        for (u32 k = 0; k < 2; ++k) ax[k].lo = ax[k].hi = sc.fixed[k];
+        for (u32 k = 0; k < 3; ++k) ax[k].lo = ax[k].hi = sc.fixed[k];
         break;
     case EfkScalingType::Pva:
-        for (u32 k = 0; k < 2; ++k) {
+        for (u32 k = 0; k < 3; ++k) {
             ax[k].lo = sc.pva.p.min[k]; ax[k].hi = sc.pva.p.max[k];
             ax[k].v = (sc.pva.v.max[k] + sc.pva.v.min[k]) * 0.5f;
             ax[k].a = (sc.pva.a.max[k] + sc.pva.a.min[k]) * 0.5f;
         }
         break;
     case EfkScalingType::SinglePva:
-        for (u32 k = 0; k < 2; ++k) {
+        for (u32 k = 0; k < 3; ++k) {
             ax[k].lo = sc.single_pva[0].min; ax[k].hi = sc.single_pva[0].max;
             ax[k].v = mid(sc.single_pva[1]); ax[k].a = mid(sc.single_pva[2]);
         }
         break;
     case EfkScalingType::Easing:
         vec = &sc.easing;
-        for (u32 k = 0; k < 2; ++k) {
+        for (u32 k = 0; k < 3; ++k) {
             ax[k].lo = sc.easing.start.min[k]; ax[k].hi = sc.easing.start.max[k];
             ax[k].end = (sc.easing.end.max[k] + sc.easing.end.min[k]) * 0.5f;
         }
         break;
     case EfkScalingType::SingleEasing:
         single = &sc.single_easing;
-        for (u32 k = 0; k < 2; ++k) {
+        for (u32 k = 0; k < 3; ++k) {
             ax[k].lo = sc.single_easing.start.min; ax[k].hi = sc.single_easing.start.max;
             ax[k].end = mid(sc.single_easing.end);
         }
@@ -515,9 +657,8 @@ void emitter_of(EfkCook& c, u32 i, bool drawn, i32 parent, u32 parent_max, EokEm
     if ((single && single->kind > 1) || (vec && vec->kind > 1)) note(c, i, "a named easing curve: eased as its speed terms or linearly");
     // An axis's value at t in [0, 1] over its start's middle.
     // A start of zero (a scaling that grows from nothing) is measured against its end instead.
-    auto at = [&](const Axis& x, f32 t) {
+    auto value = [&](const Axis& x, f32 t) { // its own value
         f32 start = (x.lo + x.hi) * 0.5f;
-        f32 ref = start != 0.0f ? start : (single || vec ? x.end : 1.0f);
         f32 v;
         if (single || vec) {
             f32 f = single ? ease(single->speed, single->kind, t) : ease(vec->speed, vec->kind, t);
@@ -526,11 +667,16 @@ void emitter_of(EfkCook& c, u32 i, bool drawn, i32 parent, u32 parent_max, EokEm
             f32 fr = t * life;
             v = start + x.v * fr + 0.5f * x.a * fr * fr;
         }
-        if (v < 0.0f) v = 0.0f;
+        return v < 0.0f ? 0.0f : v;
+    };
+    auto at = [&](const Axis& x, f32 t) {
+        f32 start = (x.lo + x.hi) * 0.5f;
+        f32 ref = start != 0.0f ? start : (single || vec ? x.end : 1.0f);
+        f32 v = value(x, t);
         return ref != 0.0f ? v / ref : (v != 0.0f ? 1.0f : 0.0f);
     };
     auto moves = [&](const Axis& x) { return at(x, 1.0f) != 1.0f || at(x, 0.5f) != 1.0f; };
-    for (u32 k = 0; k < 2; ++k) {
+    for (u32 k = 0; k < 3; ++k) {
         if (ax[k].lo > ax[k].hi) { f32 t = ax[k].lo; ax[k].lo = ax[k].hi; ax[k].hi = t; }
     }
     f32 sx = (ax[0].lo + ax[0].hi) * 0.5f, sy = (ax[1].lo + ax[1].hi) * 0.5f;
@@ -549,9 +695,39 @@ void emitter_of(EfkCook& c, u32 i, bool drawn, i32 parent, u32 parent_max, EokEm
     bool same = true; // y follows x
     for (u32 q = 0; q <= 8 && same; ++q) same = fabsf(at(ax[0], (f32)q / 8.0f) - at(ax[1], (f32)q / 8.0f)) < 1e-4f;
     if (!same) sample_curve(e.length_over_life, 1, nullptr, 0, [&](f32 t, f32 v[4]) { v[0] = at(ax[1], t); });
+    if (n.type == EfkNodeType::Ring) { // its edges over life: radii in widths, heights in meters (times the scale's z)
+        const EfkRing& g = n.ring;
+        sample_curve(e.ring_shape, 4, nullptr, 0, [&](f32 t, f32 v[4]) {
+            f32 z = value(ax[2], t) * c.mag;
+            v[0] = ring_location_at(g.outer, 0, t, life);
+            v[1] = ring_location_at(g.outer, 1, t, life) * z;
+            v[2] = ring_location_at(g.inner, 0, t, life);
+            v[3] = ring_location_at(g.inner, 1, t, life) * z;
+        });
+        auto mixed = [](const EfkRingLocation& l) {
+            for (u32 k = 0; k < 2; ++k)
+                if (l.type == 1 ? (l.p.max[k] != l.p.min[k] || l.v.max[k] != l.v.min[k] || l.a.max[k] != l.a.min[k])
+                    : l.type == 2 ? (l.start.max[k] != l.start.min[k] || l.end.max[k] != l.end.min[k]) : false) return true;
+            return false;
+        };
+        if (mixed(g.outer) || mixed(g.inner)) note(c, i, "a ring's random edges: their middles");
+        e.ring_segments = (u32)(g.vertex_count > 0 ? g.vertex_count : 1);
+        f32 a0 = 0.0f, a1 = 360.0f;
+        if (g.shape == 1) {
+            a0 = ring_value(c, i, g.starting_angle, "starting angle");
+            a1 = ring_value(c, i, g.ending_angle, "ending angle");
+        }
+        e.ring_angles[0] = a0 * 0.017453293f;
+        e.ring_angles[1] = a1 * 0.017453293f;
+        e.ring_fades[0] = g.shape == 1 ? g.starting_fade * 0.017453293f : 0.0f;
+        e.ring_fades[1] = g.shape == 1 ? g.ending_fade * 0.017453293f : 0.0f;
+        if (g.billboard != 2) note(c, i, "a ring facing the camera: drawn fixed, as its turn has it");
+    }
 
     // Color: the sprite's all color, its vertex colors, the fades; a curve when it changes.
-    const EfkColor& col = n.type == EfkNodeType::Ribbon ? n.ribbon.color : n.type == EfkNodeType::Track ? n.track.colors[3] : n.sprite.color;
+    static const EfkColor white{};
+    const EfkColor& col = n.type == EfkNodeType::Ribbon ? n.ribbon.color : n.type == EfkNodeType::Track ? n.track.colors[3]
+                        : n.type == EfkNodeType::Ring ? white : n.sprite.color; // a ring's colors are its texture's
     f32 vert[4] = {1, 1, 1, 1};
     if (n.type == EfkNodeType::Track) note(c, i, "a track's colors: its center middle's color, the six's alphas across and along it");
     if (n.type == EfkNodeType::Ribbon && n.ribbon.color_mode == 1) {
@@ -651,12 +827,12 @@ void emitter_of(EfkCook& c, u32 i, bool drawn, i32 parent, u32 parent_max, EokEm
 
     if (!drawn) return; // a hidden one has no look
     // Its look.
-    e.texture = texture(c, rc.color_texture);
+    e.texture = n.type == EfkNodeType::Ring ? ring_texture(c, i) : texture(c, rc.color_texture);
     if (n.type == EfkNodeType::Track) {
         if (e.texture == kEokNone) e.texture = track_texture(c, i);
         else note(c, i, "a track's texture with its six colors: the texture alone");
     }
-    e.nearest = rc.filter == 0 ? 1u : 0u;
+    e.nearest = rc.filter == 0 && !(n.type == EfkNodeType::Ring && rc.color_texture < 0) ? 1u : 0u; // a ring's colors alone blend smoothly
     if (rc.alpha_blend == 2) e.additive = 1;
     else if (rc.alpha_blend != 1) note(c, i, rc.alpha_blend == 0 ? "an opaque sprite: blended" : "subtract or multiply: blended");
     if (rc.material == 7) e.lit = 1;

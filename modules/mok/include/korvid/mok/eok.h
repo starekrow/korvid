@@ -73,6 +73,10 @@ struct EokEmitter {
     f32      turn_lo[3], turn_hi[3];  // a particle's 3D turn at its spawn (radians about x, y, z: z, then x, then y)
     f32      turn_speed[3];           // radians a second about x, y, z
     f32      ribbon_taper[3];         // a ribbon's width times these at its newest point, its middle, its oldest (0 read as 1)
+    u32      ring_segments;           // a ring's pieces around (0: not a ring); see particle3's Emitter3Desc
+    f32      ring_angles[2];          // radians from its +y toward -x: where it starts and ends
+    f32      ring_fades[2];           // radians its alpha rises over at its start, falls over at its end
+    EokCurve ring_shape;              // over life: outer radius, outer height, inner radius, inner height
 };
 // EokEmitter::flags.
 constexpr u32 kEokFollowParent   = 1u << 0; // its particles move as their parent does

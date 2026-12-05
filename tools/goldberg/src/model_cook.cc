@@ -1610,6 +1610,17 @@ bool cook_image_ktex(const u8* data, usize size, const char* what, bool color, A
     return true;
 }
 
+bool cook_image_rgba(const u8* data, usize size, const char* what, u32* w, u32* h, Array<u8>& out, const CookOut& o) {
+    PngImage img;
+    if (!decode_image(data, size, what, img, o)) return false;
+    usize n = (usize)img.width * img.height * 4;
+    memcpy(out.push_n(n), img.rgba, n);
+    *w = img.width;
+    *h = img.height;
+    free_in(mem_general(), img.rgba, n);
+    return true;
+}
+
 bool cook_write_file(const char* path, const Array<u8>& bytes) { return write_bytes(path, bytes); }
 
 } // namespace kv

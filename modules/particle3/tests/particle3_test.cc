@@ -213,6 +213,36 @@ void test_particle3_shapes(kv::TestCtx& c) {
         vec3 across = particle3_fixed_across(up, parts[0].rotation);
         KV_CHECK(c, length(up - vec3{-1, 0, 0}) < 1e-4f && length(across - vec3{0, 0, 1}) < 1e-4f);
     }
+    runs.clear();
+    parts.clear();
+    particle3_sim_free(s);
+    particle3_effect_free(fx, nullptr);
+    // A ring of four pieces: its outer edge 2 widths out and 0.5 m up, its inner 1 out and flat,
+    // its alpha rising over its first quarter. Five points, from +y toward -x and back.
+    Emitter3Desc rg;
+    rg.rate = 0.0f;
+    rg.bursts = 1;
+    rg.burst_count[0] = 1;
+    rg.size = ParticleRange3{1.0f, 1.0f};
+    rg.ring_segments = 4;
+    rg.ring_fades[0] = KV_PI * 0.5f;
+    rg.ring_shape.count = 1;
+    rg.ring_shape.v[0][0] = 2.0f; rg.ring_shape.v[0][1] = 0.5f; rg.ring_shape.v[0][2] = 1.0f; rg.ring_shape.v[0][3] = 0.0f;
+    d.emitters = Span<const Emitter3Desc>(&rg, 1);
+    KV_CHECK(c, particle3_effect_make(fx, nullptr, d, mem_general()));
+    particle3_sim_init(s, &fx, 1, mem_general());
+    particle3_sim_step(s, 1.0f / 60.0f, at, true);
+    particle3_sim_output(s, at, ParticleSort3::Auto, runs, parts);
+    KV_CHECK(c, runs.len == 1 && runs[0].ribbon && runs[0].sort == ParticleSort3::Group && runs[0].count == 5 && parts.len == 5);
+    if (parts.len == 5) {
+        auto pos = [&](u32 i) { return vec3{parts[i].position[0], parts[i].position[1], parts[i].position[2]}; };
+        auto way = [&](u32 i) { return vec3{parts[i].velocity[0], parts[i].velocity[1], parts[i].velocity[2]}; };
+        KV_CHECK(c, length(pos(0) - vec3{0, 1.5f, 0.25f}) < 1e-4f && fabsf(parts[0].size - sqrtf(1.25f)) < 1e-4f);
+        KV_CHECK(c, length(way(0) - normalize(vec3{0, -1, -0.5f})) < 1e-4f);              // outer (u 0) to inner (u 1)
+        KV_CHECK(c, length(pos(1) - vec3{-1.5f, 0, 0.25f}) < 1e-4f && length(pos(4) - pos(0)) < 1e-4f);
+        KV_CHECK(c, (parts[0].frame & 2u) && (parts[4].frame & 1u) && parts[2].frame == 0 && parts[4].rotation == 1.0f && parts[2].rotation == 0.5f);
+        KV_CHECK(c, parts[0].color[3] == 0.0f && fabsf(parts[1].color[3] - 1.0f) < 1e-4f);
+    }
     runs.free();
     parts.free();
     particle3_sim_free(s);
@@ -322,6 +352,9 @@ void test_particle3_eok(kv::TestCtx& c) {
     e.flags = kEokRibbon | kEokFollowParent;
     e.turn_speed[1] = 2.0f;
     e.ribbon_taper[2] = 0.5f;
+    e.ring_segments = 12;
+    e.ring_angles[1] = 3.0f;
+    e.ring_shape.count = 1;
     b.emitters.push(e);
     EokEmitter kid = e;
     kid.parent = 0;
@@ -338,6 +371,7 @@ void test_particle3_eok(kv::TestCtx& c) {
     KV_CHECK(c, d.additive && d.facing == ParticleFacing3::Velocity && d.cols == 4 && d.rows == 2 && d.frames == 8 && d.size_over_life.count == 2);
     KV_CHECK(c, fx.emitters.len == 2 && d.parent == -1 && d.ribbon && d.follow_parent && !d.hidden && d.turn_speed.y == 2.0f && d.ribbon_taper[2] == 0.5f && d.ribbon_taper[0] == 1.0f);
     KV_CHECK(c, fx.emitters.len == 2 && fx.emitters[1].parent == 0 && fx.emitters[1].hidden && fx.emitters[1].die_with_parent && !fx.emitters[1].ribbon);
+    KV_CHECK(c, d.ring_segments == 12 && d.ring_angles[1] == 3.0f && d.ring_shape.count == 1);
     KV_CHECK(c, d.length_over_life.count == 2 && d.axis.z == 1.0f && d.axis.y == 0.0f && d.pivot[1] == 0.5f && d.circle_steps == 8 && d.circle_axis == 1);
     file[0] ^= 1;
     KV_CHECK(c, !particle3_effect_from_eok(fx, nullptr, file.data, file.len, nullptr, nullptr, mem_general(), &why) && why);

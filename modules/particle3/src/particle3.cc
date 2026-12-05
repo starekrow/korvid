@@ -337,6 +337,10 @@ bool particle3_effect_from_eok(ParticleEffect3& out, Renderer* r, const u8* eok,
         d.turn_hi = vec3{e.turn_hi[0], e.turn_hi[1], e.turn_hi[2]};
         d.turn_speed = vec3{e.turn_speed[0], e.turn_speed[1], e.turn_speed[2]};
         for (u32 k = 0; k < 3; ++k) d.ribbon_taper[k] = e.ribbon_taper[k] > 0.0f ? e.ribbon_taper[k] : 1.0f;
+        d.ring_segments = e.ring_segments < 4096 ? e.ring_segments : 4096;
+        d.ring_angles[0] = e.ring_angles[0]; d.ring_angles[1] = e.ring_angles[1];
+        d.ring_fades[0] = e.ring_fades[0]; d.ring_fades[1] = e.ring_fades[1];
+        curve_from(e.ring_shape, d.ring_shape);
         // Its texture, made once by path.
         if (e.texture != kEokNone && r && read) {
             u32 k = 0;
@@ -472,7 +476,7 @@ u32 particle3_sim_alive(const ParticleSim3& s) {
 }
 
 ParticleSort3 particle3_sort_of(const Emitter3Desc& e, ParticleSort3 override) {
-    if (e.ribbon) return ParticleSort3::Group; // a strip is drawn whole
+    if (e.ribbon || e.ring_segments) return ParticleSort3::Group; // a strip is drawn whole
     ParticleSort3 sort = override != ParticleSort3::Auto ? override : e.sort;
     if (sort == ParticleSort3::Auto) sort = e.additive ? ParticleSort3::Group : ParticleSort3::Each;
     return sort;
@@ -525,7 +529,7 @@ void particle3_sim_output(const ParticleSim3& s, const affine3& at, ParticleSort
         }
         r.pivot[0] = d.pivot[0]; r.pivot[1] = d.pivot[1];
         r.view_mask = d.view_mask;
-        r.ribbon = d.ribbon;
+        r.ribbon = d.ribbon || d.ring_segments;
         // The order they go out in: spawn order, or a ribbon's strips one after another.
         order.clear();
         u32* idx = order.push_n(run.particles.len * (d.ribbon ? 2u : 1u));
@@ -534,6 +538,7 @@ void particle3_sim_output(const ParticleSim3& s, const affine3& at, ParticleSort
         aabb3 box = aabb3_empty();
         f32 biggest = 0.0f;
         u32 frames = d.frames ? d.frames : 1;
+        if (d.ring_segments) r.pivot[0] = 0.0f; // its points are its strip's middle
         u32 strip_start = 0, strip_end = 0;
         for (u32 k = 0; k < run.particles.len; ++k) {
             const Particle3State& p = run.particles[idx[k]];
@@ -560,6 +565,42 @@ void particle3_sim_output(const ParticleSim3& s, const affine3& at, ParticleSort
                 vel = up;
                 o.rotation = particle3_fixed_angle(up, across - up * dot(across, up));
             }
+            if (d.ring_segments) { // its own strip: the ring's points around it
+                vec3 rx = normalize(at.m * rotate(p.turn, vec3{1, 0, 0}));
+                vec3 ry = normalize(at.m * rotate(p.turn, vec3{0, 1, 0}));
+                vec3 rz = normalize(at.m * rotate(p.turn, vec3{0, 0, 1}));
+                f32 wx = o.size, wy = o.size * o.aspect;
+                f32 ro = curve_at(d.ring_shape, t, 0), ho = curve_at(d.ring_shape, t, 1);
+                f32 ri = curve_at(d.ring_shape, t, 2), hi = curve_at(d.ring_shape, t, 3);
+                u32 n = d.ring_segments;
+                f32 span = d.ring_angles[1] - d.ring_angles[0];
+                f32 alpha = o.color[3];
+                for (u32 j = 0; j <= n; ++j) {
+                    f32 f = (f32)j / (f32)n, a = span * f;
+                    f32 ang = d.ring_angles[0] + a;
+                    f32 cx = -sinf(ang), cy = cosf(ang); // 0 on +y, toward -x
+                    vec3 outer = pos + rx * (cx * ro * wx) + ry * (cy * ro * wy) + rz * ho;
+                    vec3 inner = pos + rx * (cx * ri * wx) + ry * (cy * ri * wy) + rz * hi;
+                    vec3 side = inner - outer;
+                    f32 wide_here = length(side);
+                    vec3 mid = (outer + inner) * 0.5f;
+                    f32 fade = 1.0f;
+                    if (d.ring_fades[0] > 0.0f && a < d.ring_fades[0]) fade = a / d.ring_fades[0];
+                    else if (d.ring_fades[1] > 0.0f && a > span - d.ring_fades[1]) fade = (span - a) / d.ring_fades[1];
+                    Particle3 q = o;
+                    q.position[0] = mid.x; q.position[1] = mid.y; q.position[2] = mid.z;
+                    q.size = wide_here;
+                    vec3 way = wide_here > 1e-6f ? side * (1.0f / wide_here) : vec3{0, 0, 0};
+                    q.velocity[0] = way.x; q.velocity[1] = way.y; q.velocity[2] = way.z;
+                    q.rotation = f;
+                    q.frame = (j == n ? 1u : 0u) | (j == 0 ? 2u : 0u);
+                    q.color[3] = alpha * (fade > 0.0f ? fade : 0.0f);
+                    particles.push(q);
+                    box = aabb3_grow(box, as_point(outer));
+                    box = aabb3_grow(box, as_point(inner));
+                }
+                continue;
+            }
             if (d.ribbon) {
                 // Its strip: from strip_start to the last point of its source.
                 if (k == 0 || run.particles[idx[k - 1]].source != p.source) {
@@ -580,6 +621,7 @@ void particle3_sim_output(const ParticleSim3& s, const affine3& at, ParticleSort
                         (fabsf(d.pivot[0]) + fabsf(d.pivot[1]) * o.aspect) * o.size;
             biggest = maxf(biggest, reach);
         }
+        r.count = particles.len - r.first;
         point3 c = aabb3_center(box);
         r.center[0] = c.x; r.center[1] = c.y; r.center[2] = c.z;
         r.radius = length(box.max - c) + biggest;

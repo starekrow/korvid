@@ -21,7 +21,7 @@ bool eok_read(const u8* data, usize size, EokView* out, const char** why) {
     const EokEmitter* em = (const EokEmitter*)(data + sizeof(EokHeader));
     for (u32 i = 0; i < h->emitters; ++i) {
         if (!ok_str(em[i].name) || !ok_str(em[i].texture)) return fail("an emitter's string is past its strings");
-        if (em[i].size_over_life.count > 8 || em[i].color_over_life.count > 8) return fail("a curve of more than eight keys");
+        if (em[i].size_over_life.count > 8 || em[i].color_over_life.count > 8 || em[i].length_over_life.count > 8 || em[i].ring_shape.count > 8) return fail("a curve of more than eight keys");
         if (em[i].bursts > 4) return fail("more than four bursts");
     }
     out->header = h;

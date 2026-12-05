@@ -284,6 +284,41 @@ struct EfkTrack {
     EfkColor  colors[6];                     // left, left middle, center, center middle, right, right middle
 };
 
+// One of a ring's values, as EffectNodeRing::LoadSingleParameter reads it.
+struct EfkRingValue {
+    i32        type = 0; // 0 fixed, 1 random, 2 easing
+    f32        fixed = 0.0f;
+    EfkRandF   random;
+    EfkEasingF easing;
+};
+// A random 2D vector: max, then min.
+struct EfkRandV2 {
+    f32 max[2] = {};
+    f32 min[2] = {};
+};
+// One of a ring's edges, as EffectNodeRing::LoadLocationParameter reads it: x its radius, y its
+// height off the ring's plane.
+struct EfkRingLocation {
+    i32       type = 0; // 0 fixed, 1 PVA, 2 easing
+    f32       fixed[2] = {};
+    EfkRandV2 p, v, a;  // PVA, per frame
+    EfkRandV2 start, end; // easing
+    f32       speed[3] = {};
+};
+// The ring renderer, as EffectNodeRing::LoadRendererParameter reads it: a flat ring in the
+// node's XY plane, VertexCount segments around from the starting to the ending angle (degrees,
+// 0 on +Y, counterclockwise), the texture's u around and v from outer (0) to inner (1).
+struct EfkRing {
+    i32             billboard = 0;   // as the sprite's
+    i32             shape = 0;       // 0 donut (0 to 360), 1 crescent
+    f32             starting_fade = 0.0f, ending_fade = 0.0f; // crescent: degrees faded in and out
+    EfkRingValue    starting_angle, ending_angle;
+    i32             vertex_count = 16;
+    EfkRingLocation outer, inner;
+    EfkRingValue    center_ratio;    // where the center color sits, 0 inner to 1 outer
+    EfkColor        outer_color, center_color, inner_color;
+};
+
 // A node of the effect, in pre-order in EfkEffect::nodes.
 struct EfkNode {
     EfkNodeType type = EfkNodeType::None;
@@ -326,6 +361,7 @@ struct EfkNode {
     EfkSprite sprite;             // type Sprite
     EfkRibbon ribbon;             // type Ribbon
     EfkTrack  track;              // type Track
+    EfkRing   ring;               // type Ring
     bool  sound = false;
     bool  gpu_particles = false;  // 1800 and later, in the runtime's layout
     bool  collisions = false;     // 1800 in the samples' layout: ground collisions are on
