@@ -25,7 +25,8 @@ own (whether live particles follow it); curves of up to eight keys for size, len
 a particle's life; and a look: a texture and its flipbook cells (played by a rate or over the
 life), alpha or additive, an aspect and a pivot, a facing (`Camera`; `Velocity`, stretched along
 it; `Axis`, along an axis turned by the particle's 3D turn and toward the camera about it;
-`Fixed`, its quad turned in 3D), lit (by the view's ambient and suns) or not.
+`Fixed`, its quad turned in 3D), lit (by the view's ambient, its suns and the four point lights
+that light its bounds most) or not.
 
 **Children** (Effekseer's node tree): an emitter may name an earlier one as its `parent`; then
 each of the parent's particles runs it, its timing from that particle's birth, its particles
@@ -151,8 +152,10 @@ What the module registers with the engine: component `Effect3` (cosmetic); syste
   and 262,144 particles a frame (`kR3MaxParticles`). What is left out is logged, once a second.
 - **The simulation is on the main thread**, an emitter after another: 10,000 particles take
   about 0.7 ms a frame, 100,000 about 11 ms (`docs/design/render3-notes.md`, "Particles").
-- **Lit particles take the view's ambient and suns**, not point lights, which come with 3D slice
-  5's milestone 5. **Soft particles** (`soft`, meters) fade out where they near the opaque behind
+- **Lit particles take the view's ambient, its suns and four point lights a run**: those that
+  light the run's bounds most, chosen each frame for each view as an instance's are, so a whole
+  emitter's particles share them (smoke near a torch is lit by the torch; a long trail far from
+  its emitter's bounds' center takes the center's). **Soft particles** (`soft`, meters) fade out where they near the opaque behind
   them; a frame with one reads the opaque's depth, which splits the world pass in two on Vulkan
   (about 0.1 ms, render3's "The depth read").
 - **An Effekseer effect looks softer here.** Effekseer blends colors as they are encoded, render3

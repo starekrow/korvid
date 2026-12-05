@@ -496,6 +496,36 @@ u32 rw3_light_table(const RenderWorld3& w, const View3& v, f32 alpha, GpuLight3*
     return n;
 }
 
+void rw3_choose_lights(const GpuLight3* lights, u32 n, point3 center, f32 radius, u32 out[kR3LightsEach]) {
+    f32 score[kR3LightsEach] = {};
+    for (u32 k = 0; k < kR3LightsEach; ++k) out[k] = kR3Culled;
+    for (u32 i = 0; i < n; ++i) {
+        const GpuLight3& l = lights[i];
+        vec3 to{l.position[0] - center.x, l.position[1] - center.y, l.position[2] - center.z};
+        f32 d = length(to) - radius;
+        d = d > 0.0f ? d : 0.0f;
+        if (l.position[3] > 0.0f && d >= l.position[3]) continue;
+        f32 dd = d * d > 0.01f ? d * d : 0.01f;
+        f32 sc = (l.color[0] * 0.2126f + l.color[1] * 0.7152f + l.color[2] * 0.0722f) / dd;
+        if (sc <= score[kR3LightsEach - 1]) continue;
+        u32 at = kR3LightsEach - 1;
+        while (at > 0 && sc > score[at - 1]) { score[at] = score[at - 1]; out[at] = out[at - 1]; --at; }
+        score[at] = sc;
+        out[at] = i;
+    }
+}
+
+void rw3_particle_lights(const RenderWorld3& w, u32 vi, const GpuLight3* lights, u32 n, GpuParticleRun3* runs) {
+    if (vi >= kR3MaxViews) return;
+    for (u32 i = 0; i < w.particle_runs.len; ++i) {
+        GpuParticleRun3& run = runs[i];
+        u32 row = w.materials.is_alive(run.material) ? run.material : 0;
+        bool lit = row < w.materials.len && w.materials.is_alive(row) && !w.materials.items[row].desc.unlit;
+        if (!n || !lit) { for (u32 k = 0; k < kR3LightsEach; ++k) run.lights[vi][k] = kR3Culled; continue; }
+        rw3_choose_lights(lights, n, point3{run.center[0], run.center[1], run.center[2]}, run.center[3], run.lights[vi]);
+    }
+}
+
 void rw3_palette_begin(RenderWorld3& w) {
     // Poses left out last frame: said when their number changes, not once a pose a frame.
     if (w.palette_dropped != w.palette_dropped_said) {
@@ -609,6 +639,7 @@ void rw3_particles(RenderWorld3& w, Span<const ParticleRun3> runs, Span<const Pa
         }
         g.pivot[0] = in.pivot[0]; g.pivot[1] = in.pivot[1];
         g.pivot[2] = in.soft > 0.0f ? in.soft : 0.0f;
+        for (auto& view : g.lights) for (u32& l : view) l = kR3Culled; // each backend chooses them a view at a time (rw3_particle_lights)
         if (g.pivot[2] > 0.0f) ++w.soft_runs;
         w.particle_runs.push(g);
         Particle3* dst = w.particles.push_n(n);

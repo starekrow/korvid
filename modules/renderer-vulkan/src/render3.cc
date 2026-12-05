@@ -967,6 +967,9 @@ void compute(Renderer* r, R3& s, FrameInFlight& f, const RenderView& view, u32 v
     GpuView3 block;
     rw3_view_block(w, v, (f32)(px.x1 - px.x0) / (f32)(px.y1 - px.y0), view.alpha, lights, block);
     block.forward[3] = (f32)s.samples;
+    block.view_index = vi;
+    // The particle runs' lights for this view (3D slice 5), into this frame's run table.
+    if (w.particle_runs.len) rw3_particle_lights(w, vi, (const GpuLight3*)s.lights[fi][vi].mapped, lights, (GpuParticleRun3*)s.particle_runs[fi].mapped);
     if (v.env.sky == Sky3::Cubemap)
         for (u32 k = 0; k < 6; ++k) block.sky_slots[k] = v.env.sky_faces[k].is_null() ? 0 : renderer_texture_slot(r, v.env.sky_faces[k]);
     memcpy(s.views[fi][vi].mapped, &block, sizeof block);

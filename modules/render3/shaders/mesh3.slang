@@ -422,11 +422,15 @@ float4 shade(MeshVaryings i, bool front) {
     float4 mr = map_texel(m.maps[1], i);
     float roughness = clamp(m.roughness * mr.g, 0.03, 1.0);
     float metallic = saturate(m.metallic * mr.b);
-    // A particle (3D slice 5) has no instance row (its row has the top bit): no point lights.
-    uint4 none4 = uint4(kR3Culled, kR3Culled, kR3Culled, kR3Culled);
-    bool no_row = i.row >= 0x80000000u;
+    // A particle (3D slice 5) has no instance row (its row is its run, with the top bit): its
+    // run's four for this view.
+    uint4 chosen = uint4(kR3Culled, kR3Culled, kR3Culled, kR3Culled);
+    if (i.row < 0x80000000u) chosen = gInstanceLights[i.row];
+#if defined(KV_R3_BLEND)
+    else if ((i.row & 0xC0000000u) == kR3ItemParticle) chosen = gParticleRuns[i.row & kR3ItemIndex].lights[min(v.sky_slots[1].w, 3u)];
+#endif
     if (debug != 0u) {
-        uint4 ch = no_row ? none4 : gInstanceLights[i.row];
+        uint4 ch = chosen;
         uint count = 0;
         for (uint k = 0; k < kR3LightsEach; ++k) if (ch[k] != kR3Culled) ++count; else break;
         float3 c = debug == 2u ? debug_show(n * 0.5 + 0.5)
@@ -443,7 +447,6 @@ float4 shade(MeshVaryings i, bool front) {
 
     float3 light = float3(0.0, 0.0, 0.0);
     for (uint k = 0; k < v.suns; ++k) light += brdf(n, view_dir, v.sun_dir[k].xyz, c_diff, f0, a) * v.sun_color[k].rgb;
-    uint4 chosen = no_row ? none4 : gInstanceLights[i.row];
     for (uint k = 0; k < kR3LightsEach; ++k) {
         uint idx = chosen[k];
         if (idx == kR3Culled) break;

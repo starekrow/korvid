@@ -81,7 +81,7 @@ struct GpuView3 {
     float4 fog;          // start, end, density, mode: 0 none, 1 linear, 2 exp, 3 exp2
     float4 sky_zenith, sky_horizon, sky_ground;
     float4 sky;          // sharpness, mode (0 none, 1 gradient, 2 cubemap), fogged, _
-    uint4  sky_slots[2]; // +x -x +y -y | +z -z, then the debug view (Debug3View), _
+    uint4  sky_slots[2]; // +x -x +y -y | +z -z, then the debug view (Debug3View), the view's index among the frame's (3D slice 5)
 };
 
 // A point light as the frame has it (interpolated, packed).
@@ -170,6 +170,7 @@ struct GpuParticleRun3 {
     float4 center;                        // xyz, radius
     float4 axis;                          // Axis: xyz, unit
     float4 pivot;                         // xy: the quad's center from the particle, in widths and lengths; z its soft distance (m)
+    uint4  lights[4];                     // each view's four point lights (kR3MaxViews), by the view's index (sky_slots[1].w)
 };
 static const uint kR3ItemParticle = 0x80000000u;
 static const uint kR3ItemGroup    = 0x40000000u;

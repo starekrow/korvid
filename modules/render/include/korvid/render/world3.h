@@ -86,8 +86,9 @@ struct GpuParticleRun3 {
     f32 center[4];                     // xyz, radius
     f32 axis[4];                       // Axis: xyz, unit; w unused
     f32 pivot[4];                      // xy: the quad's center from the particle, in widths and lengths; z its soft distance (m); w unused
+    u32 lights[kR3MaxViews][kR3LightsEach]; // each view's four point lights for its bounds (its light table's), kR3Culled past them
 };
-static_assert(sizeof(GpuParticleRun3) == 80, "std430 particle run");
+static_assert(sizeof(GpuParticleRun3) == 144, "std430 particle run");
 
 // A decal as the GPU reads it (3D slice 5): the box's world-to-local and local-to-world as three
 // rows of a 3x4 matrix each (local: the unit box, [-0.5, 0.5] each way), its uv rect, its color,
@@ -166,7 +167,7 @@ struct GpuView3 {
     f32 sky[4];            // sharpness, mode (Sky3), fogged (1), _
     u32 sky_slots[6];      // the cubemap's faces' texture slots (the backend's), +x -x +y -y +z -z
     u32 debug;             // the debug view (Debug3View)
-    u32 pad_;
+    u32 view_index;        // its place among the frame's views (3D slice 5: its particle runs' lights); the backend's to set
 };
 static_assert(sizeof(GpuView3) == 624, "std430 view");
 
@@ -401,6 +402,14 @@ void rw3_view_block(const RenderWorld3& w, const View3& v, f32 aspect, f32 alpha
 // tick), packed into `out` (up to `cap`): how many.
 u32  rw3_light_table(const RenderWorld3& w, f32 alpha, GpuLight3* out, u32 cap);
 u32  rw3_light_table(const RenderWorld3& w, const View3& v, f32 alpha, GpuLight3* out, u32 cap);
+// The four point lights of a light table that light a sphere most (cull3.slang's choose_lights):
+// each whose range reaches it, by its brightness over the square of its distance to the sphere,
+// best first; kR3Culled past them.
+void rw3_choose_lights(const GpuLight3* lights, u32 n, point3 center, f32 radius, u32 out[kR3LightsEach]);
+// Each particle run's four for view `vi`, from its light table, into `runs` (the world's runs as
+// the backend holds them) at lights[vi] (3D slice 5): smoke near a torch is lit by the torch. A
+// run of an unlit material takes none.
+void rw3_particle_lights(const RenderWorld3& w, u32 vi, const GpuLight3* lights, u32 n, GpuParticleRun3* runs);
 
 // Sets the views the next frames draw: at most kR3MaxViews (the rest logged and left out); a
 // debug view's exposure and tonemap made 1 and None; an over_previous view given the rect,

@@ -393,6 +393,20 @@ void test_world3_particles(kv::TestCtx& c) {
     runs[0].soft = -1.0f; // a soft distance below 0 is none
     rw3_particles(w, Span<const ParticleRun3>(runs, 2), Span<const Particle3>(parts, 3));
     KV_CHECK(c, w.soft_runs == 0 && w.particle_runs[0].pivot[2] == 0.0f);
+    // Point lights (milestone 5): a lit run takes the view's lights that reach it, brightest at
+    // its distance first, in the view's place; an unlit run (the default material) takes none.
+    KV_CHECK(c, w.particle_runs[0].lights[1][0] == kR3Culled && w.particle_runs[0].lights[0][3] == kR3Culled);
+    Material3Desc lit;
+    lit.unlit = false;
+    runs[0].material = rw3_material_create(w, lit);
+    rw3_particles(w, Span<const ParticleRun3>(runs, 2), Span<const Particle3>(parts, 3));
+    GpuLight3 table[3] = {};
+    const f32 at[3] = {5.0f, 1.0f, 2.0f}, range[3] = {0.0f, 0.0f, 1.0f};
+    for (u32 i = 0; i < 3; ++i) { table[i].position[0] = at[i]; table[i].position[3] = range[i]; table[i].color[0] = table[i].color[1] = table[i].color[2] = 1.0f; }
+    rw3_particle_lights(w, 1, table, 3, w.particle_runs.data);
+    const u32* l0 = w.particle_runs[0].lights[1];
+    KV_CHECK(c, l0[0] == 1 && l0[1] == 0 && l0[2] == kR3Culled && l0[3] == kR3Culled); // the third's range falls short
+    KV_CHECK(c, w.particle_runs[1].lights[1][0] == kR3Culled && w.particle_runs[0].lights[0][0] == kR3Culled);
     rw3_particles(w, Span<const ParticleRun3>(), Span<const Particle3>());
     KV_CHECK(c, w.soft_runs == 0 && w.particle_runs.len == 0);
     rw3_free(w);

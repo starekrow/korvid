@@ -684,7 +684,10 @@ Turned while it was built (milestone 4, its first part: the runtime, Dec 4):
       `Each`, against the same scene `Group`: about 2 ms of the GPU's frame (100,000 particles,
       65,536 of them drawn, 13.2 ms `Each` against 11.1 ms `Group`; 10,000, 0.5 ms; Dec 4,
       `docs/design/render3-notes.md`, "Particles"), so `Auto`'s split by blend stays the default.
-- [ ] Whether sample 0's depth is enough for decals' edges (above, 10): milestone 5.
+- [x] Whether sample 0's depth is enough for decals' edges (above, 10): the resolved depth is (the
+      samples' nearest where the device can), with the normal taken toward the nearer neighbour
+      each way; the derivatives' normal was not, leaving a bright rim at silhouettes (Dec 5,
+      `decals3`).
 - [x] The CPU renderer's blended pass at one fragment a pixel over four samples: it does not
       hold the measure; blended a sample at a time over the resolved opaque, it does (Dec 4,
       milestone 2).
@@ -770,4 +773,20 @@ Turned while it was built (milestone 5, its second part: the stencil and decals,
   a layer over the floor of a 2560 x 1440 target at four samples on the laptop's Radeon 780M,
   past the first's 1 ms (the split and its layer). orbit gains `--decals N`.
 - **Point lights on particles (TE8) are the third part.**
+
+Turned while it was built (milestone 5, its third part: point lights on particles, Dec 5):
+
+- **A run's four lights are chosen on the CPU**, not in the cull: the view's light table is made
+  there already, a run's bounds are the world's, and the cull never sees particles. Before each
+  view's cull the backend scores the table against each lit run's bounds as cull3 scores an
+  instance's (`rw3_choose_lights`, `rw3_particle_lights`) and writes the four into the run's row,
+  which keeps a place for each view (`GpuParticleRun3::lights`, 64 bytes more a run); the view
+  block carries its index (`GpuView3::view_index`, its last word, unused before). A run of an
+  unlit material is skipped. The cost is the runs times the view's lights, once a view.
+- **The fragment finds them by its row**, which part 1 made its run's: the debug view of the
+  lights counts them too. The CPU renderer gives each particle item its run's four.
+- **`particles3` gained an orange point light** at the lit puff's left, with a small bulb; its
+  references are made again on Vulkan and the CPU at both settings (FLIP mean 0.0020 between
+  them). Every other picture is byte for byte what it was.
+- **Milestone 5 is built.** What stays open for it is in "Open".
 

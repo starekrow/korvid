@@ -476,11 +476,16 @@ void cull(Cpu3& s, f32 alpha) {
         for (u32 j = a; j > 0 && (items[j].key < items[j - 1].key || (items[j].key == items[j - 1].key && items[j].b < items[j - 1].b)); --j) {
             Item t = items[j]; items[j] = items[j - 1]; items[j - 1] = t;
         }
+    // The particle runs' four point lights for this view (3D slice 5), as Vulkan's: kept in the
+    // runs' first view's place, which this renderer reads alone, a view at a time.
+    if (w.particle_runs.len) rw3_particle_lights(w, 0, s.lights.data, s.lights.len, w.particle_runs.data);
     for (u32 k = 0; k < nb; ++k) {
-        if (items[k].b >= instances) { // a particle's item: its code in the order, no lights
-            s.order.push(w.particle_items[items[k].b - instances]);
+        if (items[k].b >= instances) { // a particle's item: its code in the order, its run's lights
+            u32 code = w.particle_items[items[k].b - instances];
+            s.order.push(code);
             s.placed.push(affine3{});
-            for (u32 q = 0; q < kR3LightsEach; ++q) s.inst_lights.push(kR3Culled);
+            u32 run = (code & kR3ItemGroup) ? code & kR3ItemIndex : w.particles[code & kR3ItemIndex].run;
+            for (u32 q = 0; q < kR3LightsEach; ++q) s.inst_lights.push(w.particle_runs[run].lights[0][q]);
             continue;
         }
         u32 i = w.blended[items[k].b];
@@ -506,7 +511,7 @@ vec3 oct_decode(const i16 e[2]) {
 
 // A particle item's quads (3D slice 5), as mesh3.slang's particle_vertex makes them: each in the
 // view's plane turned by its rotation, or along its velocity on the screen; its flipbook cell;
-// its color; a normal toward the camera. `k` its place in the order (for its lights: none).
+// its color; a normal toward the camera. `k` its place in the order (for its lights: its run's, chosen in the cull).
 void particle_quads(Renderer* r, Cpu3& s, u32 k, u32 code, bool fast) {
     RenderWorld3& w = s.world;
     u32 first, count;

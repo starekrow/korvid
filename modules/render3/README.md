@@ -100,7 +100,10 @@ draws pass writes six vertices an item, or six a particle of a group, which the 
 stage makes into quads facing the camera or stretched along their velocity, with their flipbook
 cell's uv. The CPU renderer keys, sorts and draws them alike. A run with a soft distance
 (`ParticleRun3::soft`, meters) fades its quads out where they near the opaque behind them, by
-their gap along the view's forward axis to the opaque depth at the pixel: soft particles.
+their gap along the view's forward axis to the opaque depth at the pixel: soft particles. A lit
+run takes the ambient, the suns and four point lights: those of the view's table that light its
+bounds most, chosen by the backend before the view's cull (`rw3_particle_lights`, the cull's
+scoring) and kept in the run's row, a place a view (`GpuView3::view_index`).
 
 **Decals** (3D slice 5). `renderer3_decals` hands over the frame's decals (`RenderDecal3`,
 which decal3 sends): boxes that project a texture down their -y onto the opaque surfaces inside
