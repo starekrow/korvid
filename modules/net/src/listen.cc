@@ -4,6 +4,10 @@
 // an arrival for the pump to begin a request of its own and complete onto the listener's
 // owner's list. At `waiting` arrivals not yet taken the listener's sockets are left out of
 // the wait, and the OS's backlog holds the rest, until a taken arrival pokes it.
+//
+// A TLS listener's connections shake hands first (conn.cc, handshake()) and arrive when
+// that ends; those under way count against `waiting`, and at most kNetHandshakesAtOnce at
+// once. Closing the listener drops them.
 #include "net_internal.h"
 #include "korvid/core/atomic.h"
 #include "korvid/core/format.h"
@@ -30,6 +34,19 @@ void post(Array<NetDone>& out, Handle h, IoStatus status, i32 err, NetListen* l,
 
 } // namespace
 
+void net_listen_arrival(NetState& s, Array<NetDone>& out, NetListen* l, NetConn* c) {
+    atomic_add_fetch(&l->untaken, 1u, MO_RELAXED);
+    atomic_add_fetch(&l->accepted, (u64)1, MO_RELAXED);
+    atomic_add_fetch(&s.stats.accepted, (u64)1, MO_RELAXED);
+    post(out, Handle{}, IoStatus::Done, 0, l, c->stream, true);
+    s.wake_loop = true;
+}
+
+bool net_listen_full(NetListen* l) {
+    u32 shaking = atomic_load(&l->handshaking, MO_RELAXED);
+    return atomic_load(&l->untaken, MO_ACQUIRE) + shaking >= l->waiting_limit || shaking >= kNetHandshakesAtOnce;
+}
+
 void net_listen_free(NetListen* l) {
     l->l.close();
     l->~NetListen();
@@ -46,7 +63,19 @@ void net_listen_begin(NetState& s, Array<NetDone>& out, Handle h, const NetListe
     l->in_limit = cmd.in_limit;
     l->out_limit = cmd.out_limit;
     l->l.backlog = cmd.backlog;
+    l->handshake_seconds = cmd.handshake_seconds > 0.0 ? cmd.handshake_seconds : 10.0;
     i32 err = 0;
+    if (cmd.tls) {
+        char what[64];
+        format(what, sizeof what, "listen at port %u", cmd.at.family != NetFamily::None ? cmd.at.port : cmd.port);
+        const NetTls* kept = nullptr;
+        l->tls_ctx = net_tls_context(s, cmd.tls, &kept, &l->tls_b, what, &err);
+        if (!l->tls_ctx) {
+            post(out, h, IoStatus::Failed, err, nullptr, nullptr, false);
+            net_listen_free(l);
+            return;
+        }
+    }
     bool ok = cmd.at.family != NetFamily::None ? l->l.open(cmd.at, &err) : l->l.open(cmd.port, cmd.scope, &err);
     if (!ok) {
         KV_INFO("net", "listen at port %u: %s", cmd.at.family != NetFamily::None ? cmd.at.port : cmd.port, os_error_text(err));
@@ -65,6 +94,7 @@ void net_listens_serve(NetState& s, Array<NetDone>& out, bool all) {
     for (u32 i = 0; i < s.listens.len;) {
         NetListen* l = s.listens[i];
         if (l->closed) {
+            net_conns_drop_handshakes(s, l); // nobody's yet: they go with it
             // Out of the thread's list; freed by the pump, after any arrival posted before this.
             s.listens[i] = s.listens.last();
             s.listens.pop();
@@ -78,17 +108,13 @@ void net_listens_serve(NetState& s, Array<NetDone>& out, bool all) {
         bool poked = atomic_exchange(&l->poked, 0u, MO_RELAXED) != 0;
         if (!all && !poked && !l->ready) continue;
         l->ready = 0;
-        while (atomic_load(&l->untaken, MO_ACQUIRE) < l->waiting_limit) {
+        while (!net_listen_full(l)) {
             NetAddr peer;
             Handle fd = l->l.accept(&peer);
             if (!os_handle_open(fd)) break;
             NetConn* c = net_conn_accepted(s, fd, peer, l);
-            if (!c) continue; // no memory for its stream: turned away
-            atomic_add_fetch(&l->untaken, 1u, MO_RELAXED);
-            atomic_add_fetch(&l->accepted, (u64)1, MO_RELAXED);
-            atomic_add_fetch(&s.stats.accepted, (u64)1, MO_RELAXED);
-            post(out, Handle{}, IoStatus::Done, 0, l, c->stream, true);
-            s.wake_loop = true;
+            if (!c) continue; // no memory for its stream, or its TLS would not start: turned away
+            if (c->state == NetConnState::Up) net_listen_arrival(s, out, l, c); // else when its handshake ends
         }
     }
 }

@@ -55,6 +55,15 @@ enum : i32 {
 
     Own          = 1 << 20,      // where Err's own begin: no errno is behind what follows
     NoName       = Own + 1,      // no such host: the name does not exist, or has no address of the family asked for
+    // TLS (net, net_tls): what failed in a secure connection, the same on every OS.
+    NoTls        = Own + 2,      // no TLS here: the system library missing (Linux), or net_tls not linked
+    TlsUntrusted = Own + 3,      // no path from the peer's certificate to a trusted root
+    TlsExpired   = Own + 4,      // a certificate in the chain is expired, or not valid yet
+    TlsName      = Own + 5,      // the certificate is for another name
+    TlsPin       = Own + 6,      // no key in the chain is one of the pins
+    TlsIdentity  = Own + 7,      // the peer refused this end's certificate, or wanted one and had none
+    TlsProtocol  = Own + 8,      // the peer is not speaking TLS, or broke it: a bad record, no version in common
+    TlsTruncated = Own + 9,      // the connection ended without TLS's close: what came may be cut short
 };
 } // namespace Err
 

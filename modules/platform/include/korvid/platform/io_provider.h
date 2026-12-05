@@ -69,7 +69,9 @@ struct IoStream;
 struct IoStreamOps {
     // The holder's thread: something for the backend to do. Bytes in an `out` that was
     // empty, room in an `in` the backend found full (io_stream_in_full), shut_write, close.
-    // Never after the backend released the stream.
+    // Not after the backend has released the stream, but it may run while the backend
+    // releases it: touch nothing the backend frees after its release (the stream's `user`
+    // included). Wake the backend; it learns which stream with io_stream_take_poke.
     void (*poke)(void* user, IoStream* s) = nullptr;
     // The holder's thread: the handle's description past "platform.stream#n:g ".
     int  (*describe)(void* user, const IoStream* s, char* out, u32 cap) = nullptr;
@@ -116,7 +118,12 @@ void      io_stream_out_consume(IoStream* s, u32 n);
 // The backend's thread. The far end's end, in order: read gives -1 once `in` is empty.
 // A failure: read gives -1 at once, write false, and the error is the stream's.
 void      io_stream_end(IoStream* s);
+// The backend's thread: whether the holder has poked this stream since the last take.
+bool      io_stream_take_poke(IoStream* s);
 void      io_stream_fail(IoStream* s, i32 err);
+// A failure in order (net slice 3: TLS's errors after good bytes, a cut with no close):
+// read gives what is queued, then -1; write is refused at once; the error is the stream's.
+void      io_stream_fail_in_order(IoStream* s, i32 err);
 // Any thread: what the holder has said (kIoStreamShut, kIoStreamClosed).
 u32       io_stream_holder(const IoStream* s);
 // The backend's: its part is over. The stream is freed now if the holder has closed it,

@@ -63,6 +63,41 @@ Handle net_lookup(IoQueue& q, const NetLookupRequest& req);
 // for a completion that is not a lookup's Done. The bytes are still the taker's to free.
 bool   net_lookup_result(const IoCompletion& c, NetAddrs* out);
 
+// ---- TLS (net slice 3) -----------------------------------------------------------------------
+// What a caller says about a secure connection, on a connect or a listen (`tls`), and
+// nothing more: the OS's TLS does the rest (net_tls: OpenSSL on Linux, SChannel on
+// Windows). Null `tls` is plain TCP. A request copies its NetTls, every span with it, so the
+// caller's may go when the call returns. TLS 1.2 is the floor, 1.3 where both ends have it;
+// nothing lowers it. The name is always checked. A program that asks for TLS names net_tls
+// in its deps; without it the request fails Err::NoTls with a log line that says so.
+// Revocation is not checked yet, on any OS (net slice 3, Decided 3); a check beside the
+// connection comes after HTTP (that PRD's "Revocation, later").
+enum class NetTrust : u8 {
+    System,      // the OS's roots
+    SystemAnd,   // the OS's roots, and `roots`
+    Only,        // `roots` alone: a private authority, a test's
+#if KV_DEV
+    None,        // nothing checked, a warning on every connection: dev and debug only, never in ship
+#endif
+};
+// This end's certificate and key: a client's for mutual TLS, a listener's always.
+struct NetIdentity {
+    Span<const u8> pkcs12;              // a PKCS#12 blob, with
+    const char*    password = nullptr;  //   its password; or
+    const char*    stored   = nullptr;  // one the OS holds: a thumbprint in Windows' "MY" store. Not on Linux
+};
+struct NetTls {
+    const char*    server_name = nullptr;  // null: the host connected to. Sent as SNI and checked; never sent for an address
+    NetTrust       trust = NetTrust::System;
+    Span<const u8> roots;                  // PEM, for SystemAnd and Only
+    Span<const u8> pins;                   // SHA-256 of a SubjectPublicKeyInfo, 32 bytes each: the verified chain must hold one
+    NetIdentity    identity;
+    const char*    alpn = nullptr;         // protocols offered (a client) or accepted, in order (a listener); comma separated
+    bool           require_peer = false;   // a listener's: a client must present a certificate chaining to `roots`
+};
+// Which TLS backend is installed ("openssl", "schannel"), or null: none (net_tls not linked).
+const char* net_tls_backend_name();
+
 // ---- Connections (N16, N17) ---------------------------------------------------------------
 // A connection is a stream of the queue's (io.h: read, write, room, unsent, shut_write,
 // close, stream_info): the completion's `made`. Both its queues are made by the net thread
@@ -80,6 +115,7 @@ struct NetConnectRequest {
     f64         seconds  = 30.0;      // the whole connect: then Err::TimedOut
     u32         in_limit = 256 * 1024, out_limit = 256 * 1024;
     bool        nodelay  = true;
+    const NetTls* tls    = nullptr;   // null: plain TCP. Copied. The handshake is inside `seconds`
     IoPriority  priority = IoPriority::Normal;
     u64         user     = 0;
     const void* owner    = nullptr;   // the request's, and its stream's: drain closes it
@@ -93,6 +129,11 @@ struct NetConnectRequest {
 // all of it: the OS's own never ends a connect. A failure is one log line naming each
 // address and what it said; the completion's error is the last attempt's, Err::TimedOut
 // at the deadline, or the lookup's. A cancel closes every attempt.
+//
+// With `tls`, the winner then shakes hands, and the connect completes when that ends: the
+// holder never has a stream whose handshake might still fail. A handshake's failure is the
+// connect's (one of Err's Tls names, or NoTls), not a reason to try the next address. The
+// stream's limits count plaintext, which is what the holder reads and writes.
 Handle net_connect(IoQueue& q, const NetConnectRequest& req);
 
 // What only a socket can say (stream_info has the rest): where it went and from where,
@@ -101,6 +142,13 @@ struct NetConnInfo {
     NetAddr peer, local;
     f64     lookup_seconds = 0.0, connect_seconds = 0.0;
     char    host[256] = {};  // as asked, or the address
+    // TLS's, when the connection has it (tls_version 0: plain).
+    f64     handshake_seconds = 0.0;
+    u16     tls_version = 0;        // 0x0303 for 1.2, 0x0304 for 1.3
+    char    cipher[48] = {};        // "TLS_AES_128_GCM_SHA256"
+    char    alpn[32] = {};          // the protocol agreed, or empty
+    u8      peer_sha256[32] = {};   // of the peer's certificate (DER); zero without one
+    char    server_name[256] = {};  // sent as SNI and checked (ASCII); empty for an address
 };
 bool net_conn_info(IoQueue& q, Handle stream, NetConnInfo* out);
 // TCP_NODELAY, which a connection has unless its request said otherwise.
@@ -113,6 +161,11 @@ void net_set_nodelay(IoQueue& q, Handle stream, bool on);
 // connection arrives as a completion of its own on the listener's owner's list: `made` its
 // stream, `user` the listener's. Bounded: with `waiting` connections accepted and not yet
 // taken (reaped) the thread stops accepting, and the OS's backlog holds the rest.
+//
+// With `tls`, a connection arrives when its handshake has ended; until then it is the
+// thread's and nobody's request. A failed handshake is a log line and a count, nothing on
+// the owner's list; one not done in `handshake_seconds` is closed. At most 32 shake hands
+// at once (net slice 3, Decided 6), and those count against `waiting` too.
 struct NetListenRequest {
     u16         port     = 0;                    // 0: the OS picks (the info says which)
     NetScope    scope    = NetScope::Loopback;   // both families at one port
@@ -120,6 +173,8 @@ struct NetListenRequest {
     u32         backlog  = 64;                   // the OS's
     u32         waiting  = 16;                   // accepted and not yet taken, at which the thread stops accepting
     u32         in_limit = 256 * 1024, out_limit = 256 * 1024; // each connection's stream
+    const NetTls* tls    = nullptr;              // null: plain TCP. Copied
+    f64         handshake_seconds = 10.0;        // a connection's handshake, then it is closed
     u64         user     = 0;                    // the listener's request's, and each connection's
     const void* owner    = nullptr;              // the listener's and its connections': drain closes them
 };
@@ -128,8 +183,10 @@ struct NetListenerInfo {
     u16     port = 0;
     u8      families = 0;    // kNetV4, kNetV6
     NetAddr at[2];           // where each family's socket is bound
-    u64     accepted = 0;    // so far
+    u64     accepted = 0;    // so far (with TLS: whose handshake ended)
     u32     waiting = 0;     // accepted, not yet taken
+    u32     handshaking = 0; // TLS: accepted, the handshake under way
+    u64     handshakes_failed = 0;
 };
 bool net_listener_info(IoQueue& q, Handle listener, NetListenerInfo* out);
 // The listener closed: no more connections; those accepted stay their owner's. The handle
@@ -146,6 +203,7 @@ struct NetStats {
     u64  lookups = 0, lookups_failed = 0, lookups_cancelled = 0, lookups_waiting = 0, lookups_running = 0;
     u64  connects = 0, connects_failed = 0, conns_open = 0;
     u64  listeners = 0, accepted = 0;
+    u64  handshakes = 0, handshakes_failed = 0;  // TLS, both ends
     u64  bytes_in = 0, bytes_out = 0;   // moved by the thread
     u64  requests     = 0;     // begun
     u64  completed    = 0;     // completed through the pump

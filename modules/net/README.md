@@ -100,6 +100,16 @@ sleeps and time; the main thread's wakes of it and its pumps, and how many of th
 anything to collect; lookups, connects, bytes, refusals). Nothing is writable. The main
 thread keeps the records it reads; the rest are the thread's atomics.
 
+**TLS** (net slice 3). A connect or a listen with `tls` set has a filter between its socket
+and its stream's rings: the socket fills a ciphertext buffer, the filter turns it into
+plaintext in the inbound ring and the outbound ring's plaintext into ciphertext, all on
+the thread. The handshake is a state of the connection after the connect: a connect
+completes when the handshake ends, and a listener's connection arrives only then, so a
+holder never has a stream whose handshake might still fail. The filter is a backend's
+(`korvid/net/tls_backend.h`), installed by [net_tls](../net_tls/README.md); without it a
+request with `tls` fails `Err::NoTls`. A request copies its `NetTls`; the thread keeps one
+backend context for each distinct one.
+
 **Inline.** `NetBackend::Inline` has no thread: each pump does one pass of the thread's
 work without waiting. For a test that wants an order; every test of the module runs both
 ways. It is also what the module does where the thread cannot start, and a warning says
@@ -156,6 +166,15 @@ state.listen = net_listen(*io, r);     // its completion: made is the listener, 
 //     if (c.request != state.listen && c.status == IoStatus::Done) add_session(c.made);
 ```
 
+**Ask for TLS** (with [net_tls](../net_tls/README.md) linked; its backends are being built):
+
+```cpp
+NetTls tls;                    // the system's roots; the name is always checked
+NetConnectRequest r;
+r.host = "example.com"; r.port = 443; r.tls = &tls; r.owner = &state;
+state.connect = net_connect(*io, r);   // completes once the handshake has ended
+```
+
 **A tool's own queue**: `net_attach(q, nullptr)` after `q.init`, `net_detach(q)` before
 `q.free()` (or let `free` stop it).
 
@@ -175,16 +194,28 @@ Header `korvid/net/net.h`:
 | `net_attach(q, storage, max_conns, backend)`, `net_detach(q)`, `net_attached(q)` | functions | net on a tool's own queue; false if it is there already or the queue has no room for a provider |
 | `NetLookupRequest` | record | `host` (copied; a name as people write it, or a literal), `port`, `only` (a family, or `None`), `seconds` (10), `alloc`, `priority`, `user`, `owner` |
 | `net_lookup(q, req)`, `net_lookup_result(c, &addrs)` | functions | a lookup's request; its answer from a Done completion's bytes |
-| `NetConnectRequest` | record | `host` (a name or a literal) and `port`, or `to`; `seconds` (30: the lookup and every attempt), `in_limit`, `out_limit` (256 KiB each), `nodelay` (true), `priority`, `user`, `owner` (the stream's too) |
+| `NetConnectRequest` | record | `host` (a name or a literal) and `port`, or `to`; `seconds` (30: the lookup, every attempt and the handshake), `in_limit`, `out_limit` (256 KiB each), `nodelay` (true), `tls` (null: plain; copied), `priority`, `user`, `owner` (the stream's too) |
 | `net_connect(q, req)` | function | a connect's request, by name with RFC 8305's race; its completion's `made` is the stream |
 | `NetStream`, `net_connect_now(host, port, &stream, seconds, &err)` | record, function | connect by name, waiting, on the caller's thread: `is_open()`, `ended()`, `error()`, `read(buf, cap, seconds)`, `write_now(data, size, seconds)`, `shut_write(seconds)`, `close()`, `peer()`, `local()`, `sock` |
-| `NetConnInfo`, `net_conn_info(q, stream, &info)` | record, function | `peer`, `local`, `lookup_seconds`, `connect_seconds`, `host` |
+| `NetConnInfo`, `net_conn_info(q, stream, &info)` | record, function | `peer`, `local`, `lookup_seconds`, `connect_seconds`, `host`; TLS's `handshake_seconds`, `tls_version`, `cipher`, `alpn`, `peer_sha256`, `server_name` |
 | `net_set_nodelay(q, stream, on)` | function | TCP_NODELAY, on unless the request said otherwise; done by the thread |
-| `NetListenRequest` | record | `port` (0: the OS picks) and `scope`, or `at`; `backlog` (64), `waiting` (16), `in_limit`, `out_limit` (each connection's), `user`, `owner` |
+| `NetListenRequest` | record | `port` (0: the OS picks) and `scope`, or `at`; `backlog` (64), `waiting` (16), `in_limit`, `out_limit` (each connection's), `tls` (copied), `handshake_seconds` (10), `user`, `owner` |
 | `net_listen(q, req)`, `net_close_listener(q, listener)` | functions | a listen's request (its `made` is the listener); closed, stale at once |
-| `NetListenerInfo`, `net_listener_info(q, listener, &info)` | record, function | `port`, `families`, `at[2]`, `accepted`, `waiting` |
-| `NetStats`, `net_stats(q, &stats)` | record, function | `thread`, `passes`, `sleeps`, `busy_seconds`, `main_wakes`, `lookups`, `lookups_failed`, `lookups_cancelled`, `lookups_waiting`, `lookups_running`, `connects`, `connects_failed`, `conns_open`, `listeners`, `accepted`, `bytes_in`, `bytes_out`, `requests`, `completed` |
+| `NetListenerInfo`, `net_listener_info(q, listener, &info)` | record, function | `port`, `families`, `at[2]`, `accepted`, `waiting`, `handshaking`, `handshakes_failed` |
+| `NetStats`, `net_stats(q, &stats)` | record, function | `thread`, `passes`, `sleeps`, `busy_seconds`, `main_wakes`, `lookups`, `lookups_failed`, `lookups_cancelled`, `lookups_waiting`, `lookups_running`, `connects`, `connects_failed`, `conns_open`, `listeners`, `accepted`, `handshakes`, `handshakes_failed`, `bytes_in`, `bytes_out`, `requests`, `completed` |
+| `NetTls`, `NetTrust`, `NetIdentity` | records, enum | what a caller says about TLS: `server_name`, `trust` (`System`, `SystemAnd`, `Only`; `None` in dev and debug only), `roots` (PEM), `pins` (SPKI SHA-256), `identity` (`pkcs12` and `password`, or `stored`), `alpn`, `require_peer` |
+| `net_tls_backend_name()` | function | the TLS backend installed ("openssl", "schannel"), or null |
 | `NetSeams` (`answer`, `attempt`, `user`), `net_set_seams(q, seams)` | record, function | tests: a lookup's answer given by the test, on the net thread, held back `*after` seconds; an address made silent, or failing after a time |
+
+Header `korvid/net/tls_backend.h`, for a TLS backend (net_tls) and tests:
+
+| name | kind | what |
+|---|---|---|
+| `NetTlsBackend` | record | `name`; `context(tls, server, &err)`, `context_free`, `begin(ctx, name, peer, server, &err)`, `step(session, io, &flags)`, `info(session, &info)`, `end(session)` |
+| `NetTlsIo` | record | one step's buffers: `cin`, `cout` (ciphertext), `pin`, `pout` (plaintext), each with its length and what was used or made; `sock_end`, `shut` |
+| `kNetTlsUp`, `kNetTlsPeerEnd`, `kNetTlsShutSent` | constants | what a step says: the handshake ended, the peer's close came, this end's close is out |
+| `net_tls_use(backend)`, `net_tls_backend()` | functions | install a backend (net_tls's startup; null: none), and the one installed |
+| `net_tls_every_connection(on)`, `net_tls_every_connection()` | functions | tests: every connection and listener through the installed filter |
 
 The scripted peer the tests talk to is a module of its own, [net_peer](../net_peer/README.md),
 so no program links it.
@@ -212,6 +243,14 @@ so no program links it.
 - **The soak** (`KV_FUZZ_SECONDS=N net_tests`) runs random peers, faults, connects, writes,
   cancels, closes and drains, checking every byte and every completion; the seed is printed
   and `KV_FUZZ_SEED` runs one again.
+- **A TLS error after good bytes fails the stream in order**: the holder reads what came
+  first, then -1 with the error (`Err::TlsTruncated` for a cut with no TLS close). A socket's
+  error is at once, as on a plain stream.
+- **A TLS listener's connections shaking hands count against `waiting`**, and at most 32 at
+  once shake hands; one not done in `handshake_seconds` is closed and counted, never seen by
+  the owner. Closing the listener drops them.
+- **Every test of the module runs twice**: as written, then with every connection through
+  an identity filter (`net_tls_every_connection`), which must change nothing.
 - **A listener's connections are requests of the provider's**: with many accepted and never
   reaped, the provider's count (connections and listeners, and 64 more) refuses the next,
   which is closed at once.
@@ -222,6 +261,7 @@ so no program links it.
   to one address, waiting: `net_connect_now(addr, &sock, ...)` there too.
 - **Sockets polled by their owner**: `NetSocket`, `NetListener` in `platform`.
 - **Names beyond ASCII's tables**: link `idna_small` or `idna_full` beside it.
+- **TLS itself**: [net_tls](../net_tls/README.md), which installs the OS's backend.
 
 ## Seen in
 

@@ -483,6 +483,40 @@ void test_io_stream(TestCtx& c) {
         KV_CHECK(c, !q.stream_info(s, &info));
         q.free();
     }
+    // A failure in order (net slice 3): what was queued is read first, then -1 and the error;
+    // writes are refused from the failure on; a failure after it changes nothing.
+    {
+        IoQueue q;
+        KV_CHECK(c, q.init(mem_general(), 8, IoBackend::Sync));
+        Backend b;
+        IoStreamOps ops;
+        b.ops = ops;
+        IoStream* raw = io_stream_make(64, 100, &b.ops, &b, nullptr);
+        Handle s = io_stream_adopt(q, raw, nullptr);
+        bool empty = false;
+        KV_CHECK(c, io_stream_fill(raw, "hello", 5, &empty) == 5);
+        io_stream_fail_in_order(raw, Err::TlsTruncated);
+        io_stream_fail(raw, Err::Reset);
+        IoStreamInfo info;
+        KV_CHECK(c, q.stream_info(s, &info) && info.closed && info.error == Err::TlsTruncated && info.in_queued == 5); // the first error stays
+        KV_CHECK(c, !q.write(s, "x", 1) && q.room(s) == 0);
+        u8 got[8];
+        KV_CHECK(c, q.read(s, got, sizeof got) == -1); // the later io_stream_fail is at once
+        io_stream_release(raw);
+        q.close(s);
+
+        raw = io_stream_make(64, 100, &b.ops, &b, nullptr);
+        s = io_stream_adopt(q, raw, nullptr);
+        KV_CHECK(c, io_stream_fill(raw, "hello", 5, &empty) == 5);
+        io_stream_fail_in_order(raw, Err::TlsTruncated);
+        KV_CHECK(c, q.read(s, got, sizeof got) == 5 && !memcmp(got, "hello", 5));
+        KV_CHECK(c, q.read(s, got, sizeof got) == -1);
+        KV_CHECK(c, q.stream_info(s, &info) && info.closed && info.error == Err::TlsTruncated && !info.ended);
+        io_stream_release(raw);
+        KV_CHECK(c, q.stream_info(s, &info) && info.error == Err::TlsTruncated); // the release does not change it
+        q.close(s);
+        q.free();
+    }
 }
 
 void test_net_wait_many(TestCtx& c) {

@@ -512,7 +512,8 @@ Header `korvid/platform/io_provider.h`:
 | `io_stream_in_room`, `io_stream_fill(s, data, size, &was_empty)`, `io_stream_in_span(s, &data)`, `io_stream_in_commit(s, n, &was_empty)`, `io_stream_in_full` | functions | the backend fills the holder's queue, by copy or straight into the ring; stops at full, told by a poke when room comes |
 | `io_stream_is(s, &ops)` | function | whether a stream is one made with these ops: a backend's own |
 | `io_stream_out_queued`, `io_stream_out_peek(s, &data)`, `io_stream_out_consume(s, n)`, `io_stream_out_idle` | functions | the backend drains the holder's writes; waits, told by a poke when bytes come |
-| `io_stream_end(s)`, `io_stream_fail(s, err)`, `io_stream_holder(s)` | functions | the far end's end, a failure, and what the holder said |
+| `io_stream_end(s)`, `io_stream_fail(s, err)`, `io_stream_fail_in_order(s, err)`, `io_stream_holder(s)` | functions | the far end's end, a failure (read -1 at once), a failure after what is queued is read (TLS's), and what the holder said |
+| `io_stream_take_poke(s)` | function | the backend's: whether the holder poked this stream since the last take (a poke itself may touch nothing the backend frees) |
 | `io_stream_adopt(q, s, owner)`, `io_stream_of(q, h)` | functions | the main thread's: the holder's handle (a completion's `made`); the stream behind one |
 
 Header `korvid/platform/paths.h`:
