@@ -34,6 +34,9 @@
 // pad or I J K L and U, each half a camera of its own, a click the hero's whose half it is in.
 // Tab shows the minimap, a third camera from straight above in the top right corner, on which
 // each hero is an icon (billboard3) on a view mask bit only the minimap sees.
+// The torches burn, and Q (or a pad's West) throws a firebolt: a sim row flying straight, cast
+// against the world each tick; where it lands, sparks and a scorch, which the sim never reads.
+// The effects are Effekseer's samples standing in (assets/fx/SAMPLES.md), played fitted.
 #include "korvid/warren/module.h"
 #include "korvid/anim3/anim3.h"
 #include "korvid/asset/scope.h"
@@ -59,6 +62,7 @@
 #include "korvid/mesh3/shapes.h"
 #include "korvid/model3/model3.h"
 #include "korvid/nav3/nav3.h"
+#include "korvid/particle3/module.h"
 #include "korvid/platform_hid/actions.h"
 #include "korvid/platform_hid/values.h"
 #include "korvid/render/renderer.h"
@@ -80,6 +84,14 @@ struct Walker {
     f32  heading = 0.0f; // radians about +y: the way it faces
 };
 
+// A firebolt in flight (3D slice 5): sim state, hashed. It flies straight until it meets the
+// level, a body or a prop, or its time runs out.
+struct Bolt {
+    vec3 velocity;       // meters a second
+    f32  life = 0.0f;    // seconds left
+    u32  hero = 0;       // who threw it: it flies through them
+};
+
 namespace {
 
 constexpr f32 kSpeed   = 3.5f;  // meters a second
@@ -95,6 +107,8 @@ constexpr u32 kHeroes = 2; // --two: a second hero, on the right half of the win
 // icons are on it alone).
 constexpr u32 kMaskMap = 1u << 8;
 constexpr color kDark{0.02f, 0.02f, 0.03f, 1.0f};
+constexpr u32 kBolts = 16;
+constexpr f32 kBoltSpeed = 12.0f, kBoltLife = 1.5f, kBoltRadius = 0.15f, kThrowWait = 0.45f; // m/s, s, m, s
 
 // The levels: a name to ask for, and the cooked level; its navmesh is beside it (.nok).
 constinit const LevelDesc k_levels[] = {
@@ -175,6 +189,17 @@ struct Game {
     bool   no_fx = false;              // --no-fx: no decals (blob shadows, scorches) and no particles
     bool   map_on = false;             // the minimap (Tab), on from the start with --two
     Handle icon_material;              // the heroes' icons on the minimap: a sprite material
+    u32    throw_wait[kHeroes] = {};   // ticks before a hero can throw again
+    // The effects (3D slice 5): loaded from the .efkefc files' cooks, and played as copies made
+    // to fit once those are in (fitted): the torch and the bolt looping, the impact once.
+    Handle fx_torch_src, fx_bolt_src, fx_impact_src;
+    Handle fx_torch, fx_bolt, fx_impact;
+    Handle scorch;                     // the scorch mark's texture
+    // Where bolts landed since the last frame, for the frame to put sparks and a scorch there.
+    // Written by the sim, drained by warren.fx: nothing of it is read back.
+    struct Landed { point3 at; vec3 normal; };
+    Array<Landed> landed;
+    u32    landings = 0;               // every landing's serial: its sparks' seed, its scorch's turn
     Handle nav;                        // the level's navmesh
     Span<const DemoStep> round;        // the demo's round of this level
     u32    demo_stop = 0;              // the demo's next click
@@ -210,6 +235,8 @@ constinit const InputActionDesc k_actions[] = {
     {"move2", ActionKind::Axis2, "keys I K J L"},
     {"swing2", ActionKind::Button, "key U"},
     {"map", ActionKind::Button, "key Tab"},
+    {"throw", ActionKind::Button, "key Q, pad West"},
+    {"throw2", ActionKind::Button, "key O"},
 };
 constinit const InputActionDesc k_actions_two[] = {
     {"move", ActionKind::Axis2, "keys Up Down Left Right, keys W S A D"},
@@ -218,9 +245,12 @@ constinit const InputActionDesc k_actions_two[] = {
     {"move2", ActionKind::Axis2, "keys I K J L, stick left, dpad"},
     {"swing2", ActionKind::Button, "key U, pad South"},
     {"map", ActionKind::Button, "key Tab"},
+    {"throw", ActionKind::Button, "key Q"},
+    {"throw2", ActionKind::Button, "key O, pad West"},
 };
 constexpr const char* k_move[kHeroes] = {"move", "move2"};
 constexpr const char* k_swing[kHeroes] = {"swing", "swing2"};
+constexpr const char* k_throw[kHeroes] = {"throw", "throw2"};
 constexpr color k_hero_color[kHeroes] = {{1.0f, 0.8f, 0.25f, 1.0f}, {0.35f, 0.7f, 1.0f, 1.0f}};
 
 // The route from `from` to `to`, by the navmesh; none if there is no way.
@@ -272,6 +302,62 @@ void animate(KTable& table, Handle h, const Game& g, bool swing) {
     if (want == g.clip_walk) a->rate = clampf(speed / kWalkPace, 0.6f, 1.6f);
     else if (want == g.clip_run) a->rate = clampf(speed / kRunPace, 0.75f, 1.4f);
     else a->rate = 1.0f;
+}
+
+// A hero throws a firebolt (3D slice 5): from its hand, toward what is under the pointer when
+// the pointer is over its view (the ray cast against the world), else the way it faces; it
+// turns to face its throw. False when the bolts' table is full.
+bool throw_bolt(TickContext& ctx, Game& g, u32 h, const Pointer3* pointer) {
+    KTable& players = *ctx.write_ktable("warren.player");
+    Transform3* at = players.get<Transform3>(g.player[h]);
+    Walker* w = players.get<Walker>(g.player[h]);
+    if (!at || !w) return false;
+    vec3 ahead{-sin(w->heading), 0.0f, -cos(w->heading)};
+    point3 hand = at->position + vec3{0.0f, 0.35f, 0.0f} + ahead * 0.45f;
+    vec3 way = ahead;
+    if (pointer && pointer->over > 0.0f) {
+        Hit3 aim = collision3_ray(ctx, pointer->ray, 200.0f, L_WORLD | L_PROP | L_LIFT | L_BODY | L_PLAYER, g.player[h]);
+        vec3 to = aim.hit ? aim.point - hand : vec3{};
+        if (to.x * to.x + to.z * to.z > 0.5f * 0.5f) way = normalize(to);
+    }
+    KTable& bolts = *ctx.write_ktable("warren.bolt");
+    Bolt b;
+    b.velocity = way * kBoltSpeed;
+    b.life = kBoltLife;
+    b.hero = h;
+    if (bolts.spawn(transform3_at(hand), b).is_null()) return false;
+    if (way.x != 0.0f || way.z != 0.0f) {
+        w->heading = atan2(-way.x, -way.z);
+        at->rotation = quat_axis_angle(vec3_y(), w->heading);
+    }
+    g.throw_wait[h] = (u32)(kThrowWait / (f32)ctx.dt + 0.5f);
+    return true;
+}
+
+// The bolts fly: each a sphere cast along its tick's way against the level, the bodies, the
+// props and the lift (not its thrower). Where it meets something it lands: gone, and the place
+// kept for the frame's sparks and scorch. Out of time, it is gone.
+void fly_bolts(TickContext& ctx, Game& g) {
+    KTable& bolts = *ctx.write_ktable("warren.bolt");
+    f32 dt = (f32)ctx.dt;
+    for (u32 i = 0; i < bolts.rows(); ++i) {
+        if (!bolts.is_alive(i)) continue;
+        Handle h = bolts.handle_at(i);
+        Transform3* t = bolts.get<Transform3>(h);
+        Bolt* b = bolts.get<Bolt>(h);
+        vec3 delta = b->velocity * dt;
+        Hit3 hit = collision3_cast(ctx, convex3_of(sphere3{t->position, kBoltRadius}), delta, L_WORLD | L_PROP | L_LIFT | L_BODY | L_PLAYER,
+                                   b->hero < kHeroes ? g.player[b->hero] : Handle{});
+        if (hit.hit) {
+            vec3 n = length_sq(hit.normal) > 0.5f ? hit.normal : -normalize(b->velocity);
+            g.landed.push(Game::Landed{hit.point, n});
+            ctx.destroy(h);
+            continue;
+        }
+        t->position = t->position + delta;
+        b->life -= dt;
+        if (b->life <= 0.0f) ctx.destroy(h);
+    }
 }
 
 // Where the demo clicks for a step: a prop or the lift where it is now, an entity where the
@@ -326,6 +412,7 @@ void warren_demo(TickContext& ctx) {
         for (u32 i = 0; i < g.prop_count && step.name; ++i) swing |= !strcmp(g.prop_names[i], step.name);
     }
     input_action_override(e, "swing", swing);
+    input_action_override(e, "throw", swing); // and throws a bolt at it (3D slice 5)
     input_value_override(e, "camera3.pointer", g.demo_ray, 7); // every tick: the mouse has no say
 }
 
@@ -405,8 +492,11 @@ void warren_walk(TickContext& ctx) {
             want = nav3_follow(Span<const point3>(route.corners, route.count), &route.next, feet, kSpeed, dt) / dt;
         }
         walk(players, g.player[h], want, dt);
-        animate(players, g.player[h], g, actions && action_pressed(*actions, actions->find(k_swing[h])));
+        bool threw = actions && g.throw_wait[h] == 0 && action_pressed(*actions, actions->find(k_throw[h])) && throw_bolt(ctx, g, h, h == clicked ? pointer : nullptr);
+        if (g.throw_wait[h]) --g.throw_wait[h];
+        animate(players, g.player[h], g, threw || (actions && action_pressed(*actions, actions->find(k_swing[h]))));
     }
+    fly_bolts(ctx, g);
 
     // The bench: each walks its way; a few of those that have none ask for one, to a place
     // of its own choosing, each tick.
@@ -639,11 +729,21 @@ void on_build(TickContext& ctx, Span<const LevelBuild> builds) {
         // The torches crackle from where they hang: a sound at each of the level's lights,
         // heard by distance and side; the lift hums from its top, quietly while it rests.
         // The level again is its sounds again.
+        // Each burns (3D slice 5): an effect at each light, the torch's, filled in by warren.fx
+        // once it is in.
         for (u32 i = 0; i < g.torch_count; ++i) audio3_stop(ctx, g.torches[i]);
         g.torch_count = 0;
         KTable& lights = *ctx.write_ktable("level3.light");
+        KTable& fires = *ctx.write_ktable("warren.fire");
+        fires.destroy_all();
+        ctx.write_ktable("warren.bolt")->destroy_all();
+        g.landed.clear();
         for (u32 i = 0; i < lights.rows() && g.torch_count < kTorches; ++i) {
             if (!lights.is_alive(i)) continue;
+            Effect3 flame;
+            flame.effect = g.fx_torch;
+            flame.seed = g.torch_count + 1;
+            fires.spawn(transform3_at(lights.get<Transform3>(lights.handle_at(i))->position), flame);
             Sound3Play crackle;
             crackle.sound = g.crackle; crackle.at = lights.get<Transform3>(lights.handle_at(i))->position;
             crackle.volume = 0.7f; crackle.min = 1.5f; crackle.max = 14.0f; crackle.loop = true;
@@ -809,6 +909,80 @@ void on_build(TickContext& ctx, Span<const LevelBuild> builds) {
     }
 }
 
+// An effect loaded from a sample, made to fit (the samples stand in: assets/fx/SAMPLES.md):
+// `scale` times its sizes, speeds, pulls and shapes, since a row's scale scales no particle,
+// and with `loop` its emitters looping, so a torch burns and a bolt glows for as long as they
+// are; the minimap leaves it out. Null until the sample is in. It shares the sample's textures.
+Handle fitted(Engine& e, Handle loaded, f32 scale, bool loop) {
+    const ParticleEffect3* fx = particle3_effect_ready(e, loaded) ? particle3_effect(e, loaded) : nullptr;
+    if (!fx || !fx->emitters.len) return Handle{};
+    MemScope scope;
+    Emitter3Desc* em = arena_push_n<Emitter3Desc>(*scope.arena, fx->emitters.len);
+    for (u32 i = 0; i < fx->emitters.len; ++i) {
+        Emitter3Desc& d = em[i];
+        d = fx->emitters[i];
+        d.name = "";
+        d.loop = d.loop || loop;
+        d.size.lo *= scale, d.size.hi *= scale;
+        d.speed.lo *= scale, d.speed.hi *= scale;
+        d.velocity_lo = d.velocity_lo * scale, d.velocity_hi = d.velocity_hi * scale;
+        d.gravity = d.gravity * scale;
+        d.radius *= scale, d.box = d.box * scale, d.offset = d.offset * scale;
+        d.view_mask = ~kMaskMap; // the minimap shows no effects
+    }
+    Effect3Desc d;
+    d.name = "warren.fitted";
+    d.emitters = Span<const Emitter3Desc>(em, fx->emitters.len);
+    return particle3_effect_create(e, d);
+}
+
+// Phase Frame (3D slice 5): the effects. The fitted torch, bolt and impact once the samples are in;
+// each torch's fire and each bolt's glow given their effect; and where bolts landed since the
+// last frame, sparks (a one-shot) and a scorch mark (a spawned decal across the surface, gone
+// after half a minute). Cosmetic throughout: the sim never reads what this writes.
+void warren_fx(TickContext& ctx) {
+    Game& g = ctx.state_as<Game>();
+    Engine& e = *ctx.engine;
+    if (g.fx_torch.is_null()) g.fx_torch = fitted(e, g.fx_torch_src, 0.3f, true);
+    if (g.fx_bolt.is_null()) g.fx_bolt = fitted(e, g.fx_bolt_src, 0.25f, true);
+    if (g.fx_impact.is_null()) g.fx_impact = fitted(e, g.fx_impact_src, 0.35f, false);
+    KTable& fires = *ctx.write_ktable("warren.fire");
+    for (u32 i = 0; i < fires.rows(); ++i)
+        if (fires.is_alive(i)) fires.get<Effect3>(fires.handle_at(i))->effect = g.fx_torch;
+    // A bolt's glow: a row under it, made the first frame it is seen.
+    const KTable& bolts = *ctx.read_ktable("warren.bolt");
+    KTable& glows = *ctx.write_ktable("warren.boltfx");
+    for (u32 i = 0; i < bolts.rows(); ++i) {
+        if (!bolts.is_alive(i)) continue;
+        Handle b = bolts.handle_at(i);
+        bool has = false;
+        for (u32 j = 0; j < glows.rows() && !has; ++j) has = glows.is_alive(j) && glows.get<Parent>(glows.handle_at(j))->parent == b;
+        if (has) continue;
+        Parent on;
+        on.parent = b;
+        Effect3 glow;
+        glow.effect = g.fx_bolt;
+        glow.seed = i + 1;
+        glows.spawn(Transform3{*bolts.get<Transform3>(b)}, Local3{}, on, glow);
+    }
+    for (u32 j = 0; j < glows.rows(); ++j)
+        if (glows.is_alive(j)) glows.get<Effect3>(glows.handle_at(j))->effect = g.fx_bolt;
+    for (const Game::Landed& l : g.landed) {
+        ++g.landings;
+        // +y along the surface's normal, turned about it by the landing's serial.
+        vec3 side = fabs(l.normal.y) < 0.9f ? vec3_y() : vec3_x();
+        vec3 across = normalize(cross(side, l.normal));
+        quat up = quat_look_rotation(across, l.normal);
+        quat turn = quat_axis_angle(l.normal, 2.4f * (f32)g.landings) * up;
+        particle3_play(e, g.fx_impact, placement3_at(l.at + l.normal * 0.05f, turn), g.landings);
+        Decal3 scorch;
+        scorch.texture = g.scorch;
+        scorch.color = color{1.0f, 1.0f, 1.0f, 0.9f};
+        decal3_spawn(e, scorch, placement3_at(l.at, turn, vec3{1.3f, 0.6f, 1.3f}), 30.0f);
+    }
+    g.landed.clear();
+}
+
 // Phase PostSim: Tab shows or hides the minimap. Cosmetic: the camera is no part of the state,
 // and the action is not recorded.
 void warren_map(TickContext& ctx) {
@@ -835,6 +1009,12 @@ bool warren_startup(Engine& engine, ModuleInstance& self) {
     g->map_on = g->two;
     g->no_fx = frameloop_flag(engine, "--no-fx");
     decal3_enable(engine, !g->no_fx);
+    particle3_enable(engine, !g->no_fx);
+    g->landed.alloc = &self.general;
+    // The effects (3D slice 5): Effekseer's samples stand in for now (assets/fx/SAMPLES.md).
+    g->fx_torch_src = particle3_effect_load(engine, "warren/fx/torch.eok");
+    g->fx_bolt_src = particle3_effect_load(engine, "warren/fx/bolt.eok");
+    g->fx_impact_src = particle3_effect_load(engine, "warren/fx/impact.eok");
     if (const char* n = frameloop_option(engine, "--bench")) {
         long v = strtol(n, nullptr, 10);
         g->bench = v < 0 ? 0 : v > (long)kBenchMax ? kBenchMax : (u32)v;
@@ -880,6 +1060,22 @@ bool warren_startup(Engine& engine, ModuleInstance& self) {
     icon.blend = BlendMode::Alpha;
     icon.filter = TextureFilter::Linear;
     g->icon_material = renderer_material_create(r, icon);
+    // The scorch a bolt leaves: a soft round char, darkest in the middle, ragged at its edge.
+    constexpr u32 kScorch = 64;
+    static u8 char_px[kScorch * kScorch * 4];
+    for (u32 y = 0; y < kScorch; ++y)
+        for (u32 x = 0; x < kScorch; ++x) {
+            f32 dx = ((f32)x + 0.5f) / (f32)kScorch * 2.0f - 1.0f, dy = ((f32)y + 0.5f) / (f32)kScorch * 2.0f - 1.0f;
+            f32 rr = sqrt(dx * dx + dy * dy) * (1.0f + 0.12f * sin(atan2(dy, dx) * 7.0f));
+            f32 a = clampf(1.0f - rr, 0.0f, 1.0f);
+            u8* px = char_px + (y * kScorch + x) * 4;
+            px[0] = 18; px[1] = 14; px[2] = 12;
+            px[3] = (u8)(clampf(a * 1.8f, 0.0f, 1.0f) * 235.0f);
+        }
+    TextureDesc scorch;
+    scorch.name = "warren.scorch";
+    g->scorch = renderer_texture_create(r, scorch);
+    renderer_texture_upload(r, g->scorch, kScorch, kScorch, char_px, sizeof char_px);
     g->font = asset_load_font(engine, KV_DEJAVU_SANS, 22.0f);
     g->hero_model = model3_load(engine, "warren/hero/hero.mok");
     g->sword_model = model3_load(engine, "warren/hero/sword.mok");
@@ -892,11 +1088,12 @@ bool warren_startup(Engine& engine, ModuleInstance& self) {
 }
 
 void warren_shutdown(Engine&, ModuleInstance& self) {
-    if (Game* g = self.state_as<Game>()) g->mobs.free();
+    if (Game* g = self.state_as<Game>()) g->mobs.free(), g->landed.free();
 }
 
 constinit const FieldDesc k_walker_fields[] = {KV_FIELDS(Walker, velocity, heading)};
-constinit const ComponentDesc k_components[] = {KV_COMPONENT(Walker, k_walker_fields)};
+constinit const FieldDesc k_bolt_fields[] = {KV_FIELDS(Bolt, velocity, life, hero)};
+constinit const ComponentDesc k_components[] = {KV_COMPONENT(Walker, k_walker_fields), KV_COMPONENT(Bolt, k_bolt_fields)};
 
 constinit const KTableDesc k_ktables[] = {
     {.name = ".player", .components = "Transform3, Collider3, Move3, MoveResult3, Character3, Walker, Animator3, Pose3", .capacity = 4},
@@ -906,6 +1103,10 @@ constinit const KTableDesc k_ktables[] = {
     // Under each hero (3D slice 5): a blob shadow at its feet, and its icon on the minimap.
     {.name = ".shadow", .components = "Transform3, Local3, Parent, BlobShadow3", .capacity = 4, .cosmetic = true},
     {.name = ".icon", .components = "Transform3, Local3, Parent, Sprite, Billboard3", .capacity = 4, .cosmetic = true},
+    // The firebolts in flight (3D slice 5), and what is drawn of them and of the torches.
+    {.name = ".bolt", .components = "Transform3, Bolt", .capacity = kBolts},
+    {.name = ".boltfx", .components = "Transform3, Local3, Parent, Effect3", .capacity = kBolts, .cosmetic = true},
+    {.name = ".fire", .components = "Transform3, Effect3", .capacity = kTorches, .cosmetic = true},
     {.name = ".prop", .components = "Transform3, Collider3, Mesh3", .capacity = kProps},
     {.name = ".trigger", .components = "Transform3, Collider3", .capacity = kTriggers},
     {.name = ".lift", .components = "Transform3, Collider3, Mesh3", .capacity = 2},
@@ -921,10 +1122,11 @@ constinit const SystemDesc k_systems[] = {
     {.name = ".lift", .phase = Phase::Sim, .fn = warren_lift, .writes = ".lift", .appends = "audio3.sounds"},
     {.name = ".walk", .phase = Phase::Sim, .fn = warren_walk,
      .reads = "input.actions, camera3.pointer, *[Collider3].Collider3, .prop.Transform3, .lift.Transform3, .trigger.Transform3",
-     .writes = ".player, .mob, nav3.query",
+     .writes = ".player, .mob, .bolt, nav3.query",
      .appends = "debug3.shapes",
      .before = "anim3.advance"}, // the clips it chose, then the tick's time
     {.name = ".hud", .phase = Phase::PostSim, .fn = warren_hud, .writes = ".hud", .before = "scene.compose"}, // it may spawn the label, which compose then places
+    {.name = ".fx", .phase = Phase::Frame, .fn = warren_fx, .reads = ".bolt", .writes = ".fire, .boltfx", .before = "particle3.step", .main_thread = true},
     {.name = ".map", .phase = Phase::PostSim, .fn = warren_map, .reads = "input.actions", .writes = "camera3.cameras"},
 };
 constinit const HandlerDesc k_handlers[] = {
@@ -932,7 +1134,7 @@ constinit const HandlerDesc k_handlers[] = {
     {.name = ".door", KV_ON(Overlap3Begin, on_door), .phase = Phase::Sim},
     {.name = ".loading", KV_ON(LevelLoading, on_loading), .phase = Phase::Sim},
     {.name = ".build", KV_ON(LevelBuild, on_build), .phase = Phase::Sim,
-     .writes = ".player, .part, .shadow, .icon, .prop, .trigger, .lift, .mob, .mobpart, level3.root, level3.piece, level3.light, camera3.camera, camera3.cameras, audio3.listener, nav3.query",
+     .writes = ".player, .part, .shadow, .icon, .bolt, .fire, .prop, .trigger, .lift, .mob, .mobpart, level3.root, level3.piece, level3.light, camera3.camera, camera3.cameras, audio3.listener, nav3.query",
      .appends = "audio3.sounds"},
 };
 

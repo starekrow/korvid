@@ -474,7 +474,8 @@ Each leaves the tree building and every example running. The first six are done 
 6. **The example and the close, on Linux** (TE15 to TE17, TE20). warren's effects, the
    firebolt, the glass and foliage, `--two` and the minimap; the recording and the check
    with `--no-fx`; the notes, the docs, the roadmap. (Under way: its first part, the blob
-   shadows, `--no-fx`, `--two` and the minimap, Dec 5.)
+   shadows, `--no-fx`, `--two` and the minimap, Dec 5; its second, the fire and the firebolt with
+   Effekseer's samples standing in, Dec 5.)
 7. **D3D12 and Windows** (TE18). From the same Slang source; the gallery against Vulkan's
    references; the cooks' bytes; the replay's hash.
 8. **Metal and macOS** (TE19). With or after slices 2 to 4's Metal milestones, on its
@@ -814,3 +815,35 @@ Turned while it was built (milestone 6, its first part: blob shadows, `--two` an
 - **The minimap is the third camera** (`camera3.cameras`' second), made at each level's build from
   its static bounds; Tab is an action not recorded, read in PostSim, since a camera is no part of
   the state. Its icons are billboards on a bit (`kMaskMap`) the halves leave out.
+
+Turned while it was built (milestone 6, its second part: the fire and the firebolt, Dec 5):
+
+- **Effekseer's samples stand in** for `torch.efkefc` and `impact.efkefc` until effects are made
+  for warren in the editor: `Simple_Sprite_BillBoard` (a glow) for the torch and the bolt in flight,
+  `Simple_Sprite_Directional` (a burst of sparks) for where a bolt lands, copied unchanged with
+  their texture (`assets/fx/SAMPLES.md`: CC0, Effekseer asks for credit). No sample is a flame or a
+  smoke, so the torches glow and do not burn yet; the exit criterion's "made in Effekseer" is open.
+- **The samples play once and are sized for Effekseer's view.** warren plays copies made from the
+  loaded effects once they are in (`fitted`): sizes, speeds, pulls and shapes scaled (a row's scale
+  scales where particles spawn, not how big they are), the torch's and the bolt's emitters looping,
+  every emitter's view mask without the minimap's bit. A copy shares the sample's textures, so a
+  save of a sample while warren runs leaves its copy drawing white squares until the next run.
+  Effects made for warren need none of it.
+- **A bolt is a row of `warren.bolt`** (`Bolt`: its velocity, the time it has left, who threw it):
+  sim, hashed, flying straight, a sphere of 0.15 m cast along each tick's way against the level, the
+  bodies, the props and the lift, not its thrower. It aims at what is under the pointer when the
+  pointer is over the thrower's view, else the way the thrower faces, and the thrower turns to it.
+  `throw` and `throw2` are recorded, after what was there.
+- **What a landing draws is handed to the frame, not read back**: the sim keeps where bolts landed
+  since the last frame in the game's state, and `warren.fx` (Frame) puts the sparks and the scorch
+  there and forgets them. The bolt's glow is a cosmetic row under it (`warren.boltfx`), made by
+  `warren.fx` the first frame the bolt is seen and gone with it; the torches' rows
+  (`warren.fire`) are made at the level's build, their effect filled in once it is in.
+- **The scorch is a texture warren makes** (a soft, ragged char, 64 pixels), an `Alpha` decal 1.3 m
+  across, lit, for 30 seconds, turned about the surface's normal by the landing's count.
+- **`round.kvr` is made again**: 3,600 ticks with 20 walkers, the demo throwing at each crate and
+  urn it picks (eight bolts, the hall, the deep and the crypt). It matches on 1 and 16 threads, in
+  debug, dev and ship, on the CPU renderer, and with `--no-fx`.
+- **Twice, a replay stalled loading the crypt** (frames drawn, the level never built), both right
+  after the cook rules changed and with effects on; ten replays since have not, and nothing was
+  found holding it. Watched for in the check's runs.

@@ -5,6 +5,7 @@
     { "match": "*.py",        "meta": { "cook": false } },
     { "match": "*.blend",     "meta": { "cook": false } },
     { "match": "*.blend1",    "meta": { "cook": false } },
+    { "match": "*.md",        "meta": { "cook": false } },
     { "match": "maps/*.tmj",  "meta": { "type": "level3.map" } },
     { "match": "maps/*.glb",  "meta": { "type": "level3.scene" } }
   ]

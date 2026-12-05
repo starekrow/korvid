@@ -30,20 +30,34 @@ fade. The capsule still walks: the skin is only drawn. The bench's walkers are t
 character, each with its own clip times.
 
     build/linux-dev/bin/warren              # click to walk; arrows or W A S D walk; Space swings
-    build/linux-dev/bin/warren --demo       # the demo clicks its way round each level and through the doors, swinging at the crates
+    build/linux-dev/bin/warren --demo       # the demo clicks its way round each level and through the doors, swinging and throwing at the crates
     build/linux-dev/bin/warren --bench 100  # 100 more walkers, each wandering from place to place by its own paths
     build/linux-dev/bin/warren --bench 100 --unskinned  # the walkers' meshes drawn as cooked: the cost of skinning, by difference
-    build/linux-dev/bin/warren --two        # split screen: a second hero on a pad, or I J K L and U
+    build/linux-dev/bin/warren --two        # split screen: a second hero on a pad, or I J K L, U and O
     build/linux-dev/bin/warren --no-fx      # no decals (the blob shadows) and no particles
 
 **Effects** (3D slice 5, its milestone 6, under way). The hero, the second hero and every
 walker stand on a blob shadow (`decal3`'s `BlobShadow3`, on a row of its own at the feet),
-which their meshes do not take (`NoDecals3`). `--no-fx` turns decals and particles off; the
-hash does not notice. Fire, the firebolt, glass and foliage are still to come.
+which their meshes do not take (`NoDecals3`). Each torch burns (`particle3`: an `Effect3` on a
+row at each of the level's lights). **The firebolt**: Q, or a pad's West button, throws a bolt
+from the hand toward what is under the pointer (or the way the hero faces, when the pointer is
+not over its view), and the hero turns to it. A bolt is sim, in the hash: a row of
+`warren.bolt` flying straight, a sphere cast a tick against the level, the bodies, the props
+and the lift. Where it lands, sparks (a one-shot) and a scorch mark (a spawned decal across the
+surface, for half a minute); in flight it glows (an effect on a row under it). None of that is
+read by the sim. `--no-fx` turns decals and particles off; the hash does not notice. Glass and
+foliage are still to come.
+
+**The effects are stand-ins for now**: Effekseer's own samples (CC0), copied unchanged into
+`assets/fx` as `torch.efkefc`, `bolt.efkefc` and `impact.efkefc`, until effects made for warren
+in Effekseer take their places (`assets/fx/SAMPLES.md` says which sample is which, and their
+terms). The samples play once and are sized for Effekseer's view, so the game plays copies of
+them fitted (`fitted` in `game.cc`): smaller, and the torch and the bolt looping. Effects made
+for warren would need neither.
 
 **`--two`** is split screen: the player in the left half, a second hero in the right, each
 followed by a camera of its own (`camera3`'s second). The second hero walks by a pad's stick
-or I J K L and swings by its South button or U; the player keeps the keyboard and the mouse,
+or I J K L, swings by its South button or U and throws by its West button or O; the player keeps the keyboard and the mouse,
 and a click walks the hero whose half it is in (`Pointer3::view`). **The minimap** (Tab; on
 from the start with `--two`) is a third camera in the top right corner: the level from
 straight above, orthographic, without fog, over both halves. It alone sees a view mask bit on
@@ -125,8 +139,8 @@ by the `click` action and a pointer ray, at the next place of its round of the l
 crate now and then, at the lift (and stays on until the lift has carried it to its other
 end), and at last at a doorway. So a recording of it (`--record FILE`) is a recording of
 clicks, and `tests/replays/round.kvr` is one: 3,600 ticks with 20 walkers, through the
-hall, the deep (up the lift) and the crypt, swinging at each crate and urn it picks (made
-again for 3D slice 4, whose clips and poses are in the hash).
+hall, the deep (up the lift) and the crypt, swinging at each crate and urn it picks and
+throwing a bolt at it (made again for 3D slice 5, whose bolts are in the hash).
 `tools/determinism-check.sh` replays it on 1 and 16 threads, in debug, dev and ship, and on
 the CPU renderer (its first 1,200 ticks: the CPU renderer draws the skinned crowd slowly), and
 with `--no-fx` (3D slice 5),
@@ -151,7 +165,8 @@ paths), `lok` (the level file), `model3` and `mesh3` (the pieces and the player'
 `light3` (the torches), `camera3` (the view and the pointer), `audio3` (the torches' sound
 and the lift's hum; `assets/sounds/make_sounds.py` makes the files), `sprite_text` and
 `dejavu` (the HUD), `platform_hid` (the `move` and `click` actions), `asset_live` (the
-reload); since 3D slice 5, `decal3` (the blob shadows) and `billboard3` (the minimap's icons).
+reload); since 3D slice 5, `decal3` (the blob shadows and the scorches), `billboard3` (the
+minimap's icons) and `particle3` (the fire, the bolts' glow and their sparks).
 
 ## Not yet
 
