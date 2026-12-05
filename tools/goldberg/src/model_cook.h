@@ -23,7 +23,7 @@ constexpr u32 KV_GLTF_COOK_VERSION = 4; // 2: generated tangents' handedness as 
 constexpr u32 KV_KTEX_COOK_VERSION = 1;
 constexpr u32 KV_LEVEL_COOK_VERSION = 2; // the `level` and `level3` cooks; the gltf cook's version is in their keys too. 2: the navmesh
 constexpr u32 KV_BLEND_COOK_VERSION = 2; // 2: armatures and actions
-constexpr u32 KV_EFK_COOK_VERSION = 9;   // the efk cook (3D slice 5): an Effekseer .efkefc to an .eok. 2: aspect; 3: axis, pivot, length curve; 4: circles; 5 to 7: children, turns, ribbons, tracks; 8: scalings from zero; 9: tracks u across
+constexpr u32 KV_EFK_COOK_VERSION = 10;   // the efk cook (3D slice 5): an Effekseer .efkefc to an .eok. 2: aspect; 3: axis, pivot, length curve; 4: circles; 5 to 7: children, turns, ribbons, tracks; 8: scalings from zero; 9: tracks u across; 10: fixed sprites
 
 // The names a collider's `layer` and `surface` properties may use, from the asset's metadata
 // ("layers" and "surfaces" in a .berg): "ground=1, wall=2, prop=4", a name and its bits or

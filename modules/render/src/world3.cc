@@ -586,7 +586,8 @@ void rw3_particles(RenderWorld3& w, Span<const ParticleRun3> runs, Span<const Pa
         g.first = w.particles.len;
         g.count = n;
         g.material = rw3_material_row_of(w, in.material);
-        g.flags = (in.facing == ParticleFacing3::Velocity ? 1u : 0u) | (group ? 2u : 0u) | (in.facing == ParticleFacing3::Axis ? 4u : 0u) | (in.ribbon ? 8u : 0u);
+        g.flags = (in.facing == ParticleFacing3::Velocity ? 1u : 0u) | (group ? 2u : 0u) | (in.facing == ParticleFacing3::Axis ? 4u : 0u) | (in.ribbon ? 8u : 0u) |
+                  (in.facing == ParticleFacing3::Fixed ? 16u : 0u);
         g.cols = in.cols ? in.cols : 1;
         g.rows = in.rows ? in.rows : 1;
         g.view_mask = in.view_mask;

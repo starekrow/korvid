@@ -196,6 +196,23 @@ void test_particle3_shapes(kv::TestCtx& c) {
     KV_CHECK(c, runs.len == 1 && parts.len == 4);
     if (parts.len) KV_CHECK(c, fabsf(parts[0].size - 0.5f) < 0.02f && fabsf(parts[0].aspect - 5.0f) < 0.2f);
     if (runs.len) KV_CHECK(c, runs[0].facing == ParticleFacing3::Axis && fabsf(runs[0].axis[1] + 1.0f) < 1e-4f && runs[0].pivot[1] == 0.5f);
+    runs.clear();
+    parts.clear();
+    particle3_sim_free(s);
+    particle3_effect_free(fx, nullptr);
+    // Fixed: turned a quarter about z, then the effect a quarter about x: its y to -x, its x to +z.
+    em.facing = ParticleFacing3::Fixed;
+    em.turn_lo = em.turn_hi = vec3{0.0f, 0.0f, KV_PI * 0.5f};
+    KV_CHECK(c, particle3_effect_make(fx, nullptr, d, mem_general()));
+    particle3_sim_init(s, &fx, 1, mem_general());
+    particle3_sim_step(s, 1.0f / 60.0f, at, true);
+    particle3_sim_output(s, turned, ParticleSort3::Auto, runs, parts);
+    KV_CHECK(c, runs.len == 1 && runs[0].facing == ParticleFacing3::Fixed && parts.len == 4);
+    if (parts.len) {
+        vec3 up{parts[0].velocity[0], parts[0].velocity[1], parts[0].velocity[2]};
+        vec3 across = particle3_fixed_across(up, parts[0].rotation);
+        KV_CHECK(c, length(up - vec3{-1, 0, 0}) < 1e-4f && length(across - vec3{0, 0, 1}) < 1e-4f);
+    }
     runs.free();
     parts.free();
     particle3_sim_free(s);

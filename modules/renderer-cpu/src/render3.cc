@@ -571,6 +571,8 @@ void particle_quads(Renderer* r, Cpu3& s, u32 k, u32 code, bool fast) {
             vec3 side = cross(axis, to_eye);
             f32 sl = length(side);
             if (sl > 1e-6f) { ay = axis; ax = side * (1.0f / sl); }
+        } else if (run.flags & 16u) { // fixed in the world
+            if (dot(vel, vel) > 1e-12f) { ay = normalize(vel); ax = particle3_fixed_across(ay, p.rotation); }
         } else {
             f32 cs = cos(p.rotation), sn = sin(p.rotation);
             vec3 rx = ax * cs + ay * sn, ry = ay * cs - ax * sn;

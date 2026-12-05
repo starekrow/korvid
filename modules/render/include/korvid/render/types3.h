@@ -168,9 +168,29 @@ struct Mesh3Delta {
 // its run's material (render3's, blended), drawn in the blended list.
 
 // How a run's quads stand: facing the camera, turned by `rotation`; along the velocity seen
-// on the screen, `stretch` times the speed longer; or along the run's `axis`, turned about it
-// toward the camera (a beam, a Y-axis billboard).
-enum class ParticleFacing3 : u8 { Camera, Velocity, Axis };
+// on the screen, `stretch` times the speed longer; along the run's `axis`, turned about it
+// toward the camera (a beam, a Y-axis billboard); or Fixed in the world, up along the
+// particle's velocity, across along particle3_fixed_across(up, rotation).
+enum class ParticleFacing3 : u8 { Camera, Velocity, Axis, Fixed };
+
+// A Fixed quad's way across: `angle` radians about its unit `up` from the basis both renderers
+// and particle3 build from it (Duff et al. 2017's); particle3_fixed_angle the angle of `across`.
+inline void particle3_fixed_basis(vec3 up, vec3& b1, vec3& b2) {
+    f32 sign = up.z >= 0.0f ? 1.0f : -1.0f;
+    f32 a = -1.0f / (sign + up.z), b = up.x * up.y * a;
+    b1 = vec3{1.0f + sign * up.x * up.x * a, sign * b, -sign * up.x};
+    b2 = vec3{b, sign + up.y * up.y * a, -up.y};
+}
+inline vec3 particle3_fixed_across(vec3 up, f32 angle) {
+    vec3 b1, b2;
+    particle3_fixed_basis(up, b1, b2);
+    return b1 * cos(angle) + b2 * sin(angle);
+}
+inline f32 particle3_fixed_angle(vec3 up, vec3 across) {
+    vec3 b1, b2;
+    particle3_fixed_basis(up, b1, b2);
+    return atan2(dot(across, b2), dot(across, b1));
+}
 // How a run's particles join the blended list: each one an item with its own distance (Each),
 // or the run one item at its bounds' center, its particles drawn in list order (Group). Auto is
 // particle3's to settle: Group for additive, Each for the rest.
@@ -181,8 +201,8 @@ struct Particle3 {
     f32 position[3];
     f32 size;        // meters across
     f32 color[4];    // linear; times the material's base color
-    f32 velocity[3]; // m/s, for Velocity
-    f32 rotation;    // radians, in the view's plane, for Camera
+    f32 velocity[3]; // m/s, for Velocity; the way up (unit), for Axis and Fixed
+    f32 rotation;    // radians, in the view's plane, for Camera; about the velocity, for Fixed
     u32 frame;       // the flipbook cell, row by row
     u32 run;         // its run's place in the frame's runs (set by the renderer)
     f32 aspect;      // its height over its width (1: square); a stretched one's length is times it too

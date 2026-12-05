@@ -164,7 +164,7 @@ struct Particle3 {
     uint   pad1;
 };
 struct GpuParticleRun3 {
-    uint   first, count, material, flags; // flags: 1 Velocity, 2 Group, 4 Axis, 8 Ribbon
+    uint   first, count, material, flags; // flags: 1 Velocity, 2 Group, 4 Axis, 8 Ribbon, 16 Fixed
     uint   cols, rows, view_mask;
     float  stretch;
     float4 center;                        // xyz, radius

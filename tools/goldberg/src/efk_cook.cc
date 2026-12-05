@@ -1,19 +1,25 @@
 // goldberg: the efk cook (model_cook.h's cook_efk; 3D slice 5). An Effekseer .efkefc, read by its
-// first BIN_ chunk (efk_read.h), as an .eok (korvid/mok/eok.h) that particle3 plays: each sprite
-// node the subset holds becomes an emitter, its color texture a .ktex beside the .eok. What the
-// subset leaves out is said once a kind, with the nodes it touched.
+// first BIN_ chunk (efk_read.h), as an .eok (korvid/mok/eok.h) that particle3 plays: each node
+// the engine draws becomes an emitter, and so does each of its ancestors (hidden when it draws
+// nothing), a child emitter spawning from its parent's particles; color textures are .ktex files
+// beside the .eok. What the subset leaves out is said once a kind, with the nodes it touched.
 //
-// The subset (docs/PRDs/3D-Slice-5-PRD.md, "Effekseer"): sprite nodes under the root, or under
-// none-nodes that spawn once and only move their children by a fixed offset. Generation (count,
-// time between spawns, offset; infinite loops); life; translation Fixed, PVA, or Easing (as a
-// velocity); spawn at a point or in a sphere (a circle or a line as a sphere about it); rotation
-// Fixed or PVA about the view; scaling Fixed, PVA, Easing and their single forms (as a size and a
-// size curve over life); color Fixed, Random, Easing, F-curve and gradient, the vertex colors and
-// the fades in and out (as a color curve over life); the color texture with its filter, a
-// flipbook (UV animation); blend, add (others as blend); billboards facing the camera, directional
-// along the velocity; the lighting material as lit. Left out: other node kinds, children of a
-// sprite, force fields, material files, distortion, sounds, collisions, GPU particles, UV kinds
-// but the flipbook, F-curve and NURBS motion, a fixed sprite.
+// The subset (docs/PRDs/3D-Slice-5-PRD.md, "Effekseer"): sprites, ribbons and tracks, under any
+// nodes. Generation (count, time between spawns, offset; infinite loops), the parent's count
+// times the child's; life; following, turning with and dying with the parent (its binds);
+// translation Fixed, PVA, or Easing (as a velocity); spawn at a point, in a sphere, or on a
+// circle (its steps or at random; a line as a sphere about it), turned outward when the shape
+// turns the particle; rotation Fixed, PVA or Easing, about the view for a sprite facing it and
+// in 3D otherwise (an easing at its mean speed); scaling Fixed, PVA, Easing and their single
+// forms (a size and curves over life of the width and the length; one from zero against its
+// end); color Fixed, Random, Easing, F-curve and gradient, the vertex colors and the fades in and
+// out (a color curve over life); a ribbon's color and its edges', a track's sizes and six colors
+// (its center middle's color, the rest's alphas as a texture of its own); the color texture with
+// its filter, a flipbook (UV animation); blend, add (others as blend); sprites facing the camera,
+// along the velocity, about their Y axis, or fixed; the lighting material as lit. Left out: models and
+// rings, force fields, material files, distortion, sounds, collisions, GPU
+// particles, UV kinds but the flipbook, F-curve and NURBS motion; Effekseer blends in gamma
+// space, render3 in linear light.
 //
 // Units: Effekseer's frames are 60 a second; a distance unit is a meter (times the effect's
 // magnification); angles are radians; colors are gamma-encoded bytes, made linear here.
@@ -261,8 +267,7 @@ bool draws(EfkCook& c, u32 i, bool say) {
     }
     if (!n.rendered) return false;
     const char* why = n.renderer.material == 128 ? "a material file (the editor's materials): not drawn"
-                    : n.renderer.distortion || n.renderer.material == 6 ? "distortion: not drawn"
-                    : n.type == EfkNodeType::Sprite && n.sprite.billboard == 2 ? "a fixed sprite (not facing the view): not drawn" : nullptr;
+                    : n.renderer.distortion || n.renderer.material == 6 ? "distortion: not drawn" : nullptr;
     if (why && say) note(c, i, why);
     return !why;
 }
@@ -676,6 +681,10 @@ void emitter_of(EfkCook& c, u32 i, bool drawn, i32 parent, u32 parent_max, EokEm
             break;
         }
         e.facing = (u32)ParticleFacing3::Axis;
+        e.rotation[0] = e.rotation[1] = e.spin[0] = e.spin[1] = 0.0f;
+        break;
+    case 2: // fixed: its x and y as its 3D turn has them
+        e.facing = (u32)ParticleFacing3::Fixed;
         e.rotation[0] = e.rotation[1] = e.spin[0] = e.spin[1] = 0.0f;
         break;
     case 4: e.facing = (u32)ParticleFacing3::Velocity; break;

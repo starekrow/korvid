@@ -319,7 +319,7 @@ bool particle3_effect_from_eok(ParticleEffect3& out, Renderer* r, const u8* eok,
         d.rows = (u8)(e.rows ? (e.rows < 255 ? e.rows : 255) : 1);
         d.frames = e.frames ? e.frames : 1;
         d.fps = e.fps; d.additive = e.additive != 0;
-        d.facing = e.facing <= (u32)ParticleFacing3::Axis ? (ParticleFacing3)e.facing : ParticleFacing3::Camera;
+        d.facing = e.facing <= (u32)ParticleFacing3::Fixed ? (ParticleFacing3)e.facing : ParticleFacing3::Camera;
         d.axis = vec3{e.axis[0], e.axis[1], e.axis[2]};
         if (!(length(d.axis) > 1e-6f)) d.axis = vec3{0.0f, 1.0f, 0.0f};
         d.pivot[0] = e.pivot[0]; d.pivot[1] = e.pivot[1];
@@ -554,6 +554,12 @@ void particle3_sim_output(const ParticleSim3& s, const affine3& at, ParticleSort
             f32 cell = d.fps > 0.0f ? p.age * d.fps : t * (f32)frames;
             o.frame = (u32)cell % frames;
             if (d.facing == ParticleFacing3::Axis) vel = at.m * rotate(p.turn, d.axis); // its own axis, turned as it is
+            if (d.facing == ParticleFacing3::Fixed) { // its local x and y, turned as it is: up the velocity, across the rotation
+                vec3 up = normalize(at.m * rotate(p.turn, vec3{0, 1, 0}));
+                vec3 across = at.m * rotate(p.turn, vec3{1, 0, 0});
+                vel = up;
+                o.rotation = particle3_fixed_angle(up, across - up * dot(across, up));
+            }
             if (d.ribbon) {
                 // Its strip: from strip_start to the last point of its source.
                 if (k == 0 || run.particles[idx[k - 1]].source != p.source) {

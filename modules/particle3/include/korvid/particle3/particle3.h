@@ -85,7 +85,7 @@ struct Emitter3Desc {
     u32              frames = 1;                // cells it plays
     f32              fps = 0.0f;                // cells a second; 0: the cells over its life
     bool             additive = false;          // added to what is behind, else blended over it
-    ParticleFacing3  facing = ParticleFacing3::Camera; // Axis: along `axis` turned by each particle's 3D turn
+    ParticleFacing3  facing = ParticleFacing3::Camera; // Axis: along `axis` turned by each particle's 3D turn; Fixed: its local x and y so turned
     f32              stretch = 0.0f;            // Velocity: seconds of travel its length adds
     vec3             axis{0.0f, 1.0f, 0.0f};    // Axis: its length along this, in the emitter's space
     f32              pivot[2] = {0.0f, 0.0f};   // the quad's center from the particle, in widths and lengths (0.5 y: its base at it)

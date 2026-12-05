@@ -250,6 +250,14 @@ MeshVaryings particle_vertex(uint code, uint vid) {
             ay = axis;
             ax = side / sl;
         }
+    } else if ((run.flags & 16u) != 0u) { // fixed in the world: up its velocity, across by its rotation about it
+        float3 up = normalize(p.velocity_rot.xyz);
+        float sign = up.z >= 0.0 ? 1.0 : -1.0; // types3.h's particle3_fixed_basis
+        float fa = -1.0 / (sign + up.z), fb = up.x * up.y * fa;
+        float3 b1 = float3(1.0 + sign * up.x * up.x * fa, sign * fb, -sign * up.x);
+        float3 b2 = float3(fb, sign + up.y * up.y * fa, -up.y);
+        ay = up;
+        ax = b1 * cos(p.velocity_rot.w) + b2 * sin(p.velocity_rot.w);
     } else {
         float cs = cos(p.velocity_rot.w), sn = sin(p.velocity_rot.w);
         float3 rx = ax * cs + ay * sn, ry = ay * cs - ax * sn;
