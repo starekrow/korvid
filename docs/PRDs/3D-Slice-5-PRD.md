@@ -461,7 +461,8 @@ Each leaves the tree building and every example running. The first six are done 
    numbers. (Done Dec 4.)
 3. **Billboards** (TE6). `billboard3`, its rows, quads in the opaque-as-cutout path and in
    the blended list; `billboard3`. (Done Dec 4.)
-4. **Particles and Effekseer** (TE7, TE7a, TE8, TE9, TE14). The format first: which of the
+4. **Particles and Effekseer** (TE7, TE7a, TE8, TE9, TE14). (The runtime done Dec 4; the converter,
+   soft and lit particles next.) The format first: which of the
    `.efkefc`'s chunks the converter reads, and the subset, from effects saved by the
    Effekseer at hand; then `particle3`, the converter, `viewer3`'s effects and
    `particles3`; the numbers for 1,000 to 100,000 particles.
@@ -632,8 +633,45 @@ Turned while it was built (milestone 3, Dec 4):
   uses the module itself in milestone 6.
 - **The tint is linear**, as 3D colors are; on a 2D sprite it multiplies the encoded output.
 
-- [ ] Which of an `.efkefc`'s chunks the converter reads, and from which Effekseer version
-      its bytes are the same: milestone 4.
+Turned while it was built (milestone 4, its first part: the runtime, Dec 4):
+
+- **Milestone 4 is two parts**: the runtime (particle3, the drawing, `particles3`, the numbers),
+  built first; then goldberg's converter, which writes into the runtime's descriptions. Soft
+  particles and point lights on particles wait for the end of the milestone: both want the world
+  pass split around a read of the depth.
+- **The `.efkefc` is read by its `BIN_` chunk**, found from Effekseer 1.80.8 (its editor for Linux
+  and EffekseerForCpp, downloaded Dec 4 and only read, never run). An `.efkefc` is chunks after
+  `EFKE` and a version: `INFO` (its textures), `EDIT` (the editor's project: zlib, then a packed
+  tree of strings holding only the values that differ from the editor's defaults, which live in
+  the editor's own code) and `BIN_` (the runtime's effect, `SKFE` and a binary version, every value
+  written, its layout spelled out by EffekseerForCpp's loader, MIT). Of the editor's 38 samples
+  (CC0; Effekseer asks for credit and does not require it), 37 are binary version 1500 and one
+  1800: the converter reads both, as the loader's version tests do. Many samples are models,
+  rings, ribbons or the material editor's materials, outside the subset.
+- **particle3 is a library and a module.** The library (an effect made from a description, a
+  simulation, its output) has no engine, so the gallery runs it at a fixed step and its picture
+  repeats; the module keeps effects by handle, the placed emitters and the one-shots.
+- **Particles are lists a frame, not rows**: `renderer3_particles` takes the frame's particles
+  and a run an emitter, replacing the last frame's. Each particle (`Each`) or each run (`Group`)
+  is an item of the view's blended list after the blended instances; the keys pass tests it
+  against the view's mask and frustum, and the blended vertex stage makes its quad. No 48-byte
+  `GpuParticle3` with the emitter's look: a 64-byte `Particle3` and a `GpuParticleRun3` a run.
+- **A row's Effect3 is a cosmetic component, the one-shots a list**, not a cosmetic ktable: a
+  one-shot is a simulation and a placement, nothing a game looks up.
+- **The override is particle3's call, not a flag of the engine's**: `particle3_sort_override`;
+  a game wires it to its own flag or setting (orbit's `--particle-sort`). Modules do not take
+  command-line flags here; the game's `FrameLoopConfig` does.
+- **An Each emitter past the blended list's room draws as many as fit**, not none; what is left
+  out is logged once a second.
+- **Lit particles take the view's ambient and suns**; a particle has no instance row, so no point
+  lights (the shading skips them for a row of none).
+- **Numbers** (`docs/design/render3-notes.md`, "Particles"): the simulation about 0.1 µs a
+  particle a frame on the main thread; grouping 10,000 alpha particles saves 0.5 ms of the GPU's
+  sort; the CPU renderer pays about 9 ms a thousand overlapping particles.
+
+- [x] Which of an `.efkefc`'s chunks the converter reads: `BIN_`, binary versions 1500 and 1800
+      (Effekseer 1.80.8's editor writes 1800); found Dec 4, above.
+- [ ] The subset's reach over Effekseer's 38 samples: the converter's first output.
 - [ ] Whether the subset makes the slice's three effects, or Krome's tuner is needed: the
       roadmap's last open question, answered by milestone 4.
 - [ ] What a 65,536-item sort a view costs on the laptop's integrated GPU with every emitter

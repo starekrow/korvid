@@ -174,9 +174,60 @@ float half_bits(uint h) {
     return asfloat(sign | ((e + 112u) << 23) | (m << 13));
 }
 
+// A particle's corner (3D slice 5): its quad in the view's plane, turned by its rotation, or
+// stretched along its velocity as the screen sees it; its flipbook cell's uv; its color; a
+// normal toward the camera; no instance row, so no point lights.
+MeshVaryings particle_vertex(uint code, uint vid) {
+    GpuView3 v = gView[0];
+    uint index;
+    GpuParticleRun3 run;
+    if ((code & kR3ItemGroup) != 0u) {
+        run = gParticleRuns[code & kR3ItemIndex];
+        index = run.first + vid / 6u;
+    } else {
+        index = code & kR3ItemIndex;
+    }
+    Particle3 p = gParticles[index];
+    run = gParticleRuns[p.run];
+    static const float2 kCorner[6] = {float2(-0.5, -0.5), float2(0.5, -0.5), float2(0.5, 0.5), float2(-0.5, -0.5), float2(0.5, 0.5), float2(-0.5, 0.5)};
+    float2 c = kCorner[vid % 6u];
+    float size = p.position_size.w;
+    float3 ax = v.right.xyz, ay = v.up.xyz;
+    float ly = size;
+    if ((run.flags & 1u) != 0u) { // along the velocity seen on the screen
+        float3 vel = p.velocity_rot.xyz;
+        float3 seen = vel - v.forward.xyz * dot(vel, v.forward.xyz);
+        float sl = length(seen);
+        if (sl > 1e-5) {
+            ay = seen / sl;
+            ax = cross(ay, -v.forward.xyz);
+            ly = size + length(vel) * run.stretch;
+        }
+    } else {
+        float cs = cos(p.velocity_rot.w), sn = sin(p.velocity_rot.w);
+        float3 rx = ax * cs + ay * sn, ry = ay * cs - ax * sn;
+        ax = rx; ay = ry;
+    }
+    float3 world = p.position_size.xyz + ax * (c.x * size) + ay * (c.y * ly);
+    uint cell = p.frame % max(run.cols * run.rows, 1u);
+    float2 uv = float2(((float)(cell % run.cols) + c.x + 0.5) / (float)run.cols, ((float)(cell / run.cols) + 0.5 - c.y) / (float)run.rows);
+    MeshVaryings o;
+    o.pos = clip_of(world);
+    o.world = world;
+    o.normal = -v.forward.xyz;
+    o.tangent = float4(0.0, 0.0, 0.0, 0.0);
+    o.uv0 = uv;
+    o.uv1 = uv;
+    o.color = p.color * gMaterials3[run.material].base_color;
+    o.material = run.material;
+    o.row = kR3Culled;
+    return o;
+}
+
 [shader("vertex")]
 MeshVaryings vs_blend(uint vid : SV_VertexID, uint iid : SV_InstanceID, uint base : SV_StartInstanceLocation) {
     uint row = gBlendOrder[base + iid];
+    if ((row & kR3ItemParticle) != 0u) return particle_vertex(row, vid);
     GpuMesh3 mesh = gMeshes[gGroups[gInstances[row].group].mesh];
     uint index = gIndices3[mesh.first_index + vid];
     uint at = (uint)mesh.vertex_offset + index;
@@ -315,8 +366,10 @@ float4 shade(MeshVaryings i, bool front) {
     float4 mr = map_texel(m.maps[1], i);
     float roughness = clamp(m.roughness * mr.g, 0.03, 1.0);
     float metallic = saturate(m.metallic * mr.b);
+    // A particle (3D slice 5) has no instance row: no point lights.
+    uint4 none4 = uint4(kR3Culled, kR3Culled, kR3Culled, kR3Culled);
     if (debug != 0u) {
-        uint4 ch = gInstanceLights[i.row];
+        uint4 ch = i.row == kR3Culled ? none4 : gInstanceLights[i.row];
         uint count = 0;
         for (uint k = 0; k < kR3LightsEach; ++k) if (ch[k] != kR3Culled) ++count; else break;
         float3 c = debug == 2u ? debug_show(n * 0.5 + 0.5)
@@ -333,7 +386,7 @@ float4 shade(MeshVaryings i, bool front) {
 
     float3 light = float3(0.0, 0.0, 0.0);
     for (uint k = 0; k < v.suns; ++k) light += brdf(n, view_dir, v.sun_dir[k].xyz, c_diff, f0, a) * v.sun_color[k].rgb;
-    uint4 chosen = gInstanceLights[i.row];
+    uint4 chosen = i.row == kR3Culled ? none4 : gInstanceLights[i.row];
     for (uint k = 0; k < kR3LightsEach; ++k) {
         uint idx = chosen[k];
         if (idx == kR3Culled) break;

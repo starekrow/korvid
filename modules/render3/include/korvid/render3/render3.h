@@ -46,6 +46,13 @@ u32  renderer3_instance_count(const Renderer* r);
 void renderer3_palette_begin(Renderer* r);
 bool renderer3_palette_set(Renderer* r, Handle owner, u32 node, Span<const affine3> joints);
 
+// ---- particles (3D slice 5) -----------------------------------------------------------
+// The frame's particles and their runs (types3.h), replacing the last call's whole: particle3
+// calls it once a frame, with nothing when nothing is alive. Copied; at most kR3MaxParticles
+// particles and kR3MaxRuns runs (render/world3.h), the rest logged and left out. Each run's
+// particles, or the run whole, join each view's blended list.
+void renderer3_particles(Renderer* r, Span<const ParticleRun3> runs, Span<const Particle3> particles);
+
 // ---- point lights (3D slice 2) --------------------------------------------------------
 // Written by deltas as instances are (types3.h, Light3Delta); light3 turns components into
 // them. The view's own light (the ambient, the directional lights), fog and sky are View3's.

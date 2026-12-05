@@ -34,7 +34,7 @@ namespace {
 
 constexpr VkFormat kWorldFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
 constexpr VkFormat kDepthFormat = VK_FORMAT_D32_SFLOAT;
-constexpr u32      kBindings    = 24; // storage buffers: 0 to 11, then 13 to 24; binding 12 is the samplers' array
+constexpr u32      kBindings    = 27; // storage buffers: 0 to 11, then 13 to 27; binding 12 is the samplers' array
 constexpr u32      kSamplerBinding = 12;
 // A storage buffer's binding by its place among them.
 constexpr u32 binding_of(u32 i) { return i < kSamplerBinding ? i : i + 1; }
@@ -65,6 +65,10 @@ struct R3 {
     Buffer blended, blend_keys, blend_order, blend_draws;
     u32    cap_blended = 0, blend_size = 0;
     u64    blended_uploaded = ~0ull;    // the world's blended_version last uploaded
+    // The frame's particles, their runs and their items (3D slice 5): host-visible, a set a
+    // frame in flight, written whole each frame; capacities in rows, grown by doubling.
+    Buffer particles[kFramesInFlight], particle_runs[kFramesInFlight], particle_items[kFramesInFlight];
+    u32    cap_particles[kFramesInFlight] = {}, cap_runs[kFramesInFlight] = {}, cap_items[kFramesInFlight] = {};
     u32    generation = 1;          // moves when a table is replaced: each frame's set is written again
     u32    set_generation[kFramesInFlight][kR3MaxViews] = {};
     bool   upload_groups = true, upload_draws = true, upload_all_materials = true;
@@ -168,8 +172,8 @@ bool fit_tables(Renderer* r, R3& s) {
             return false;
         ++s.generation;
     }
-    if (w.blended.len > s.cap_blended || !s.blended.buffer) {
-        s.cap_blended = grown(s.cap_blended, w.blended.len, 64);
+    if (rw3_blend_items(w) > s.cap_blended || !s.blended.buffer) {
+        s.cap_blended = grown(s.cap_blended, rw3_blend_items(w), 64);
         u64 n = s.cap_blended;
         if (!make_table(r, s.blended, n * 4, kTable, "3d blended") || !make_table(r, s.blend_keys, n * 8, kTable, "3d blend keys") ||
             !make_table(r, s.blend_order, n * 4, kTable, "3d blend order") ||
@@ -323,7 +327,7 @@ bool make_layouts(Renderer* r, R3& s) {
     lci.pBindings = b;
     VK_CHECK(vkCreateDescriptorSetLayout(r->device, &lci, nullptr, &s.set_layout));
     VkDescriptorSetLayout sets[2] = {s.set_layout, r->textures_layout};
-    VkPushConstantRange blend_push{VK_SHADER_STAGE_COMPUTE_BIT, 0, 16}; // blend3.slang's BlendPush
+    VkPushConstantRange blend_push{VK_SHADER_STAGE_COMPUTE_BIT, 0, 32}; // blend3.slang's BlendPush
     VkPipelineLayoutCreateInfo plci{};
     plci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
     plci.setLayoutCount = 2;
@@ -588,6 +592,7 @@ void destroy_now(Renderer* r, R3& s) {
     for (auto& per : s.views) for (Buffer& b : per) rb_destroy_buffer(r, b);
     for (auto& per : s.lights) for (Buffer& b : per) rb_destroy_buffer(r, b);
     for (Buffer& b : s.palettes) rb_destroy_buffer(r, b);
+    for (u32 i = 0; i < kFramesInFlight; ++i) { rb_destroy_buffer(r, s.particles[i]); rb_destroy_buffer(r, s.particle_runs[i]); rb_destroy_buffer(r, s.particle_items[i]); }
     destroy_image_now(r, s.target);
     destroy_image_now(r, s.depth);
     destroy_image_now(r, s.ms_target);
@@ -658,7 +663,8 @@ void write_sets(Renderer* r, R3& s, u32 fi, u32 vi) {
     const Buffer* tables[kBindings] = {&s.instances, &s.materials, &s.meshes, &s.groups, &s.draw_order, &s.counts, &s.starts,
                                       &s.ranks, &s.order, &s.matrices, &s.indirect, &s.views[fi][vi], &s.lights[fi][vi], &s.instance_lights,
                                       &s.palettes[fi], &s.qskin, &s.blended, &s.blend_keys, &s.blend_order, &s.blend_draws,
-                                      &s.indices, &s.vertices, &s.qvertices, &s.billboards};
+                                      &s.indices, &s.vertices, &s.qvertices, &s.billboards,
+                                      &s.particles[fi], &s.particle_runs[fi], &s.particle_items[fi]};
     VkDescriptorBufferInfo info[kBindings];
     VkWriteDescriptorSet w[kBindings]{};
     for (u32 i = 0; i < kBindings; ++i) {
@@ -799,6 +805,33 @@ void uploads(Renderer* r, R3& s, FrameInFlight& f) {
             VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_2_INDEX_READ_BIT);
 }
 
+// A host-visible table of this frame's, grown (by doubling, from `least` rows) to hold `n` rows of
+// `row` bytes: a new one moves the sets' generation. False when it could not be made.
+bool fit_host(Renderer* r, R3& s, Buffer& b, u32& cap, u32 n, u32 row, u32 least, const char* name) {
+    if (b.buffer && n <= cap) return true;
+    u32 c = grown(cap, n ? n : 1, least);
+    if (b.buffer) rb_defer_destroy_buffer(r, b);
+    if (!rb_create_host_buffer(r, (u64)c * row, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, b)) { cap = 0; return false; }
+    rb_name(r, VK_OBJECT_TYPE_BUFFER, (u64)b.buffer, name);
+    cap = c;
+    ++s.generation;
+    return true;
+}
+
+// The frame's particles, runs and items into this frame's tables (3D slice 5), before any view's
+// set is written. False when a table could not be made: then no particle is drawn.
+bool write_particles(Renderer* r, R3& s, u32 fi) {
+    RenderWorld3& w = s.world;
+    if (!fit_host(r, s, s.particles[fi], s.cap_particles[fi], w.particles.len, sizeof(Particle3), 1024, "3d particles") ||
+        !fit_host(r, s, s.particle_runs[fi], s.cap_runs[fi], w.particle_runs.len, sizeof(GpuParticleRun3), 64, "3d particle runs") ||
+        !fit_host(r, s, s.particle_items[fi], s.cap_items[fi], w.particle_items.len, 4, 1024, "3d particle items"))
+        return false;
+    memcpy(s.particles[fi].mapped, w.particles.data, (usize)w.particles.len * sizeof(Particle3));
+    memcpy(s.particle_runs[fi].mapped, w.particle_runs.data, (usize)w.particle_runs.len * sizeof(GpuParticleRun3));
+    memcpy(s.particle_items[fi].mapped, w.particle_items.data, (usize)w.particle_items.len * 4);
+    return true;
+}
+
 // View `vi`'s cull: its view block and light table written, the counts cleared, then cull,
 // scan and scatter into the tables its draws read.
 void compute(Renderer* r, R3& s, FrameInFlight& f, const RenderView& view, u32 vi) {
@@ -843,11 +876,11 @@ void compute(Renderer* r, R3& s, FrameInFlight& f, const RenderView& view, u32 v
     }
     // The blended list (3D slice 5): keys from where the cull placed each row, a bitonic sort of
     // the pairs over the list padded to a power of two, then the draws in the sorted order.
-    u32 nb = w.blended.len;
+    u32 nb = rw3_blend_items(w);
     if (nb) {
         u32 size = 1;
         while (size < nb) size *= 2;
-        struct { u32 count, size, j, k; } push{nb, size, 0, 0};
+        struct { u32 count, size, j, k, instances, pad[3]; } push{nb, size, 0, 0, w.blended.len < nb ? w.blended.len : nb, {}};
         u32 groups = (size + kR3Group - 1) / kR3Group;
         rb_label_begin(r, cmd, "blend3");
         barrier(cmd, cs, rw, cs, rw);
@@ -1024,7 +1057,7 @@ void world_view(Renderer* r, R3& s, FrameInFlight& f, u32 vi) {
     }
     // The blended list, far to near, after the opaque and the sky (3D slice 5): a draw a slot,
     // none for a slot culled in this view.
-    if (u32 nb = w.blended.len) {
+    if (u32 nb = rw3_blend_items(w)) {
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.layout, 0, 2, sets, 0, nullptr);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.blend);
         if (r->multi_draw_indirect) {
@@ -1242,6 +1275,7 @@ bool frame3(Renderer* r, FrameInFlight* f, const RenderView& view, Rc3Point at, 
     case Rc3Point::World:
         if (!s->drawing) return false;
         world_begin(r, *s, *f);
+        if (!write_particles(r, *s, (u32)(f - r->frames))) { s->world.particles.clear(); s->world.particle_runs.clear(); s->world.particle_items.clear(); }
         rw3_palette_rows(s->world, (f32*)s->palettes[(u32)(f - r->frames)].mapped, kR3MaxPalette); // the frame's poses, every view's
         for (u32 v = 0; v < s->world.view_count; ++v) {
             const ViewPixels3& px = s->rects[v];

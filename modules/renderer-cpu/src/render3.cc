@@ -437,21 +437,48 @@ void cull(Cpu3& s, f32 alpha) {
     s.opaque_rows = at;
     // The blended list's visible rows (3D slice 5), far to near by the GPU's keys, ties by their
     // place in the list, after the opaque in the order.
+    // The particles' items after the instances' (3D slice 5), each tested against the view's mask
+    // and frustum here, as the GPU's keys pass does.
     struct Item { u32 key, b; };
-    Item* items = arena_push_n<Item>(*scope.arena, w.blended.len + 1);
+    const u32 total = rw3_blend_items(w), instances = w.blended.len < total ? w.blended.len : total;
+    Item* items = arena_push_n<Item>(*scope.arena, total + 1);
     u32 nb = 0;
     const f32 cam[3] = {s.camera.x, s.camera.y, s.camera.z}, fwd[3] = {s.forward.x, s.forward.y, s.forward.z};
-    for (u32 b = 0; b < w.blended.len; ++b) {
+    for (u32 b = 0; b < instances; ++b) {
         u32 i = w.blended[b];
         if (rank[i] == kR3Culled) continue;
         const f32 c[3] = {sph[i].center.x, sph[i].center.y, sph[i].center.z};
         items[nb++] = Item{rw3_blend_key(cam, fwd, c, w.instances.items[i].gpu.sort_bias), b};
+    }
+    for (u32 b = instances; b < total; ++b) {
+        u32 code = w.particle_items[b - instances];
+        const GpuParticleRun3* run;
+        sphere3 sp;
+        if (code & kR3ItemGroup) {
+            run = &w.particle_runs[code & kR3ItemIndex];
+            sp = sphere3{point3{run->center[0], run->center[1], run->center[2]}, run->center[3]};
+        } else {
+            const Particle3& pt = w.particles[code & kR3ItemIndex];
+            run = &w.particle_runs[pt.run];
+            f32 rad = pt.size * 0.7072f;
+            if (run->flags & 1u) rad += length(vec3{pt.velocity[0], pt.velocity[1], pt.velocity[2]}) * run->stretch * 0.5f;
+            sp = sphere3{point3{pt.position[0], pt.position[1], pt.position[2]}, rad};
+        }
+        if (!(run->view_mask & s.v->view_mask) || !frustum3_sphere(f, sp)) continue;
+        const f32 c[3] = {sp.center.x, sp.center.y, sp.center.z};
+        items[nb++] = Item{rw3_blend_key(cam, fwd, c, 0.0f), b};
     }
     for (u32 a = 1; a < nb; ++a) // insertion sort: the blended are few, and stable as the GPU's ties are
         for (u32 j = a; j > 0 && (items[j].key < items[j - 1].key || (items[j].key == items[j - 1].key && items[j].b < items[j - 1].b)); --j) {
             Item t = items[j]; items[j] = items[j - 1]; items[j - 1] = t;
         }
     for (u32 k = 0; k < nb; ++k) {
+        if (items[k].b >= instances) { // a particle's item: its code in the order, no lights
+            s.order.push(w.particle_items[items[k].b - instances]);
+            s.placed.push(affine3{});
+            for (u32 q = 0; q < kR3LightsEach; ++q) s.inst_lights.push(kR3Culled);
+            continue;
+        }
         u32 i = w.blended[items[k].b];
         s.order.push(i);
         s.placed.push(m[i]);
@@ -473,6 +500,61 @@ vec3 oct_decode(const i16 e[2]) {
     return normalize(n);
 }
 
+// A particle item's quads (3D slice 5), as mesh3.slang's particle_vertex makes them: each in the
+// view's plane turned by its rotation, or along its velocity on the screen; its flipbook cell;
+// its color; a normal toward the camera. `k` its place in the order (for its lights: none).
+void particle_quads(Renderer* r, Cpu3& s, u32 k, u32 code, bool fast) {
+    RenderWorld3& w = s.world;
+    u32 first, count;
+    if (code & kR3ItemGroup) { const GpuParticleRun3& run = w.particle_runs[code & kR3ItemIndex]; first = run.first; count = run.count; }
+    else { first = code & kR3ItemIndex; count = 1; }
+    for (u32 n = 0; n < count; ++n) {
+        const Particle3& p = w.particles[first + n];
+        const GpuParticleRun3& run = w.particle_runs[p.run];
+        u32 row = w.materials.is_alive(run.material) ? run.material : 0;
+        const Cpu3Mat& cm = material3(r, s, row, fast);
+        const Material3Desc& mat = *cm.d;
+        f32 ta = cm.row[0][0], tb = cm.row[0][1], tc = cm.row[0][2], td = cm.row[0][3], te = cm.row[0][4], tf = cm.row[0][5];
+        vec3 ax = s.right, ay = s.up;
+        f32 size = p.size, ly = size;
+        vec3 vel{p.velocity[0], p.velocity[1], p.velocity[2]};
+        if (run.flags & 1u) {
+            vec3 seen = vel - s.forward * dot(vel, s.forward);
+            f32 sl = length(seen);
+            if (sl > 1e-5f) { ay = seen * (1.0f / sl); ax = cross(ay, -s.forward); ly = size + length(vel) * run.stretch; }
+        } else {
+            f32 cs = cos(p.rotation), sn = sin(p.rotation);
+            vec3 rx = ax * cs + ay * sn, ry = ay * cs - ax * sn;
+            ax = rx; ay = ry;
+        }
+        u32 cols = run.cols ? run.cols : 1, rows = run.rows ? run.rows : 1;
+        u32 cell = p.frame % (cols * rows);
+        const f32 corner[4][2] = {{-0.5f, -0.5f}, {0.5f, -0.5f}, {0.5f, 0.5f}, {-0.5f, 0.5f}};
+        ClipVert q[4];
+        for (u32 j = 0; j < 4; ++j) {
+            f32 cx = corner[j][0], cy = corner[j][1];
+            vec3 wp = vec3{p.position[0], p.position[1], p.position[2]} + ax * (cx * size) + ay * (cy * ly);
+            vec4 c = s.view_proj * vec4{wp.x, wp.y, wp.z, 1.0f};
+            q[j].c[0] = c.x; q[j].c[1] = c.y; q[j].c[2] = c.z; q[j].c[3] = c.w;
+            f32 u = ((f32)(cell % cols) + cx + 0.5f) / (f32)cols, v = ((f32)(cell / cols) + 0.5f - cy) / (f32)rows;
+            q[j].a[0] = ta * u + tb * v + tc;
+            q[j].a[1] = td * u + te * v + tf;
+            q[j].a[2] = p.color[0] * mat.base_color.r;
+            q[j].a[3] = p.color[1] * mat.base_color.g;
+            q[j].a[4] = p.color[2] * mat.base_color.b;
+            q[j].a[5] = p.color[3] * mat.base_color.a;
+            f32* a = q[j].a + 6;
+            a[0] = u; a[1] = v; a[2] = u; a[3] = v;
+            a[4] = wp.x; a[5] = wp.y; a[6] = wp.z;
+            a[7] = -s.forward.x; a[8] = -s.forward.y; a[9] = -s.forward.z;
+            a[10] = a[11] = a[12] = a[13] = 0.0f;
+        }
+        ClipVert t0[3] = {q[0], q[1], q[2]}, t1[3] = {q[0], q[2], q[3]};
+        setup_tri(s, t0, cm, row, k);
+        setup_tri(s, t1, cm, row, k);
+    }
+}
+
 void setup(Renderer* r, Cpu3& s, bool fast) {
     RenderWorld3& w = s.world;
     s.tris.clear();
@@ -480,6 +562,7 @@ void setup(Renderer* r, Cpu3& s, bool fast) {
     s.opaque_tris = 0;
     for (u32 k = 0; k < s.order.len; ++k) {
         if (k == s.opaque_rows) s.opaque_tris = s.tris.len;
+        if (k >= s.opaque_rows && (s.order[k] & kR3ItemParticle)) { particle_quads(r, s, k, s.order[k], fast); continue; }
         const GpuInstance3& g = w.instances.items[s.order[k]].gpu;
         const Group3& grp = w.groups[g.group];
         const Mesh3Record& mesh = w.meshes.items[grp.mesh];

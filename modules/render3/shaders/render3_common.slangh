@@ -152,6 +152,34 @@ struct GpuBillboard3 {
     float4 pivot; // xy
 };
 [[vk::binding(24, 0)]] StructuredBuffer<GpuBillboard3>    gBillboards;
+
+// The frame's particles (3D slice 5): render/types3.h's Particle3, world3.h's GpuParticleRun3,
+// and their blended items (kR3ItemParticle, with kR3ItemGroup for a run drawn whole).
+struct Particle3 {
+    float4 position_size;   // xyz, size
+    float4 color;
+    float4 velocity_rot;    // xyz, rotation
+    uint   frame, run, pad0, pad1;
+};
+struct GpuParticleRun3 {
+    uint   first, count, material, flags; // flags: 1 Velocity, 2 Group
+    uint   cols, rows, view_mask;
+    float  stretch;
+    float4 center;                        // xyz, radius
+};
+static const uint kR3ItemParticle = 0x80000000u;
+static const uint kR3ItemGroup    = 0x40000000u;
+static const uint kR3ItemIndex    = 0x3FFFFFFFu;
+[[vk::binding(25, 0)]] StructuredBuffer<Particle3>        gParticles;
+[[vk::binding(26, 0)]] StructuredBuffer<GpuParticleRun3>  gParticleRuns;
+[[vk::binding(27, 0)]] StructuredBuffer<uint>             gParticleItems;
+
+// A particle's sphere: its quad's half diagonal, and a stretched one's length.
+float particle_radius(Particle3 p, GpuParticleRun3 run) {
+    float r = p.position_size.w * 0.7072;
+    if ((run.flags & 1u) != 0u) r += length(p.velocity_rot.xyz) * run.stretch * 0.5;
+    return r;
+}
 #endif
 
 float4 clip_of(float3 world) {

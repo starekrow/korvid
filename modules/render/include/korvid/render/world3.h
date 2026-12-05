@@ -37,7 +37,12 @@ constexpr u32 kR3MaxPalette   = 1u << 16; // joint matrices a frame, every skinn
 // Blended groups (3D slice 5) have this pipeline: not in the draw order, drawn from the
 // blended list, sorted far to near, by a pipeline of their own.
 constexpr u32 kR3PipeBlend    = kR3Pipelines;
-constexpr u32 kR3MaxBlended   = 1u << 16; // blended instances sorted a view; the rest, by slot, are not drawn
+constexpr u32 kR3MaxBlended   = 1u << 16; // blended items sorted a view (instances, then particles' items); past it, not drawn
+constexpr u32 kR3MaxParticles = 1u << 18; // particles a frame; past it, not drawn (3D slice 5)
+constexpr u32 kR3MaxRuns      = 1u << 12; // particle runs a frame
+constexpr u32 kR3ItemParticle = 0x80000000u; // a blended item code: a particle's (or a run's, with kR3ItemGroup)
+constexpr u32 kR3ItemGroup    = 0x40000000u;
+constexpr u32 kR3ItemIndex    = 0x3FFFFFFFu;
 
 struct GpuInstance3 {
     f32 prev_pos[4];   // xyz; at the start of the stamped tick
@@ -70,6 +75,15 @@ struct GpuBillboard3 {
     f32 pad[2];
 };
 static_assert(sizeof(GpuBillboard3) == 48, "std430 billboard row");
+
+// A particle run as the GPU reads it (3D slice 5).
+struct GpuParticleRun3 {
+    u32 first, count, material, flags; // flags: bit 0 Velocity, bit 1 Group
+    u32 cols, rows, view_mask;
+    f32 stretch;
+    f32 center[4];                     // xyz, radius
+};
+static_assert(sizeof(GpuParticleRun3) == 48, "std430 particle run");
 
 struct GpuMaterial3 {
     f32 base_color[4]; // linear
@@ -246,6 +260,15 @@ struct RenderWorld3 {
     // Whether a billboard was ever set (3D slice 5): until one is, a backend uploads no
     // billboard rows, so a world without them uploads what it did before.
     bool           has_billboards = false;
+
+    // The frame's particles (3D slice 5): set whole by rw3_particles, kept until the next call.
+    // Their blended items: a particle's index (an Each run's) or a run's with kR3ItemGroup, both
+    // with kR3ItemParticle; at most kR3MaxBlended less the blended instances.
+    Array<Particle3>       particles;
+    Array<GpuParticleRun3> particle_runs;
+    Array<u32>             particle_items;
+    u32                    particles_dropped = 0;
+    u64                    particles_told_at = 0; // the frame the dropped particles were last logged (once a second at most)
     u32            frames_in_flight = 2;
     Array<DebugLine3> debug_lines;     // drawn by the next frame with a view, then cleared (dev and debug builds)
     u64            rows_uploaded = 0;
@@ -293,6 +316,14 @@ u32  rw3_palette_rows(const RenderWorld3& w, f32* out, u32 cap);
 void rw3_frame(RenderWorld3& w);
 void rw3_build_draws(RenderWorld3& w);
 void rw3_build_blended(RenderWorld3& w);
+// The frame's particles (3D slice 5): copied, clamped to kR3MaxParticles and kR3MaxRuns; each
+// particle's `run` set; the runs' materials resolved to rows; their blended items made.
+void rw3_particles(RenderWorld3& w, Span<const ParticleRun3> runs, Span<const Particle3> particles);
+// The blended items a view sorts: the blended instances', then the particles'.
+inline u32 rw3_blend_items(const RenderWorld3& w) {
+    u32 n = w.blended.len + w.particle_items.len;
+    return n < kR3MaxBlended ? n : kR3MaxBlended;
+}
 
 // A blended instance's sort key in a view (3D slice 5): its distance along the view's forward
 // axis from the camera to `center`, less its sort bias, as a u32 that orders farther first.

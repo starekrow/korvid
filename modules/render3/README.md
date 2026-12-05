@@ -91,6 +91,15 @@ vertex stage applies. Otherwise it is any instance: grouped and instanced when c
 blended list when blended, lit by its four point lights. A blended material may be `additive`:
 its light is added to what is behind, its alpha scaling it.
 
+**Particles** (3D slice 5). `renderer3_particles` hands over the frame's particles and their runs
+(particle3 calls it once a frame), replacing the last frame's. Each run's particles join each
+view's blended list after the blended instances: as an item each (`ParticleSort3::Each`), or the
+run as one item at its bounds' center (`Group`). The keys pass tests each item against the view's
+mask and frustum (the cull does not see them), the sort orders them with the instances, and the
+draws pass writes six vertices an item, or six a particle of a group, which the blended vertex
+stage makes into quads facing the camera or stretched along their velocity, with their flipbook
+cell's uv. The CPU renderer keys, sorts and draws them alike.
+
 **MSAA** (3D slice 2). The world target and its depth take `View3::samples` a pixel (4 by
 default; the most the device has at or below), resolved as the pass ends: color to the
 samples' average, depth to their nearest where the device can (else the first), into the
@@ -172,6 +181,7 @@ Header `korvid/render3/render3.h`:
 | `renderer3_lights`, `renderer3_light_count` | functions | point lights by `Light3Delta` |
 | `renderer3_view` | function | the view the next frames draw; null for none |
 | `renderer3_views` | function | the views the next frames draw, in order, at most `kR3MaxViews` (3D slice 5) |
+| `renderer3_particles` | function | the frame's particles and their runs (3D slice 5), replacing the last call's |
 | `renderer3_debug_lines` | function | lines the next frame draws in every view, then forgets (dev and debug builds; `debug3` hands its shapes over through it) |
 | `renderer3_stats`, `Render3Stats` | function, record | instances, groups, draws, meshes, materials, lights, rows uploaded |
 
@@ -181,7 +191,7 @@ a `.mok`'s own, decoded by the mesh's `qmin` and `qmax`), `MeshDesc`, `AlphaMode
 filters and wraps, its uv set and KHR_texture_transform), `texture_map3`, `Material3Desc`,
 `RenderMesh3State`, `Mesh3DeltaKind`, `Mesh3Delta`, `DirLight3`, `RenderLight3State`,
 `Light3DeltaKind`, `Light3Delta`, `Fog3`, `Sky3`, `Environment3` (a view's light, fog and sky),
-`Billboard3Facing` (3D slice 5), `Projection3`, `Tonemap3`, `Debug3View`, `debug3_view_name`, `View3` (with 3D slice 5's `rect`
+`Billboard3Facing`, `Particle3`, `ParticleRun3`, `ParticleFacing3`, `ParticleSort3` (3D slice 5), `Projection3`, `Tonemap3`, `Debug3View`, `debug3_view_name`, `View3` (with 3D slice 5's `rect`
 and `over_previous`), `view3_view`, `view3_projection`, `kR3MaxViews`, `ViewPixels3`,
 `view3_pixels` (a view's rectangle in a window's pixels).
 
@@ -217,8 +227,10 @@ What the module registers with the engine: nothing but its startup. Its shaders 
   slice 5's decals).
 - **D3D12 and Metal draw `Blend` as a mask at 0.5**, said once by name, until their
   milestones of slice 5.
-- **At most 65,536 blended instances** (`kR3MaxBlended`); past it the last by slot are not
-  drawn, logged when the count changes.
+- **At most 65,536 blended items a view** (`kR3MaxBlended`): the blended instances first, then
+  the particles' items; past it the last by slot are not drawn, logged. At most 262,144
+  particles and 4,096 runs a frame.
+- **Particles have no point lights**: a lit particle takes the view's ambient and suns.
 - **Skinning blends matrices** (linear blend skinning): a joint turned far bends its weighted
   vertices toward its axis (the familiar "candy wrapper"); dual quaternions are not done.
   Normals go by the blend's linear part, right for rotation and uniform scale, as joints are.

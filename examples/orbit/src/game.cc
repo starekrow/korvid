@@ -18,9 +18,12 @@
 // N point lights that wander the arena; --samples N, the world's MSAA samples a pixel (4);
 // --views N (1 to 4, 3D slice 5), the follow camera from N angles a quarter turn apart, tiling
 // the window, for what each view costs; --blended, the bench's boxes half transparent, sorted
-// far to near every frame, for what the blended list costs (3D slice 5).
+// far to near every frame, for what the blended list costs (3D slice 5); --particles N, a
+// fountain in the arena keeping about N particles alive, and --particle-sort each|group, every
+// emitter's sort forced, for what particles cost (3D slice 5).
 #include "korvid/orbit/module.h"
 #include "korvid/camera3/camera3.h"
+#include "korvid/particle3/module.h"
 #include "korvid/core/engine.h"
 #include "korvid/core/format.h"
 #include "korvid/core/log.h"
@@ -65,6 +68,7 @@ struct Game {
     u32    samples = 4;   // --samples
     u32    views = 1;     // --views
     bool   blended = false; // --blended
+    u32    particles = 0;   // --particles
     bool   made = false;
     Handle brazier;                     // the model (an asset)
     u32    brazier_generation = ~0u;    // the one spawned
@@ -247,6 +251,27 @@ void make_scene(TickContext& ctx, Game& g) {
             }
         }
     }
+    // --particles: a fountain a little way north of the player's start, alpha discs (white
+    // squares: orbit has no particle art), about N alive: N / 2 a second for two seconds each.
+    if (g.particles) {
+        Emitter3Desc f;
+        f.name = "fountain";
+        f.rate = (f32)g.particles * 0.5f;
+        f.max_particles = g.particles + g.particles / 4;
+        f.shape = EmitterShape3::Cone;
+        f.angle = 0.35f;
+        f.lifetime = ParticleRange3{2.0f, 2.0f};
+        f.speed = ParticleRange3{5.0f, 7.0f};
+        f.size = ParticleRange3{0.15f, 0.25f};
+        f.gravity = vec3{0, -6.0f, 0};
+        f.color_lo = color_rgba(0.4f, 0.7f, 1.0f, 0.5f);
+        f.color_hi = color_rgba(0.8f, 0.9f, 1.0f, 0.5f);
+        Effect3Desc d;
+        d.name = "orbit.fountain";
+        d.emitters = Span<const Emitter3Desc>(&f, 1);
+        Handle fx = particle3_effect_create(*ctx.engine, d);
+        particle3_play(*ctx.engine, fx, placement3_at(point3{0, 0.5f, -6.0f}), 1); // it loops: it plays on
+    }
     g.made = true;
     KV_INFO("orbit", "%s. F8 flies the free camera (dev builds).%s%s", g.demo ? "Demo: the player walks itself" : "Arrows walk",
             g.bench ? " Bench boxes bob behind the north wall." : "", g.lights ? " Lights wander the arena." : "");
@@ -399,6 +424,12 @@ bool orbit_startup(Engine& engine, ModuleInstance& self) {
         g->views = v < 1 ? 1 : v > (long)kCamera3Count ? kCamera3Count : (u32)v;
     }
     g->blended = frameloop_flag(engine, "--blended");
+    if (const char* n = frameloop_option(engine, "--particles")) {
+        long v = strtol(n, nullptr, 10);
+        g->particles = v < 0 ? 0 : v > 262144 ? 262144 : (u32)v;
+    }
+    if (const char* n = frameloop_option(engine, "--particle-sort"))
+        particle3_sort_override(engine, !strcmp(n, "each") ? ParticleSort3::Each : !strcmp(n, "group") ? ParticleSort3::Group : ParticleSort3::Auto);
     g->brazier = model3_load(engine, "orbit/brazier.mok");
     if (!make_look(r, g->look)) return false;
     if (g->blended) { // the bench's boxes, half seen through

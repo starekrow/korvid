@@ -9,13 +9,19 @@
 //                   ordered by slot, so the order is the same every frame, on every backend
 //   cs_blend_draws  per slot: the row at its place in the sorted order, and its draw (none for
 //                   a culled one)
+//
+// The list's slots are the blended instances' and then the frame's particle items (3D slice
+// 5): a particle, keyed by its position, or a run drawn whole, by its bounds' center; each
+// tested against the view's mask and frustum here, since the cull does not see them.
 #define R3_WRITES 1
 #include "render3_common.slangh"
 
 struct BlendPush {
-    uint count; // slots in the blended list
-    uint size;  // the sorted span: count rounded up to a power of two
-    uint j, k;  // the bitonic step
+    uint count;     // slots in the blended list: the instances', then the particles' items
+    uint size;      // the sorted span: count rounded up to a power of two
+    uint j, k;      // the bitonic step
+    uint instances; // the blended instances' slots, the first of them
+    uint pad0, pad1, pad2;
 };
 [[vk::push_constant]] ConstantBuffer<BlendPush> gBlendPush;
 
@@ -36,7 +42,26 @@ void cs_blend_keys(uint3 id : SV_DispatchThreadID) {
     uint b = id.x;
     if (b >= gBlendPush.size) return;
     uint2 pair = uint2(kR3Culled, b);
-    if (b < gBlendPush.count) {
+    if (b < gBlendPush.count && b >= gBlendPush.instances) { // a particle's item
+        GpuView3 v = gView[0];
+        uint c = gParticleItems[b - gBlendPush.instances];
+        float3 center;
+        float radius;
+        GpuParticleRun3 run;
+        if ((c & kR3ItemGroup) != 0u) {
+            run = gParticleRuns[c & kR3ItemIndex];
+            center = run.center.xyz;
+            radius = run.center.w;
+        } else {
+            Particle3 p = gParticles[c & kR3ItemIndex];
+            run = gParticleRuns[p.run];
+            center = p.position_size.xyz;
+            radius = particle_radius(p, run);
+        }
+        bool seen = (run.view_mask & v.view_mask) != 0u;
+        for (uint i = 0; i < 6 && seen; ++i) seen = dot(v.planes[i].xyz, center) + v.planes[i].w >= -radius;
+        if (seen) pair.x = blend_key(center, 0.0);
+    } else if (b < gBlendPush.count) {
         uint row = gBlended[b];
         if (gRanks[row] != kR3Culled) { // the cull placed it: visible in this view
             GpuInstance3 s = gInstances[row];
@@ -72,7 +97,10 @@ void cs_blend_draws(uint3 id : SV_DispatchThreadID) {
     if (i >= gBlendPush.count) return;
     uint2 pair = gBlendKeys[i];
     uint n = 0u, row = 0u;
-    if (pair.x != kR3Culled) {
+    if (pair.x != kR3Culled && pair.y >= gBlendPush.instances) { // a particle's six vertices, or a run's six each
+        row = gParticleItems[pair.y - gBlendPush.instances];
+        n = (row & kR3ItemGroup) != 0u ? gParticleRuns[row & kR3ItemIndex].count * 6u : 6u;
+    } else if (pair.x != kR3Culled) {
         row = gBlended[pair.y];
         n = gMeshes[gGroups[gInstances[row].group].mesh].index_count;
     }

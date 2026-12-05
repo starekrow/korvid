@@ -110,6 +110,10 @@ bool renderer3_palette_set(Renderer* r, Handle owner, u32 node, Span<const affin
     return w && rw3_palette_set(*w, owner, node, joints);
 }
 
+void renderer3_particles(Renderer* r, Span<const ParticleRun3> runs, Span<const Particle3> particles) {
+    if (RenderWorld3* w = world_of(r)) rw3_particles(*w, runs, particles);
+}
+
 void renderer3_lights(Renderer* r, Span<const Light3Delta> deltas) {
     if (RenderWorld3* w = world_of(r)) rw3_apply_lights(*w, deltas);
 }

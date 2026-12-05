@@ -131,6 +131,7 @@ bool rw3_init(RenderWorld3& w, Allocator* general) {
     w.free_qvertices.alloc = w.retiring_qvertices.alloc = general;
     w.groups.alloc = w.draw_order.alloc = general;
     w.debug_lines.alloc = general;
+    w.blended.alloc = w.particles.alloc = w.particle_runs.alloc = w.particle_items.alloc = general;
     w.instance_dirty.alloc = w.material_dirty.alloc = w.mesh_dirty.alloc = general;
     if (!w.meshes.init(kR3MaxMeshes, general->tag) || !w.materials.init(kR3MaxMaterials, general->tag) ||
         !w.instances.init(kR3MaxInstances, general->tag) || !w.lights.init(kR3MaxLights, general->tag))
@@ -155,6 +156,7 @@ void rw3_free(RenderWorld3& w) {
     w.free_qvertices.free(); w.retiring_qvertices.free();
     w.groups.free(); w.draw_order.free();
     w.debug_lines.free();
+    w.blended.free(); w.particles.free(); w.particle_runs.free(); w.particle_items.free();
     w.instance_dirty.free(); w.material_dirty.free(); w.mesh_dirty.free();
 }
 
@@ -560,6 +562,48 @@ void rw3_frame(RenderWorld3& w) {
     retire(w.retiring_qvertices, w.free_qvertices, w.frame, w.frames_in_flight);
     if (w.draws_dirty) rw3_build_draws(w);
     if (w.blended_dirty) rw3_build_blended(w);
+}
+
+void rw3_particles(RenderWorld3& w, Span<const ParticleRun3> runs, Span<const Particle3> particles) {
+    w.particles.clear();
+    w.particle_runs.clear();
+    w.particle_items.clear();
+    u32 dropped = 0;
+    u32 room = kR3MaxBlended > w.blended.len ? kR3MaxBlended - w.blended.len : 0; // items the blended list holds after the instances
+    for (u32 r = 0; r < runs.len && w.particle_runs.len < kR3MaxRuns; ++r) {
+        const ParticleRun3& in = runs[r];
+        if (in.first > particles.len || in.count > particles.len - in.first) continue;
+        u32 n = in.count;
+        if (w.particles.len + n > kR3MaxParticles) { dropped += n - (kR3MaxParticles - w.particles.len); n = kR3MaxParticles - w.particles.len; }
+        if (!n) continue;
+        u32 index = w.particle_runs.len;
+        bool group = in.sort == ParticleSort3::Group;
+        if (group && room < 1) { dropped += n; continue; } // the blended list is full: this run is not drawn
+        if (!group && room < n) { dropped += n - room; n = room; } // as many of its particles as the list holds
+        if (!n) continue;
+        room -= group ? 1 : n;
+        GpuParticleRun3 g{};
+        g.first = w.particles.len;
+        g.count = n;
+        g.material = rw3_material_row_of(w, in.material);
+        g.flags = (in.facing == ParticleFacing3::Velocity ? 1u : 0u) | (group ? 2u : 0u);
+        g.cols = in.cols ? in.cols : 1;
+        g.rows = in.rows ? in.rows : 1;
+        g.view_mask = in.view_mask;
+        g.stretch = in.stretch;
+        g.center[0] = in.center[0]; g.center[1] = in.center[1]; g.center[2] = in.center[2]; g.center[3] = in.radius;
+        w.particle_runs.push(g);
+        Particle3* dst = w.particles.push_n(n);
+        for (u32 k = 0; k < n; ++k) { dst[k] = particles[in.first + k]; dst[k].run = index; }
+        if (group) w.particle_items.push(kR3ItemParticle | kR3ItemGroup | index);
+        else for (u32 k = 0; k < n; ++k) w.particle_items.push(kR3ItemParticle | (g.first + k));
+    }
+    if (dropped && (!w.particles_told_at || w.frame >= w.particles_told_at + 60)) { // said once a second at most
+        KV_WARN("render3", "%u particles past what a frame draws (%u particles, %u blended items): not drawn", dropped, kR3MaxParticles, kR3MaxBlended);
+        w.particles_told_at = w.frame ? w.frame : 1;
+    }
+    w.particles_dropped = dropped;
+    if (w.particles.len || particles.len) ++w.version; // the CPU renderer's picture moves with them
 }
 
 void rw3_build_blended(RenderWorld3& w) {

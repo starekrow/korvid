@@ -356,3 +356,25 @@ machine (read the shape):
   times at partial strength. Blended into the samples it covers, as a GPU does, the scene is
   within them (mean 0.0012, 99.9th percentile 0.038), as close as at one sample.
 
+### Particles (milestone 4, the runtime)
+
+Dec 4, 2026 (TE7, TE7a). The same laptop and run, `--particles N`: a fountain north of the
+player keeping about N particles alive (N / 2 a second for two seconds each), white alpha
+squares, and `--particle-sort each|group`. The machine was busy (load average 5 to 8): read the
+shape.
+
+| particles | `particle3.step` (CPU) | `gpu frame`, Each | `gpu frame`, Group |
+| --- | --- | --- | --- |
+| 1,000 | 0.07 ms | 3.52 ms | 3.45 ms |
+| 10,000 | 0.70 ms | 4.73 ms | 4.24 ms |
+| 100,000 | 11 ms | 13.2 ms (65,536 drawn) | 11.1 ms |
+
+- **The simulation is about 0.1 microseconds a particle a frame**, on the main thread, an emitter
+  after another. Spreading emitters over the workers is the step a crowd of effects would want.
+- **Grouping is cheaper on the GPU by its sort**: 10,000 alpha particles sorted one by one cost
+  0.5 ms more than as one item. At 100,000, `Each` fills the blended list (65,536 items) and the
+  rest are not drawn; `Group` draws them all.
+- **The CPU renderer** (1280 x 720): `cpu.render3` 16.4 ms with no particles, 17.0 ms with 1,000,
+  105 ms with 10,000, a screenful of overlapping quads each shaded once a pixel and blended a
+  sample at a time. Particles are its most expensive thing per pixel.
+

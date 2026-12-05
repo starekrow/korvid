@@ -25,6 +25,7 @@
 #include "korvid/render/renderer.h"
 #include "korvid/render/ui.h"
 #include "korvid/render3/render3.h"
+#include "korvid/particle3/particle3.h"
 #include "korvid/mesh3/shapes.h"
 #include "korvid/anim3/anim3.h"
 #include "korvid/model3/model3.h"
@@ -722,6 +723,7 @@ void clear3(Gallery& g) {
     renderer3_lights(g.r, g.lights3.span());
     g.lights3.clear();
     renderer3_view(g.r, nullptr);
+    renderer3_particles(g.r, Span<const ParticleRun3>{}, Span<const Particle3>{}); // 3D slice 5
 }
 
 void flush3(Gallery& g) {
@@ -914,6 +916,117 @@ View3 scene_billboard3(Gallery& g) {
     v.env.ambient = color_rgba(0.2f, 0.2f, 0.22f);
     v.env.sun_count = 1;
     v.env.suns[0].direction = normalize(vec3{1.0f, -0.4f, -0.3f}); // from the left
+    v.env.suns[0].lux = 3.0f;
+    return v;
+}
+
+// Particles (3D slice 5), through particle3's simulation at a fixed step, so the picture is the
+// same every run: at the left, smoke rising from behind a blended pane and drifting through it,
+// each particle sorted on its own (Each), so the puffs past the pane are drawn over it; at the
+// right the same effect drawn as one item (Group), so the pane goes over the whole column; in the middle, additive sparks from a burst, stretched along their
+// velocity, falling; a flipbook playing the sheet's three cells; a lit puff under a sun from the
+// left beside an unlit one.
+View3 scene_particles3(Gallery& g) {
+    put3(g, g.ground, g.ground3, placement3_at(point3{0, 0, 0}));
+    const Handle pane = material3(g, "particles pane", color_rgba(0.55f, 0.85f, 1.0f, 0.4f), Handle{}, Filter3::Linear, AlphaMode3::Blend, true);
+    for (u32 k = 0; k < 2; ++k)
+        put3(g, g.plane, pane, placement3_at(point3{-3.2f + 6.4f * (f32)k, 1.3f, 0.6f}, quat_axis_angle(vec3_x(), KV_PI * 0.5f), vec3{1.6f, 1, 2.4f}));
+    Emitter3Desc smoke;
+    smoke.name = "smoke";
+    smoke.rate = 14.0f;
+    smoke.shape = EmitterShape3::Cone;
+    smoke.angle = 0.25f;
+    smoke.radius = 0.15f;
+    smoke.lifetime = ParticleRange3{1.6f, 2.0f};
+    smoke.speed = ParticleRange3{0.9f, 1.2f};
+    smoke.size = ParticleRange3{0.5f, 0.7f};
+    smoke.rotation = ParticleRange3{0.0f, 6.28f};
+    smoke.spin = ParticleRange3{-0.6f, 0.6f};
+    smoke.color_lo = color_rgba(0.45f, 0.4f, 0.4f, 0.85f);
+    smoke.color_hi = color_rgba(0.7f, 0.6f, 0.55f, 0.85f);
+    smoke.gravity = vec3{0, 0, 1.6f}; // drifting toward the camera, through the pane
+    smoke.size_over_life.count = 2;
+    smoke.size_over_life.t[1] = 1.0f;
+    smoke.size_over_life.v[0][0] = 0.6f;
+    smoke.size_over_life.v[1][0] = 1.8f;
+    smoke.color_over_life.count = 3;
+    smoke.color_over_life.t[1] = 0.2f;
+    smoke.color_over_life.t[2] = 1.0f;
+    for (u32 c = 0; c < 4; ++c) { smoke.color_over_life.v[0][c] = c == 3 ? 0.0f : 1.0f; smoke.color_over_life.v[1][c] = 1.0f; smoke.color_over_life.v[2][c] = c == 3 ? 0.0f : 1.0f; }
+    smoke.texture = g.disc;
+    Emitter3Desc sparks;
+    sparks.name = "sparks";
+    sparks.rate = 0.0f;
+    sparks.bursts = 2;
+    sparks.burst_count[0] = 40;
+    sparks.burst_at[0] = 0.0f;
+    sparks.burst_count[1] = 30;
+    sparks.burst_at[1] = 0.6f;
+    sparks.duration = 1.2f;
+    sparks.shape = EmitterShape3::Hemisphere;
+    sparks.lifetime = ParticleRange3{0.6f, 1.2f};
+    sparks.speed = ParticleRange3{2.5f, 4.5f};
+    sparks.size = ParticleRange3{0.05f, 0.08f};
+    sparks.gravity = vec3{0, -6.0f, 0};
+    sparks.drag = 0.6f;
+    sparks.color_lo = color_rgba(1.0f, 0.55f, 0.15f, 1.0f);
+    sparks.color_hi = color_rgba(1.0f, 0.85f, 0.4f, 1.0f);
+    sparks.additive = true;
+    sparks.facing = ParticleFacing3::Velocity;
+    sparks.stretch = 0.06f;
+    sparks.texture = g.disc;
+    Emitter3Desc book;
+    book.name = "flipbook";
+    book.rate = 3.0f;
+    book.lifetime = ParticleRange3{1.5f, 1.5f};
+    book.speed = ParticleRange3{0.4f, 0.4f};
+    book.shape = EmitterShape3::Cone;
+    book.angle = 0.0f;
+    book.size = ParticleRange3{0.6f, 0.6f};
+    book.texture = g.sheet;
+    book.nearest = true;
+    book.cols = 3;
+    book.frames = 3;
+    Emitter3Desc puff = smoke;
+    puff.name = "puff";
+    puff.rate = 6.0f;
+    puff.speed = ParticleRange3{0.3f, 0.4f};
+    puff.color_lo = puff.color_hi = color_rgba(0.9f, 0.9f, 0.9f, 0.9f);
+    puff.gravity = vec3{0, 0, 0};
+    Emitter3Desc lit_puff = puff;
+    lit_puff.name = "lit puff";
+    lit_puff.lit = true;
+    struct Play { Emitter3Desc desc; point3 at; ParticleSort3 sort; u32 seed; };
+    const Play plays[] = {{smoke, point3{-3.2f, 0.0f, -0.2f}, ParticleSort3::Each, 7},  {smoke, point3{3.2f, 0.0f, -0.2f}, ParticleSort3::Group, 7},
+                          {sparks, point3{0.0f, 0.1f, 0.4f}, ParticleSort3::Auto, 3}, {book, point3{-1.2f, 0.4f, -1.6f}, ParticleSort3::Auto, 5},
+                          {lit_puff, point3{1.0f, 0.5f, -1.6f}, ParticleSort3::Auto, 9}, {puff, point3{1.9f, 0.5f, -1.6f}, ParticleSort3::Auto, 9}};
+    Array<ParticleRun3> runs;
+    Array<Particle3> parts;
+    for (const Play& p : plays) {
+        Effect3Desc d;
+        d.name = p.desc.name;
+        d.emitters = Span<const Emitter3Desc>(&p.desc, 1);
+        ParticleEffect3 fx;
+        particle3_effect_make(fx, g.r, d, mem_general());
+        ParticleSim3 sim;
+        particle3_sim_init(sim, &fx, p.seed, mem_general());
+        affine3 at = affine3_trs(placement3_at(p.at));
+        for (u32 k = 0; k < 90; ++k) particle3_sim_step(sim, 1.0f / 60.0f, at, true); // a second and a half
+        particle3_sim_output(sim, at, p.sort, runs, parts);
+        particle3_sim_free(sim);
+        fx.emitters.free(); // the materials stay, as the gallery's do, for the frames that draw them
+        fx.materials.free();
+    }
+    renderer3_particles(g.r, runs.span(), parts.span());
+    runs.free();
+    parts.free();
+    View3 v = look(point3{0, 3.2f, 7.0f}, point3{0, 1.2f, -0.6f});
+    v.fov_y = 0.95f;
+    v.clear = true;
+    v.clear_color = color{0.08f, 0.08f, 0.11f, 1.0f};
+    v.env.ambient = color_rgba(0.25f, 0.25f, 0.28f);
+    v.env.sun_count = 1;
+    v.env.suns[0].direction = normalize(vec3{1.0f, -0.3f, -0.2f});
     v.env.suns[0].lux = 3.0f;
     return v;
 }
@@ -1717,6 +1830,7 @@ int run(int argc, char** argv) {
             // 3D slice 5: blended surfaces, sorted far to near; billboards.
             scene3("blend3", scene_blend3);
             scene3("billboard3", scene_billboard3);
+            scene3("particles3", scene_particles3);
             // 3D slice 5: four views in one frame.
             if (want("views3")) {
                 clear(g); clear3(g); tick(g);

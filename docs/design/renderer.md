@@ -301,6 +301,9 @@ way sprites are, and only in a program that links `render3`.
 - **Billboards** (slice 5) are instances of a quad, turned by the cull to face the view or about
   their up axis; their uv rect, tint and pivot a row beside the instance's, applied in the
   vertex stage. Cut out, they are grouped as meshes are; blended, they are in the blended list.
+- **Particles** (slice 5) are lists a frame, not rows: each particle, or each run whole, is an
+  item of the blended list after the blended instances, keyed and frustum-tested in the keys
+  pass, and made into a quad by the blended pipeline's vertex stage.
 - **The light** (slice 2). Point lights are rows like instances (`Light3Delta`), interpolated
   into a table each frame; the cull scores each against each visible instance's sphere and
   keeps the best four beside its row, so the CPU visits no instance for its lights. The view's

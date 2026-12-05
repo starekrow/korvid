@@ -161,6 +161,45 @@ struct Mesh3Delta {
     RenderMesh3State state; // for Set
 };
 
+// ---- particles (3D slice 5) -----------------------------------------------------------
+// What particle3 hands the renderer each frame: every live particle, and a run for each emitter
+// of them (its particles consecutive in the list). Not rows: the frame's lists replace the last
+// frame's whole. A particle is a quad in the view's plane (or stretched along its velocity), of
+// its run's material (render3's, blended), drawn in the blended list.
+
+// How a run's quads stand: facing the camera, turned by `rotation`; or along the velocity seen
+// on the screen, `stretch` times the speed longer.
+enum class ParticleFacing3 : u8 { Camera, Velocity };
+// How a run's particles join the blended list: each one an item with its own distance (Each),
+// or the run one item at its bounds' center, its particles drawn in list order (Group). Auto is
+// particle3's to settle: Group for additive, Each for the rest.
+enum class ParticleSort3 : u8 { Auto, Each, Group };
+
+// A particle (the GPU's row: mirrored by render3's shaders), 64 bytes.
+struct Particle3 {
+    f32 position[3];
+    f32 size;        // meters across
+    f32 color[4];    // linear; times the material's base color
+    f32 velocity[3]; // m/s, for Velocity
+    f32 rotation;    // radians, in the view's plane, for Camera
+    u32 frame;       // the flipbook cell, row by row
+    u32 run;         // its run's place in the frame's runs (set by the renderer)
+    u32 pad[2];
+};
+static_assert(sizeof(Particle3) == 64, "the GPU's particle row");
+
+struct ParticleRun3 {
+    u32             first = 0, count = 0; // its particles in the frame's list
+    Handle          material;             // render3's; Blend (additive or not), else drawn as it is
+    ParticleFacing3 facing = ParticleFacing3::Camera;
+    ParticleSort3   sort = ParticleSort3::Each; // Each or Group (Auto is drawn as Each)
+    u8              cols = 1, rows = 1;   // its texture's flipbook cells
+    f32             stretch = 0.0f;       // Velocity: seconds of travel the quad's length adds
+    f32             center[3] = {0.0f, 0.0f, 0.0f}; // its particles' bounds this frame: a Group's sort point and its cull
+    f32             radius = 0.0f;
+    u32             view_mask = 0xFFFFFFFFu;
+};
+
 // ---- lights (3D slice 2) ---------------------------------------------------------------
 // Light in physical units, as glTF's KHR_lights_punctual has it: a directional light's
 // illuminance in lux, a point light's intensity in candela; colors linear. With exposure 1, a
