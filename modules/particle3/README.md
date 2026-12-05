@@ -151,9 +151,10 @@ What the module registers with the engine: component `Effect3` (cosmetic); syste
   and 262,144 particles a frame (`kR3MaxParticles`). What is left out is logged, once a second.
 - **The simulation is on the main thread**, an emitter after another: 10,000 particles take
   about 0.7 ms a frame, 100,000 about 11 ms (`docs/design/render3-notes.md`, "Particles").
-- **Lit particles take the view's ambient and suns**, not point lights; soft particles (`soft`)
-  are not drawn yet. Both come with 3D slice 5's milestone 5, which splits the world pass around
-  a read of the depth for decals.
+- **Lit particles take the view's ambient and suns**, not point lights, which come with 3D slice
+  5's milestone 5. **Soft particles** (`soft`, meters) fade out where they near the opaque behind
+  them; a frame with one reads the opaque's depth, which splits the world pass in two on Vulkan
+  (about 0.1 ms, render3's "The depth read").
 - **An Effekseer effect looks softer here.** Effekseer blends colors as they are encoded, render3
   in linear light: overlapping glows stay colored where Effekseer's reach white, and soft edges
   read broader. Tune effects for the engine in Effekseer with viewer3 playing the saved file

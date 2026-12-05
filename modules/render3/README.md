@@ -98,7 +98,16 @@ run as one item at its bounds' center (`Group`). The keys pass tests each item a
 mask and frustum (the cull does not see them), the sort orders them with the instances, and the
 draws pass writes six vertices an item, or six a particle of a group, which the blended vertex
 stage makes into quads facing the camera or stretched along their velocity, with their flipbook
-cell's uv. The CPU renderer keys, sorts and draws them alike.
+cell's uv. The CPU renderer keys, sorts and draws them alike. A run with a soft distance
+(`ParticleRun3::soft`, meters) fades its quads out where they near the opaque behind them, by
+their gap along the view's forward axis to the opaque depth at the pixel: soft particles.
+
+**The depth read** (3D slice 5). A frame with something that reads the opaque's depth (soft
+particles) draws each view in two passes on Vulkan: the opaque and cutout groups, whose depth
+(its resolve, under MSAA) is then made readable; then the sky and the blended list, which test
+it and write none while their fragments read it. A frame with no reader draws one pass, as
+before, its picture and cost unchanged. The CPU renderer has the depth already: each tile's
+blended triangles follow its opaque shading.
 
 **MSAA** (3D slice 2). The world target and its depth take `View3::samples` a pixel (4 by
 default; the most the device has at or below), resolved as the pass ends: color to the
@@ -231,6 +240,10 @@ What the module registers with the engine: nothing but its startup. Its shaders 
   the particles' items; past it the last by slot are not drawn, logged. At most 262,144
   particles and 4,096 runs a frame.
 - **Particles have no point lights**: a lit particle takes the view's ambient and suns.
+- **Soft particles read one depth a pixel**: under MSAA the opaque's resolve (its samples'
+  nearest, where the device can), so a soft quad fades against a silhouette's nearest sample.
+  The split pass costs about 0.1 ms of a 2560 x 1440 frame (`docs/design/render3-notes.md`,
+  "The depth read").
 - **Skinning blends matrices** (linear blend skinning): a joint turned far bends its weighted
   vertices toward its axis (the familiar "candy wrapper"); dual quaternions are not done.
   Normals go by the blend's linear part, right for rotation and uniform scale, as joints are.

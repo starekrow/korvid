@@ -925,7 +925,8 @@ View3 scene_billboard3(Gallery& g) {
 // each particle sorted on its own (Each), so the puffs past the pane are drawn over it; at the
 // right the same effect drawn as one item (Group), so the pane goes over the whole column; in the middle, additive sparks from a burst, stretched along their
 // velocity, falling; a flipbook playing the sheet's three cells; a lit puff under a sun from the
-// left beside an unlit one.
+// left beside an unlit one; high at the back, puffs rising into a wall, cut off where they meet
+// it (left) and soft against it (right, a soft distance of 0.5 m).
 View3 scene_particles3(Gallery& g) {
     put3(g, g.ground, g.ground3, placement3_at(point3{0, 0, 0}));
     const Handle pane = material3(g, "particles pane", color_rgba(0.55f, 0.85f, 1.0f, 0.4f), Handle{}, Filter3::Linear, AlphaMode3::Blend, true);
@@ -996,10 +997,20 @@ View3 scene_particles3(Gallery& g) {
     Emitter3Desc lit_puff = puff;
     lit_puff.name = "lit puff";
     lit_puff.lit = true;
+    put3(g, g.box, material3(g, "particles wall", color_rgba(0.45f, 0.3f, 0.25f)), placement3_at(point3{0.0f, 2.3f, -3.9f}, quat{}, vec3{4.4f, 1.6f, 1.0f}));
+    Emitter3Desc hard = puff;
+    hard.name = "hard puff";
+    hard.color_lo = hard.color_hi = color_rgba(0.85f, 0.85f, 0.9f, 0.9f);
+    hard.size = ParticleRange3{0.9f, 1.1f};
+    hard.speed = ParticleRange3{0.15f, 0.2f};
+    Emitter3Desc soft = hard;
+    soft.name = "soft puff";
+    soft.soft = 0.5f;
     struct Play { Emitter3Desc desc; point3 at; ParticleSort3 sort; u32 seed; };
     const Play plays[] = {{smoke, point3{-3.2f, 0.0f, -0.2f}, ParticleSort3::Each, 7},  {smoke, point3{3.2f, 0.0f, -0.2f}, ParticleSort3::Group, 7},
                           {sparks, point3{0.0f, 0.1f, 0.4f}, ParticleSort3::Auto, 3}, {book, point3{-1.2f, 0.4f, -1.6f}, ParticleSort3::Auto, 5},
-                          {lit_puff, point3{1.0f, 0.5f, -1.6f}, ParticleSort3::Auto, 9}, {puff, point3{1.9f, 0.5f, -1.6f}, ParticleSort3::Auto, 9}};
+                          {lit_puff, point3{1.0f, 0.5f, -1.6f}, ParticleSort3::Auto, 9}, {puff, point3{1.9f, 0.5f, -1.6f}, ParticleSort3::Auto, 9},
+                          {hard, point3{-1.1f, 2.05f, -3.4f}, ParticleSort3::Auto, 11},   {soft, point3{1.1f, 2.05f, -3.4f}, ParticleSort3::Auto, 11}};
     Array<ParticleRun3> runs;
     Array<Particle3> parts;
     for (const Play& p : plays) {

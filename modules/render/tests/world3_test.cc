@@ -375,3 +375,25 @@ void test_world3_billboards(kv::TestCtx& c) {
     affine3 fixed = rw3_billboard_turn(x, kR3Billboard, cam, fwd, right, up, false);
     KV_CHECK(c, fixed.m.x == x.m.x && fixed.m.y == x.m.y && fixed.m.z == x.m.z);
 }
+
+// Particles (3D slice 5): a run's soft distance goes to its GPU row (pivot.z), and the world counts
+// the soft runs, which split a backend's world pass around a read of the depth.
+void test_world3_particles(kv::TestCtx& c) {
+    using namespace kv;
+    c.begin("world3 particles");
+    RenderWorld3 w;
+    KV_CHECK(c, rw3_init(w, mem_general()));
+    Particle3 parts[3] = {};
+    ParticleRun3 runs[2];
+    runs[0].first = 0; runs[0].count = 2; runs[0].soft = 0.4f;
+    runs[1].first = 2; runs[1].count = 1; runs[1].sort = ParticleSort3::Group;
+    rw3_particles(w, Span<const ParticleRun3>(runs, 2), Span<const Particle3>(parts, 3));
+    KV_CHECK(c, w.particle_runs.len == 2 && w.particle_runs[0].pivot[2] == 0.4f && w.particle_runs[1].pivot[2] == 0.0f);
+    KV_CHECK(c, w.soft_runs == 1 && w.particle_items.len == 3 && w.particles[2].run == 1);
+    runs[0].soft = -1.0f; // a soft distance below 0 is none
+    rw3_particles(w, Span<const ParticleRun3>(runs, 2), Span<const Particle3>(parts, 3));
+    KV_CHECK(c, w.soft_runs == 0 && w.particle_runs[0].pivot[2] == 0.0f);
+    rw3_particles(w, Span<const ParticleRun3>(), Span<const Particle3>());
+    KV_CHECK(c, w.soft_runs == 0 && w.particle_runs.len == 0);
+    rw3_free(w);
+}

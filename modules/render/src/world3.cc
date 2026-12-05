@@ -568,6 +568,7 @@ void rw3_particles(RenderWorld3& w, Span<const ParticleRun3> runs, Span<const Pa
     w.particles.clear();
     w.particle_runs.clear();
     w.particle_items.clear();
+    w.soft_runs = 0;
     u32 dropped = 0;
     u32 room = kR3MaxBlended > w.blended.len ? kR3MaxBlended - w.blended.len : 0; // items the blended list holds after the instances
     for (u32 r = 0; r < runs.len && w.particle_runs.len < kR3MaxRuns; ++r) {
@@ -600,6 +601,8 @@ void rw3_particles(RenderWorld3& w, Span<const ParticleRun3> runs, Span<const Pa
             g.axis[0] = a.x; g.axis[1] = a.y; g.axis[2] = a.z;
         }
         g.pivot[0] = in.pivot[0]; g.pivot[1] = in.pivot[1];
+        g.pivot[2] = in.soft > 0.0f ? in.soft : 0.0f;
+        if (g.pivot[2] > 0.0f) ++w.soft_runs;
         w.particle_runs.push(g);
         Particle3* dst = w.particles.push_n(n);
         for (u32 k = 0; k < n; ++k) { dst[k] = particles[in.first + k]; dst[k].run = index; }

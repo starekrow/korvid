@@ -529,6 +529,7 @@ void particle3_sim_output(const ParticleSim3& s, const affine3& at, ParticleSort
         }
         r.pivot[0] = d.pivot[0]; r.pivot[1] = d.pivot[1];
         r.view_mask = d.view_mask;
+        r.soft = d.soft;
         r.ribbon = d.ribbon || d.ring_segments;
         // The order they go out in: spawn order, or a ribbon's strips one after another.
         order.clear();

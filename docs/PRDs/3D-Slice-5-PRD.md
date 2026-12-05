@@ -715,3 +715,32 @@ Turned while it was built (milestone 4, its second part: the converter, Dec 5):
   a grid and axes as Effekseer's editor has them. viewer3 may become a tuner of `.eok`s someday.
 - **Soft particles and point lights on particles move to milestone 5.** Both want the world pass
   split around a read of the depth, which decals want too; it is built once, there.
+
+Turned while it was built (milestone 5, its first part: the depth read and soft particles, Dec 5):
+
+- **Milestone 5 is parts**: the depth read and soft particles first, since they need no stencil;
+  then the stencil, `decal3`, its pass and `decals3`, then point lights on particles.
+- **The world pass is split only when something reads the depth.** A frame with a soft particle
+  (`RenderWorld3::soft_runs`; decals next) draws each view's groups, makes the depth readable (its
+  resolve, under MSAA), then the sky and the blended list, which test it and write none while their
+  fragments read it; a frame with none draws one pass, as before, so every earlier picture and
+  number stands. The blended fragment's depth binding names a blank texel of depth then, since a
+  binding the shader declares must name an image in the layout it is read in. The split and the
+  soft fade cost 0.08 ms of the frame at one sample, 0.14 ms at four (`docs/design/render3-notes.md`,
+  "The depth read").
+- **A soft particle fades by its gap along the view's forward axis** to the opaque at the pixel,
+  over its run's soft distance (`ParticleRun3::soft`, `GpuParticleRun3::pivot.z`): the opaque's
+  world position made from the pixel's depth by the view's inverse, as the sky makes its
+  directions. Nothing behind (reverse-Z's 0) is no fade. A particle's row in the blended varyings is
+  its run, marked kR3ItemParticle, where it was kR3Culled: the fragment finds its run, and later
+  its run's point lights.
+- **The CPU renderer reads the depth its tile has just shaded** (the samples' nearest, as a GPU's
+  resolve has it) and needs no split. Vulkan's and its `particles3` are within the perceptual
+  measure (FLIP mean 0.0020).
+- **`particles3` gained a wall** high at the back with puffs rising into it, cut off hard at the
+  left and soft at the right. Its references were stale before this part: milestone 4's later parts
+  moved particle3's simulation (the smoke and the flipbook a few pixels) without making them again.
+  They are made again here, on Vulkan and the CPU at both settings; every other picture is byte for
+  byte what it was.
+- **orbit gains `--soft M`**, the fountain's soft distance, for the numbers.
+

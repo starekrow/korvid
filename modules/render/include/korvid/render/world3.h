@@ -83,7 +83,7 @@ struct GpuParticleRun3 {
     f32 stretch;
     f32 center[4];                     // xyz, radius
     f32 axis[4];                       // Axis: xyz, unit; w unused
-    f32 pivot[4];                      // xy: the quad's center from the particle, in widths and lengths; zw unused
+    f32 pivot[4];                      // xy: the quad's center from the particle, in widths and lengths; z its soft distance (m); w unused
 };
 static_assert(sizeof(GpuParticleRun3) == 80, "std430 particle run");
 
@@ -270,6 +270,7 @@ struct RenderWorld3 {
     Array<GpuParticleRun3> particle_runs;
     Array<u32>             particle_items;
     u32                    particles_dropped = 0;
+    u32                    soft_runs = 0;         // runs with a soft distance: the world pass reads the depth for them
     u64                    particles_told_at = 0; // the frame the dropped particles were last logged (once a second at most)
     u32            frames_in_flight = 2;
     Array<DebugLine3> debug_lines;     // drawn by the next frame with a view, then cleared (dev and debug builds)

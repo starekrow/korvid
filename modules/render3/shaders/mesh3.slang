@@ -207,13 +207,14 @@ MeshVaryings ribbon_vertex(GpuParticleRun3 run, uint i, uint corner) {
     o.uv1 = uv;
     o.color = p.color * gMaterials3[run.material].base_color;
     o.material = run.material;
-    o.row = kR3Culled;
+    o.row = kR3ItemParticle | a.run;
     return o;
 }
 
 // A particle's corner (3D slice 5): its quad in the view's plane, turned by its rotation, or
 // stretched along its velocity as the screen sees it; its flipbook cell's uv; its color; a
-// normal toward the camera; no instance row, so no point lights.
+// normal toward the camera; as its row its run, marked kR3ItemParticle (it has no instance row,
+// so no point lights; fs_blend reads its run's soft distance).
 MeshVaryings particle_vertex(uint code, uint vid) {
     GpuView3 v = gView[0];
     uint index;
@@ -275,7 +276,7 @@ MeshVaryings particle_vertex(uint code, uint vid) {
     o.uv1 = uv;
     o.color = p.color * gMaterials3[run.material].base_color;
     o.material = run.material;
-    o.row = kR3Culled;
+    o.row = kR3ItemParticle | p.run;
     return o;
 }
 
@@ -421,10 +422,11 @@ float4 shade(MeshVaryings i, bool front) {
     float4 mr = map_texel(m.maps[1], i);
     float roughness = clamp(m.roughness * mr.g, 0.03, 1.0);
     float metallic = saturate(m.metallic * mr.b);
-    // A particle (3D slice 5) has no instance row: no point lights.
+    // A particle (3D slice 5) has no instance row (its row has the top bit): no point lights.
     uint4 none4 = uint4(kR3Culled, kR3Culled, kR3Culled, kR3Culled);
+    bool no_row = i.row >= 0x80000000u;
     if (debug != 0u) {
-        uint4 ch = i.row == kR3Culled ? none4 : gInstanceLights[i.row];
+        uint4 ch = no_row ? none4 : gInstanceLights[i.row];
         uint count = 0;
         for (uint k = 0; k < kR3LightsEach; ++k) if (ch[k] != kR3Culled) ++count; else break;
         float3 c = debug == 2u ? debug_show(n * 0.5 + 0.5)
@@ -441,7 +443,7 @@ float4 shade(MeshVaryings i, bool front) {
 
     float3 light = float3(0.0, 0.0, 0.0);
     for (uint k = 0; k < v.suns; ++k) light += brdf(n, view_dir, v.sun_dir[k].xyz, c_diff, f0, a) * v.sun_color[k].rgb;
-    uint4 chosen = i.row == kR3Culled ? none4 : gInstanceLights[i.row];
+    uint4 chosen = no_row ? none4 : gInstanceLights[i.row];
     for (uint k = 0; k < kR3LightsEach; ++k) {
         uint idx = chosen[k];
         if (idx == kR3Culled) break;
@@ -469,15 +471,36 @@ float4 fs_opaque(MeshVaryings i, bool front : SV_IsFrontFace) : SV_Target {
 }
 
 #if defined(KV_R3_BLEND)
+// The view's opaque depth (3D slice 5), single-sampled (under MSAA its resolve: the nearest
+// sample where the device has it), when the world pass is split around a read of it: then soft
+// particles fade against it. Unsplit, a texel no fragment reads.
+[[vk::binding(28, 0)]] Texture2D<float> gDepth3;
+
+// How much of a soft particle's fragment shows: none where it meets the opaque behind it, all
+// from its run's soft distance in front of that, along the view's forward axis. 1 for the rest,
+// and where nothing opaque is behind it.
+float soft_fade(MeshVaryings i) {
+    if (i.row == kR3Culled || (i.row & kR3ItemParticle) == 0u) return 1.0;
+    float soft = gParticleRuns[i.row & kR3ItemIndex].pivot.z;
+    if (soft <= 0.0) return 1.0;
+    float depth = gDepth3.Load(int3(int2(i.pos.xy), 0));
+    if (depth <= 0.0) return 1.0; // reverse-Z: the far plane, nothing drawn there
+    GpuView3 v = gView[0];
+    float4 c = clip_of(i.world);
+    float4 behind = v.inv_view_proj[0] * (c.x / c.w) + v.inv_view_proj[1] * (c.y / c.w) + v.inv_view_proj[2] * depth + v.inv_view_proj[3];
+    float gap = dot(behind.xyz / behind.w - i.world, v.forward.xyz);
+    return saturate(gap / soft);
+}
+
 // A blended surface (3D slice 5): shaded as an opaque one, its alpha the base color's, written
 // premultiplied (the pipeline blends one over one minus alpha). A single-sided material's back
-// faces are dropped here, since the one pipeline culls none.
+// faces are dropped here, since the one pipeline culls none. A soft particle fades by soft_fade.
 [shader("fragment")]
 float4 fs_blend(MeshVaryings i, bool front : SV_IsFrontFace) : SV_Target {
     uint flags = gMaterials3[i.material].flags;
     if (!front && (flags & 1u) == 0u) discard;
     float4 c = shade(i, front);
-    float a = saturate(c.a);
+    float a = saturate(c.a) * soft_fade(i);
     // Additive: its light added to what is behind, none of that taken away.
     return float4(c.rgb * a, (flags & 4u) != 0u ? 0.0 : a);
 }

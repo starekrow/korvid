@@ -11,6 +11,7 @@ void test_world3_skins(kv::TestCtx&);
 void test_world3_views(kv::TestCtx&);
 void test_world3_blend(kv::TestCtx&);
 void test_world3_billboards(kv::TestCtx&);
+void test_world3_particles(kv::TestCtx&);
 
 int main() {
     kv::TestCtx c;
@@ -25,5 +26,6 @@ int main() {
     test_world3_views(c);
     test_world3_blend(c);
     test_world3_billboards(c);
+    test_world3_particles(c);
     return kv::test_report(c, "render_tests");
 }

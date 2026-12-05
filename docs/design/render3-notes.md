@@ -378,3 +378,23 @@ shape.
   105 ms with 10,000, a screenful of overlapping quads each shaded once a pixel and blended a
   sample at a time. Particles are its most expensive thing per pixel.
 
+
+### The depth read (milestone 5, soft particles)
+
+Dec 5, 2026 (TE7's soft particles). The same laptop and run, `--particles 10000` with and
+without `--soft 0.3`: the fountain's particles fading where they near the ground. With it each
+view's pass is two on Vulkan (the groups; the depth made readable; the sky and the blended list)
+and every particle's fragment reads the depth; without it, one pass as before. Vulkan, `gpu
+frame` means of two runs each, the machine at a load average of 4:
+
+| samples | one pass | split, soft | the difference |
+| --- | --- | --- | --- |
+| 1 | 2.37 ms | 2.45 ms | 0.08 ms |
+| 4 | 4.77 ms | 4.90 ms | 0.14 ms |
+
+- **Under MSAA the split stores the samples between the passes** (color and depth, which one
+  pass leaves unstored) and resolves the depth after the first; that is most of the difference
+  at four samples. At one sample the depth is attached read-only to the second pass while its
+  fragments sample it.
+- **The CPU renderer** (1280 x 720, `--particles 1000`): `cpu.render3` 16.6 ms hard, 16.9 ms
+  soft, within the runs' noise. It reads the depth its tile already shaded.

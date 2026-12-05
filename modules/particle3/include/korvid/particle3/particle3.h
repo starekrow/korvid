@@ -90,7 +90,7 @@ struct Emitter3Desc {
     vec3             axis{0.0f, 1.0f, 0.0f};    // Axis: its length along this, in the emitter's space
     f32              pivot[2] = {0.0f, 0.0f};   // the quad's center from the particle, in widths and lengths (0.5 y: its base at it)
     bool             lit = false;               // lit by the view's ambient and suns, else unlit
-    f32              soft = 0.0f;               // meters it fades over against the opaque (not drawn yet: milestone 4's end)
+    f32              soft = 0.0f;               // meters it fades over where it nears the opaque behind it (0: cut off hard)
     ParticleSort3    sort = ParticleSort3::Auto; // Each, Group, or Auto (Group if additive, else Each)
     u32              view_mask = 0xFFFFFFFFu;
     // Its parent (Effekseer's node tree): an emitter earlier in the effect each of whose particles

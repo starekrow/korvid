@@ -50,6 +50,7 @@ struct Cpu3Lit {
     f32  a[3][14];
     u32  material = 0, slot = 0;
     bool back = false; // seen from behind (two-sided): the normal turned
+    f32  soft = 0.0f;  // a soft particle's distance (3D slice 5): it fades where it nears the opaque behind it
 };
 
 struct Cpu3 {
@@ -553,8 +554,10 @@ void particle_quads(Renderer* r, Cpu3& s, u32 k, u32 code, bool fast) {
                 a[10] = a[11] = a[12] = a[13] = 0.0f;
             }
             ClipVert t0[3] = {q[0], q[1], q[2]}, t1[3] = {q[0], q[2], q[3]};
+            u32 made = s.lit.len;
             setup_tri(s, t0, cm, row, k);
             setup_tri(s, t1, cm, row, k);
+            for (u32 j = made; j < s.lit.len; ++j) s.lit[j].soft = run.pivot[2];
             continue;
         }
         vec3 ax = s.right, ay = s.up;
@@ -601,8 +604,10 @@ void particle_quads(Renderer* r, Cpu3& s, u32 k, u32 code, bool fast) {
             a[10] = a[11] = a[12] = a[13] = 0.0f;
         }
         ClipVert t0[3] = {q[0], q[1], q[2]}, t1[3] = {q[0], q[2], q[3]};
+        u32 made = s.lit.len;
         setup_tri(s, t0, cm, row, k);
         setup_tri(s, t1, cm, row, k);
+        for (u32 j = made; j < s.lit.len; ++j) s.lit[j].soft = run.pivot[2];
     }
 }
 
@@ -1035,6 +1040,26 @@ void shade_tile(const Renderer* r, const Cpu3& s, u32 tx, u32 ty, u32 tw, u32 th
         }
 }
 
+// How much of a soft particle's triangle shows at pixel (x, y)'s centre (mesh3.slang's
+// soft_fade): none where it meets the opaque behind it, all from its soft distance in front of
+// that, along the view's forward axis; the opaque's depth the pixel's (its samples' nearest, as a
+// GPU's resolve has it). 1 where nothing opaque is behind it.
+f32 soft_fade(const Cpu3& s, u32 index, i32 x, i32 y) {
+    const Cpu3Lit& l = s.lit[index];
+    f32 depth = ((const f32*)s.depth.data)[(usize)y * s.ww + (usize)x];
+    if (depth <= 0.0f) return 1.0f; // reverse-Z: the far plane, nothing drawn there
+    const Cpu3Tri& t = s.tris[index];
+    f32 b[3], bx[3], by[3];
+    cpu3_bary(t, x, y, b, bx, by);
+    f32 w = 1.0f / (b[0] * t.iw[0] + b[1] * t.iw[1] + b[2] * t.iw[2]);
+    vec3 world{(b[0] * l.a[0][4] + b[1] * l.a[1][4] + b[2] * l.a[2][4]) * w, (b[0] * l.a[0][5] + b[1] * l.a[1][5] + b[2] * l.a[2][5]) * w,
+               (b[0] * l.a[0][6] + b[1] * l.a[1][6] + b[2] * l.a[2][6]) * w};
+    vec4 c = s.view_proj * vec4{world.x, world.y, world.z, 1.0f};
+    vec4 behind = s.inv_view_proj * vec4{c.x / c.w, c.y / c.w, depth, 1.0f};
+    vec3 at{behind.x / behind.w, behind.y / behind.w, behind.z / behind.w};
+    return clampf(dot(at - world, s.forward) / l.soft, 0.0f, 1.0f);
+}
+
 // The blended triangles over a tile (3D slice 5), in the sorted order, blended a sample at a
 // time as a GPU's do: a pixel's samples start as the opaque's resolved color there when a
 // blended triangle first covers it; each triangle covers the samples the visibility's edges and
@@ -1068,6 +1093,7 @@ void blend_tile(const Renderer* r, const Cpu3& s, const Cpu3Frame& frame, const 
                 f32 c[4];
                 shade(r, s, index, x, y, c);
                 f32 a = clampf(c[3], 0.0f, 1.0f);
+                if (s.lit[index].soft > 0.0f) a *= soft_fade(s, index, x, y);
                 // Additive: its light added, nothing of what is behind taken away.
                 const bool add = s.mats[s.lit[index].material].d->additive;
                 for (u32 k = 0; k < ns; ++k) {

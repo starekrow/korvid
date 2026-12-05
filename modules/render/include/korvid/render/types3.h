@@ -228,6 +228,9 @@ struct ParticleRun3 {
     f32             center[3] = {0.0f, 0.0f, 0.0f}; // its particles' bounds this frame: a Group's sort point and its cull
     f32             radius = 0.0f;
     u32             view_mask = 0xFFFFFFFFu;
+    // Meters over which its quads fade out where they near the opaque behind them, by the view's
+    // depth (3D slice 5: soft particles); 0: cut off hard where they meet it.
+    f32             soft = 0.0f;
 };
 
 // ---- lights (3D slice 2) ---------------------------------------------------------------

@@ -69,6 +69,7 @@ struct Game {
     u32    views = 1;     // --views
     bool   blended = false; // --blended
     u32    particles = 0;   // --particles
+    f32    soft = 0.0f;     // --soft: the fountain's soft distance, meters
     bool   made = false;
     Handle brazier;                     // the model (an asset)
     u32    brazier_generation = ~0u;    // the one spawned
@@ -252,7 +253,8 @@ void make_scene(TickContext& ctx, Game& g) {
         }
     }
     // --particles: a fountain a little way north of the player's start, alpha discs (white
-    // squares: orbit has no particle art), about N alive: N / 2 a second for two seconds each.
+    // squares: orbit has no particle art), about N alive: N / 2 a second for two seconds each;
+    // soft against the ground by --soft meters.
     if (g.particles) {
         Emitter3Desc f;
         f.name = "fountain";
@@ -266,6 +268,7 @@ void make_scene(TickContext& ctx, Game& g) {
         f.gravity = vec3{0, -6.0f, 0};
         f.color_lo = color_rgba(0.4f, 0.7f, 1.0f, 0.5f);
         f.color_hi = color_rgba(0.8f, 0.9f, 1.0f, 0.5f);
+        f.soft = g.soft; // --soft: fading where they near the ground, the world pass split around a read of its depth
         Effect3Desc d;
         d.name = "orbit.fountain";
         d.emitters = Span<const Emitter3Desc>(&f, 1);
@@ -427,6 +430,10 @@ bool orbit_startup(Engine& engine, ModuleInstance& self) {
     if (const char* n = frameloop_option(engine, "--particles")) {
         long v = strtol(n, nullptr, 10);
         g->particles = v < 0 ? 0 : v > 262144 ? 262144 : (u32)v;
+    }
+    if (const char* n = frameloop_option(engine, "--soft")) {
+        f32 v = strtof(n, nullptr);
+        g->soft = v > 0.0f ? v : 0.0f;
     }
     if (const char* n = frameloop_option(engine, "--particle-sort"))
         particle3_sort_override(engine, !strcmp(n, "each") ? ParticleSort3::Each : !strcmp(n, "group") ? ParticleSort3::Group : ParticleSort3::Auto);

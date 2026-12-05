@@ -169,7 +169,7 @@ struct GpuParticleRun3 {
     float  stretch;
     float4 center;                        // xyz, radius
     float4 axis;                          // Axis: xyz, unit
-    float4 pivot;                         // xy: the quad's center from the particle, in widths and lengths
+    float4 pivot;                         // xy: the quad's center from the particle, in widths and lengths; z its soft distance (m)
 };
 static const uint kR3ItemParticle = 0x80000000u;
 static const uint kR3ItemGroup    = 0x40000000u;

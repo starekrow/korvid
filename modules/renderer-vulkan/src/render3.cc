@@ -17,7 +17,9 @@
 //   World      for each view in turn (3D slice 5): its view block and light table written;
 //              the counts cleared; cull (which chooses each row's point lights), scan,
 //              scatter; then a pass over its rectangle of the world target: the groups
-//              drawn, multi-draw-indirect per pipeline, then the sky where nothing was. The
+//              drawn, multi-draw-indirect per pipeline, then the sky where nothing was, then
+//              the blended list. When something reads the opaque's depth (soft particles),
+//              the pass is two: the groups, then the depth made readable, then the rest. The
 //              views share the cull's tables, so each waits for the one before's draws.
 //   Composite  a triangle a view at the world layer asked for, scissored to its rectangle,
 //              into the pass that draws that layer; then their debug lines
@@ -36,6 +38,7 @@ constexpr VkFormat kWorldFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
 constexpr VkFormat kDepthFormat = VK_FORMAT_D32_SFLOAT;
 constexpr u32      kBindings    = 27; // storage buffers: 0 to 11, then 13 to 27; binding 12 is the samplers' array
 constexpr u32      kSamplerBinding = 12;
+constexpr u32      kDepthBinding = 28;  // the opaque's depth, a sampled image (3D slice 5)
 // A storage buffer's binding by its place among them.
 constexpr u32 binding_of(u32 i) { return i < kSamplerBinding ? i : i + 1; }
 constexpr u32      kDrawStride  = 5 * sizeof(u32); // VkDrawIndexedIndirectCommand
@@ -71,6 +74,8 @@ struct R3 {
     u32    cap_particles[kFramesInFlight] = {}, cap_runs[kFramesInFlight] = {}, cap_items[kFramesInFlight] = {};
     u32    generation = 1;          // moves when a table is replaced: each frame's set is written again
     u32    set_generation[kFramesInFlight][kR3MaxViews] = {};
+    u32    set_depth[kFramesInFlight][kR3MaxViews] = {}; // the depth binding as written: 0 never, 1 the blank, else 2 + targets_made
+    u32    targets_made = 0;        // moves when the targets are made again
     bool   upload_groups = true, upload_draws = true, upload_all_materials = true;
 
     VkDescriptorSetLayout set_layout = VK_NULL_HANDLE;
@@ -106,6 +111,11 @@ struct R3 {
 
     Image3     target, depth;  // single-sampled: what the composite and debug3 read
     Image3     ms_target, ms_depth; // multisampled, resolved into the two above; none at 1 sample
+    // A texel of depth the depth binding names when no view reads the opaque's (3D slice 5): the
+    // blended fragment declares the binding, so it must name an image in the layout it is read in.
+    Image3     blank_depth;
+    bool       blank_ready = false; // in its layout
+    bool       depth_read = false;  // this frame's passes are split around a read of the depth
     u32        samples = 1;     // the mesh and sky pipelines' and the multisampled images' count
     VkExtent2D extent{0, 0};
     bool       drawing = false; // this frame draws a view
@@ -276,6 +286,7 @@ bool fit_targets(Renderer* r, R3& s, u32 width, u32 height) {
                            "world3 depth (samples)", s.samples)))
         return false;
     s.extent = e;
+    ++s.targets_made;
     KV_INFO("vulkan", "world3 target %ux%u, %u samples", width, height, s.samples);
     return true;
 }
@@ -309,7 +320,7 @@ bool make_samplers(Renderer* r, R3& s) {
 
 bool make_layouts(Renderer* r, R3& s) {
     if (!make_samplers(r, s)) return false;
-    VkDescriptorSetLayoutBinding b[kBindings + 1]{};
+    VkDescriptorSetLayoutBinding b[kBindings + 2]{};
     for (u32 i = 0; i < kBindings; ++i) {
         b[i].binding = binding_of(i);
         b[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -321,9 +332,13 @@ bool make_layouts(Renderer* r, R3& s) {
     b[kBindings].descriptorCount = kR3Samplers;
     b[kBindings].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
     b[kBindings].pImmutableSamplers = s.samplers;
+    b[kBindings + 1].binding = kDepthBinding;
+    b[kBindings + 1].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+    b[kBindings + 1].descriptorCount = 1;
+    b[kBindings + 1].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
     VkDescriptorSetLayoutCreateInfo lci{};
     lci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    lci.bindingCount = kBindings + 1;
+    lci.bindingCount = kBindings + 2;
     lci.pBindings = b;
     VK_CHECK(vkCreateDescriptorSetLayout(r->device, &lci, nullptr, &s.set_layout));
     VkDescriptorSetLayout sets[2] = {s.set_layout, r->textures_layout};
@@ -336,11 +351,12 @@ bool make_layouts(Renderer* r, R3& s) {
     plci.pPushConstantRanges = &blend_push;
     VK_CHECK(vkCreatePipelineLayout(r->device, &plci, nullptr, &s.layout));
     constexpr u32 kSets = kFramesInFlight * kR3MaxViews;
-    VkDescriptorPoolSize sizes[2] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kBindings * kSets}, {VK_DESCRIPTOR_TYPE_SAMPLER, kR3Samplers * kSets}};
+    VkDescriptorPoolSize sizes[3] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kBindings * kSets}, {VK_DESCRIPTOR_TYPE_SAMPLER, kR3Samplers * kSets},
+                                     {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, kSets}};
     VkDescriptorPoolCreateInfo pci{};
     pci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
     pci.maxSets = kSets;
-    pci.poolSizeCount = 2;
+    pci.poolSizeCount = 3;
     pci.pPoolSizes = sizes;
     VK_CHECK(vkCreateDescriptorPool(r->device, &pci, nullptr, &s.pool));
     VkDescriptorSetLayout ls[kSets];
@@ -578,6 +594,7 @@ bool make_ready(Renderer* r, R3& s) {
             rb_name(r, VK_OBJECT_TYPE_BUFFER, (u64)s.lights[i][v].buffer, "3d lights");
         }
     }
+    if (!make_image(r, s.blank_depth, kDepthFormat, VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, VkExtent2D{1, 1}, "world3 blank depth")) return false;
     s.failed = false;
     s.ready = true;
     return true;
@@ -597,6 +614,7 @@ void destroy_now(Renderer* r, R3& s) {
     destroy_image_now(r, s.depth);
     destroy_image_now(r, s.ms_target);
     destroy_image_now(r, s.ms_depth);
+    destroy_image_now(r, s.blank_depth);
     VkPipeline pipes[] = {s.cs_cull, s.cs_scan, s.cs_scatter, s.composite, s.sky, s.blend, s.cs_blend_keys, s.cs_blend_sort, s.cs_blend_draws};
     for (VkPipeline p : pipes) if (p) vkDestroyPipeline(r->device, p, nullptr);
     for (VkPipeline p : s.pipes) if (p) vkDestroyPipeline(r->device, p, nullptr);
@@ -659,6 +677,22 @@ void image_barrier(VkCommandBuffer cmd, VkImage image, VkImageAspectFlags aspect
 // The frame's set, written again when a table was replaced since it last was (its fence has
 // passed: the core records after the wait).
 void write_sets(Renderer* r, R3& s, u32 fi, u32 vi) {
+    // The depth binding: the opaque's when the passes are split around it, else the blank.
+    u32 depth_key = s.depth_read ? 2 + s.targets_made : 1;
+    if (s.set_depth[fi][vi] != depth_key) {
+        VkDescriptorImageInfo di{};
+        di.imageView = s.depth_read ? s.depth.view : s.blank_depth.view;
+        di.imageLayout = VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL;
+        VkWriteDescriptorSet dw{};
+        dw.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        dw.dstSet = s.sets[fi][vi];
+        dw.dstBinding = kDepthBinding;
+        dw.descriptorCount = 1;
+        dw.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+        dw.pImageInfo = &di;
+        vkUpdateDescriptorSets(r->device, 1, &dw, 0, nullptr);
+        s.set_depth[fi][vi] = depth_key;
+    }
     if (s.set_generation[fi][vi] == s.generation) return;
     const Buffer* tables[kBindings] = {&s.instances, &s.materials, &s.meshes, &s.groups, &s.draw_order, &s.counts, &s.starts,
                                       &s.ranks, &s.order, &s.matrices, &s.indirect, &s.views[fi][vi], &s.lights[fi][vi], &s.instance_lights,
@@ -930,6 +964,11 @@ bool shared_target(const R3& s) {
 // Several views: cleared whole, to nothing and the far plane, by a pass with no draws.
 void world_begin(Renderer* r, R3& s, FrameInFlight& f) {
     VkCommandBuffer cmd = f.cmd;
+    if (!s.blank_ready) { // once: the layout the depth binding names it in; never written
+        image_barrier(cmd, s.blank_depth.image, VK_IMAGE_ASPECT_DEPTH_BIT, VK_PIPELINE_STAGE_2_NONE, 0, VK_IMAGE_LAYOUT_UNDEFINED,
+                      VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL);
+        s.blank_ready = true;
+    }
     // The last frame's composite read the target.
     image_barrier(cmd, s.target.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, 0, VK_IMAGE_LAYOUT_UNDEFINED,
                   kColorStages, kColorAccess, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
@@ -973,60 +1012,11 @@ void world_begin(Renderer* r, R3& s, FrameInFlight& f) {
     barrier(cmd, kColorStages | kDepthStages, kColorAccess | kDepthAccess, kColorStages | kDepthStages, kColorAccess | kDepthAccess);
 }
 
-// View `vi`'s pass over its rectangle: cleared to its clear (or, over the view before, its
-// color kept), its groups drawn, its sky.
-void world_view(Renderer* r, R3& s, FrameInFlight& f, u32 vi) {
+// View `vi`'s groups, multi-draw-indirect a pipeline.
+void draw_groups(Renderer* r, R3& s, FrameInFlight& f, u32 vi) {
     RenderWorld3& w = s.world;
     VkCommandBuffer cmd = f.cmd;
     u32 fi = (u32)(&f - r->frames);
-    const View3& v = w.views[vi];
-    const ViewPixels3& px = s.rects[vi];
-    bool ms = s.samples > 1;
-    // The view before wrote the attachments, and its resolve the targets: done first.
-    if (vi) barrier(cmd, kColorStages | kDepthStages, kDepthAccess, kColorStages | kDepthStages, kColorAccess | kDepthAccess);
-    rb_label_begin(r, cmd, "world3");
-    bool keep = v.over_previous;                                                // this view keeps the color under it
-    bool kept = vi + 1 < w.view_count && w.views[vi + 1].over_previous;          // the next view keeps this one's
-    bool shared = shared_target(s);                                             // cleared whole by world_begin
-    VkRenderingAttachmentInfo color{};
-    color.sType       = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-    color.imageView   = s.target.view;
-    color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    // Its own clear only where it has one to make: a color, or the depth under a view over it.
-    color.loadOp      = keep || (shared && !v.clear) ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR;
-    color.storeOp     = VK_ATTACHMENT_STORE_OP_STORE;
-    color.clearValue.color = v.clear ? VkClearColorValue{{v.clear_color.r, v.clear_color.g, v.clear_color.b, v.clear_color.a}} : VkClearColorValue{{0, 0, 0, 0}};
-    VkRenderingAttachmentInfo depth{};
-    depth.sType       = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-    depth.imageView   = s.depth.view;
-    depth.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
-    depth.loadOp      = shared && !keep ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR;
-    depth.storeOp     = VK_ATTACHMENT_STORE_OP_STORE; // debug3 tests against it after the composite
-    depth.clearValue.depthStencil = {0.0f, 0};          // reverse-Z: far
-    if (ms) { // drawn into the samples, resolved into the target (their average) and the depth (the nearest, where the device can)
-        color.imageView = s.ms_target.view;
-        color.storeOp = kept ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE; // the samples, for the view over this one
-        color.resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT;
-        color.resolveImageView = s.target.view;
-        color.resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        depth.imageView = s.ms_depth.view;
-        depth.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE; // its area's alone: the others' stay as world_begin cleared them
-        depth.resolveMode = r->depth_resolve_max ? VK_RESOLVE_MODE_MAX_BIT : VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
-        depth.resolveImageView = s.depth.view;
-        depth.resolveImageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
-    }
-    VkRect2D area{{(i32)px.x0, (i32)px.y0}, {px.x1 - px.x0, px.y1 - px.y0}};
-    VkRenderingInfo ri{};
-    ri.sType                = VK_STRUCTURE_TYPE_RENDERING_INFO;
-    ri.renderArea           = area; // the clears, the resolves and the stores reach no further
-    ri.layerCount           = 1;
-    ri.colorAttachmentCount = 1;
-    ri.pColorAttachments    = &color;
-    ri.pDepthAttachment     = &depth;
-    vkCmdBeginRendering(cmd, &ri);
-    VkViewport vp{(f32)px.x0, (f32)px.y0, (f32)(px.x1 - px.x0), (f32)(px.y1 - px.y0), 0.0f, 1.0f};
-    vkCmdSetViewport(cmd, 0, 1, &vp);
-    vkCmdSetScissor(cmd, 0, 1, &area);
     u32 draws = 0;
     VkDescriptorSet sets[2] = {s.sets[fi][vi], f.textures};
     if (w.draw_order.len) {
@@ -1050,13 +1040,21 @@ void world_view(Renderer* r, R3& s, FrameInFlight& f, u32 vi) {
         }
     }
     KV_COUNTER("3d indirect draws", draws);
+}
+
+// View `vi`'s sky where nothing was drawn, then its blended list, far to near (3D slice 5): a
+// draw a slot, none for a slot culled in this view.
+void draw_rest(Renderer* r, R3& s, FrameInFlight& f, u32 vi) {
+    RenderWorld3& w = s.world;
+    VkCommandBuffer cmd = f.cmd;
+    u32 fi = (u32)(&f - r->frames);
+    const View3& v = w.views[vi];
+    VkDescriptorSet sets[2] = {s.sets[fi][vi], f.textures};
     if (v.env.sky != Sky3::None) {
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.layout, 0, 2, sets, 0, nullptr);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.sky);
         vkCmdDraw(cmd, 3, 1, 0, 0);
     }
-    // The blended list, far to near, after the opaque and the sky (3D slice 5): a draw a slot,
-    // none for a slot culled in this view.
     if (u32 nb = rw3_blend_items(w)) {
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.layout, 0, 2, sets, 0, nullptr);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.blend);
@@ -1066,7 +1064,104 @@ void world_view(Renderer* r, R3& s, FrameInFlight& f, u32 vi) {
             for (u32 k = 0; k < nb; ++k) vkCmdDrawIndirect(cmd, s.blend_draws.buffer, (u64)k * 16, 1, 16);
         }
     }
+}
+
+// View `vi`'s pass over its rectangle: cleared to its clear (or, over the view before, its
+// color kept), its groups drawn, its sky, its blended list. Split around a read of the depth
+// (3D slice 5) when this frame has a reader: the first pass draws the groups, stores what the
+// second loads, and resolves the depth under MSAA; the depth is then read-only, sampled by the
+// second pass's fragments and tested by its draws, which write none.
+void world_view(Renderer* r, R3& s, FrameInFlight& f, u32 vi) {
+    RenderWorld3& w = s.world;
+    VkCommandBuffer cmd = f.cmd;
+    const View3& v = w.views[vi];
+    const ViewPixels3& px = s.rects[vi];
+    bool ms = s.samples > 1;
+    bool split = s.depth_read;
+    // The view before wrote the attachments, and its resolve the targets: done first.
+    if (vi) barrier(cmd, kColorStages | kDepthStages, kDepthAccess, kColorStages | kDepthStages, kColorAccess | kDepthAccess);
+    rb_label_begin(r, cmd, "world3");
+    bool keep = v.over_previous;                                                // this view keeps the color under it
+    bool kept = vi + 1 < w.view_count && w.views[vi + 1].over_previous;          // the next view keeps this one's
+    bool shared = shared_target(s);                                             // cleared whole by world_begin
+    VkRenderingAttachmentInfo color{};
+    color.sType       = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+    color.imageView   = s.target.view;
+    color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    // Its own clear only where it has one to make: a color, or the depth under a view over it.
+    color.loadOp      = keep || (shared && !v.clear) ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR;
+    color.storeOp     = VK_ATTACHMENT_STORE_OP_STORE;
+    color.clearValue.color = v.clear ? VkClearColorValue{{v.clear_color.r, v.clear_color.g, v.clear_color.b, v.clear_color.a}} : VkClearColorValue{{0, 0, 0, 0}};
+    VkRenderingAttachmentInfo depth{};
+    depth.sType       = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+    depth.imageView   = s.depth.view;
+    depth.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+    depth.loadOp      = shared && !keep ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR;
+    depth.storeOp     = VK_ATTACHMENT_STORE_OP_STORE; // debug3 tests against it after the composite
+    depth.clearValue.depthStencil = {0.0f, 0};          // reverse-Z: far
+    if (ms) { // drawn into the samples, resolved into the target (their average) and the depth (the nearest, where the device can)
+        color.imageView = s.ms_target.view;
+        color.storeOp = kept || split ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE; // the samples, for the view over this one or the second pass
+        if (!split) { // the second pass resolves the color
+            color.resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT;
+            color.resolveImageView = s.target.view;
+            color.resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        }
+        depth.imageView = s.ms_depth.view;
+        depth.storeOp = split ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE; // its area's alone: the others' stay as world_begin cleared them
+        depth.resolveMode = r->depth_resolve_max ? VK_RESOLVE_MODE_MAX_BIT : VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
+        depth.resolveImageView = s.depth.view;
+        depth.resolveImageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+    }
+    VkRect2D area{{(i32)px.x0, (i32)px.y0}, {px.x1 - px.x0, px.y1 - px.y0}};
+    VkRenderingInfo ri{};
+    ri.sType                = VK_STRUCTURE_TYPE_RENDERING_INFO;
+    ri.renderArea           = area; // the clears, the resolves and the stores reach no further
+    ri.layerCount           = 1;
+    ri.colorAttachmentCount = 1;
+    ri.pColorAttachments    = &color;
+    ri.pDepthAttachment     = &depth;
+    VkViewport vp{(f32)px.x0, (f32)px.y0, (f32)(px.x1 - px.x0), (f32)(px.y1 - px.y0), 0.0f, 1.0f};
+    vkCmdBeginRendering(cmd, &ri);
+    vkCmdSetViewport(cmd, 0, 1, &vp);
+    vkCmdSetScissor(cmd, 0, 1, &area);
+    draw_groups(r, s, f, vi);
+    if (!split) {
+        draw_rest(r, s, f, vi);
+        vkCmdEndRendering(cmd);
+        rb_label_end(r, cmd);
+        return;
+    }
     vkCmdEndRendering(cmd);
+    // The first pass's stores before the second's loads; the depth (or its resolve) made readable.
+    barrier(cmd, kColorStages | kDepthStages, kColorAccess | kDepthAccess, kColorStages | kDepthStages, kColorAccess | kDepthAccess);
+    image_barrier(cmd, s.depth.image, VK_IMAGE_ASPECT_DEPTH_BIT, kDepthStages, kDepthAccess, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
+                  kDepthStages | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+                  VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL);
+    color.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    depth.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    if (ms) {
+        color.storeOp = kept ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        color.resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT;
+        color.resolveImageView = s.target.view;
+        color.resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        depth.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        depth.resolveMode = VK_RESOLVE_MODE_NONE; // resolved by the first pass, and being read
+        depth.resolveImageView = VK_NULL_HANDLE;
+    } else {
+        depth.imageLayout = VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL;
+        depth.storeOp = VK_ATTACHMENT_STORE_OP_NONE; // read-only: kept as the first pass stored it
+    }
+    rb_label_begin(r, cmd, "world3 after the depth");
+    vkCmdBeginRendering(cmd, &ri);
+    vkCmdSetViewport(cmd, 0, 1, &vp);
+    vkCmdSetScissor(cmd, 0, 1, &area);
+    draw_rest(r, s, f, vi);
+    vkCmdEndRendering(cmd);
+    rb_label_end(r, cmd);
+    // The depth an attachment again, for the next view and world_end.
+    image_barrier(cmd, s.depth.image, VK_IMAGE_ASPECT_DEPTH_BIT, kDepthStages | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                  0, VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL, kDepthStages, kDepthAccess, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL);
     rb_label_end(r, cmd);
 }
 
@@ -1275,7 +1370,8 @@ bool frame3(Renderer* r, FrameInFlight* f, const RenderView& view, Rc3Point at, 
     case Rc3Point::World:
         if (!s->drawing) return false;
         world_begin(r, *s, *f);
-        if (!write_particles(r, *s, (u32)(f - r->frames))) { s->world.particles.clear(); s->world.particle_runs.clear(); s->world.particle_items.clear(); }
+        if (!write_particles(r, *s, (u32)(f - r->frames))) { s->world.particles.clear(); s->world.particle_runs.clear(); s->world.particle_items.clear(); s->world.soft_runs = 0; }
+        s->depth_read = s->world.soft_runs > 0; // something reads the opaque's depth: each view's pass is split around it
         rw3_palette_rows(s->world, (f32*)s->palettes[(u32)(f - r->frames)].mapped, kR3MaxPalette); // the frame's poses, every view's
         for (u32 v = 0; v < s->world.view_count; ++v) {
             const ViewPixels3& px = s->rects[v];
