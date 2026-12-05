@@ -167,7 +167,16 @@ the stream holds its rate beside the bursts (105%), but the thread's longest pas
 20 ms, more than a frame, during which no other connection is served; in direct mode the
 stream falls to 23% of its rate alone (15 to 19% in runs under a heavier load, with
 passes of 70 to 85 ms). A pass serves every connection that is ready, and 64 handshakes
-at both ends are about a millisecond each. The slice's PRD sends that number to review.
+at both ends are about a millisecond each. The slice's PRD sent that number to review.
+
+Handshakes on a thread of their own (net slice 3, Decided 9; dev, 4 s, load average 5 to
+6): in direct mode the stream keeps 79 to 84% of its rate alone beside the bursts, at
+1,050 to 1,120 handshakes a second; in engine mode 105%, frame p99 under a microsecond.
+The handshake thread's longest pass is 18 to 27 ms (a burst's 64 at both ends) and touches
+no stream. The net thread's longest passes in a burst are 4 to 6 ms: the connections a
+burst churns through (64 connects, 64 accepts, 128 TLS closes and frees), with 10 to 20 ms
+outliers on the loaded machine that no work accounts for. The burst row names both
+threads' longest pass.
 
 The leak check once compared the whole process against a baseline taken after startup,
 and failed every engine-mode scenario by the same 5 allocations (84 KB): the platform's

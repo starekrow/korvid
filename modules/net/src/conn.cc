@@ -111,17 +111,9 @@ bool settle(NetState& s, Array<NetDone>& out, NetConn& c, f64 t) {
     c.info.connect_seconds = t - c.started;
     count(&s.stats.conns_open, 1);
     if (c.tls_ctx) {
-        // The handshake next; the stream is the holder's when it ends (handshake()).
+        // The handshake next, its session started at its first step (hs_step), on the
+        // handshake thread; the stream is the holder's when it ends.
         c.state = NetConnState::Handshake;
-        if (i32 err = tls_start(c, false)) {
-            KV_INFO("net", "connect to %s: TLS: %s", AddrText(c.info.peer).text, os_error_text(err));
-            post(out, c.req, IoStatus::Failed, err);
-            count(&s.stats.connects_failed, 1);
-            count(&s.stats.handshakes_failed, 1);
-            socket_over(s, c);
-            io_stream_release(c.stream);
-            return true;
-        }
         return false;
     }
     c.state = NetConnState::Up;
@@ -175,7 +167,7 @@ i32 tls_start(NetConn& c, bool server) {
 // The socket, the filter and both rings, until nothing moves: the handshake, then records
 // each way, this end's close once the holder has said its end, and the socket's shut after
 // it. 0, or the error that ends the connection.
-i32 tls_serve(NetState& s, NetConn& c, bool closing) {
+i32 tls_serve_on(NetState& s, NetConn& c, bool closing, bool* wake, bool* again) {
     c.paused = false;
     c.want_write = false;
     const u32 said = io_stream_holder(c.stream);
@@ -219,7 +211,7 @@ i32 tls_serve(NetState& s, NetConn& c, bool closing) {
         if (io.pin_made) {
             bool first = false;
             io_stream_in_commit(c.stream, io.pin_made, &first);
-            if (first) s.wake_loop = true; // a holder that had nothing is told once, not a record
+            if (first) *wake = true; // a holder that had nothing is told once, not a record
             moved = true;
         }
         if (io.pout_used) { io_stream_out_consume(c.stream, io.pout_used); moved = true; }
@@ -230,7 +222,7 @@ i32 tls_serve(NetState& s, NetConn& c, bool closing) {
         if ((flags & kNetTlsPeerEnd) && !c.in_end) {
             c.in_end = true; // the holder reads -1 once it has the rest
             io_stream_end(c.stream);
-            s.wake_loop = true;
+            *wake = true;
             moved = true;
         }
         // `cout` to the socket, an alert before an error included.
@@ -253,9 +245,17 @@ i32 tls_serve(NetState& s, NetConn& c, bool closing) {
         }
         if (!moved) break;
     }
-    if (round == 256) serve_again(s, c);
+    if (round == 256) *again = true;
     c.paused = c.cin_len == kNetTlsBuf; // the filter takes no more until the holder makes room
     return 0;
+}
+
+// On the net thread: its pass's wake, and another pass when a loop stopped at its cap.
+i32 tls_serve(NetState& s, NetConn& c, bool closing) {
+    bool again = false;
+    i32 err = tls_serve_on(s, c, closing, &s.wake_loop, &again);
+    if (again) serve_again(s, c);
+    return err;
 }
 
 // What has arrived, into the holder's queue until it is full. False if the connection failed.
@@ -399,6 +399,12 @@ void splice_run(NetState& s, Array<NetDone>& out, NetConn& from) {
     // Again while either side moves: a move that found `to` full is followed by a send that
     // may empty it, and then there is room for the next move. `from` is read once a pass, a
     // queue's worth: a pass stays short for the other connections (net slice 3, M1's Status).
+    //
+    // With TLS, sending `to`'s bytes also reads and decrypts what has come in on `to`
+    // (tls_serve is both ways). When `to` is a splice's source too (`from` itself, an echo,
+    // or the other half of a relay), that plaintext lands in a source's queue that nothing
+    // will look at again: its socket's readiness is spent. So a queue grown by the send is
+    // progress: the loop goes on for `from`, and `to` gets another pass for its own.
     u64 moved_all = 0;
     for (u32 round = 0; round < 64; ++round) {
         u32 moved = io_stream_splice_move(from.stream, to.stream);
@@ -406,9 +412,12 @@ void splice_run(NetState& s, Array<NetDone>& out, NetConn& from) {
         moved_all += moved;
         if (moved) from.paused = false; // room again in `from`'s queue: read on
         u32 queued = io_stream_out_queued(to.stream);
+        u32 to_in = to.tls && to.splice_to ? io_stream_in_queued(to.stream) : 0;
         if (to.state == NetConnState::Up && !push_out(s, to, false)) break;
         bool sent = io_stream_out_queued(to.stream) < queued;
-        if (!moved && !sent) break;
+        bool grew = to.tls && to.splice_to && io_stream_in_queued(to.stream) > to_in;
+        if (grew && &to != &from) serve_again(s, to); // the other splice moves it in its own run
+        if (!moved && !sent && !(grew && &to == &from)) break;
     }
     // A plain `from` with more to read is readable, and the wait says so. A TLS one may hold
     // it in `cin` or its filter, which nothing announces: another pass, at once.
@@ -427,14 +436,32 @@ void splice_run(NetState& s, Array<NetDone>& out, NetConn& from) {
     }
 }
 
-// The handshake moved on. When it ends the stream is the holder's: the connect's completion,
-// or an arrival on the listener's owner's list. True when the connection is gone: failed, or
-// out of time (a client's connect fails; an accepted one is counted and closed).
-bool handshake(NetState& s, Array<NetDone>& out, NetConn& c, f64 t) {
-    i32 err = tls_serve(s, c, false);
-    if (c.tls_up) { // an error in the same step is the stream's, after what came before it
+// The handshake moved on, on whichever thread has the connection (the handshake thread's, or
+// the net thread's without one): nothing posted, nothing of the net thread's touched. 0
+// still under way; 1 up (`hs_err` an error in the same step, the stream's); -1 failed
+// (`hs_err` why). `wake`: the net thread's to pass on, if it is its own step.
+i32 hs_step(NetState& s, NetConn& c, f64 t, bool* wake, bool* again) {
+    c.hs_at = t;
+    if (!c.tls) { // the first step: the session and its buffers, off the net thread
+        if (i32 err = tls_start(c, c.tls_server)) { c.hs_err = err; return -1; }
+    }
+    i32 err = tls_serve_on(s, c, false, wake, again);
+    if (c.tls_up) {
         c.info.handshake_seconds = t - c.started - c.info.lookup_seconds - c.info.connect_seconds;
         if (c.tls_b->info) c.tls_b->info(c.tls, &c.info);
+        c.hs_err = err;
+        return 1;
+    }
+    if (!err && !c.sock_end && t < c.deadline) return 0;
+    c.hs_err = err ? err : c.sock_end ? (i32)Err::TlsProtocol : (i32)Err::TimedOut;
+    return -1;
+}
+
+// On the net thread: what a handshake came to. Up, the stream is the holder's: the
+// connect's completion, or an arrival on the listener's owner's list. Failed, a client's
+// connect fails, an accepted one is counted and closed. True when the connection is gone.
+bool hs_finish(NetState& s, Array<NetDone>& out, NetConn& c, i32 r) {
+    if (r > 0) {
         c.state = NetConnState::Up;
         count(&s.stats.handshakes, 1);
         u64 ns = (u64)(c.info.handshake_seconds * 1e9);
@@ -450,22 +477,21 @@ bool handshake(NetState& s, Array<NetDone>& out, NetConn& c, f64 t) {
             c.req = Handle{};
         }
         s.wake_loop = true;
-        if (err) fail(s, c, err, tls_error(err));
+        if (c.hs_err) fail(s, c, c.hs_err, tls_error(c.hs_err));
         // The step that ended the handshake may have brought plaintext, or the end: the
         // holder's now, and served from the next pass as any connection is.
         return false;
     }
-    if (!err && !c.sock_end && t < c.deadline) return false;
-    if (!err) err = c.sock_end ? (i32)Err::TlsProtocol : (i32)Err::TimedOut;
+    i32 err = c.hs_err;
     const char* why = err == Err::TimedOut ? "no answer in time" : os_error_text(err);
     count(&s.stats.handshakes_failed, 1);
     if (NetListen* l = c.hs_listener) {
-        KV_INFO("net", "accepted %s: TLS handshake: %s (after %.2f s)", AddrText(c.info.peer).text, why, t - c.started);
+        KV_INFO("net", "accepted %s: TLS handshake: %s (after %.2f s)", AddrText(c.info.peer).text, why, c.hs_at - c.started);
         atomic_sub_fetch(&l->handshaking, 1u, MO_RELAXED);
         atomic_add_fetch(&l->handshakes_failed, (u64)1, MO_RELAXED);
         c.hs_listener = nullptr;
     } else {
-        KV_INFO("net", "connect to %s: TLS handshake: %s (after %.2f s)", c.info.host[0] ? c.info.host : AddrText(c.info.peer).text, why, t - c.started);
+        KV_INFO("net", "connect to %s: TLS handshake: %s (after %.2f s)", c.info.host[0] ? c.info.host : AddrText(c.info.peer).text, why, c.hs_at - c.started);
         post(out, c.req, IoStatus::Failed, err);
         count(&s.stats.connects_failed, 1);
     }
@@ -473,6 +499,17 @@ bool handshake(NetState& s, Array<NetDone>& out, NetConn& c, f64 t) {
     io_stream_release(c.stream);
     return true;
 }
+
+// The handshake on the net thread: Inline, or a handshake thread that would not start.
+bool handshake(NetState& s, Array<NetDone>& out, NetConn& c, f64 t) {
+    bool again = false;
+    i32 r = hs_step(s, c, t, &s.wake_loop, &again);
+    if (again) serve_again(s, c);
+    return r && hs_finish(s, out, c, r);
+}
+
+// Whether handshakes go to their own thread: the net thread runs, and that one would start.
+bool hs_threaded(const NetState& s) { return s.threaded && !s.hs_failed; }
 
 // One connection served. True when it is gone (and freed by the caller).
 bool serve(NetState& s, Array<NetDone>& out, NetConn& c, f64 t, const NetSeams& seams) {
@@ -485,7 +522,7 @@ bool serve(NetState& s, Array<NetDone>& out, NetConn& c, f64 t, const NetSeams& 
             if (c.state == NetConnState::Connecting) return false;
         } else return true;
     }
-    if (c.state == NetConnState::Handshake) return handshake(s, out, c, t);
+    if (c.state == NetConnState::Handshake) return hs_threaded(s) ? false : handshake(s, out, c, t); // the net thread's pass hands it over
     u32 said = io_stream_holder(c.stream);
     bool closing = (said & kIoStreamClosed) != 0;
     if (c.state == NetConnState::Over) {
@@ -530,7 +567,157 @@ bool serve(NetState& s, Array<NetDone>& out, NetConn& c, f64 t, const NetSeams& 
 
 void unlist(Array<NetConn*>& a, u32 i) { a[i] = a.last(); a.pop(); }
 
+// ---- The handshake thread (Decided 9) ------------------------------------------------------
+
+// Something for the handshake thread: a wake only if it sleeps, as the net thread's own.
+void hs_poke(NetState& s) {
+    atomic_add_fetch(&s.hs_work, 1u, MO_SEQ_CST);
+    if (atomic_exchange(&s.hs_sleeping, 0u, MO_SEQ_CST)) s.hs_waker.wake();
+}
+
+void hs_main(void* arg) {
+    NetState& s = *(NetState*)arg;
+    net_mark_thread();
+    io_warn_blocking_on_thread("net handshakes"); // one slow call here stalls every handshake
+    for (;;) {
+        f64 t0 = time_now();
+        atomic_exchange(&s.hs_work, 0u, MO_SEQ_CST);
+        os_mutex_lock(&s.hs_lock);
+        for (NetConn* c : s.hs_inbox) s.hs_conns.push(c);
+        s.hs_inbox.clear();
+        bool stop = s.hs_stop;
+        os_mutex_unlock(&s.hs_lock);
+        if (stop) break;
+        // Each handshake moved on; those that ended, or were given up on, go back.
+        bool more = false;
+        for (u32 i = 0; i < s.hs_conns.len;) {
+            NetConn* c = s.hs_conns[i];
+            i32 r = 0;
+            if (!atomic_load(&c->abandon, MO_ACQUIRE)) {
+                bool wake = false, again = false;
+                r = hs_step(s, *c, time_now(), &wake, &again);
+                if (again) more = true;
+                if (!r) { ++i; continue; }
+            }
+            c->hs_result = r; // 0 with `abandon`: the net thread frees it
+            s.hs_back.push(c);
+            unlist(s.hs_conns, i);
+        }
+        if (s.hs_back.len) {
+            os_mutex_lock(&s.hs_lock);
+            for (NetConn* c : s.hs_back) s.hs_outbox.push(c);
+            atomic_store(&s.hs_outbox_count, s.hs_outbox.len, MO_RELEASE);
+            os_mutex_unlock(&s.hs_lock);
+            s.hs_back.clear();
+            net_give_work(s, false); // the net thread completes them
+        }
+        f64 t1 = time_now();
+        count(&s.stats.hs_passes, 1);
+        count(&s.stats.hs_busy_ns, (u64)((t1 - t0) * 1e9));
+        net_max(&s.stats.hs_longest_ns, (u64)((t1 - t0) * 1e9));
+        if (more) continue;
+        // Asleep on its sockets, its waker and the nearest deadline: said first, then one
+        // more look for work given meanwhile.
+        s.hs_items.clear();
+        f64 until = -1.0;
+        for (NetConn* c : s.hs_conns) {
+            NetWaitItem it;
+            it.fd = c->sock.fd;
+            it.want_read = !c->sock_end && c->cin_len < kNetTlsBuf;
+            it.want_write = c->want_write;
+            s.hs_items.push(it);
+            if (until < 0.0 || c->deadline < until) until = c->deadline;
+        }
+        atomic_store(&s.hs_sleeping, 1u, MO_SEQ_CST);
+        if (atomic_load(&s.hs_work, MO_SEQ_CST)) { atomic_store(&s.hs_sleeping, 0u, MO_SEQ_CST); continue; }
+        f64 seconds = until < 0.0 ? -1.0 : until - time_now();
+        if (until >= 0.0 && seconds < 0.0) seconds = 0.0;
+        io_blocking_meant(true);
+        net_wait_many(s.hs_items.data, s.hs_items.len, &s.hs_waker, seconds);
+        io_blocking_meant(false);
+        atomic_store(&s.hs_sleeping, 0u, MO_SEQ_CST);
+    }
+}
+
+// A connection whose socket is up and whose handshake is to run, into the handshake
+// thread's hands; that thread started at the first. False: it would not start, and every
+// handshake stays on the net thread from now on.
+bool hs_give(NetState& s, NetConn* c) {
+    if (!s.hs_started) {
+        i32 err = 0;
+        if (!s.hs_waker.open(&err) || !os_thread_start(&s.hs_thread, hs_main, &s)) {
+            KV_WARN("net", "the handshake thread would not start (%s): handshakes run on the net thread", os_error_text(err ? err : (i32)Err::Io));
+            s.hs_waker.close();
+            s.hs_failed = true;
+            return false;
+        }
+        s.hs_started = true;
+    }
+    s.handshaking.push(c);
+    os_mutex_lock(&s.hs_lock);
+    s.hs_inbox.push(c);
+    os_mutex_unlock(&s.hs_lock);
+    hs_poke(s);
+    return true;
+}
+
+// Given up on while in the handshake thread's hands: it comes back, and is freed then.
+void hs_abandon(NetState& s, NetConn* c) {
+    atomic_store(&c->abandon, 1u, MO_RELEASE);
+    hs_poke(s);
+}
+
 } // namespace
+
+void net_hs_collect(NetState& s, Array<NetDone>& out) {
+    if (!atomic_load(&s.hs_outbox_count, MO_ACQUIRE)) return;
+    os_mutex_lock(&s.hs_lock);
+    Array<NetConn*> back;
+    back.alloc = s.storage;
+    for (NetConn* c : s.hs_outbox) back.push(c);
+    s.hs_outbox.clear();
+    atomic_store(&s.hs_outbox_count, 0u, MO_RELAXED);
+    os_mutex_unlock(&s.hs_lock);
+    for (NetConn* c : back) {
+        for (u32 i = 0; i < s.handshaking.len; ++i) if (s.handshaking[i] == c) { unlist(s.handshaking, i); break; }
+        if (atomic_load(&c->abandon, MO_ACQUIRE)) { // a cancel (completed then) or its listener's close
+            socket_over(s, *c);
+            io_stream_release(c->stream);
+            conn_free(c);
+            continue;
+        }
+        if (hs_finish(s, out, *c, c->hs_result)) { conn_free(c); continue; }
+        c->ready = kNetReadable | kNetWritable; // served this pass: what came with the handshake's end
+        s.conns.push(c);
+    }
+    back.free();
+}
+
+void net_hs_stop(NetState& s) {
+    if (s.hs_started) {
+        os_mutex_lock(&s.hs_lock);
+        s.hs_stop = true;
+        os_mutex_unlock(&s.hs_lock);
+        atomic_add_fetch(&s.hs_work, 1u, MO_SEQ_CST);
+        s.hs_waker.wake();
+        os_thread_join(&s.hs_thread);
+        s.hs_waker.close();
+        s.hs_started = false;
+    }
+    // Joined: whatever it held, in any of its lists, is in `handshaking` too.
+    for (NetConn* c : s.handshaking) {
+        io_stream_release(c->stream);
+        count(&s.stats.conns_open, (u64)-1);
+        conn_free(c);
+    }
+    s.handshaking.free();
+    s.hs_inbox.free();
+    s.hs_outbox.free();
+    s.hs_conns.free();
+    s.hs_items.free();
+    s.hs_back.free();
+    atomic_store(&s.hs_outbox_count, 0u, MO_RELAXED);
+}
 
 const IoStreamOps kNetStreamOps = {conn_poke, conn_describe, net_splice_op};
 
@@ -634,6 +821,13 @@ bool net_splice_cancel(NetState& s, Array<NetDone>& out, Handle h) {
 }
 
 bool net_conn_cancel(NetState& s, Array<NetDone>& out, Handle h) {
+    for (NetConn* c : s.handshaking) { // in the handshake thread's hands: Cancelled now, freed when it comes back
+        if (c->req != h || atomic_load(&c->abandon, MO_RELAXED)) continue;
+        post(out, h, IoStatus::Cancelled, Err::Cancelled);
+        c->req = Handle{};
+        hs_abandon(s, c);
+        return true;
+    }
     for (u32 i = 0; i < s.conns.len; ++i) {
         NetConn* c = s.conns[i];
         if (c->req != h || (c->state != NetConnState::Connecting && c->state != NetConnState::Resolving && c->state != NetConnState::Racing &&
@@ -662,6 +856,8 @@ void net_conns_serve(NetState& s, Array<NetDone>& out, f64 t, bool all, const Ne
             conn_free(c);
             continue;
         }
+        // Up as a socket, its handshake to run: into the handshake thread's hands.
+        if (c->state == NetConnState::Handshake && hs_threaded(s) && hs_give(s, c)) { unlist(s.conns, i); continue; }
         ++i;
     }
 }
@@ -724,14 +920,7 @@ NetConn* net_conn_accepted(NetState& s, Handle fd, const NetAddr& peer, NetListe
         c->tls_ctx = l->tls_ctx;
         c->tls_b = l->tls_b;
         c->deadline = c->started + l->handshake_seconds;
-        if (i32 err = tls_start(*c, true)) {
-            KV_INFO("net", "accepted %s: TLS: %s", AddrText(c->info.peer).text, os_error_text(err));
-            atomic_add_fetch(&l->handshakes_failed, (u64)1, MO_RELAXED);
-            count(&s.stats.handshakes_failed, 1);
-            io_stream_release(c->stream);
-            conn_free(c);
-            return nullptr;
-        }
+        c->tls_server = true; // its session is started at its first step, as a client's
         c->state = NetConnState::Handshake;
         c->hs_listener = l;
         atomic_add_fetch(&l->handshaking, 1u, MO_RELAXED);
@@ -742,6 +931,12 @@ NetConn* net_conn_accepted(NetState& s, Handle fd, const NetAddr& peer, NetListe
 }
 
 void net_conns_drop_handshakes(NetState& s, NetListen* l) {
+    for (NetConn* c : s.handshaking) { // the handshake thread's: freed when they come back, never an arrival
+        if (c->hs_listener != l) continue;
+        atomic_sub_fetch(&l->handshaking, 1u, MO_RELAXED);
+        c->hs_listener = nullptr;
+        hs_abandon(s, c);
+    }
     for (u32 i = 0; i < s.conns.len;) {
         NetConn* c = s.conns[i];
         if (c->hs_listener != l) { ++i; continue; }
@@ -758,6 +953,7 @@ void net_conn_nodelay(NetState& s, NetConn* c, bool on) {
 }
 
 void net_conns_stop(NetState& s) {
+    net_hs_stop(s); // first: what it holds comes back to be freed below its own list
     for (NetConn* c : s.conns) {
         if (c->stream) io_stream_release(c->stream);
         if (c->state == NetConnState::Up || c->state == NetConnState::Handshake) count(&s.stats.conns_open, (u64)-1);

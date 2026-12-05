@@ -215,6 +215,7 @@ void pass(NetState& s, f64* wait_until) {
         else if (c.kind == NetCmdKind::Cancel) { if (!net_conn_cancel(s, out, c.h) && !net_splice_cancel(s, out, c.h)) lookup_cancel(s, out, c.h); }
     }
     cmds.clear();
+    net_hs_collect(s, out); // handshakes the other thread has ended: up or failed, before the serve
     f64 t = now();
     net_listens_serve(s, out, !s.threaded);
     net_conns_serve(s, out, t, !s.threaded, seams);
@@ -273,6 +274,7 @@ thread_local bool t_net_thread = false;
 void thread_main(void* arg) {
     NetState& s = *(NetState*)arg;
     t_net_thread = true;
+    (void)t_net_thread;
     io_warn_blocking_on_thread("net"); // one slow call here stalls every connection
     for (;;) {
         f64 t0 = now();
@@ -518,6 +520,7 @@ void provider_stop(void* user) {
     s->finished.free();
     s->collected.free();
     os_mutex_destroy(&s->lock);
+    os_mutex_destroy(&s->hs_lock);
     for (NetAttached& a : g_nets) if (a.s == s) a = NetAttached{};
     s->~NetState();
     mem_free(s);
@@ -550,6 +553,7 @@ bool net_attach(IoQueue& q, Allocator* storage, u32 max_conns, NetBackend b) {
     s->open_requests.alloc = s->open_streams.alloc = storage;
     s->tls_contexts.alloc = storage;
     os_mutex_init(&s->lock);
+    os_mutex_init(&s->hs_lock);
     IoProvider p;
     p.name = "net";
     p.user = s;
@@ -737,6 +741,7 @@ bool net_lookup_result(const IoCompletion& c, NetAddrs* out) {
 }
 
 bool net_on_thread() { return t_net_thread; }
+void net_mark_thread() { t_net_thread = true; }
 
 void net_max(u64* at, u64 v) {
     u64 was = atomic_load(at, MO_RELAXED);
@@ -771,6 +776,10 @@ bool net_stats(const IoQueue& q, NetStats* out) {
     out->tls_steps = atomic_load(&s->stats.tls_steps, MO_RELAXED);
     out->tls_steps_elsewhere = atomic_load(&s->stats.tls_steps_elsewhere, MO_RELAXED);
     out->tls_contexts = atomic_load(&s->stats.tls_contexts, MO_RELAXED);
+    out->handshake_thread = s->hs_started;
+    out->hs_passes = atomic_load(&s->stats.hs_passes, MO_RELAXED);
+    out->hs_busy_seconds = (f64)atomic_load(&s->stats.hs_busy_ns, MO_RELAXED) * 1e-9;
+    out->hs_longest_pass = (f64)atomic_load(&s->stats.hs_longest_ns, MO_RELAXED) * 1e-9;
     out->handshakes_failed = atomic_load(&s->stats.handshakes_failed, MO_RELAXED);
     out->requests = s->requests;
     out->completed = s->completed;

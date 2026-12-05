@@ -162,6 +162,10 @@ bool net_mount_describe(CliContext& ctx, const char* rel) {
                   (unsigned long long)st.handshakes, (unsigned long long)st.handshakes_failed, st.handshakes ? st.handshake_seconds * 1e3 / (f64)st.handshakes : 0.0,
                   st.handshake_longest * 1e3, (unsigned long long)st.tls_steps, (unsigned long long)st.tls_steps_elsewhere);
         ctx.print("  longest pass %.3f ms", st.longest_pass * 1e3);
+        if (st.handshake_thread)
+            ctx.print("the handshake thread  running: %llu passes, %.3f s busy, the longest %.3f ms", (unsigned long long)st.hs_passes, st.hs_busy_seconds,
+                      st.hs_longest_pass * 1e3);
+        else ctx.print("the handshake thread  not started: no TLS connection yet, or Inline");
         return true;
     }
     if (!strcmp(rel, "tls")) {

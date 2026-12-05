@@ -105,7 +105,13 @@ and its stream's rings: the socket fills a ciphertext buffer, the filter turns i
 plaintext in the inbound ring and the outbound ring's plaintext into ciphertext, all on
 the thread. The handshake is a state of the connection after the connect: a connect
 completes when the handshake ends, and a listener's connection arrives only then, so a
-holder never has a stream whose handshake might still fail. The filter is a backend's
+holder never has a stream whose handshake might still fail. **Handshakes have a thread of
+their own** (net slice 3, Decided 9), started at the first TLS connection: the net thread
+hands it a connection whose socket is up and takes it back when the handshake has ended,
+so a burst of handshakes (a millisecond or so of CPU each) does not hold the streams up.
+While a connection is in its hands the net thread touches none of it: a cancel, or its
+listener's close, marks it given up, and it is freed when it comes back. Inline does the
+handshakes at the pump with everything else. The filter is a backend's
 (`korvid/net/tls_backend.h`), installed by [net_tls](../net_tls/README.md); without it a
 request with `tls` fails `Err::NoTls`. A request copies its `NetTls`; the thread keeps one
 backend context for each distinct one.
@@ -209,7 +215,7 @@ Header `korvid/net/net.h`:
 | `NetListenRequest` | record | `port` (0: the OS picks) and `scope`, or `at`; `backlog` (64), `waiting` (16), `in_limit`, `out_limit` (each connection's), `tls` (copied), `handshake_seconds` (10), `user`, `owner` |
 | `net_listen(q, req)`, `net_close_listener(q, listener)` | functions | a listen's request (its `made` is the listener); closed, stale at once |
 | `NetListenerInfo`, `net_listener_info(q, listener, &info)` | record, function | `port`, `families`, `at[2]`, `accepted`, `waiting`, `handshaking`, `handshakes_failed` |
-| `NetStats`, `net_stats(q, &stats)` | record, function | `thread`, `passes`, `sleeps`, `busy_seconds`, `main_wakes`, `lookups`, `lookups_failed`, `lookups_cancelled`, `lookups_waiting`, `lookups_running`, `connects`, `connects_failed`, `conns_open`, `listeners`, `accepted`, `handshakes`, `handshakes_failed`, `handshake_seconds`, `handshake_longest`, `longest_pass`, `tls_steps`, `tls_steps_elsewhere`, `tls_contexts`, `bytes_in`, `bytes_out`, `requests`, `completed` |
+| `NetStats`, `net_stats(q, &stats)` | record, function | `thread`, `passes`, `sleeps`, `busy_seconds`, `main_wakes`, `lookups`, `lookups_failed`, `lookups_cancelled`, `lookups_waiting`, `lookups_running`, `connects`, `connects_failed`, `conns_open`, `listeners`, `accepted`, `handshakes`, `handshakes_failed`, `handshake_seconds`, `handshake_longest`, `longest_pass`, `tls_steps`, `tls_steps_elsewhere`, `tls_contexts`, `handshake_thread`, `hs_passes`, `hs_busy_seconds`, `hs_longest_pass`, `bytes_in`, `bytes_out`, `requests`, `completed` |
 | `NetTls`, `NetTrust`, `NetIdentity` | records, enum | what a caller says about TLS: `server_name`, `trust` (`System`, `SystemAnd`, `Only`; `None` in dev and debug only), `roots` (PEM), `pins` (SPKI SHA-256), `identity` (`pkcs12` and `password`, or `stored`), `alpn`, `require_peer` |
 | `net_tls_backend_name()` | function | the TLS backend installed ("openssl", "schannel"), or null |
 | `NetSeams` (`answer`, `attempt`, `user`), `net_set_seams(q, seams)` | record, function | tests: a lookup's answer given by the test, on the net thread, held back `*after` seconds; an address made silent, or failing after a time |
