@@ -87,6 +87,14 @@ stderr on pipes, only the three standard handles inherited
   most of a small file's cook.
 - **`rename` does not replace.** The C library's will not rename onto an existing file;
   `io_rename` (MoveFileEx with replace) does, and the tests use it.
+- **`MoveFileEx` does not replace a file that is open**, whatever sharing it was opened
+  with: access denied, for as long as a handle is on it. A mounted archive is held open,
+  so a new one could not be renamed over it (found Dec 4, 2026: `io tree, a watched
+  archive`). `io_rename` then asks by handle with POSIX semantics
+  (`SetFileInformationByHandle`, `FileRenameInfoEx`; NTFS, Windows 10 1607 on), which
+  gives the name to the new file at once and leaves the old one to whoever has it open,
+  as `rename` does. It needs the open file's handles to share delete, as the engine's
+  all do; a file something else holds without it is still refused after the half second.
 - **The watcher** (`win32/fs_watch_win32.cc`): ReadDirectoryChangesW over each root's
   tree, overlapped, so a poll never waits. It does not say whether a name that went was a
   directory, so each root keeps the directories it knows of, found by hash (5,541 of them:

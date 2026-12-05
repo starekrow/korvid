@@ -252,6 +252,38 @@ bool os_path_is_remote(const char* path) {
 // write in a thousand, through on the first retry). Asked again every 5 ms for half a second
 // before it is a failure; one that is really refused (a directory, a read-only file) costs
 // that half second. errno says why, as rename's does. Paths of any length (WidePath).
+//
+// A file that is open cannot be replaced by MoveFileEx at all, however it was opened: the
+// name is the open file's until its last handle closes. rename's own meaning (the name goes
+// to the new file at once, and whoever has the old one open keeps reading it) is asked for
+// by handle, with POSIX semantics (NTFS, Windows 10 1607 on), when MoveFileEx is refused:
+// it takes a file opened with delete sharing, as every file here is (a mounted archive, a
+// read under way).
+bool rename_over_open(const wchar_t* from, const wchar_t* to) {
+    const DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    // For writing too if it can be had, to flush it after: MoveFileEx was asked to write through.
+    HANDLE h = CreateFileW(from, DELETE | SYNCHRONIZE | GENERIC_WRITE, share, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    bool writable = h != INVALID_HANDLE_VALUE;
+    if (!writable) h = CreateFileW(from, DELETE | SYNCHRONIZE, share, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    // FILE_RENAME_INFO, its Flags and FileRenameInfoEx as the Windows 10 SDK has them, by
+    // number: an older SDK's header has only the plain replace.
+    usize name_bytes = wcslen(to) * sizeof(wchar_t);
+    usize size = sizeof(FILE_RENAME_INFO) + name_bytes;
+    FILE_RENAME_INFO* info = (FILE_RENAME_INFO*)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, size);
+    bool ok = false;
+    if (info) {
+        *(DWORD*)info = 0x1 | 0x2; // FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS
+        info->FileNameLength = (DWORD)name_bytes;
+        memcpy(info->FileName, to, name_bytes);
+        ok = SetFileInformationByHandle(h, (FILE_INFO_BY_HANDLE_CLASS)22 /* FileRenameInfoEx */, info, (DWORD)size) != 0;
+        HeapFree(GetProcessHeap(), 0, info);
+    }
+    if (ok && writable) FlushFileBuffers(h);
+    CloseHandle(h);
+    return ok;
+}
+
 bool os_rename(const char* from, const char* to, i32* err) {
     WidePath wf, wt;
     i32 why = 0;
@@ -260,6 +292,7 @@ bool os_rename(const char* from, const char* to, i32* err) {
         if (MoveFileExW(wf.w, wt.w, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return true;
         DWORD e = GetLastError();
         bool held = e == ERROR_ACCESS_DENIED || e == ERROR_SHARING_VIOLATION || e == ERROR_LOCK_VIOLATION;
+        if (held && attempt == 0 && rename_over_open(wf.w, wt.w)) return true;
         if (!held || attempt == 100) { errno = errno_from_win32(e); return os_fail(err, errno); }
         Sleep(5);
     }
