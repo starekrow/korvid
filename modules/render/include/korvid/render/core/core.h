@@ -496,12 +496,13 @@ bool rb_stage_texture_level(Renderer* r, u32 slot, Texture& t, u32 level, const 
 // frame (frame.inl) calls the hook at each point the 3D path works in; null, the frame is
 // the 2D one it always was.
 enum class Rc3Point : u8 {
-    Begin,     // first: whether a 3D view draws this frame, and its world layer (*layer)
+    Begin,     // first: whether a 3D view draws this frame, and the lowest world layer of its views (*layer)
     Uploads,   // inside the uploads, every frame, image or not: the instance and material rows
     Compute,   // after the sprite sort, when a 3D view draws: the cull, the scan, the scatter
     World,     // before the sprite passes, likewise: the world target's own pass
-    Composite, // inside the pass that draws the world layer, before its buckets: the world
-               // composited over what is below it, then the debug lines
+    Composite, // inside the pass that draws a world layer (*layer), before its buckets: the
+               // views at that layer composited over what is below them, then their debug
+               // lines; *layer moved to the next views' layer, or left as it is when none
     Destroy,   // the renderer is going (rc_free_pools; the device idle, if it has one): f is null
 };
 typedef bool (*Rc3Hook)(Renderer* r, FrameInFlight* f, const RenderView& view, Rc3Point at, i32* layer);

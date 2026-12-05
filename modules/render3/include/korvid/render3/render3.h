@@ -1,7 +1,8 @@
 // Korvid render3: the 3D render interface as the game sees it (docs/PRDs/3D-Slice-1-PRD.md).
 // Meshes made from plain data, glTF's materials, instances and point lights written by delta as
-// sprites are, and one view a frame with its ambient, directional lights, fog and sky. Like render, it knows nothing of ktables: mesh3 turns components into
-// Mesh3Deltas and camera3 makes the View3. Every call takes the process's renderer
+// sprites are, and up to four views a frame, each with its ambient, directional lights, fog and
+// sky. Like render, it knows nothing of ktables: mesh3 turns components into Mesh3Deltas and
+// camera3 makes the View3s. Every call takes the process's renderer
 // (renderer_get) and works on whichever backend draws. The types are render's
 // (korvid/render/types3.h), so the backends' 3D halves see them.
 #pragma once
@@ -54,6 +55,11 @@ u32  renderer3_light_count(const Renderer* r);
 // ---- the view -------------------------------------------------------------------------
 // The view the next frames draw (copied); null: no 3D view, and the frame is the 2D one.
 void renderer3_view(Renderer* r, const View3* view);
+// The views the next frames draw, in order (3D slice 5): each into its rectangle of the window
+// (View3::rect), culled, lit and composited on its own, at most kR3MaxViews (the rest logged
+// once and left out). Rows are uploaded once a frame whatever the views. An empty span: no 3D
+// view. renderer3_view(r, &v) is this with one view.
+void renderer3_views(Renderer* r, Span<const View3> views);
 
 Render3Stats renderer3_stats(const Renderer* r);
 

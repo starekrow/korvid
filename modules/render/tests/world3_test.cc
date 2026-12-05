@@ -231,3 +231,73 @@ void test_world3_skins(kv::TestCtx& c) {
     KV_CHECK(c, !(w.instances.items[slot].gpu.flags & kR3Skinned));
     rw3_free(w);
 }
+
+// Several views (3D slice 5): their rectangles in pixels, what rw3_set_views makes of them,
+// and the layers the composite walks.
+void test_world3_views(kv::TestCtx& c) {
+    using namespace kv;
+    c.begin("world3 views");
+    // Two halves of an odd width share the middle edge, and cover every pixel once.
+    View3 a, b;
+    a.rect[2] = 0.5f;
+    b.rect[0] = 0.5f;
+    b.rect[2] = 0.5f;
+    ViewPixels3 pa = view3_pixels(a, 101, 60), pb = view3_pixels(b, 101, 60);
+    KV_CHECK(c, pa.x0 == 0 && pa.x1 == pb.x0 && pb.x1 == 101 && pa.y0 == 0 && pa.y1 == 60);
+    // Outside the window, or NaN: empty, never past it.
+    View3 off;
+    off.rect[0] = 1.5f;
+    ViewPixels3 po = view3_pixels(off, 100, 50);
+    KV_CHECK(c, po.x0 == po.x1 && po.x1 == 100);
+    off.rect[0] = __builtin_nanf("");
+    po = view3_pixels(off, 100, 50);
+    KV_CHECK(c, po.x0 == 0 && po.x1 <= 100);
+
+    RenderWorld3 w;
+    KV_CHECK(c, rw3_init(w, mem_general()));
+    // An over_previous view takes the one before's rectangle, exposure, tonemap and layer; the
+    // first view can be over nothing; a debug view shows values as themselves.
+    View3 vs[5];
+    vs[0].over_previous = true;
+    vs[0].layer = 2;
+    vs[0].exposure = 3.0f;
+    vs[0].rect[2] = 0.25f;
+    vs[1].over_previous = true;
+    vs[1].fov_y = 0.5f;
+    vs[2].layer = -1;
+    vs[2].debug = Debug3View::Normals;
+    vs[3].layer = 7;
+    rw3_set_views(w, Span<const View3>(vs, 4));
+    KV_CHECK(c, w.view_count == 4 && w.has_view && !w.views[0].over_previous && w.view.layer == 2);
+    KV_CHECK(c, w.views[1].rect[2] == 0.25f && w.views[1].exposure == 3.0f && w.views[1].layer == 2 && w.views[1].fov_y == 0.5f);
+    KV_CHECK(c, w.views[2].exposure == 1.0f && w.views[2].tonemap == Tonemap3::None);
+    i32 l = 0;
+    KV_CHECK(c, rw3_first_layer(w, &l) && l == -1);
+    KV_CHECK(c, rw3_next_layer(w, l, &l) && l == 2);
+    KV_CHECK(c, rw3_next_layer(w, l, &l) && l == 7);
+    KV_CHECK(c, !rw3_next_layer(w, l, &l) && l == 7);
+    // At most four: the fifth is left out.
+    rw3_set_views(w, Span<const View3>(vs, 5));
+    KV_CHECK(c, w.view_count == kR3MaxViews);
+    // None: no view.
+    rw3_set_views(w, Span<const View3>{});
+    KV_CHECK(c, w.view_count == 0 && !w.has_view && !rw3_first_layer(w, &l));
+    // A view's own light table: a light outside its mask is not in it.
+    Light3Delta ld[3] = {};
+    ld[0].kind = Light3DeltaKind::Tick;
+    ld[1].kind = Light3DeltaKind::Set;
+    ld[1].entity = Handle{1};
+    ld[1].state.candela = 1.0f;
+    ld[1].state.view_mask = 1;
+    ld[2].kind = Light3DeltaKind::Set;
+    ld[2].entity = Handle{2};
+    ld[2].state.candela = 1.0f;
+    ld[2].state.view_mask = 2;
+    rw3_apply_lights(w, Span<const Light3Delta>(ld, 3));
+    View3 m1, m2;
+    m1.view_mask = 1;
+    m2.view_mask = 3;
+    GpuLight3 out[4];
+    KV_CHECK(c, rw3_light_table(w, m1, 0.0f, out, 4) == 1 && rw3_light_table(w, m2, 0.0f, out, 4) == 2);
+    rw3_free(w);
+}

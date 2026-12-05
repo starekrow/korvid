@@ -287,6 +287,12 @@ way sprites are, and only in a program that links `render3`.
   layer, before its buckets: exposure, the tonemap (None, Neutral, Filmic), premultiplied over
   the layers below. Debug lines (dev and debug builds) follow the composite, as quads in clip
   space tested against the world's depth.
+- **Several views** (slice 5, `docs/PRDs/3D-Slice-5-PRD.md`). Up to four a frame, each into its
+  rectangle of the one world target: in the World point, each view's cull, scan and scatter
+  (its own view block and light table, the shared tables) and then its pass, viewport and
+  scissor its rectangle; several views clear the target once, whole, and load it. The frame
+  composites once a world layer the views name, each view over its rectangle, and the hook moves
+  `*layer` to the next views' layer.
 - **The light** (slice 2). Point lights are rows like instances (`Light3Delta`), interpolated
   into a table each frame; the cull scores each against each visible instance's sphere and
   keeps the best four beside its row, so the CPU visits no instance for its lights. The view's

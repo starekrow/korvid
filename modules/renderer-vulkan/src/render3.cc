@@ -14,11 +14,13 @@
 //              a view draws, and its layer
 //   Uploads    the rows that changed (instances, materials, meshes, groups, the draw order,
 //              geometry), copied out of the frame ring
-//   Compute    the view block and the frame's light table written; the counts cleared; cull
-//              (which chooses each row's point lights), scan, scatter
-//   World      the world target's pass: the groups drawn, multi-draw-indirect per pipeline;
-//              then the sky where nothing was
-//   Composite  one triangle into the pass that draws the world layer
+//   World      for each view in turn (3D slice 5): its view block and light table written;
+//              the counts cleared; cull (which chooses each row's point lights), scan,
+//              scatter; then a pass over its rectangle of the world target: the groups
+//              drawn, multi-draw-indirect per pipeline, then the sky where nothing was. The
+//              views share the cull's tables, so each waits for the one before's draws.
+//   Composite  a triangle a view at the world layer asked for, scissored to its rectangle,
+//              into the pass that draws that layer; then their debug lines
 //   Destroy    everything above, the device idle
 #include "renderer_internal.h"
 #include "korvid/render/world3.h"
@@ -53,18 +55,18 @@ struct R3 {
     Buffer instance_lights;        // uint4 a row: the cull's four point lights
     u32    cap_instances = 0, cap_groups = 0, cap_draws = 0, cap_vertices = 0, cap_indices = 0, cap_qvertices = 0;
     VkSampler samplers[kR3Samplers] = {}; // the materials' (rw3_sampler_of), immutable in the set
-    Buffer views[kFramesInFlight]; // host-visible GpuView3
-    Buffer lights[kFramesInFlight]; // host-visible GpuLight3 table, kR3MaxLights rows
+    Buffer views[kFramesInFlight][kR3MaxViews]; // host-visible GpuView3, one a view
+    Buffer lights[kFramesInFlight][kR3MaxViews]; // host-visible GpuLight3 table, kR3MaxLights rows, one a view (its mask)
     Buffer palettes[kFramesInFlight]; // host-visible joint matrices (3D slice 4), kR3MaxPalette rows of three float4
     Buffer qskin;                   // the skin stream beside the quantized vertices, a uint2 each
     u32    generation = 1;          // moves when a table is replaced: each frame's set is written again
-    u32    set_generation[kFramesInFlight] = {};
+    u32    set_generation[kFramesInFlight][kR3MaxViews] = {};
     bool   upload_groups = true, upload_draws = true, upload_all_materials = true;
 
     VkDescriptorSetLayout set_layout = VK_NULL_HANDLE;
     VkPipelineLayout      layout = VK_NULL_HANDLE;   // set 0 ours, set 1 the sprites' textures
     VkDescriptorPool      pool = VK_NULL_HANDLE;
-    VkDescriptorSet       sets[kFramesInFlight] = {};
+    VkDescriptorSet       sets[kFramesInFlight][kR3MaxViews] = {}; // a view's tables: its view block and light table
     VkShaderModule        cull_shader = VK_NULL_HANDLE, mesh_shader = VK_NULL_HANDLE, composite_shader = VK_NULL_HANDLE, sky_shader = VK_NULL_HANDLE;
     VkPipeline            sky = VK_NULL_HANDLE;
     VkPipeline            cs_cull = VK_NULL_HANDLE, cs_scan = VK_NULL_HANDLE, cs_scatter = VK_NULL_HANDLE;
@@ -84,7 +86,7 @@ struct R3 {
     VkDescriptorSetLayout debug_set_layout = VK_NULL_HANDLE;
     VkPipelineLayout      debug_layout = VK_NULL_HANDLE;
     VkDescriptorPool      debug_pool = VK_NULL_HANDLE;
-    VkDescriptorSet       debug_sets[kFramesInFlight] = {};
+    VkDescriptorSet       debug_sets[kFramesInFlight][kR3MaxViews] = {};
     VkPipeline            debug_pipe = VK_NULL_HANDLE;
     VkFormat              debug_format = VK_FORMAT_UNDEFINED;
     Buffer                debug_lines[kFramesInFlight];
@@ -95,6 +97,7 @@ struct R3 {
     u32        samples = 1;     // the mesh and sky pipelines' and the multisampled images' count
     VkExtent2D extent{0, 0};
     bool       drawing = false; // this frame draws a view
+    ViewPixels3 rects[kR3MaxViews] = {}; // this frame's views' rectangles in the target
     u32        warned_unorm = 0; // texture slots whose UNORM format was logged (a few)
 };
 
@@ -304,21 +307,22 @@ bool make_layouts(Renderer* r, R3& s) {
     plci.setLayoutCount = 2;
     plci.pSetLayouts = sets;
     VK_CHECK(vkCreatePipelineLayout(r->device, &plci, nullptr, &s.layout));
-    VkDescriptorPoolSize sizes[2] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kBindings * kFramesInFlight}, {VK_DESCRIPTOR_TYPE_SAMPLER, kR3Samplers * kFramesInFlight}};
+    constexpr u32 kSets = kFramesInFlight * kR3MaxViews;
+    VkDescriptorPoolSize sizes[2] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kBindings * kSets}, {VK_DESCRIPTOR_TYPE_SAMPLER, kR3Samplers * kSets}};
     VkDescriptorPoolCreateInfo pci{};
     pci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-    pci.maxSets = kFramesInFlight;
+    pci.maxSets = kSets;
     pci.poolSizeCount = 2;
     pci.pPoolSizes = sizes;
     VK_CHECK(vkCreateDescriptorPool(r->device, &pci, nullptr, &s.pool));
-    VkDescriptorSetLayout ls[kFramesInFlight];
-    for (u32 i = 0; i < kFramesInFlight; ++i) ls[i] = s.set_layout;
+    VkDescriptorSetLayout ls[kSets];
+    for (u32 i = 0; i < kSets; ++i) ls[i] = s.set_layout;
     VkDescriptorSetAllocateInfo ai{};
     ai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
     ai.descriptorPool = s.pool;
-    ai.descriptorSetCount = kFramesInFlight;
+    ai.descriptorSetCount = kSets;
     ai.pSetLayouts = ls;
-    VK_CHECK(vkAllocateDescriptorSets(r->device, &ai, s.sets));
+    VK_CHECK(vkAllocateDescriptorSets(r->device, &ai, &s.sets[0][0]));
 
     // The composite's: the world target, read by Load (no sampler), and a push block.
     VkDescriptorSetLayoutBinding cb{};
@@ -341,6 +345,7 @@ bool make_layouts(Renderer* r, R3& s) {
     VK_CHECK(vkCreateDescriptorPool(r->device, &pci, nullptr, &s.comp_pool));
     for (u32 i = 0; i < kFramesInFlight; ++i) ls[i] = s.comp_set_layout;
     ai.descriptorPool = s.comp_pool;
+    ai.descriptorSetCount = kFramesInFlight;
     VK_CHECK(vkAllocateDescriptorSets(r->device, &ai, s.comp_sets));
     return true;
 }
@@ -519,13 +524,15 @@ bool make_ready(Renderer* r, R3& s) {
     s.failed = true;
     if (!make_layouts(r, s) || !make_pipelines(r, s)) { KV_ERROR("vulkan", "the 3D path could not be made: no 3D view is drawn"); return false; }
     for (u32 i = 0; i < kFramesInFlight; ++i) {
-        if (!rb_create_host_buffer(r, sizeof(GpuView3), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, s.views[i]) ||
-            !rb_create_host_buffer(r, (u64)kR3MaxLights * sizeof(GpuLight3), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, s.lights[i]) ||
-            !rb_create_host_buffer(r, (u64)kR3MaxPalette * 48, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, s.palettes[i]))
-            return false;
+        if (!rb_create_host_buffer(r, (u64)kR3MaxPalette * 48, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, s.palettes[i])) return false;
         rb_name(r, VK_OBJECT_TYPE_BUFFER, (u64)s.palettes[i].buffer, "3d palette");
-        rb_name(r, VK_OBJECT_TYPE_BUFFER, (u64)s.views[i].buffer, "3d view");
-        rb_name(r, VK_OBJECT_TYPE_BUFFER, (u64)s.lights[i].buffer, "3d lights");
+        for (u32 v = 0; v < kR3MaxViews; ++v) {
+            if (!rb_create_host_buffer(r, sizeof(GpuView3), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, s.views[i][v]) ||
+                !rb_create_host_buffer(r, (u64)kR3MaxLights * sizeof(GpuLight3), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, s.lights[i][v]))
+                return false;
+            rb_name(r, VK_OBJECT_TYPE_BUFFER, (u64)s.views[i][v].buffer, "3d view");
+            rb_name(r, VK_OBJECT_TYPE_BUFFER, (u64)s.lights[i][v].buffer, "3d lights");
+        }
     }
     s.failed = false;
     s.ready = true;
@@ -537,8 +544,8 @@ void destroy_now(Renderer* r, R3& s) {
     Buffer* bufs[] = {&s.instances, &s.materials, &s.meshes, &s.groups, &s.draw_order, &s.counts, &s.starts, &s.ranks, &s.order,
                       &s.matrices, &s.indirect, &s.vertices, &s.indices, &s.qvertices, &s.instance_lights, &s.qskin};
     for (Buffer* b : bufs) rb_destroy_buffer(r, *b);
-    for (Buffer& b : s.views) rb_destroy_buffer(r, b);
-    for (Buffer& b : s.lights) rb_destroy_buffer(r, b);
+    for (auto& per : s.views) for (Buffer& b : per) rb_destroy_buffer(r, b);
+    for (auto& per : s.lights) for (Buffer& b : per) rb_destroy_buffer(r, b);
     for (Buffer& b : s.palettes) rb_destroy_buffer(r, b);
     destroy_image_now(r, s.target);
     destroy_image_now(r, s.depth);
@@ -605,24 +612,24 @@ void image_barrier(VkCommandBuffer cmd, VkImage image, VkImageAspectFlags aspect
 
 // The frame's set, written again when a table was replaced since it last was (its fence has
 // passed: the core records after the wait).
-void write_sets(Renderer* r, R3& s, u32 fi) {
-    if (s.set_generation[fi] == s.generation) return;
+void write_sets(Renderer* r, R3& s, u32 fi, u32 vi) {
+    if (s.set_generation[fi][vi] == s.generation) return;
     const Buffer* tables[kBindings] = {&s.instances, &s.materials, &s.meshes, &s.groups, &s.draw_order, &s.counts, &s.starts,
-                                      &s.ranks, &s.order, &s.matrices, &s.indirect, &s.views[fi], &s.lights[fi], &s.instance_lights,
+                                      &s.ranks, &s.order, &s.matrices, &s.indirect, &s.views[fi][vi], &s.lights[fi][vi], &s.instance_lights,
                                       &s.palettes[fi], &s.qskin};
     VkDescriptorBufferInfo info[kBindings];
     VkWriteDescriptorSet w[kBindings]{};
     for (u32 i = 0; i < kBindings; ++i) {
         info[i] = VkDescriptorBufferInfo{tables[i]->buffer, 0, VK_WHOLE_SIZE};
         w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        w[i].dstSet = s.sets[fi];
+        w[i].dstSet = s.sets[fi][vi];
         w[i].dstBinding = binding_of(i);
         w[i].descriptorCount = 1;
         w[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         w[i].pBufferInfo = &info[i];
     }
     vkUpdateDescriptorSets(r->device, kBindings, w, 0, nullptr);
-    s.set_generation[fi] = s.generation;
+    s.set_generation[fi][vi] = s.generation;
 }
 
 // Stages `bytes` from `src` into `dst` at `offset` through the frame ring. False when the
@@ -737,22 +744,25 @@ void uploads(Renderer* r, R3& s, FrameInFlight& f) {
             VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_2_INDEX_READ_BIT);
 }
 
-void compute(Renderer* r, R3& s, FrameInFlight& f, const RenderView& view) {
+// View `vi`'s cull: its view block and light table written, the counts cleared, then cull,
+// scan and scatter into the tables its draws read.
+void compute(Renderer* r, R3& s, FrameInFlight& f, const RenderView& view, u32 vi) {
     RenderWorld3& w = s.world;
+    const View3& v = w.views[vi];
     VkCommandBuffer cmd = f.cmd;
     u32 fi = (u32)(&f - r->frames);
-    u32 lights = rw3_light_table(w, view.alpha, (GpuLight3*)s.lights[fi].mapped, kR3MaxLights);
+    u32 lights = rw3_light_table(w, v, view.alpha, (GpuLight3*)s.lights[fi][vi].mapped, kR3MaxLights);
+    const ViewPixels3& px = s.rects[vi];
     GpuView3 block;
-    rw3_view_block(w, (f32)f.width / (f32)(f.height ? f.height : 1), view.alpha, lights, block);
+    rw3_view_block(w, v, (f32)(px.x1 - px.x0) / (f32)(px.y1 - px.y0), view.alpha, lights, block);
     block.forward[3] = (f32)s.samples;
-    if (w.view.env.sky == Sky3::Cubemap)
-        for (u32 k = 0; k < 6; ++k) block.sky_slots[k] = w.view.env.sky_faces[k].is_null() ? 0 : renderer_texture_slot(r, w.view.env.sky_faces[k]);
-    memcpy(s.views[fi].mapped, &block, sizeof block);
-    rw3_palette_rows(w, (f32*)s.palettes[fi].mapped, kR3MaxPalette);
-    write_sets(r, s, fi);
+    if (v.env.sky == Sky3::Cubemap)
+        for (u32 k = 0; k < 6; ++k) block.sky_slots[k] = v.env.sky_faces[k].is_null() ? 0 : renderer_texture_slot(r, v.env.sky_faces[k]);
+    memcpy(s.views[fi][vi].mapped, &block, sizeof block);
+    write_sets(r, s, fi, vi);
 
     rb_label_begin(r, cmd, "cull3");
-    // The last frame's passes read and wrote these: done before this frame's clear and cull.
+    // The last view's (or frame's) passes read and wrote these: done before this cull's clear.
     barrier(cmd, VK_PIPELINE_STAGE_2_CLEAR_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT |
                      VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
             VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
@@ -760,7 +770,7 @@ void compute(Renderer* r, R3& s, FrameInFlight& f, const RenderView& view) {
     vkCmdFillBuffer(cmd, s.counts.buffer, 0, (u64)s.cap_groups * 4, 0);
     barrier(cmd, VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
             VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s.layout, 0, 1, &s.sets[fi], 0, nullptr);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s.layout, 0, 1, &s.sets[fi][vi], 0, nullptr);
     const VkPipelineStageFlags2 cs = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
     const VkAccessFlags2 rw = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
     u32 blocks = (w.instances.len + kR3Group - 1) / kR3Group;
@@ -782,57 +792,59 @@ void compute(Renderer* r, R3& s, FrameInFlight& f, const RenderView& view) {
     rb_label_end(r, cmd);
 }
 
-void world_pass(Renderer* r, R3& s, FrameInFlight& f) {
-    RenderWorld3& w = s.world;
+// A resolve writes its destination, depth too, in the color attachment output stage.
+const VkPipelineStageFlags2 kDepthStages = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT |
+                                           VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+const VkAccessFlags2 kDepthAccess = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
+                                    VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+const VkPipelineStageFlags2 kColorStages = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+const VkAccessFlags2 kColorAccess = VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+
+// Whether the views share the target: more than one, or one short of the whole of it. Then
+// world_begin clears the whole target once and each view loads it, where one view over all of
+// it clears as its pass begins. A clear of part of an image is a write of each of its pixels;
+// of the whole, the driver may only mark it cleared (0.9 ms of a 2560 x 1440 frame on the
+// laptop's Radeon, docs/design/render3-notes.md, "3D slice 5").
+bool shared_target(const R3& s) {
+    const RenderWorld3& w = s.world;
+    if (w.view_count != 1) return true;
+    const ViewPixels3& p = s.rects[0];
+    return p.x0 || p.y0 || p.x1 != s.extent.width || p.y1 != s.extent.height;
+}
+
+// Before the first view: the targets as attachments; what they held last frame is not wanted.
+// Several views: cleared whole, to nothing and the far plane, by a pass with no draws.
+void world_begin(Renderer* r, R3& s, FrameInFlight& f) {
     VkCommandBuffer cmd = f.cmd;
-    u32 fi = (u32)(&f - r->frames);
-    rb_label_begin(r, cmd, "world3");
-    // The last frame's composite read the target; what it held is not wanted.
+    // The last frame's composite read the target.
     image_barrier(cmd, s.target.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, 0, VK_IMAGE_LAYOUT_UNDEFINED,
-                  VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-    // A resolve writes its destination, depth too, in the color attachment output stage.
-    const VkPipelineStageFlags2 depth_stages = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT |
-                                               VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
-    const VkAccessFlags2 depth_access = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
-                                        VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
-    image_barrier(cmd, s.depth.image, VK_IMAGE_ASPECT_DEPTH_BIT, depth_stages | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                  kColorStages, kColorAccess, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    image_barrier(cmd, s.depth.image, VK_IMAGE_ASPECT_DEPTH_BIT, kDepthStages | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
                   VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-                  VK_IMAGE_LAYOUT_UNDEFINED, depth_stages, depth_access, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL);
-    bool ms = s.samples > 1;
-    if (ms) { // the samples: last frame's are not wanted either
-        image_barrier(cmd, s.ms_target.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-                      VK_IMAGE_LAYOUT_UNDEFINED, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-                      VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-        image_barrier(cmd, s.ms_depth.image, VK_IMAGE_ASPECT_DEPTH_BIT, depth_stages, depth_access, VK_IMAGE_LAYOUT_UNDEFINED, depth_stages,
-                      depth_access, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL);
+                  VK_IMAGE_LAYOUT_UNDEFINED, kDepthStages, kDepthAccess, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL);
+    if (s.samples > 1) {
+        image_barrier(cmd, s.ms_target.image, VK_IMAGE_ASPECT_COLOR_BIT, kColorStages, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                      VK_IMAGE_LAYOUT_UNDEFINED, kColorStages, kColorAccess, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        image_barrier(cmd, s.ms_depth.image, VK_IMAGE_ASPECT_DEPTH_BIT, kDepthStages, kDepthAccess, VK_IMAGE_LAYOUT_UNDEFINED, kDepthStages,
+                      kDepthAccess, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL);
     }
-    const View3& v = w.view;
+    if (!shared_target(s)) return;
+    // The images the views draw into: the samples under MSAA (the resolve writes the rest).
+    bool ms = s.samples > 1;
     VkRenderingAttachmentInfo color{};
     color.sType       = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-    color.imageView   = s.target.view;
+    color.imageView   = ms ? s.ms_target.view : s.target.view;
     color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     color.loadOp      = VK_ATTACHMENT_LOAD_OP_CLEAR;
     color.storeOp     = VK_ATTACHMENT_STORE_OP_STORE;
-    color.clearValue.color = v.clear ? VkClearColorValue{{v.clear_color.r, v.clear_color.g, v.clear_color.b, v.clear_color.a}} : VkClearColorValue{{0, 0, 0, 0}};
+    color.clearValue.color = VkClearColorValue{{0, 0, 0, 0}};
     VkRenderingAttachmentInfo depth{};
     depth.sType       = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-    depth.imageView   = s.depth.view;
+    depth.imageView   = ms ? s.ms_depth.view : s.depth.view;
     depth.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
     depth.loadOp      = VK_ATTACHMENT_LOAD_OP_CLEAR;
-    depth.storeOp     = VK_ATTACHMENT_STORE_OP_STORE; // debug3 tests against it after the composite
-    depth.clearValue.depthStencil = {0.0f, 0};          // reverse-Z: far
-    if (ms) { // drawn into the samples, resolved into the target (their average) and the depth (the nearest, where the device can)
-        color.imageView = s.ms_target.view;
-        color.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-        color.resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT;
-        color.resolveImageView = s.target.view;
-        color.resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        depth.imageView = s.ms_depth.view;
-        depth.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-        depth.resolveMode = r->depth_resolve_max ? VK_RESOLVE_MODE_MAX_BIT : VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
-        depth.resolveImageView = s.depth.view;
-        depth.resolveImageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
-    }
+    depth.storeOp     = VK_ATTACHMENT_STORE_OP_STORE;
+    depth.clearValue.depthStencil = {0.0f, 0};
     VkRenderingInfo ri{};
     ri.sType                = VK_STRUCTURE_TYPE_RENDERING_INFO;
     ri.renderArea           = {{0, 0}, s.extent};
@@ -840,14 +852,70 @@ void world_pass(Renderer* r, R3& s, FrameInFlight& f) {
     ri.colorAttachmentCount = 1;
     ri.pColorAttachments    = &color;
     ri.pDepthAttachment     = &depth;
+    rb_label_begin(r, cmd, "world3 clear");
     vkCmdBeginRendering(cmd, &ri);
-    VkViewport vp{0.0f, 0.0f, (f32)s.extent.width, (f32)s.extent.height, 0.0f, 1.0f};
-    VkRect2D scissor{{0, 0}, s.extent};
+    vkCmdEndRendering(cmd);
+    rb_label_end(r, cmd);
+    barrier(cmd, kColorStages | kDepthStages, kColorAccess | kDepthAccess, kColorStages | kDepthStages, kColorAccess | kDepthAccess);
+}
+
+// View `vi`'s pass over its rectangle: cleared to its clear (or, over the view before, its
+// color kept), its groups drawn, its sky.
+void world_view(Renderer* r, R3& s, FrameInFlight& f, u32 vi) {
+    RenderWorld3& w = s.world;
+    VkCommandBuffer cmd = f.cmd;
+    u32 fi = (u32)(&f - r->frames);
+    const View3& v = w.views[vi];
+    const ViewPixels3& px = s.rects[vi];
+    bool ms = s.samples > 1;
+    // The view before wrote the attachments, and its resolve the targets: done first.
+    if (vi) barrier(cmd, kColorStages | kDepthStages, kDepthAccess, kColorStages | kDepthStages, kColorAccess | kDepthAccess);
+    rb_label_begin(r, cmd, "world3");
+    bool keep = v.over_previous;                                                // this view keeps the color under it
+    bool kept = vi + 1 < w.view_count && w.views[vi + 1].over_previous;          // the next view keeps this one's
+    bool shared = shared_target(s);                                             // cleared whole by world_begin
+    VkRenderingAttachmentInfo color{};
+    color.sType       = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+    color.imageView   = s.target.view;
+    color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    // Its own clear only where it has one to make: a color, or the depth under a view over it.
+    color.loadOp      = keep || (shared && !v.clear) ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR;
+    color.storeOp     = VK_ATTACHMENT_STORE_OP_STORE;
+    color.clearValue.color = v.clear ? VkClearColorValue{{v.clear_color.r, v.clear_color.g, v.clear_color.b, v.clear_color.a}} : VkClearColorValue{{0, 0, 0, 0}};
+    VkRenderingAttachmentInfo depth{};
+    depth.sType       = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+    depth.imageView   = s.depth.view;
+    depth.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+    depth.loadOp      = shared && !keep ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR;
+    depth.storeOp     = VK_ATTACHMENT_STORE_OP_STORE; // debug3 tests against it after the composite
+    depth.clearValue.depthStencil = {0.0f, 0};          // reverse-Z: far
+    if (ms) { // drawn into the samples, resolved into the target (their average) and the depth (the nearest, where the device can)
+        color.imageView = s.ms_target.view;
+        color.storeOp = kept ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE; // the samples, for the view over this one
+        color.resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT;
+        color.resolveImageView = s.target.view;
+        color.resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        depth.imageView = s.ms_depth.view;
+        depth.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE; // its area's alone: the others' stay as world_begin cleared them
+        depth.resolveMode = r->depth_resolve_max ? VK_RESOLVE_MODE_MAX_BIT : VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
+        depth.resolveImageView = s.depth.view;
+        depth.resolveImageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+    }
+    VkRect2D area{{(i32)px.x0, (i32)px.y0}, {px.x1 - px.x0, px.y1 - px.y0}};
+    VkRenderingInfo ri{};
+    ri.sType                = VK_STRUCTURE_TYPE_RENDERING_INFO;
+    ri.renderArea           = area; // the clears, the resolves and the stores reach no further
+    ri.layerCount           = 1;
+    ri.colorAttachmentCount = 1;
+    ri.pColorAttachments    = &color;
+    ri.pDepthAttachment     = &depth;
+    vkCmdBeginRendering(cmd, &ri);
+    VkViewport vp{(f32)px.x0, (f32)px.y0, (f32)(px.x1 - px.x0), (f32)(px.y1 - px.y0), 0.0f, 1.0f};
     vkCmdSetViewport(cmd, 0, 1, &vp);
-    vkCmdSetScissor(cmd, 0, 1, &scissor);
+    vkCmdSetScissor(cmd, 0, 1, &area);
     u32 draws = 0;
+    VkDescriptorSet sets[2] = {s.sets[fi][vi], f.textures};
     if (w.draw_order.len) {
-        VkDescriptorSet sets[2] = {s.sets[fi], f.textures};
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.layout, 0, 2, sets, 0, nullptr);
         VkDeviceSize zero = 0;
         vkCmdBindIndexBuffer(cmd, s.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
@@ -869,21 +937,24 @@ void world_pass(Renderer* r, R3& s, FrameInFlight& f) {
     }
     KV_COUNTER("3d indirect draws", draws);
     if (v.env.sky != Sky3::None) {
-        VkDescriptorSet sets[2] = {s.sets[fi], f.textures};
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.layout, 0, 2, sets, 0, nullptr);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.sky);
         vkCmdDraw(cmd, 3, 1, 0, 0);
     }
     vkCmdEndRendering(cmd);
-    image_barrier(cmd, s.target.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+    rb_label_end(r, cmd);
+}
+
+// After the last view: the target for the composite, the depth for debug3's lines.
+void world_end(R3& s, FrameInFlight& f) {
+    VkCommandBuffer cmd = f.cmd;
+    image_barrier(cmd, s.target.image, VK_IMAGE_ASPECT_COLOR_BIT, kColorStages, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
                   VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    // The depth, for debug3's lines to test against after the composite.
     image_barrier(cmd, s.depth.image, VK_IMAGE_ASPECT_DEPTH_BIT, VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
                   VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
                   VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
                   VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL);
-    rb_label_end(r, cmd);
     // Other layouts were bound, and a resolve may use push constants of the driver's own: the
     // sprites push theirs again (their block is otherwise pushed once a frame, at the sort).
     f.push_stale = true;
@@ -914,21 +985,22 @@ bool fit_debug(Renderer* r, R3& s) {
         plci.pushConstantRangeCount = 1;
         plci.pPushConstantRanges = &range;
         VK_CHECK(vkCreatePipelineLayout(r->device, &plci, nullptr, &s.debug_layout));
-        VkDescriptorPoolSize sizes[2] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2 * kFramesInFlight}, {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, kFramesInFlight}};
+        constexpr u32 kSets = kFramesInFlight * kR3MaxViews;
+        VkDescriptorPoolSize sizes[2] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2 * kSets}, {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, kSets}};
         VkDescriptorPoolCreateInfo pci{};
         pci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-        pci.maxSets = kFramesInFlight;
+        pci.maxSets = kSets;
         pci.poolSizeCount = 2;
         pci.pPoolSizes = sizes;
         VK_CHECK(vkCreateDescriptorPool(r->device, &pci, nullptr, &s.debug_pool));
-        VkDescriptorSetLayout ls[kFramesInFlight];
-        for (u32 i = 0; i < kFramesInFlight; ++i) ls[i] = s.debug_set_layout;
+        VkDescriptorSetLayout ls[kSets];
+        for (u32 i = 0; i < kSets; ++i) ls[i] = s.debug_set_layout;
         VkDescriptorSetAllocateInfo ai{};
         ai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
         ai.descriptorPool = s.debug_pool;
-        ai.descriptorSetCount = kFramesInFlight;
+        ai.descriptorSetCount = kSets;
         ai.pSetLayouts = ls;
-        VK_CHECK(vkAllocateDescriptorSets(r->device, &ai, s.debug_sets));
+        VK_CHECK(vkAllocateDescriptorSets(r->device, &ai, &s.debug_sets[0][0]));
     }
     if (s.debug_pipe && s.debug_format == r->swapchain.format) return true;
     if (s.debug_pipe) rb_defer_destroy(r, Garbage::PipelineKind, (u64)s.debug_pipe);
@@ -946,52 +1018,63 @@ bool fit_debug(Renderer* r, R3& s) {
     return s.debug_pipe != VK_NULL_HANDLE;
 }
 
-// The lines debug3 handed over, after the composite, in the same pass. Then forgotten.
-void debug_lines(Renderer* r, R3& s, FrameInFlight& f) {
+// The lines debug3 handed over, in view `vi`'s rectangle after its composite, in the same
+// pass, tested against its depth. The caller forgets them after the last view.
+void debug_lines(Renderer* r, R3& s, FrameInFlight& f, u32 vi, bool* uploaded) {
     Array<DebugLine3>& lines = s.world.debug_lines;
     if (!lines.len) return;
     u32 fi = (u32)(&f - r->frames);
     u64 bytes = (u64)lines.len * sizeof(DebugLine3);
-    if (!fit_debug(r, s)) { lines.clear(); return; }
+    if (!fit_debug(r, s)) return;
     Buffer& lb = s.debug_lines[fi];
-    if (lb.size < bytes) {
-        if (lb.buffer) rb_defer_destroy_buffer(r, lb);
-        u64 want = bytes < 64 * 1024 ? 64 * 1024 : bytes * 2;
-        if (!rb_create_host_buffer(r, want, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, lb)) { lines.clear(); return; }
-        rb_name(r, VK_OBJECT_TYPE_BUFFER, (u64)lb.buffer, "debug3 lines");
+    if (!*uploaded) {
+        if (lb.size < bytes) {
+            if (lb.buffer) rb_defer_destroy_buffer(r, lb);
+            u64 want = bytes < 64 * 1024 ? 64 * 1024 : bytes * 2;
+            if (!rb_create_host_buffer(r, want, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, lb)) return;
+            rb_name(r, VK_OBJECT_TYPE_BUFFER, (u64)lb.buffer, "debug3 lines");
+        }
+        memcpy(lb.mapped, lines.data, bytes);
+        *uploaded = true;
     }
-    memcpy(lb.mapped, lines.data, bytes);
-    VkDescriptorBufferInfo li{lb.buffer, 0, VK_WHOLE_SIZE}, vi{s.views[fi].buffer, 0, VK_WHOLE_SIZE};
+    VkDescriptorBufferInfo li{lb.buffer, 0, VK_WHOLE_SIZE}, vi_info{s.views[fi][vi].buffer, 0, VK_WHOLE_SIZE};
     VkDescriptorImageInfo di{};
     di.imageView = s.depth.view;
     di.imageLayout = VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL;
     VkWriteDescriptorSet w[3]{};
     for (u32 i = 0; i < 3; ++i) {
         w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        w[i].dstSet = s.debug_sets[fi];
+        w[i].dstSet = s.debug_sets[fi][vi];
         w[i].dstBinding = i;
         w[i].descriptorCount = 1;
         w[i].descriptorType = i == 2 ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     }
     w[0].pBufferInfo = &li;
-    w[1].pBufferInfo = &vi;
+    w[1].pBufferInfo = &vi_info;
     w[2].pImageInfo = &di;
     vkUpdateDescriptorSets(r->device, 3, w, 0, nullptr);
-    struct { f32 w, h, scale, pad; } push{(f32)r->swapchain.extent.width, (f32)r->swapchain.extent.height,
+    const ViewPixels3& px = s.rects[vi];
+    // The quad's size in pixels is the view's rectangle's; the depth is the target's, which is
+    // the output's size here.
+    struct { f32 w, h, scale, pad; } push{(f32)(px.x1 - px.x0), (f32)(px.y1 - px.y0),
                                          (f32)s.extent.width / (f32)(r->swapchain.extent.width ? r->swapchain.extent.width : 1), 0.0f};
     VkCommandBuffer cmd = f.cmd;
     rb_label_begin(r, cmd, "debug3");
+    VkViewport vp{(f32)px.x0, (f32)px.y0, (f32)(px.x1 - px.x0), (f32)(px.y1 - px.y0), 0.0f, 1.0f};
+    VkRect2D scissor{{(i32)px.x0, (i32)px.y0}, {px.x1 - px.x0, px.y1 - px.y0}};
+    vkCmdSetViewport(cmd, 0, 1, &vp);
+    vkCmdSetScissor(cmd, 0, 1, &scissor);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.debug_pipe);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.debug_layout, 0, 1, &s.debug_sets[fi], 0, nullptr);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.debug_layout, 0, 1, &s.debug_sets[fi][vi], 0, nullptr);
     vkCmdPushConstants(cmd, s.debug_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push, &push);
     vkCmdDraw(cmd, 6, lines.len, 0, 0);
     rb_label_end(r, cmd);
-    lines.clear();
 }
 #endif
 
-void composite(Renderer* r, R3& s, FrameInFlight& f) {
-    VkCommandBuffer cmd = f.cmd;
+// The composite's set: the world target, once a frame before any view's composite binds it
+// (a set written after it is bound spoils the command buffer).
+void write_composite_set(Renderer* r, R3& s, FrameInFlight& f) {
     u32 fi = (u32)(&f - r->frames);
     VkDescriptorImageInfo image{};
     image.imageView   = s.target.view;
@@ -1004,10 +1087,18 @@ void composite(Renderer* r, R3& s, FrameInFlight& f) {
     wd.descriptorType  = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
     wd.pImageInfo      = &image;
     vkUpdateDescriptorSets(r->device, 1, &wd, 0, nullptr);
-    struct { f32 exposure; u32 tonemap; f32 scale; u32 pad; } push{s.world.view.exposure, (u32)s.world.view.tonemap, 1.0f, 0};
+}
+
+// View `vi`'s rectangle of the world target, exposed and tonemapped, over what is below it.
+void composite(Renderer* r, R3& s, FrameInFlight& f, u32 vi) {
+    VkCommandBuffer cmd = f.cmd;
+    u32 fi = (u32)(&f - r->frames);
+    const View3& v = s.world.views[vi];
+    const ViewPixels3& px = s.rects[vi];
+    struct { f32 exposure; u32 tonemap; f32 scale; u32 pad; } push{v.exposure, (u32)v.tonemap, 1.0f, 0};
     rb_label_begin(r, cmd, "composite3");
     VkViewport vp{0.0f, 0.0f, (f32)r->swapchain.extent.width, (f32)r->swapchain.extent.height, 0.0f, 1.0f};
-    VkRect2D scissor{{0, 0}, r->swapchain.extent};
+    VkRect2D scissor{{(i32)px.x0, (i32)px.y0}, {px.x1 - px.x0, px.y1 - px.y0}};
     vkCmdSetViewport(cmd, 0, 1, &vp);
     vkCmdSetScissor(cmd, 0, 1, &scissor);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.composite);
@@ -1040,28 +1131,58 @@ bool frame3(Renderer* r, FrameInFlight* f, const RenderView& view, Rc3Point at, 
 #endif
             return false;
         }
-        if (!fit_samples(r, *s, s->world.view.samples) || !fit_targets(r, *s, f->width, f->height) || !fit_composite(r, *s)) return false;
+        // The world target's samples are the first view's: one target serves them all.
+        if (!fit_samples(r, *s, s->world.views[0].samples) || !fit_targets(r, *s, f->width, f->height) || !fit_composite(r, *s)) return false;
+        bool any = false;
+        for (u32 v = 0; v < s->world.view_count; ++v) {
+            s->rects[v] = view3_pixels(s->world.views[v], f->width, f->height);
+            any |= s->rects[v].x1 > s->rects[v].x0 && s->rects[v].y1 > s->rects[v].y0;
+        }
+        if (!any || !rw3_first_layer(s->world, layer)) return false;
         s->drawing = true;
-        *layer = s->world.view.layer;
         return true;
     }
     case Rc3Point::Uploads:
         if (s->ready) uploads(r, *s, *f);
         return false;
     case Rc3Point::Compute:
-        if (s->drawing) compute(r, *s, *f, view);
-        return false;
+        return false; // each view's cull is in World, before its pass: the views share the cull's tables
     case Rc3Point::World:
-        if (s->drawing) world_pass(r, *s, *f);
+        if (!s->drawing) return false;
+        world_begin(r, *s, *f);
+        rw3_palette_rows(s->world, (f32*)s->palettes[(u32)(f - r->frames)].mapped, kR3MaxPalette); // the frame's poses, every view's
+        for (u32 v = 0; v < s->world.view_count; ++v) {
+            const ViewPixels3& px = s->rects[v];
+            if (px.x1 <= px.x0 || px.y1 <= px.y0) continue;
+            compute(r, *s, *f, view, v);
+            world_view(r, *s, *f, v);
+        }
+        world_end(*s, *f);
+        write_composite_set(r, *s, *f);
         return false;
-    case Rc3Point::Composite:
-        if (s->drawing) {
-            composite(r, *s, *f);
+    case Rc3Point::Composite: {
+        if (!s->drawing) return false;
+        i32 here = *layer;
 #if KV_DEV
-            debug_lines(r, *s, *f);
+        bool uploaded = false;
+#endif
+        // The views at this layer; one over another is in its rectangle already.
+        for (u32 v = 0; v < s->world.view_count; ++v) {
+            const View3& vw = s->world.views[v];
+            const ViewPixels3& px = s->rects[v];
+            if (vw.layer != here || vw.over_previous || px.x1 <= px.x0 || px.y1 <= px.y0) continue;
+            composite(r, *s, *f, v);
+#if KV_DEV
+            debug_lines(r, *s, *f, v, &uploaded);
+#endif
+        }
+        if (!rw3_next_layer(s->world, here, layer)) {
+#if KV_DEV
+            s->world.debug_lines.clear(); // drawn in every view: forgotten after the last
 #endif
         }
         return false;
+    }
     }
     return false;
 }

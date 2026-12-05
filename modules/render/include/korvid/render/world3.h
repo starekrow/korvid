@@ -203,8 +203,13 @@ struct RenderWorld3 {
 
     u32            tick = 0;           // Tick deltas seen
     u64            frame = 0;          // frames begun (rw3_frame)
+    // The views the next frames draw, in order (3D slice 5); `view` is the first, which a
+    // backend that draws one view reads alone. An over_previous view's rect is the one before's.
     bool           has_view = false;
     View3          view;
+    View3          views[kR3MaxViews];
+    u32            view_count = 0;
+    bool           views_told = false; // more views than kR3MaxViews were asked for once: logged
     u32            frames_in_flight = 2;
     Array<DebugLine3> debug_lines;     // drawn by the next frame with a view, then cleared (dev and debug builds)
     u64            rows_uploaded = 0;
@@ -270,8 +275,21 @@ u32  rw3_pipeline_of(const Material3Desc& m, u32 format = 0);
 // the light, fog and sky; `lights` the frame's light table's length. The sky's slots are the
 // backend's to fill.
 void rw3_view_block(const RenderWorld3& w, f32 aspect, f32 alpha, u32 lights, GpuView3& out);
+// The same for one of several views (3D slice 5); the one above is the first view's.
+void rw3_view_block(const RenderWorld3& w, const View3& v, f32 aspect, f32 alpha, u32 lights, GpuView3& out);
 // The point lights in the view's mask, interpolated by `alpha` (rows set in the newest light
 // tick), packed into `out` (up to `cap`): how many.
 u32  rw3_light_table(const RenderWorld3& w, f32 alpha, GpuLight3* out, u32 cap);
+u32  rw3_light_table(const RenderWorld3& w, const View3& v, f32 alpha, GpuLight3* out, u32 cap);
+
+// Sets the views the next frames draw: at most kR3MaxViews (the rest logged and left out); a
+// debug view's exposure and tonemap made 1 and None; an over_previous view given the rect,
+// exposure, tonemap and layer of the one before. None: no 3D view.
+void rw3_set_views(RenderWorld3& w, Span<const View3> views);
+// The next world layer after `layer` among the views (the views composited at a layer are
+// those whose layer it is), or false when none is above it.
+bool rw3_next_layer(const RenderWorld3& w, i32 layer, i32* next);
+// The lowest world layer among the views; false with none.
+bool rw3_first_layer(const RenderWorld3& w, i32* first);
 
 } // namespace kv

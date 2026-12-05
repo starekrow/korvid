@@ -98,9 +98,9 @@ void test_tile_cache_3d(TestCtx& c) {
     ds[1].state.mesh = mesh;
     ds[1].state.placement = placement3_at(point3{0, 0, 0});
     rw3_apply(*w, Span<const Mesh3Delta>(ds, 2));
-    w->has_view = true;
-    w->view = View3{};
-    w->view.position = point3{0, 0, 4};
+    View3 view;
+    view.position = point3{0, 0, 4};
+    rw3_set_views(*w, Span<const View3>(&view, 1));
     RenderView v;
     KV_CHECK(c, rb_cpu::renderer_render(r, v) && r->tiles_drawn == 12);
     u8 corner = r->headless.data[(65 * 200 + 100) * 4]; // the triangle covers the centre

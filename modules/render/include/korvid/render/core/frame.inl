@@ -153,14 +153,18 @@ bool record_frame(Renderer* r, FrameInFlight& f, const RenderView& view, bool ui
         u32  split = post ? rw_bucket_of(r->post.layer, 0) : 0;
         u32  draws = 0;
         u32  ui_at = 0;
-        // The buckets [a, b) of a pass, with the 3D world composited before the world
+        // The buckets [a, b) of a pass, with the 3D world composited before each world
         // layer's buckets when that layer is in them; the sprites' bindings again after it.
+        // The hook composites the views at *layer and moves it to the next views' layer, or
+        // leaves it, and there are no more (a backend that draws one view leaves it).
         u32  split3 = w3 ? rw_bucket_of(layer3, 0) : kBucketCount;
         auto pass_runs = [&](u32 a, u32 b) {
-            if (split3 >= a && split3 < b) {
+            while (split3 >= a && split3 < b) {
                 if (bind) { rb_bind_sprites(r, f, push); draws += draw_with_ui(r, f, push, draw, ui, a, split3, &ui_at); }
+                i32 at = layer3;
                 rc_hook3(r, &f, view, Rc3Point::Composite, &layer3);
                 a = split3;
+                split3 = layer3 > at ? rw_bucket_of(layer3, 0) : kBucketCount;
             }
             if (bind) { rb_bind_sprites(r, f, push); draws += draw_with_ui(r, f, push, draw, ui, a, b, &ui_at); }
         };

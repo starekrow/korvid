@@ -46,6 +46,7 @@ constexpr u32 kHeight = 540;
 constexpr f32 kPi     = 3.14159265358979f;
 
 struct Gallery {
+    u32 put_mask = 0xFFFFFFFFu; // the view mask put3 gives a mesh unless told one
     Engine*     e = nullptr;
     HostWindow* window = nullptr;
     Renderer*   r = nullptr;
@@ -673,13 +674,14 @@ void make_meshes3(Gallery& g) {
         }
 }
 
-void put3(Gallery& g, Handle mesh, Handle material, const Placement3& p) {
+void put3(Gallery& g, Handle mesh, Handle material, const Placement3& p, u32 view_mask = 0) {
     Mesh3Delta d{};
     d.kind = Mesh3DeltaKind::Set;
     d.entity = Handle::make(0, 1, (u32)g.next_entity++);
     d.state.mesh = mesh;
     d.state.material = material;
     d.state.placement = p;
+    d.state.view_mask = view_mask ? view_mask : g.put_mask;
     g.deltas3.push(d);
     g.live3.push(d.entity);
 }
@@ -779,6 +781,50 @@ View3 scene_ortho3(Gallery& g) {
     v.near_z = 0.1f;
     v.far_z = 60.0f;
     return v;
+}
+
+// Several views (3D slice 5): cubes3's objects from the front in the left half, from the side
+// and darker in the right, and from above and brighter in a corner, at a layer over the HUD; a box
+// on a mask bit of its own drawn over the left half with a field of view of its own (a weapon
+// over the world); a sphere the minimap alone sees (its bit), marking the middle.
+u32 scene_views3(Gallery& g, View3 out[kR3MaxViews]) {
+    g.put_mask = 1u; // the world's own bit
+    scene_cubes3_objects(g);
+    g.put_mask = 0xFFFFFFFFu;
+    scene_cubes3_sprites(g);
+    put3(g, g.box, g.orange, placement3_at(point3{0.35f, -0.3f, -0.9f}, quat_axis_angle(vec3{0.3f, 1, 0}, 0.5f), vec3{0.25f, 0.25f, 0.6f}), 2u);
+    put3(g, g.sphere, g.yellow, placement3_at(point3{0, 3.0f, 0}, quat{}, vec3{1.2f, 1.2f, 1.2f}), 4u);
+    View3 left = look(point3{0, 5, 9}, point3{0, 0.5f, -1});
+    left.fov_y = 0.9f;
+    left.rect[2] = 0.5f;
+    left.view_mask = 1u;
+    View3 weapon;
+    weapon.over_previous = true;
+    weapon.fov_y = 1.3f;
+    weapon.view_mask = 2u;
+    View3 right = look(point3{9, 3, -1}, point3{0, 0.5f, -1.5f});
+    right.fov_y = 0.8f;
+    right.rect[0] = 0.5f;
+    right.rect[2] = 0.5f;
+    right.exposure = 0.6f;
+    right.view_mask = 1u;
+    View3 map = look(point3{0, 20, -1.5f}, point3{0, 0, -1.5f});
+    map.rotation = quat_axis_angle(vec3_x(), -KV_PI * 0.5f); // straight down, +z toward the bottom of the map
+    map.projection = Projection3::Orthographic;
+    map.height = 9.0f;
+    map.near_z = 0.1f;
+    map.far_z = 40.0f;
+    map.rect[0] = 0.7f; map.rect[1] = 0.05f; map.rect[2] = 0.26f; map.rect[3] = 0.4f;
+    map.clear = true;
+    map.clear_color = color{0.05f, 0.08f, 0.05f, 1.0f};
+    map.layer = 2;
+    map.exposure = 1.8f; // brighter than the halves: its own exposure
+    map.view_mask = 1u | 4u;
+    out[0] = left;
+    out[1] = weapon;
+    out[2] = right;
+    out[3] = map;
+    return 4;
 }
 
 #if KV_DEV
@@ -1533,6 +1579,16 @@ int run(int argc, char** argv) {
             scene3("level3", scene_level3);
             // 3D slice 4: a skinned model at three poses, skinned by each backend.
             scene3("skin3", scene_skin3);
+            // 3D slice 5: four views in one frame.
+            if (want("views3")) {
+                clear(g); clear3(g); tick(g);
+                View3 vs[kR3MaxViews];
+                u32 n = scene_views3(g, vs);
+                for (u32 i = 0; i < n; ++i) vs[i].samples = 1; // slice 1's objects, slice 1's sampling
+                flush(g); flush3(g);
+                renderer3_views(g.r, Span<const View3>(vs, n));
+                shoot(g, "views3", view_of(0.0f));
+            }
 #if KV_DEV
             // 3D slice 3: collision shapes, a cast and a ray at each, drawn by debug3.
             scene3("collide3", scene_collide3);

@@ -68,6 +68,12 @@ struct Cpu3 {
     Array<GpuLight3>   lights;         // this frame's point lights
     Array<u32>         inst_lights;    // four a visible slot
     GpuView3           block;
+    // The view being drawn (3D slice 5), its rectangle in the world image, and each view's
+    // rectangle in the target and matrix, which its composite and debug lines take.
+    const View3* v = nullptr;
+    ViewPixels3  rect{};
+    ViewPixels3  out_rects[kR3MaxViews] = {};
+    mat4         vps[kR3MaxViews];
     mat4   inv_view_proj;
     vec3   camera, forward;
     bool   ortho = false;
@@ -151,16 +157,17 @@ usize world_at(const Cpu3& s, f32 x, f32 y) {
 // straight color whose alpha blend over what is below is the premultiplied over.
 void composite_span(const CpuShaderCall& c) {
     const Cpu3& s = *g_cpu3;
-    const View3& v = s.world.view;
+    f32 exposure = c.tint[0];                     // the view's, carried by the quad (composite)
+    Tonemap3 tonemap = (Tonemap3)(u32)c.tint[1];
     const f32* img = (const f32*)s.color.data;
     for (u32 i = 0; i < c.count; ++i) {
         const f32* w = img + world_at(s, c.x0 + (f32)i, c.y) * 4;
         f32* out = c.out[i];
         f32 a = clampf(w[3], 0.0f, 1.0f);
         if (!(a > 0.0f)) { out[3] = kCpuShaderDiscard; continue; }
-        f32 col[3] = {maxf(w[0] * v.exposure, 0.0f), maxf(w[1] * v.exposure, 0.0f), maxf(w[2] * v.exposure, 0.0f)};
-        if (v.tonemap == Tonemap3::Neutral) neutral(col);
-        else if (v.tonemap == Tonemap3::Filmic) for (f32& k : col) k = filmic(k);
+        f32 col[3] = {maxf(w[0] * exposure, 0.0f), maxf(w[1] * exposure, 0.0f), maxf(w[2] * exposure, 0.0f)};
+        if (tonemap == Tonemap3::Neutral) neutral(col);
+        else if (tonemap == Tonemap3::Filmic) for (f32& k : col) k = filmic(k);
         out[0] = clampf(col[0], 0.0f, 1.0f);
         out[1] = clampf(col[1], 0.0f, 1.0f);
         out[2] = clampf(col[2], 0.0f, 1.0f);
@@ -307,8 +314,8 @@ void setup_tri(Cpu3& s, ClipVert v[3], const Cpu3Mat& m, u32 row, u32 slot) {
     for (u32 i = 0; i < n; ++i) {
         f32 w = poly[i].c[3];
         iw[i] = 1.0f / w;
-        f32 sx = (poly[i].c[0] * iw[i] * 0.5f + 0.5f) * (f32)s.ww;
-        f32 sy = (poly[i].c[1] * iw[i] * 0.5f + 0.5f) * (f32)s.wh;
+        f32 sx = (f32)s.rect.x0 + (poly[i].c[0] * iw[i] * 0.5f + 0.5f) * (f32)(s.rect.x1 - s.rect.x0);
+        f32 sy = (f32)s.rect.y0 + (poly[i].c[1] * iw[i] * 0.5f + 0.5f) * (f32)(s.rect.y1 - s.rect.y0);
         px[i] = (i32)kv::floor(sx * 256.0f + 0.5f);
         py[i] = (i32)kv::floor(sy * 256.0f + 0.5f);
         z[i] = poly[i].c[2] * iw[i];
@@ -338,10 +345,10 @@ void setup_tri(Cpu3& s, ClipVert v[3], const Cpu3Mat& m, u32 row, u32 slot) {
         }
         t.x0 = minx >> 8; t.y0 = miny >> 8;
         t.x1 = (maxx >> 8) + 1; t.y1 = (maxy >> 8) + 1;
-        if (t.x0 < 0) t.x0 = 0;
-        if (t.y0 < 0) t.y0 = 0;
-        if (t.x1 > (i32)s.ww) t.x1 = (i32)s.ww;
-        if (t.y1 > (i32)s.wh) t.y1 = (i32)s.wh;
+        if (t.x0 < (i32)s.rect.x0) t.x0 = (i32)s.rect.x0;
+        if (t.y0 < (i32)s.rect.y0) t.y0 = (i32)s.rect.y0;
+        if (t.x1 > (i32)s.rect.x1) t.x1 = (i32)s.rect.x1;
+        if (t.y1 > (i32)s.rect.y1) t.y1 = (i32)s.rect.y1;
         if (t.x0 >= t.x1 || t.y0 >= t.y1) continue;
         t.tex = m.tex[0];
         t.sampler = m.smp[0];
@@ -388,7 +395,7 @@ void cull(Cpu3& s, f32 alpha) {
         rank[i] = kR3Culled;
         if (!w.instances.is_alive(i)) continue;
         const GpuInstance3& g = w.instances.items[i].gpu;
-        if (!(g.view_mask & w.view.view_mask)) continue;
+        if (!(g.view_mask & s.v->view_mask)) continue;
         const Group3& grp = w.groups[g.group];
         if (grp.mesh == kR3Culled || !w.meshes.is_alive(grp.mesh)) continue;
         f32 t = g.stamp == w.tick ? alpha : 1.0f;
@@ -585,7 +592,7 @@ vec3 env_specular(vec3 f0, f32 roughness, f32 nv) {
 }
 
 vec3 fogged(const Cpu3& s, vec3 c, point3 world) {
-    const Environment3& e = s.world.view.env;
+    const Environment3& e = s.v->env;
     if (e.fog == Fog3::None) return c;
     vec3 to = as_vec(world) - s.camera;
     f32 d = s.ortho ? fabs(dot(to, s.forward)) : length(to);
@@ -634,7 +641,7 @@ void shade(const Renderer*, const Cpu3& s, u32 index, i32 x, i32 y, f32 out[4]) 
         }
         for (u32 k = 0; k < 4; ++k) c[k] *= smp[k];
     }
-    const Environment3& e = s.world.view.env;
+    const Environment3& e = s.v->env;
     const Material3Desc& d = *m.d;
     point3 world{at_px(p, l.a, 4), at_px(p, l.a, 5), at_px(p, l.a, 6)};
     const Debug3View debug = (Debug3View)s.block.debug;
@@ -762,16 +769,23 @@ void shade(const Renderer*, const Cpu3& s, u32 index, i32 x, i32 y, f32 out[4]) 
     out[0] = f.x; out[1] = f.y; out[2] = f.z; out[3] = 1.0f;
 }
 
-// What is behind the world at pixel (x, y): the sky, or the clear (or nothing).
+// What is behind the world at pixel (x, y): the sky, or the clear (or nothing); over the view
+// before, what it drew there.
 void background(const Renderer*, const Cpu3& s, i32 x, i32 y, f32 out[4]) {
-    const View3& v = s.world.view;
+    const View3& v = *s.v;
     const Environment3& e = v.env;
+    if (v.over_previous) {
+        const f32* was = (const f32*)s.color.data + ((usize)y * s.ww + (usize)x) * 4;
+        for (u32 k = 0; k < 4; ++k) out[k] = was[k];
+        return;
+    }
     if (e.sky == Sky3::None) {
         if (v.clear) { out[0] = v.clear_color.r; out[1] = v.clear_color.g; out[2] = v.clear_color.b; out[3] = v.clear_color.a; }
         else out[0] = out[1] = out[2] = out[3] = 0.0f;
         return;
     }
-    f32 cx = ((f32)x + 0.5f) / (f32)s.ww * 2.0f - 1.0f, cy = ((f32)y + 0.5f) / (f32)s.wh * 2.0f - 1.0f;
+    f32 cx = ((f32)x + 0.5f - (f32)s.rect.x0) / (f32)(s.rect.x1 - s.rect.x0) * 2.0f - 1.0f;
+    f32 cy = ((f32)y + 0.5f - (f32)s.rect.y0) / (f32)(s.rect.y1 - s.rect.y0) * 2.0f - 1.0f;
     vec4 a = s.inv_view_proj * vec4{cx, cy, 0.5f, 1.0f}, b = s.inv_view_proj * vec4{cx, cy, 1.0f, 1.0f};
     vec3 d = normalize(vec3{a.x / a.w - b.x / b.w, a.y / a.w - b.y / b.w, a.z / a.w - b.z / b.w});
     vec3 c;
@@ -850,6 +864,7 @@ void shade_tile(const Renderer* r, const Cpu3& s, u32 tx, u32 ty, u32 tw, u32 th
 struct World3Job {
     const Renderer* r;
     const Cpu3*     s;
+    ViewPixels3     rect; // the view's: tiles are drawn only where they meet it
     Cpu3Frame       frame;
     u32             across;
     const u32*      starts;
@@ -860,8 +875,11 @@ void world_tiles(u32, u32 begin, u32 end, void* user) {
     const World3Job& j = *(const World3Job*)user;
     for (u32 t = begin; t < end; ++t) {
         u32 tx = (t % j.across) * kTile, ty = (t / j.across) * kTile;
-        u32 tw = j.frame.width - tx < kTile ? j.frame.width - tx : kTile;
-        u32 th = j.frame.height - ty < kTile ? j.frame.height - ty : kTile;
+        u32 tx1 = tx + kTile < j.rect.x1 ? tx + kTile : j.rect.x1, ty1 = ty + kTile < j.rect.y1 ? ty + kTile : j.rect.y1;
+        tx = tx > j.rect.x0 ? tx : j.rect.x0;
+        ty = ty > j.rect.y0 ? ty : j.rect.y0;
+        if (tx >= tx1 || ty >= ty1) continue; // outside the view: another view's pixels
+        u32 tw = tx1 - tx, th = ty1 - ty;
         cpu3_raster_tile(j.frame, j.items + j.starts[t], j.starts[t + 1] - j.starts[t], tx, ty, tw, th);
         shade_tile(j.r, *j.s, tx, ty, tw, th);
     }
@@ -889,6 +907,7 @@ void raster_world(const Renderer* r, Cpu3& s) {
     World3Job j;
     j.r = r;
     j.s = &s;
+    j.rect = s.rect;
     j.frame.tris = s.tris.data;
     j.frame.luts = &cpu_luts();
     j.frame.depth = (f32*)s.vis_depth.data;
@@ -900,19 +919,50 @@ void raster_world(const Renderer* r, Cpu3& s) {
     j.starts = s.bin_counts.data;
     j.items = s.bin_items.data;
     jobs_run(tiles, 1, world_tiles, &j, "cpu.world3");
-    s.tris_drawn = s.tris.len;
-    s.tiles_drawn = tiles;
+    s.tris_drawn += s.tris.len;
+    s.tiles_drawn += tiles;
 }
 
-// The world image for this frame: made at the target's size (or half), drawn again only when
-// the world, the view, the target or the quality moved.
+// The block, matrices and lights of view `vi`, into `s` for its cull and shading.
+void view_state(Cpu3& s, u32 vi, f32 alpha) {
+    RenderWorld3& w = s.world;
+    const View3& v = w.views[vi];
+    s.v = &v;
+    s.rect = view3_pixels(v, s.ww, s.wh);
+    const ViewPixels3& out = s.out_rects[vi];
+    s.lights.clear();
+    s.lights.resize_fill(w.lights.live, GpuLight3{});
+    u32 lights = w.lights.live ? rw3_light_table(w, v, alpha, s.lights.data, w.lights.live) : 0;
+    s.lights.len = lights;
+    rw3_view_block(w, v, (f32)(out.x1 - out.x0) / (f32)(out.y1 - out.y0), alpha, lights, s.block);
+    const GpuView3& block = s.block;
+    s.view_proj = mat4{vec4{block.view_proj[0], block.view_proj[1], block.view_proj[2], block.view_proj[3]},
+                       vec4{block.view_proj[4], block.view_proj[5], block.view_proj[6], block.view_proj[7]},
+                       vec4{block.view_proj[8], block.view_proj[9], block.view_proj[10], block.view_proj[11]},
+                       vec4{block.view_proj[12], block.view_proj[13], block.view_proj[14], block.view_proj[15]}};
+    s.inv_view_proj = mat4{vec4{block.inv_view_proj[0], block.inv_view_proj[1], block.inv_view_proj[2], block.inv_view_proj[3]},
+                           vec4{block.inv_view_proj[4], block.inv_view_proj[5], block.inv_view_proj[6], block.inv_view_proj[7]},
+                           vec4{block.inv_view_proj[8], block.inv_view_proj[9], block.inv_view_proj[10], block.inv_view_proj[11]},
+                           vec4{block.inv_view_proj[12], block.inv_view_proj[13], block.inv_view_proj[14], block.inv_view_proj[15]}};
+    s.vps[vi] = s.view_proj;
+    s.camera = vec3{block.camera[0], block.camera[1], block.camera[2]};
+    s.forward = vec3{block.forward[0], block.forward[1], block.forward[2]};
+    s.ortho = block.camera[3] > 0.5f;
+}
+
+bool empty(const ViewPixels3& p) { return p.x1 <= p.x0 || p.y1 <= p.y0; }
+
+// The world image for this frame: made at the target's size (or half), each view drawn into
+// its rectangle in order, again only when the world, the views, the target or the quality
+// moved.
 bool world(Renderer* r, Cpu3& s, const RenderView& view) {
     bool fast = r->quality == CpuQuality::Fast;
     u32 ww = fast ? (r->target_width + 1) / 2 : r->target_width;
     u32 wh = fast ? (r->target_height + 1) / 2 : r->target_height;
-    // Antialiasing at Good: four samples where the view asks for more than one (at most four);
-    // Fast takes one.
-    u32 samples = !fast && s.world.view.samples > 1 ? 4 : 1;
+    RenderWorld3& w = s.world;
+    // Antialiasing at Good: four samples where the first view asks for more than one (at most
+    // four); Fast takes one. One image serves every view.
+    u32 samples = !fast && w.views[0].samples > 1 ? 4 : 1;
     if (!ww || !wh) return false;
     if (ww != s.ww || wh != s.wh || samples != s.samples) {
         free_buffers(r, s);
@@ -929,33 +979,26 @@ bool world(Renderer* r, Cpu3& s, const RenderView& view) {
     }
     s.scale = (f32)ww / (f32)r->target_width;
     s.fast = fast;
-    RenderWorld3& w = s.world;
-    s.lights.clear();
-    s.lights.resize_fill(w.lights.live, GpuLight3{});
-    u32 lights = w.lights.live ? rw3_light_table(w, view.alpha, s.lights.data, w.lights.live) : 0;
-    s.lights.len = lights;
-    rw3_view_block(w, (f32)r->target_width / (f32)r->target_height, view.alpha, lights, s.block);
-    const GpuView3& block = s.block;
-    s.view_proj = mat4{vec4{block.view_proj[0], block.view_proj[1], block.view_proj[2], block.view_proj[3]},
-                       vec4{block.view_proj[4], block.view_proj[5], block.view_proj[6], block.view_proj[7]},
-                       vec4{block.view_proj[8], block.view_proj[9], block.view_proj[10], block.view_proj[11]},
-                       vec4{block.view_proj[12], block.view_proj[13], block.view_proj[14], block.view_proj[15]}};
-    s.inv_view_proj = mat4{vec4{block.inv_view_proj[0], block.inv_view_proj[1], block.inv_view_proj[2], block.inv_view_proj[3]},
-                           vec4{block.inv_view_proj[4], block.inv_view_proj[5], block.inv_view_proj[6], block.inv_view_proj[7]},
-                           vec4{block.inv_view_proj[8], block.inv_view_proj[9], block.inv_view_proj[10], block.inv_view_proj[11]},
-                           vec4{block.inv_view_proj[12], block.inv_view_proj[13], block.inv_view_proj[14], block.inv_view_proj[15]}};
-    s.camera = vec3{block.camera[0], block.camera[1], block.camera[2]};
-    s.forward = vec3{block.forward[0], block.forward[1], block.forward[2]};
-    s.ortho = block.camera[3] > 0.5f;
+    bool lit;
+    for (u32 i = 0; i < w.view_count; ++i) {
+        s.out_rects[i] = view3_pixels(w.views[i], r->target_width, r->target_height);
+        // Each view's matrix for its debug lines, whether or not the image is drawn again.
+        if (!empty(s.out_rects[i])) {
+            const ViewPixels3& o = s.out_rects[i];
+            s.vps[i] = view3_projection(w.views[i], (f32)(o.x1 - o.x0) / (f32)(o.y1 - o.y0)) * view3_view(w.views[i]);
+        }
+    }
+    lit = w.lights.live > 0;
     u64 key = mix(mix(mix(0xC0FFEEull, w.version), ((u64)ww << 32) | wh), (u64)r->texture_version);
-    key = hash_bytes(key, &w.view, sizeof w.view);
+    key = mix(key, w.view_count);
+    key = hash_bytes(key, w.views, sizeof(View3) * w.view_count);
     key = mix(key, (u64)fast);
-    if (w.sets_this_tick || lights) { u32 a; memcpy(&a, &view.alpha, 4); key = mix(mix(key, a), w.tick); }
+    if (w.sets_this_tick || lit) { u32 a; memcpy(&a, &view.alpha, 4); key = mix(mix(key, a), w.tick); }
     key |= 1;
     s.key = key;
     if (key == s.drawn_key) return true; // the picture is what the image holds
     KV_ZONE("cpu.render3");
-    if (!s.told && (w.view.samples > 4 || w.lights.live)) {
+    if (!s.told && (w.views[0].samples > 4 || w.lights.live)) {
         s.told = true;
         KV_INFO(KV_RB_NAME, "3D on the CPU: at most 4 samples a pixel (1 at Fast); anisotropy by up to 8 probes along a footprint");
     }
@@ -968,51 +1011,63 @@ bool world(Renderer* r, Cpu3& s, const RenderView& view) {
     s.mats.resize_fill(w.materials.len + 1, Cpu3Mat{});
     s.mat_made.clear();
     s.mat_made.resize_fill(w.materials.len + 1, (u8)0);
-    for (u32 f = 0; f < 6; ++f) s.sky_faces[f] = w.view.env.sky == Sky3::Cubemap ? texture3(r, s, w.view.env.sky_faces[f]) : nullptr;
-    cull(s, view.alpha);
-    setup(r, s, fast);
-    raster_world(r, s);
+    s.tris_drawn = s.tiles_drawn = 0;
+    for (u32 i = 0; i < w.view_count; ++i) {
+        if (empty(s.out_rects[i])) continue;
+        view_state(s, i, view.alpha);
+        if (empty(s.rect)) continue;
+        for (u32 f = 0; f < 6; ++f) s.sky_faces[f] = s.v->env.sky == Sky3::Cubemap ? texture3(r, s, s.v->env.sky_faces[f]) : nullptr;
+        cull(s, view.alpha);
+        setup(r, s, fast);
+        raster_world(r, s);
+    }
     s.drawn_key = key;
     return true;
 }
 
-// A quad over the whole target whose pixels `fn` computes, alpha-blended.
-CpuQuad span_quad(Renderer* r, CpuShaderFn fn, u64 hash) {
+// A quad over a rectangle of the target whose pixels `fn` computes, alpha-blended.
+CpuQuad span_quad(CpuShaderFn fn, u64 hash, const ViewPixels3& p) {
     CpuQuad q{};
-    i32 w = (i32)r->target_width * 256, h = (i32)r->target_height * 256;
-    q.vx[0] = 0; q.vy[0] = 0; q.vx[1] = w; q.vy[1] = 0; q.vx[2] = w; q.vy[2] = h; q.vx[3] = 0; q.vy[3] = h;
-    q.x0 = 0; q.y0 = 0; q.x1 = (i32)r->target_width; q.y1 = (i32)r->target_height;
+    i32 x0 = (i32)p.x0 * 256, y0 = (i32)p.y0 * 256, x1 = (i32)p.x1 * 256, y1 = (i32)p.y1 * 256;
+    q.vx[0] = x0; q.vy[0] = y0; q.vx[1] = x1; q.vy[1] = y0; q.vx[2] = x1; q.vy[2] = y1; q.vx[3] = x0; q.vy[3] = y1;
+    q.x0 = (i32)p.x0; q.y0 = (i32)p.y0; q.x1 = (i32)p.x1; q.y1 = (i32)p.y1;
     q.blend = kCpuAlpha;
     q.shader = fn;
     q.hash = hash;
     return q;
 }
 
-void composite(Renderer* r, Cpu3& s) {
-    const View3& v = s.world.view;
-    u64 h = mix(mix(s.key, (u64)v.tonemap), 0x636F6D70ull);
+// View `vi`'s rectangle of the world image, exposed and tonemapped, over what is below.
+void composite(Renderer* r, Cpu3& s, u32 vi) {
+    const View3& v = s.world.views[vi];
+    u64 h = mix(mix(mix(s.key, (u64)v.tonemap), 0x636F6D70ull), vi);
     u32 e;
     memcpy(&e, &v.exposure, 4);
-    CpuQuad q = span_quad(r, composite_span, mix(h, e) | 1);
+    CpuQuad q = span_quad(composite_span, mix(h, e) | 1, s.out_rects[vi]);
+    q.tintf[0] = v.exposure;
+    q.tintf[1] = (f32)(u32)v.tonemap;
+    q.tintf[2] = q.tintf[3] = 1.0f;
     r->draws.push(r->quads.len);
     r->quads.push(q);
 }
 
 #if KV_DEV
 // Each debug line as a quad its width in pixels across, its ends pushed out half a width, as
-// debug3.slang makes it; its depth along it for debug_span to test.
-void debug_lines(Renderer* r, Cpu3& s) {
+// debug3.slang makes it, in view `vi`'s rectangle; its depth along it for debug_span to test.
+void debug_lines(Renderer* r, Cpu3& s, u32 vi) {
     Array<DebugLine3>& lines = s.world.debug_lines;
-    f32 W = (f32)r->target_width, H = (f32)r->target_height;
+    const ViewPixels3& rc = s.out_rects[vi];
+    f32 X = (f32)rc.x0, Y = (f32)rc.y0, W = (f32)(rc.x1 - rc.x0), H = (f32)(rc.y1 - rc.y0);
+    const mat4& vp = s.vps[vi];
     for (const DebugLine3& l : lines) {
-        vec4 ca = s.view_proj * vec4{l.a[0], l.a[1], l.a[2], 1.0f};
-        vec4 cb = s.view_proj * vec4{l.b[0], l.b[1], l.b[2], 1.0f};
+        vec4 ca = vp * vec4{l.a[0], l.a[1], l.a[2], 1.0f};
+        vec4 cb = vp * vec4{l.b[0], l.b[1], l.b[2], 1.0f};
         const f32 eps = 1e-5f;
         if (ca.w < eps && cb.w < eps) continue;
         if (ca.w < eps) ca = lerp(ca, cb, (eps - ca.w) / (cb.w - ca.w));
         if (cb.w < eps) cb = lerp(cb, ca, (eps - cb.w) / (ca.w - cb.w));
-        f32 ax = (ca.x / ca.w * 0.5f + 0.5f) * W, ay = (ca.y / ca.w * 0.5f + 0.5f) * H;
-        f32 bx = (cb.x / cb.w * 0.5f + 0.5f) * W, by = (cb.y / cb.w * 0.5f + 0.5f) * H;
+        f32 ax = X + (ca.x / ca.w * 0.5f + 0.5f) * W, ay = Y + (ca.y / ca.w * 0.5f + 0.5f) * H;
+        f32 bx = X + (cb.x / cb.w * 0.5f + 0.5f) * W, by = Y + (cb.y / cb.w * 0.5f + 0.5f) * H;
         f32 da = ca.z / ca.w, db = cb.z / cb.w;
         f32 dx = bx - ax, dy = by - ay, len = sqrt(dx * dx + dy * dy);
         if (len > 1e5f) continue; // a line that runs off to infinity on screen: not drawn here
@@ -1050,10 +1105,10 @@ void debug_lines(Renderer* r, Cpu3& s) {
         }
         q.x0 = (i32)kv::floor(minx); q.y0 = (i32)kv::floor(miny);
         q.x1 = (i32)kv::ceil(maxx) + 1; q.y1 = (i32)kv::ceil(maxy) + 1;
-        if (q.x0 < 0) q.x0 = 0;
-        if (q.y0 < 0) q.y0 = 0;
-        if (q.x1 > (i32)r->target_width) q.x1 = (i32)r->target_width;
-        if (q.y1 > (i32)r->target_height) q.y1 = (i32)r->target_height;
+        if (q.x0 < (i32)rc.x0) q.x0 = (i32)rc.x0;
+        if (q.y0 < (i32)rc.y0) q.y0 = (i32)rc.y0;
+        if (q.x1 > (i32)rc.x1) q.x1 = (i32)rc.x1;
+        if (q.y1 > (i32)rc.y1) q.y1 = (i32)rc.y1;
         if (q.x0 >= q.x1 || q.y0 >= q.y1) continue;
         q.blend = kCpuAlpha;
         q.shader = debug_span;
@@ -1061,7 +1116,6 @@ void debug_lines(Renderer* r, Cpu3& s) {
         r->draws.push(r->quads.len);
         r->quads.push(q);
     }
-    lines.clear();
 }
 #endif
 
@@ -1084,7 +1138,7 @@ bool frame3(Renderer* r, FrameInFlight* f, const RenderView& view, Rc3Point at, 
 #if KV_DEV
         if (!s->drawing) s->world.debug_lines.clear();
 #endif
-        if (s->drawing) *layer = s->world.view.layer;
+        if (s->drawing && !rw3_first_layer(s->world, layer)) s->drawing = false;
         return s->drawing;
     case Rc3Point::Uploads:
     case Rc3Point::Compute:
@@ -1092,13 +1146,25 @@ bool frame3(Renderer* r, FrameInFlight* f, const RenderView& view, Rc3Point at, 
     case Rc3Point::World:
         if (s->drawing && !world(r, *s, view)) s->drawing = false;
         return false;
-    case Rc3Point::Composite:
+    case Rc3Point::Composite: {
         if (!s->drawing) return false;
-        composite(r, *s);
+        i32 here = *layer;
+        // The views at this layer; one over another is in its rectangle already.
+        for (u32 v = 0; v < s->world.view_count; ++v) {
+            const View3& vw = s->world.views[v];
+            if (vw.layer != here || vw.over_previous || empty(s->out_rects[v])) continue;
+            composite(r, *s, v);
 #if KV_DEV
-        debug_lines(r, *s);
+            debug_lines(r, *s, v);
 #endif
+        }
+        if (!rw3_next_layer(s->world, here, layer)) {
+#if KV_DEV
+            s->world.debug_lines.clear(); // drawn in every view: forgotten after the last
+#endif
+        }
         return false;
+    }
     }
     return false;
 }

@@ -1,7 +1,7 @@
 # The 3D path: numbers
 
 Slice 1's (Dec 2, 2026) first, then slice 2's (Dec 3, 2026), which measures slice 1's frame
-again beside its own.
+again beside its own; Windows's; then slice 5's as its milestones land.
 
 ## 3D slice 1
 
@@ -290,3 +290,38 @@ the Balanced power plan on mains, dev builds. The same run of `orbit`; `--size 1
 - **Against Vulkan's pictures**: `renderer-d3d12.md`. The CPU renderer's gallery on Windows is
   `references/cpu` byte for byte, all 48 pictures, and `references/cpu-fast`, all 38: MSVC's
   build of the engine's math and the CPU's shading gives gcc's bytes.
+
+## 3D slice 5
+
+### Several views (milestone 1)
+
+Dec 4, 2026 (`docs/PRDs/3D-Slice-5-PRD.md`, TE1). The Linux laptop as in slice 1, dev builds.
+`orbit --demo --size 1280x720 --no-vsync --run-seconds 10 --prof-report --views N`, the last
+whole report's means: a 2560 x 1440 pixel window, the follow camera from N angles a quarter turn
+apart, two side by side or four in a grid. The views tile the window, so the pixels are the same
+whatever N; four quadrants are four times the triangles (each quadrant sees what one view
+does), two halves about twice.
+
+| `gpu frame`, Vulkan | 1 view | 2 views | 4 views |
+| --- | --- | --- | --- |
+| 1 sample a pixel | 1.12 ms | 1.86 ms | 1.79 ms |
+| 4 samples (the default) | 3.83 ms | 4.27 ms | 4.52 ms |
+
+- **The numbers move from run to run** on this laptop: measured again later, with another
+  program's tests sharing the machine, one view at one sample was 1.56 to 1.77 ms and two
+  views 1.83 to 1.88 ms. Read the table for its shape, not its last digit.
+- **A view's cost is mostly fixed, not its triangles'.** The third and fourth views add almost
+  nothing over the second; the second adds 0.7 ms at one sample. Each view is a cull, a scan
+  and a scatter and a pass of its own, one after another, the next waiting on the last's draws
+  (they share the cull's tables); orbit's triangles are few. A view of a heavier scene costs
+  its triangles too.
+- **Clearing part of a target is a write of every pixel.** At first each view cleared its own
+  rectangle as its pass began: 2.15 ms and 2.22 ms at one sample for two and four views, 4.84
+  and 4.99 ms at four. Clearing the whole target once with a pass of no draws, which the driver
+  does by marking it, and having each view load it, took 0.3 to 0.5 ms off. One view over the
+  whole window still clears as its pass begins, as before; its frame is unchanged.
+- **The CPU renderer** (`--renderer cpu`, 1280 x 720 at its render scale): `cpu.render3` 25.7 ms
+  for one view, 29.3 ms for two, 28.0 ms for four. Its frame is its pixels' shading, which the
+  views share out; each view adds its cull and the transform of what it sees.
+- Not measured: D3D12 and Metal, which draw the first view alone until their milestones.
+

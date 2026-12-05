@@ -125,15 +125,11 @@ u32 renderer3_instance_count(const Renderer* r) {
 }
 
 void renderer3_view(Renderer* r, const View3* view) {
-    RenderWorld3* w = world_of(r);
-    if (!w) return;
-    w->has_view = view != nullptr;
-    if (view) {
-        w->view = *view;
-        if ((u32)w->view.debug >= (u32)Debug3View::Count) w->view.debug = Debug3View::None;
-        // A debug view shows values as themselves.
-        if (w->view.debug != Debug3View::None) { w->view.exposure = 1.0f; w->view.tonemap = Tonemap3::None; }
-    }
+    renderer3_views(r, view ? Span<const View3>{view, 1} : Span<const View3>{});
+}
+
+void renderer3_views(Renderer* r, Span<const View3> views) {
+    if (RenderWorld3* w = world_of(r)) rw3_set_views(*w, views);
 }
 
 #if KV_DEV

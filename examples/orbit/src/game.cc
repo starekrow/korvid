@@ -15,7 +15,9 @@
 // spawned when the model is in (and again when it changes), which no tick depends on.
 //
 // --bench N adds N small boxes that bob every tick, for the renderer's numbers; --lights N,
-// N point lights that wander the arena; --samples N, the world's MSAA samples a pixel (4).
+// N point lights that wander the arena; --samples N, the world's MSAA samples a pixel (4);
+// --views N (1 to 4, 3D slice 5), the follow camera from N angles a quarter turn apart, tiling
+// the window, for what each view costs.
 #include "korvid/orbit/module.h"
 #include "korvid/camera3/camera3.h"
 #include "korvid/core/engine.h"
@@ -60,6 +62,7 @@ struct Game {
     u32    bench = 0;
     u32    lights = 0;
     u32    samples = 4;   // --samples
+    u32    views = 1;     // --views
     bool   made = false;
     Handle brazier;                     // the model (an asset)
     u32    brazier_generation = ~0u;    // the one spawned
@@ -226,6 +229,21 @@ void make_scene(TickContext& ctx, Game& g) {
         env.fog = Fog3::Exp2;
         env.fog_color = kNight;
         env.fog_density = 0.03f;
+        // --views: the same camera turned a quarter a view, side by side (two) or in a grid.
+        if (g.views > 1) {
+            Cameras3* more = ctx.resource<Cameras3>("camera3.cameras");
+            for (u32 i = 0; i < g.views; ++i) {
+                Camera3& c = i == 0 ? *cam : more->at[i - 1];
+                if (i) c = *cam;
+                c.enabled = true;
+                c.offset = camera3_orbit(point3{0, 0.8f, 0}, KV_PI * 0.5f * (f32)i, 0.95f, 15.0f);
+                bool grid = g.views > 2;
+                c.rect[0] = grid ? 0.5f * (f32)(i % 2) : 0.5f * (f32)i;
+                c.rect[1] = grid ? 0.5f * (f32)(i / 2) : 0.0f;
+                c.rect[2] = 0.5f;
+                c.rect[3] = grid ? 0.5f : 1.0f;
+            }
+        }
     }
     g.made = true;
     KV_INFO("orbit", "%s. F8 flies the free camera (dev builds).%s%s", g.demo ? "Demo: the player walks itself" : "Arrows walk",
@@ -374,6 +392,10 @@ bool orbit_startup(Engine& engine, ModuleInstance& self) {
         long v = strtol(n, nullptr, 10);
         g->samples = v < 1 ? 1 : v > 8 ? 8 : (u32)v;
     }
+    if (const char* n = frameloop_option(engine, "--views")) {
+        long v = strtol(n, nullptr, 10);
+        g->views = v < 1 ? 1 : v > (long)kCamera3Count ? kCamera3Count : (u32)v;
+    }
     g->brazier = model3_load(engine, "orbit/brazier.mok");
     return make_look(r, g->look);
 }
@@ -393,7 +415,7 @@ constinit const KTableDesc k_ktables[] = {
 constinit const SystemDesc k_systems[] = {
     {.name = ".tick", .phase = Phase::Sim, .fn = orbit_tick,
      .reads = "input.state, ExitRequested",
-     .writes = ".scenery, .player, .attached, .bench, .wisps, .props, .lights, sprite.entity, camera3.camera",
+     .writes = ".scenery, .player, .attached, .bench, .wisps, .props, .lights, sprite.entity, camera3.camera, camera3.cameras",
      .appends = "debug3.shapes"},
     {.name = ".frame", .phase = Phase::Frame, .fn = orbit_frame, .appends = "debug3.shapes"},
 };

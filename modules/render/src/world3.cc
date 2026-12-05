@@ -446,12 +446,14 @@ void rw3_apply_lights(RenderWorld3& w, Span<const Light3Delta> deltas) {
     }
 }
 
-u32 rw3_light_table(const RenderWorld3& w, f32 alpha, GpuLight3* out, u32 cap) {
+u32 rw3_light_table(const RenderWorld3& w, f32 alpha, GpuLight3* out, u32 cap) { return rw3_light_table(w, w.view, alpha, out, cap); }
+
+u32 rw3_light_table(const RenderWorld3& w, const View3& v, f32 alpha, GpuLight3* out, u32 cap) {
     u32 n = 0;
     for (u32 i = 0; i < w.lights.len && n < cap; ++i) {
         if (!w.lights.is_alive(i)) continue;
         const RenderLight3& l = w.lights.items[i];
-        if (!(l.state.view_mask & w.view.view_mask) || !(l.state.candela > 0.0f)) continue;
+        if (!(l.state.view_mask & v.view_mask) || !(l.state.candela > 0.0f)) continue;
         f32 t = l.stamp == w.light_tick ? alpha : 1.0f;
         point3 p = lerp(l.prev, l.state.position, t);
         GpuLight3& g = out[n++];
@@ -612,9 +614,10 @@ mat4 view3_projection(const View3& v, f32 aspect) {
     return mat4_perspective(v.fov_y, aspect, v.near_z, v.far_z);
 }
 
-void rw3_view_block(const RenderWorld3& w, f32 aspect, f32 alpha, u32 lights, GpuView3& out) {
+void rw3_view_block(const RenderWorld3& w, f32 aspect, f32 alpha, u32 lights, GpuView3& out) { rw3_view_block(w, w.view, aspect, alpha, lights, out); }
+
+void rw3_view_block(const RenderWorld3& w, const View3& v, f32 aspect, f32 alpha, u32 lights, GpuView3& out) {
     out = GpuView3{};
-    const View3& v = w.view;
     mat4 vp = view3_projection(v, aspect) * view3_view(v);
     memcpy(out.view_proj, &vp, sizeof out.view_proj);
     mat4 inv = inverse(vp);
@@ -660,8 +663,67 @@ void rw3_view_block(const RenderWorld3& w, f32 aspect, f32 alpha, u32 lights, Gp
     out.tick = w.tick;
     out.rows = w.instances.len;
     out.draws = w.draw_order.len;
-    out.view_mask = w.view.view_mask;
+    out.view_mask = v.view_mask;
     out.groups = w.groups.len;
+}
+
+ViewPixels3 view3_pixels(const View3& v, u32 width, u32 height) {
+    auto edge = [](f32 f, u32 size) -> u32 {
+        if (!(f > 0.0f)) return 0; // NaN too
+        f32 p = f * (f32)size + 0.5f;
+        return p >= (f32)size ? size : (u32)p;
+    };
+    ViewPixels3 out;
+    out.x0 = edge(v.rect[0], width);
+    out.y0 = edge(v.rect[1], height);
+    out.x1 = edge(v.rect[0] + v.rect[2], width);
+    out.y1 = edge(v.rect[1] + v.rect[3], height);
+    if (out.x1 < out.x0) out.x1 = out.x0;
+    if (out.y1 < out.y0) out.y1 = out.y0;
+    return out;
+}
+
+void rw3_set_views(RenderWorld3& w, Span<const View3> views) {
+    u32 n = (u32)views.len;
+    if (n > kR3MaxViews) {
+        if (!w.views_told) { w.views_told = true; KV_WARN("render3", "%u views a frame asked for: the first %u are drawn", n, kR3MaxViews); }
+        n = kR3MaxViews;
+    }
+    for (u32 i = 0; i < n; ++i) {
+        View3& v = w.views[i] = views[i];
+        if ((u32)v.debug >= (u32)Debug3View::Count) v.debug = Debug3View::None;
+        if (v.debug != Debug3View::None) { v.exposure = 1.0f; v.tonemap = Tonemap3::None; } // a debug view shows values as themselves
+        if (i == 0) v.over_previous = false;
+        if (v.over_previous) {
+            const View3& b = w.views[i - 1];
+            for (u32 k = 0; k < 4; ++k) v.rect[k] = b.rect[k];
+            v.exposure = b.exposure;
+            v.tonemap = b.tonemap;
+            v.layer = b.layer;
+        }
+    }
+    w.view_count = n;
+    w.has_view = n > 0;
+    if (n) w.view = w.views[0];
+}
+
+bool rw3_first_layer(const RenderWorld3& w, i32* first) {
+    if (!w.view_count) return false;
+    i32 lo = w.views[0].layer;
+    for (u32 i = 1; i < w.view_count; ++i) lo = w.views[i].layer < lo ? w.views[i].layer : lo;
+    *first = lo;
+    return true;
+}
+
+bool rw3_next_layer(const RenderWorld3& w, i32 layer, i32* next) {
+    bool found = false;
+    i32 best = 0;
+    for (u32 i = 0; i < w.view_count; ++i) {
+        i32 l = w.views[i].layer;
+        if (l > layer && (!found || l < best)) { best = l; found = true; }
+    }
+    if (found) *next = best;
+    return found;
 }
 
 } // namespace kv

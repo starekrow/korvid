@@ -244,7 +244,26 @@ struct View3 {
     // What lit materials show (Debug3View): their shading, or one of its inputs; camera3's F7
     // cycles it in dev builds. Not None: exposure 1, no tonemap, no fog.
     Debug3View  debug = Debug3View::None;
+
+    // Where in the window it is drawn (3D slice 5): x, y, width, height as fractions of the
+    // window's size, from its top left. The whole window by default; the aspect is the
+    // rectangle's.
+    f32         rect[4] = {0.0f, 0.0f, 1.0f, 1.0f};
+    // Drawn into the view before it, in its rectangle (this one's `rect` is ignored), its
+    // depth cleared and its color kept, and composited with it: a first-person weapon over the
+    // world. Its exposure, tonemap and layer are the one before's. Ignored on the first view.
+    bool        over_previous = false;
 };
+
+// At most this many views a frame (renderer3_views).
+constexpr u32 kR3MaxViews = 4;
+
+// A view's rectangle in a window of `width` by `height` pixels: [x0, x1) by [y0, y1), from
+// the top left, each edge the nearest pixel edge to its fraction, clamped to the window. Two
+// views that share an edge's fraction share its pixel, so views that tile the window cover
+// every pixel once. Empty (x0 == x1 or y0 == y1) for a rectangle outside the window.
+struct ViewPixels3 { u32 x0, y0, x1, y1; };
+ViewPixels3 view3_pixels(const View3& v, u32 width, u32 height);
 
 // The view's matrices for a window of `aspect` (width / height): world to view, view to
 // clip (the clip space ortho2d targets: y down, reverse-Z).

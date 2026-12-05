@@ -26,6 +26,7 @@ to move, Shift for speed, the wheel to change it); F8 again puts the view back o
     build/linux-dev/bin/orbit --bench 10000       # and 10,000 boxes bobbing every tick beyond the north wall
     build/linux-dev/bin/orbit --lights 32         # and 32 point lights wandering the arena
     build/linux-dev/bin/orbit --samples 1         # the world without MSAA (4 samples a pixel by default)
+    build/linux-dev/bin/orbit --views 4           # the follow camera from four angles, a quarter of the window each (3D slice 5)
 
 `tools/determinism-check.sh` runs `--demo` on one and sixteen threads, in debug and ship, on
 Vulkan and the CPU renderer, and checks its hash at tick 600 against Linux's.

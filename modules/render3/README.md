@@ -35,6 +35,21 @@ triangle composites it over what the layers below drew: exposure, the tonemap, p
 The output's encode is the one every pixel gets. A frame with no view makes no target and
 records none of it.
 
+**Several views** (3D slice 5). A frame draws up to four (`renderer3_views`), in order, each
+into its rectangle of the one world target (`View3::rect`, fractions of the window from its top
+left; `view3_pixels` turns it into pixels, so views that tile the window cover every pixel
+once). Each view is culled, scanned and scattered on its own, with its own view block and light
+table, so its instances, its four point lights an instance, its environment and its tonemap are
+its own; the rows upload once a frame whatever the views. The views share the cull's tables,
+so each waits for the one before's draws: a second view costs the GPU its triangles again,
+in series. Each composites over its rectangle at its own `layer`, the core's frame stopping at
+each layer the views name; sprite layers above a view draw over it, so a minimap at a layer
+over the HUD's sits on top. A view with `over_previous` is drawn into the one before's
+rectangle, its depth cleared and its color kept, and composited with it (a first-person weapon
+with its own field of view); it takes that view's exposure, tonemap and layer. Debug lines are
+drawn in every view, against that view's depth. The world target's samples are the first
+view's.
+
 **Light** (3D slice 2). A material is unlit (the default: its base color is the light, as
 slice 1 drew) or lit: glTF's BRDF, Lambert diffuse and GGX specular with the height-correlated
 Smith visibility and Schlick's Fresnel, with its metal/rough, normal, occlusion and emissive
@@ -131,6 +146,8 @@ Header `korvid/render3/render3.h`:
 | `renderer3_palette_begin`, `renderer3_palette_set` | functions | the frame's skinned poses (3D slice 4): a skinned node's joint matrices, by the entity that owns them |
 | `renderer3_lights`, `renderer3_light_count` | functions | point lights by `Light3Delta` |
 | `renderer3_view` | function | the view the next frames draw; null for none |
+| `renderer3_views` | function | the views the next frames draw, in order, at most `kR3MaxViews` (3D slice 5) |
+| `renderer3_debug_lines` | function | lines the next frame draws in every view, then forgets (dev and debug builds; `debug3` hands its shapes over through it) |
 | `renderer3_stats`, `Render3Stats` | function, record | instances, groups, draws, meshes, materials, lights, rows uploaded |
 
 Header `korvid/render/types3.h` (render's): `Vertex3`, `Vertex3Q` (3D slice 2's quantized vertex,
@@ -139,7 +156,9 @@ a `.mok`'s own, decoded by the mesh's `qmin` and `qmax`), `MeshDesc`, `AlphaMode
 filters and wraps, its uv set and KHR_texture_transform), `texture_map3`, `Material3Desc`,
 `RenderMesh3State`, `Mesh3DeltaKind`, `Mesh3Delta`, `DirLight3`, `RenderLight3State`,
 `Light3DeltaKind`, `Light3Delta`, `Fog3`, `Sky3`, `Environment3` (a view's light, fog and sky),
-`Projection3`, `Tonemap3`, `Debug3View`, `debug3_view_name`, `View3`, `view3_view`, `view3_projection`.
+`Projection3`, `Tonemap3`, `Debug3View`, `debug3_view_name`, `View3` (with 3D slice 5's `rect`
+and `over_previous`), `view3_view`, `view3_projection`, `kR3MaxViews`, `ViewPixels3`,
+`view3_pixels` (a view's rectangle in a window's pixels).
 
 Header `korvid/render3/module.h`:
 
@@ -169,7 +188,12 @@ What the module registers with the engine: nothing but its startup. Its shaders 
   render gate holds it to: the defaults for most scenes; looser where smooth light differs by a
   level (the backends' transcendental functions) and where texture filtering differs (designed
   aliasing, hard texture edges). At most four samples a pixel, and none at Fast.
-- **One view a frame.** `View3` is a record so slice 5 can draw several.
+- **Views draw one after another**, sharing the cull's tables: four views of a scene cost
+  about four times one on the GPU. A view that sees few things costs its cull and its share
+  of the passes' setup (a minimap of the same scene does not: mask what it need not draw).
+- **One MSAA setting for every view**, the first view's `samples`.
+- **D3D12 and Metal draw the first view alone**, over the whole window, until their
+  milestones of 3D slice 5.
 - **Changing `samples` makes the world's pipelines and targets again** on the next frame
   (logged); it is a setting, not a per-frame choice.
 

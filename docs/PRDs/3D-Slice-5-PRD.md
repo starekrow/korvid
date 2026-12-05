@@ -454,8 +454,8 @@ billboard; anything in Metal's 3D half before the last milestone.
 Each leaves the tree building and every example running. The first six are done on Linux.
 
 1. **Views** (TE1, TE2). `View3`'s rectangle and `over_previous`; the cull, scan and
-   scatter per view; four cameras and the pointer's view; the stencil beside the depth;
-   Vulkan and the CPU renderer; the gallery's `views3`; each extra view's cost.
+   scatter per view; four cameras and the pointer's view; Vulkan and the CPU renderer; the
+   gallery's `views3`; each extra view's cost. (Done Dec 4; the stencil moved to milestone 5.)
 2. **Blending** (TE3 to TE5). The blended list, its sort and its draw for meshes; `model3`'s
    blend; Vulkan and the CPU renderer; `blend3` and `models3_alpha` made again; the sort's
    numbers.
@@ -465,8 +465,8 @@ Each leaves the tree building and every example running. The first six are done 
    `.efkefc`'s chunks the converter reads, and the subset, from effects saved by the
    Effekseer at hand; then `particle3`, the converter, `viewer3`'s effects and
    `particles3`; the numbers for 1,000 to 100,000 particles.
-5. **Decals** (TE10, TE11). `decal3`, the pass, the stencil mask, blob shadows; `decals3`;
-   the cost by coverage.
+5. **Decals** (TE10, TE11). The stencil beside the depth on every backend; `decal3`, the pass,
+   the stencil mask, blob shadows; `decals3`; the cost by coverage.
 6. **The example and the close, on Linux** (TE15 to TE17, TE20). warren's effects, the
    firebolt, the glass and foliage, `--two` and the minimap; the recording and the check
    with `--no-fx`; the notes, the docs, the roadmap.
@@ -527,6 +527,55 @@ Choices the draft made that the slice can still turn:
     world.
 
 ## Open
+
+Turned while it was built (milestone 1, Dec 4):
+
+- **The stencil moved to milestone 5**, with the decals that need it. Changing every backend's
+  depth format with nothing to read the stencil would have been a change no test could see.
+- **The views share the cull's tables and run one after another**: in the World point, each
+  view's cull, scan and scatter, then its pass over its rectangle, the next view's cull waiting
+  on the last's draws. The Compute point does nothing now. Per view: a view block, a light
+  table (its mask) and a descriptor set; the instance rows and the palette are the frame's.
+- **The core's frame composites once a layer the views name**: the hook's Composite point
+  composites the views at `*layer` and moves it to the next views' layer, or leaves it when
+  there is none. D3D12 and Metal leave it, so they composite once, as before, and draw the
+  first view alone over the whole window until milestones 7 and 8 (`renderer3_view` and
+  `world.view` stay the first view, which they read).
+- **`View3` gains `rect` and `over_previous`; `GpuView3` is unchanged.** A view's rectangle is
+  the viewport and scissor of its pass and its composite; the sky's and the debug lines'
+  clip-space math needed nothing new. `view3_pixels` makes the pixels, the same on every
+  backend, so views that tile the window cover every pixel once.
+- **An `over_previous` view takes the one before's rectangle, exposure, tonemap and layer**,
+  set by `rw3_set_views`; under MSAA the view before keeps its samples for it (the only store
+  of samples a frame).
+- **One MSAA setting for every view**, the first's: one world target serves them all.
+- **Several views clear the target once, whole**, by a pass with no draws, and each loads it,
+  where a view clearing its rectangle cost a write of every pixel (0.3 to 0.5 ms of a 2560 x
+  1440 frame). One view over the whole window clears as its pass begins, as before, so every
+  earlier gallery picture is byte for byte what it was, on Vulkan, the CPU renderer at Good
+  and at Fast.
+- **The composite's descriptor set is written once a frame**, before any view's composite
+  binds it. Written again for each view, the second write spoiled the command buffer: the
+  debug build's validation layer reported 103 to 134 errors a run with several views, though
+  the dev build drew the right picture. Clean under validation since, at one to four views.
+- **The CPU renderer draws each view into its rectangle of the one world image**: its
+  triangles projected into the rectangle, its tiles clipped to it, its background and sky by
+  its own matrix; an `over_previous` view's background is what the view before drew. The
+  composite quad carries its view's exposure and tonemap. The image is drawn again when any
+  view moved.
+- **The pointer's view is an input value of its own** (`"camera3.pointer_view"`, one float),
+  so the seven-float `"camera3.pointer"` that recordings carry is unchanged and warren's
+  recording replays as it did. A game that reads `Pointer3::view` records both.
+- **The free camera takes the view under the mouse** when F8 goes down; the other cameras
+  go on following the sim.
+- **`camera3.cameras` holds the second to fourth cameras** (`Cameras3`), disabled until a
+  game enables one; `camera3.camera` stays the first, so no game changed.
+- **orbit gains `--views N`** for the numbers (`docs/design/render3-notes.md`, "3D slice 5"):
+  a second view costs 0.7 ms at one sample and 0.4 ms at four on the laptop's Radeon, the
+  third and fourth almost nothing more on orbit's few triangles.
+- **The gallery's `views3`**: two halves, a weapon over the left one, a minimap in a corner over
+  the HUD; Vulkan's and the CPU's pictures within the perceptual measure of each other (FLIP
+  mean 0.0013).
 
 - [ ] Which of an `.efkefc`'s chunks the converter reads, and from which Effekseer version
       its bytes are the same: milestone 4.
