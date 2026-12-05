@@ -59,7 +59,13 @@ fail() { printf 'FAIL %s\n' "$*"; failed=$((failed + 1)); }
 pass() { printf 'ok   %s\n' "$*"; }
 # By name in byte order: the glob's order follows the locale, and a baseline taken under
 # another one must still compare.
-sums() { (cd "$1" && for f in *; do [ -f "$f" ] && cksum "$f"; done) | LC_ALL=C sort -k3; }
+# A .dxil.zip (slang's output for D3D12) is summed by its .dxil entries alone, in name order:
+# the zip's entry dates and the .slang-module beside the code (which records its sources'
+# times) change at every compile of the same source, so the whole file never matched a
+# baseline past the next rebuild (Dec 4, 2026: main's nine shaders compiled again gave nine
+# other files, with every .dxil the same). Every other file is summed whole.
+dxil_sum() { echo "$(unzip -Z1 "$1" | grep '\.dxil$' | LC_ALL=C sort | while read -r e; do unzip -p "$1" "$e"; done | cksum | awk '{print $1, $2}') $1"; }
+sums() { (cd "$1" && for f in *; do [ -f "$f" ] || continue; case $f in *.dxil.zip) dxil_sum "$f" ;; *) cksum "$f" ;; esac; done) | LC_ALL=C sort -k3; }
 
 step "build: debug, dev, ship"
 for config in debug dev ship; do

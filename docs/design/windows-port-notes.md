@@ -150,6 +150,19 @@ stderr on pipes, only the three standard handles inherited
   does, since it is about its own mounts; the directory is still there, and nothing else
   in the tests reads it.
 
+- **The gate's shader baseline never held** (Dec 4, 2026). `tools/render-gate.sh` summed each
+  compiled shader whole, and a `.dxil.zip` from slang is not the same file twice: the zip's
+  entry dates are the compile's, and the `.slang-module` beside the DXIL (which the renderer
+  never reads) differs too: 15 bytes of `post`'s 75,312, five 3-byte values near its end, not
+  identified; it also records the compiler's search paths (`renderer-cpu.md`). A baseline
+  matched until the next shader rebuild, then failed with no shader changed: the failures of
+  Nov 26 (two of arcfire's shaders a byte apart) and Dec 4 read as that, though only Dec 4's
+  was opened. The gate now sums a `.dxil.zip` by its `.dxil`
+  entries alone, which a recompile leaves the same. The baseline was taken again from main:
+  main does not build on Windows (engine slice 14's D-Bus code), so its build was generated in
+  a worktree and Ninja asked for the nine shaders alone, which need none of the C++. Their DXIL
+  is this branch's, entry for entry. `bench.txt` is still Nov 26's.
+
 ## kvbinlink, the linked tools' shim
 
 Dec 4, 2026. Milestone 3 of `Kormake-Link-Tools-PRD.md` had been written for but never

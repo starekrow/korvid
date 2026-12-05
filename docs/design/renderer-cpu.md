@@ -391,7 +391,9 @@ Linux numbers is the OS and the compiler, not the hardware.
   "compiled shaders differ from the baseline". The DXIL in every `.dxil.zip` is the same. What changed is the
   Slang IR module each zip also carries (`children/<n>/<n>.slang-module`, which `d3d_shader.cc` never reads): it
   records the compiler's search paths, and the shader rule now passes one more, `renderer-cpu/shaders`. The gate
-  hashes whole zips; hashing their DXIL alone would say what it means to. Not done here.
+  hashes whole zips; hashing their DXIL alone would say what it means to. Not done here. Done Dec 4, 2026: the gate
+  sums a `.dxil.zip` by its `.dxil` entries alone. The zip's entry dates and 15 bytes of the module change at
+  every compile too, so a whole zip changed even with no path added (`windows-port-notes.md`).
 
 `tools/cpu-numbers.sh` on this machine:
 

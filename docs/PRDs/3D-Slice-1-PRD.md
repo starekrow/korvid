@@ -513,16 +513,19 @@ their tests, and the numbers are in `docs/design/render3-notes.md` ("On Windows"
   Three full runs of the suite since then each failed one timing check on a loaded machine,
   a different one each time and each passing alone: goldberg's streaming converter, goldberg's
   watch with a small share (its 60 s limit; the build before a18253f7 failed it too), and
-  platform_hid's window scale (20 frames for a resize to land). The shader baseline is still
-  the stale one.
+  platform_hid's window scale (20 frames for a resize to land). The shader baseline was not
+  stale but unstable: the gate summed whole `.dxil.zip` files, which change at every compile.
+  It now sums their DXIL, and the baseline is main's, compiled alone (`windows-port-notes.md`,
+  "Tests and the machine").
 - `tools/model-cook-check.sh`: the cook's 36 files of every sample but the helmet are the
   bytes Linux made, on one thread and on every core, Recast's navmesh (`Cellar.nok`) and the
   rig's skin and clips among them. The helmet was not fetched: its script could not write
   from Git Bash under a path with a quote in it (fixed: it hands curl a native path), and
   its five files wait for a run. Run later on Dec 4: the fixed script fetched it under that path,
   each file its pinned hash, and the check passed with all 41 files Linux's bytes, the helmet's
-  five among them, on one thread and on every core. No Blender here, so the `.blend` converter
-  was not checked.
+  five among them, on one thread and on every core. With Blender 5.3 installed after (`BLENDER`
+  set to it; it is not on PATH), the `.blend` converter's check passed too: the scripted
+  `.blend` cooks to the same 3 files twice.
 - A 2D program links none of it: ship `rocks` and `stones` hold none of the 3D half's strings.
 - Found bringing it over, and fixed: `docs/design/windows-port-notes.md` ("The build").
   Windows had also not built engine slices 14 to 18: what stopped the build is fixed here
