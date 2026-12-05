@@ -70,6 +70,13 @@ who it is, for the owner to judge.
 **ALPN**: `tls.alpn = "kv/2,kv/1"` on both ends. A listener takes its own first choice
 that the client offers; `NetConnInfo::alpn` says which.
 
+**From straight-line code**, waiting: `net_connect_now(host, port, &stream, seconds, &err,
+&tls)`; the handshake and every record run on the caller's thread, and `stream` reads and
+writes plaintext as a plain one does.
+
+**Terminate or originate TLS**: `splice` a TLS stream into a plain one and back (or the
+other way round); each end's filter does its part on the net thread.
+
 **A tool with no engine** installs the backend itself: `net_tls_use(net_tls_os())`.
 
 ## Quick reference
@@ -106,6 +113,13 @@ Everything a caller names (`NetTls`, `NetTrust`, `NetIdentity`) is in
   connect itself fails.
 - **A listener with ALPN refuses a client that offers only others** (`TlsProtocol` at the
   client); a client that offers no ALPN is taken, with none agreed.
+- **Every fault in transit ends a stream, never changes it**: the tests cut and flip every
+  byte of a handshake and three records each way through a relay (`net_peer`), and a soak
+  (`KV_FUZZ_SECONDS`) puts random cuts and flips under random sessions; no byte other than
+  what was sent has ever arrived. A flip in a record's length can leave both ends waiting:
+  the connect's deadline ends a handshake, and a stream waits as TCP would.
+- **A blocking `NetStream` with TLS makes its own context** at the connect and frees it at
+  the close; the queue's connections share one per configuration.
 - **Revocation is not checked yet**, on any OS (Net Slice 3, Decided 3). A check beside
   the connection, the default once built, comes after HTTP
   ([Revocation, later](../../docs/PRDs/Net-Slice-3-PRD.md#revocation-later)).
