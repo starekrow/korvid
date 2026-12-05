@@ -96,6 +96,8 @@ typedef struct kv_abi_record {
     uint32_t            size, align;
     const kv_abi_field* fields;
     uint32_t            field_count;
+    const char*         of; /* the component or event type this struct is, by its name in the
+                             * engine ("Transform2" for kv_transform2); null for any other record */
 } kv_abi_record;
 /* One named integer: an enumerator, a limit. */
 typedef struct kv_abi_const {
@@ -113,6 +115,10 @@ typedef struct kv_abi_table {
     const kv_abi_const*  consts;
     uint32_t             const_count;
 } kv_abi_table;
+
+/* The records above are in core's table like any other, and the KV_ABI_* kinds among its
+ * constants: a binding has to know them before it can read a table, and can then check
+ * what it knows against what the library says. */
 
 /* core's own table. Every module with C headers has one, kv_abi_<module>; kormake will
  * list the ones a library links, as it lists modules (docs/design/c-abi.md). */

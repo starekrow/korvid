@@ -97,7 +97,8 @@ constinit const kv_abi_field k_cs_sprite[]     = {KV_ABI_FIELDS(kv_sprite, mater
 constinit const kv_abi_field k_cs_camera2[]    = {KV_ABI_FIELDS(kv_camera2, center, zoom, rotation, follow, offset, bounds, pixel_snap)};
 
 constinit const kv_abi_record k_cs_records[] = {
-    KV_ABI_RECORD(kv_transform2, k_cs_transform2), KV_ABI_RECORD(kv_sprite, k_cs_sprite), KV_ABI_RECORD(kv_camera2, k_cs_camera2),
+    KV_ABI_RECORD_OF(kv_transform2, k_cs_transform2, Transform2), KV_ABI_RECORD_OF(kv_sprite, k_cs_sprite, Sprite),
+    KV_ABI_RECORD(kv_camera2, k_cs_camera2),
 };
 
 constinit const kv_abi_fn k_cs_fns[] = {

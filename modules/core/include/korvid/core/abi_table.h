@@ -84,7 +84,12 @@ template <class R, class... A> struct AbiFnSig<R (*)(A...)> : AbiSig<R, A...> {}
 #define KV_ABI_FN(fn)    {#fn, &::kv::AbiFnSig<decltype(&fn)>::sig}
 #define KV_ABI_CONST(c)  {#c, (int64_t)(c)}
 #define KV_ABI_FIELD(T, m) {#m, &::kv::AbiType<decltype(T::m)>::desc, (uint32_t)offsetof(T, m)}
-#define KV_ABI_RECORD(T, fields) {#T, (uint32_t)sizeof(T), (uint32_t)alignof(T), fields, KV_COUNTOF(fields)}
+#define KV_ABI_RECORD(T, fields) {#T, (uint32_t)sizeof(T), (uint32_t)alignof(T), fields, KV_COUNTOF(fields), nullptr}
+// The C struct of a component or an event type: KV_ABI_RECORD_OF(kv_transform2, k_fields, Transform2).
+// The engine's name for the type is the C++ type's, so it is said by naming that, and a
+// binding finds the struct for "Transform2" without guessing at spellings.
+#define KV_ABI_RECORD_OF(T, fields, Engine) \
+    {#T, (uint32_t)(sizeof(char[sizeof(T) == sizeof(Engine) ? 1 : -1]) * sizeof(T)), (uint32_t)alignof(T), fields, KV_COUNTOF(fields), #Engine}
 // Every member named, in order: KV_ABI_FIELDS(kv_rows, data, prev, rows, stride).
 #define KV_ABI_FIELDS(T, ...) __VA_OPT__(KV_ABI_EXPAND_(KV_ABI_FIELDS_(T, __VA_ARGS__)))
 #define KV_ABI_FIELDS_(T, m, ...) KV_ABI_FIELD(T, m), __VA_OPT__(KV_ABI_FIELDS_AGAIN_ KV_ABI_PARENS_ (T, __VA_ARGS__))
@@ -100,6 +105,12 @@ KV_ABI_TYPE_OPAQUE(kv_engine);
 KV_ABI_TYPE_OPAQUE(kv_tick_context);
 KV_ABI_TYPE_OPAQUE(kv_module);
 KV_ABI_TYPE_OPAQUE(kv_module_instance);
+KV_ABI_TYPE_RECORD(kv_abi_type);
+KV_ABI_TYPE_RECORD(kv_abi_sig);
+KV_ABI_TYPE_RECORD(kv_abi_fn);
+KV_ABI_TYPE_RECORD(kv_abi_field);
+KV_ABI_TYPE_RECORD(kv_abi_record);
+KV_ABI_TYPE_RECORD(kv_abi_const);
 KV_ABI_TYPE_RECORD(kv_abi_table);
 KV_ABI_TYPE_RECORD(kv_field_desc);
 KV_ABI_TYPE_RECORD(kv_component_desc);

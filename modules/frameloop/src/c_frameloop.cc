@@ -73,7 +73,7 @@ namespace {
 constinit const kv_abi_field k_cf_config[] = {KV_ABI_FIELDS(kv_frameloop_config, struct_size, title, width, height, vsync, borderless, exit_on_close,
                                                             exit_on_escape, run_seconds, run_ticks, clear_color, sprite_rows)};
 constinit const kv_abi_field k_cf_exit[]   = {KV_ABI_FIELDS(kv_exit_requested, reason)};
-constinit const kv_abi_record k_cf_records[] = {KV_ABI_RECORD(kv_frameloop_config, k_cf_config), KV_ABI_RECORD(kv_exit_requested, k_cf_exit)};
+constinit const kv_abi_record k_cf_records[] = {KV_ABI_RECORD(kv_frameloop_config, k_cf_config), KV_ABI_RECORD_OF(kv_exit_requested, k_cf_exit, ExitRequested)};
 constinit const kv_abi_fn k_cf_fns[] = {KV_ABI_FN(kv_frameloop_config_init), KV_ABI_FN(kv_frameloop_main), KV_ABI_FN(kv_abi_frameloop)};
 constinit const kv_abi_const k_cf_consts[] = {KV_ABI_CONST(KV_EXIT_WINDOW_CLOSED), KV_ABI_CONST(KV_EXIT_ESCAPE), KV_ABI_CONST(KV_EXIT_TIMER)};
 constinit const kv_abi_table k_cf_table = {

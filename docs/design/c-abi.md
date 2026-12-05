@@ -43,8 +43,8 @@ says where ([what a foreign language costs](#what-a-foreign-language-costs)).
 A C header is `include/korvid_abi/<module>/kv_*.h` in its module, included as
 `"korvid_abi/sprite/kv_sprite.h"`: a tree of its own that mirrors the C++ one.
 
-`kormake test` passes in `linux-debug` and `linux-dev` for core (6714 checks), sprite
-(89), math (131), platform_hid (341) and asset_render (677). `hello_c --run-ticks 60`
+`kormake test` passes in `linux-debug` and `linux-dev` for core (6718 checks), sprite
+(90), math (131), platform_hid (341) and asset_render (677). `hello_c --run-ticks 60`
 opens its window, loads its material, draws its sprite and exits 0 with nothing leaked.
 A timed run presses no keys: steering and the pulse's scheduled event were not exercised
 in the example itself, only their calls in the tests (`kv_ctx_schedule_in`, `kv_ctx_emit`
@@ -433,7 +433,7 @@ exception raised in a system. That script is not in the tree.
 
 **The wrapper is two layers, and only one is written by hand.**
 
-- *The bindings* are made at import from `kv_abi_list()`: 77 functions, 24 records and
+- *The bindings* are made at import from `kv_abi_list()`: 81 functions, 31 records and
   the constants of six modules, with nothing in `korvid.py` naming any of them. A new C
   header in the engine reaches Python with no change to the wrapper. What is written out
   is the seven records the tables are made of and the order of `KV_ABI_*`, since a table
@@ -455,26 +455,37 @@ exception raised in a system. That script is not in the tree.
   sets the fields named: `c.kv_sprite.make(size=(128, 128), layer=1)`.
 - A callback is a closure, so `user` goes unused and module state is Python's own.
 
-**What the ABI should change, found by writing it.**
+**What the ABI changed, found by writing it.** Each of these was a workaround in the
+wrapper first, then a change to the ABI, and the workaround is gone.
 
-- *A component does not name its record.* `Transform2` is `kv_transform2` only by
-  spelling, and the wrapper guesses it (snake case, then a size check), falling back to
-  a class made from the engine's field table, where `position` is two floats and not a
-  `kv_point2`. `kv_type_info` should carry the record's name when a C header has one.
-- *Inline functions do not exist to an FFI.* `kv_handle_index` is `static inline`; the
-  wrapper does the mask itself from `KV_HANDLE_INDEX_BITS`, now a constant in core's
-  table. Anything a binding needs is an exported function or a constant.
-- *`kv_abi_table` is typed as a record and listed as none.* The wrapper treats a record
-  no table lists as opaque. The tables should describe themselves, or call it opaque.
-- *Two calls to learn a size.* `kv_ctx_alive` and `kv_ctx_handles` are called with no
-  buffer to get the row count, then again. A row count on its own is the cheaper ask.
+- *A component names its record.* `Transform2` was `kv_transform2` only by spelling, and
+  the wrapper guessed it. `kv_abi_record` now has `of`, the engine's name for the type the
+  struct is, set by `KV_ABI_RECORD_OF(kv_transform2, k_fields, Transform2)`: the name is
+  the C++ type's, as a component's is, so it is said by naming that, and the macro holds
+  the two to one size. The five so far: `Transform2`, `Sprite`, `KeyDown`, `KeyUp`,
+  `ExitRequested`. A type with no header still gets a class from the engine's field
+  table, where a `kv_point2` is two floats.
+- *Inline functions do not exist to an FFI.* `kv_handle_index` is `static inline`. Core
+  exports `kv_handle_index_of`, `kv_handle_gen_of` and `kv_handle_kind_of` beside it; C
+  goes on using the inline ones. The rule for a header: what a binding needs is an
+  exported function or a constant.
+- *The tables describe themselves.* The seven `kv_abi_*` records are in core's table and
+  the `KV_ABI_*` kinds among its constants. A binding must still know them to read a
+  table, and `korvid.py` now checks what it assumed against what the library says, so a
+  library of another layout fails the import with a reason instead of misreading.
+- *A row count of its own.* `kv_ctx_rows`, where `kv_ctx_alive` and `kv_ctx_handles` were
+  called once with no buffer to learn a size.
+
+What stayed the wrapper's:
+
 - *Strings.* `char*` in is `str` and `bytes` alike and out is `str`, done generically
-  from the signature. A struct's `const char*` field is not: it takes `bytes`
-  (`c.kv_action_desc(b"move", ...)`). The table does not say which strings the engine
-  copies, so the wrapper keeps every array and string it hands over for the module's life.
+  from the signature. A struct's `const char*` member takes `bytes`; `Record.make` encodes
+  a `str` given by name. `kv_module_build` copies what it is given (its header says so),
+  so the wrapper keeps only the callbacks alive. A call that keeps a caller's string
+  would have to say so, and no table can.
 - *Exceptions.* None may cross C. The wrapper catches in every callback, logs the
   traceback through `kv_log`, asks the engine to quit and raises it again from `run()`.
-  A failed startup returns false. This works and is the wrapper's to own.
+  A failed startup returns false.
 
 **What it costs.** One Python system, one emit and one handler: about 5 microseconds a
 frame in `linux-dev` and 7 in `linux-debug`, over 2000 frames, on this machine, with no
@@ -575,9 +586,8 @@ from there. Nothing changed in kormake: a module's whole `include/` is on the pa
 
 1. Read `examples/hello_c/src/main.c` beside `examples/hello`: what is awkward there is
    what the ABI should fix before it grows.
-2. Act on [what the wrapper asked for](#python-tried): a record named by each component
-   and event type, the inline handle functions, a size-only form of the two calls that
-   fill a buffer.
+2. `KV_ABI_VERSION` is still 1 though `kv_abi_record` grew: decide what the number
+   promises before anything outside this tree reads a table.
 3. Decide where thread capability is declared, with the C header for `platform`.
 4. Python beyond hello: a component declared in Python, a stepped loop for a notebook or
    a test, numpy over a column, and a stress run with real rows.

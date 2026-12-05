@@ -102,8 +102,8 @@ def on_exit(ctx, exits):
 @game.startup
 def startup(engine):
     declared = (c.kv_action_desc * 2)(
-        c.kv_action_desc(b"move", c.KV_ACTION_AXIS2, b"keys Up Down Left Right, keys W S A D, stick left, dpad"),
-        c.kv_action_desc(b"pulse", c.KV_ACTION_BUTTON, b"key Space, pad South"))
+        c.kv_action_desc.make(name="move", kind=c.KV_ACTION_AXIS2, bindings="keys Up Down Left Right, keys W S A D, stick left, dpad"),
+        c.kv_action_desc.make(name="pulse", kind=c.KV_ACTION_BUTTON, bindings="key Space, pad South"))
     if not c.kv_input_actions(engine, declared, 2):
         return False
     for name in ("move", "pulse"):

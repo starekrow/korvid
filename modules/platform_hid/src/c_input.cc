@@ -55,7 +55,7 @@ constinit const kv_abi_field k_ci_action_desc[] = {KV_ABI_FIELDS(kv_action_desc,
 constinit const kv_abi_field k_ci_key_down[]    = {KV_ABI_FIELDS(kv_key_down, key, device, repeat)};
 constinit const kv_abi_field k_ci_key_up[]      = {KV_ABI_FIELDS(kv_key_up, key, device)};
 constinit const kv_abi_record k_ci_records[] = {
-    KV_ABI_RECORD(kv_action_desc, k_ci_action_desc), KV_ABI_RECORD(kv_key_down, k_ci_key_down), KV_ABI_RECORD(kv_key_up, k_ci_key_up),
+    KV_ABI_RECORD(kv_action_desc, k_ci_action_desc), KV_ABI_RECORD_OF(kv_key_down, k_ci_key_down, KeyDown), KV_ABI_RECORD_OF(kv_key_up, k_ci_key_up, KeyUp),
 };
 constinit const kv_abi_fn k_ci_fns[] = {
     KV_ABI_FN(kv_input_actions), KV_ABI_FN(kv_input_actions_get), KV_ABI_FN(kv_input_ctx_actions), KV_ABI_FN(kv_action_find),

@@ -43,6 +43,8 @@ void test_c_sprite(kv::TestCtx& c) {
 
     const kv_abi_table* t = kv_abi_sprite();
     KV_CHECK(c, t && !strcmp(t->module, "sprite") && t->fn_count == 13 && t->record_count == 3);
+    // A component's struct names the component; the camera's, a resource, names nothing.
+    KV_CHECK(c, t->records[0].of && !strcmp(t->records[0].of, "Transform2") && t->records[1].of && !strcmp(t->records[1].of, "Sprite") && !t->records[2].of);
     const kv_abi_const* layer_min = nullptr;
     for (uint32_t i = 0; i < t->const_count; ++i) if (!strcmp(t->consts[i].name, "KV_SPRITE_LAYER_MIN")) layer_min = &t->consts[i];
     KV_CHECK(c, layer_min && layer_min->value == -128);

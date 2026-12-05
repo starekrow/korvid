@@ -43,6 +43,7 @@ void ca_move(kv_tick_context* ctx, void* user) {
     if (!kv_ctx_column(ctx, s->mover, s->pos, sizeof(CaPos), true, &pos) || !kv_ctx_column(ctx, s->mover, s->vel, sizeof(CaVel), false, &vel)) return;
     uint32_t rows = kv_ctx_alive(ctx, s->mover, alive, 16);
     kv_ctx_handles(ctx, s->mover, who, 16);
+    if (kv_ctx_rows(ctx, s->mover) != rows) return; // the count alone: nothing moves if it disagrees
     for (uint32_t i = 0; i < rows; ++i) {
         if (!alive[i]) continue;
         CaPos* p = (CaPos*)((char*)pos.data + i * pos.stride);
@@ -153,6 +154,8 @@ void test_c_abi(kv::TestCtx& c) {
         kv_handle a = kv_entity_spawn(e, mover, values, 2);
         kv_handle b = kv_entity_spawn(e, mover, values, 1); // velocity zero
         KV_CHECK(c, a && b && kv_entity_alive(e, a) && kv_handle_kind(a) == kv_handle_kind(b));
+        // The exported forms of the header's inline functions, for a language without them.
+        KV_CHECK(c, kv_handle_index_of(b) == kv_handle_index(b) && kv_handle_gen_of(b) == kv_handle_gen(b) && kv_handle_kind_of(b) == kv_handle_kind(b));
         const kv_component_value wrong = {pos, &at, 3};
         KV_CHECK(c, kv_entity_spawn(e, mover, &wrong, 1) == 0); // a size that is not the component's
 
@@ -190,7 +193,15 @@ void test_c_abi(kv::TestCtx& c) {
     }
     const kv_abi_record* sys = nullptr;
     for (uint32_t i = 0; i < t->record_count; ++i) if (!strcmp(t->records[i].name, "kv_system_desc")) sys = &t->records[i];
-    KV_CHECK(c, sys && sys->size == sizeof(kv_system_desc) && sys->field_count == 13);
+    KV_CHECK(c, sys && sys->size == sizeof(kv_system_desc) && sys->field_count == 13 && !sys->of); // no engine type is a kv_system_desc
+    // The tables describe their own records, and number the kinds they are read with.
+    const kv_abi_record* self = nullptr;
+    for (uint32_t i = 0; i < t->record_count; ++i) if (!strcmp(t->records[i].name, "kv_abi_record")) self = &t->records[i];
+    KV_CHECK(c, self && self->size == sizeof(kv_abi_record) && self->field_count == 6 && !strcmp(self->fields[5].name, "of") &&
+                self->fields[5].offset == offsetof(kv_abi_record, of));
+    bool kinds = false;
+    for (uint32_t i = 0; i < t->const_count; ++i) if (!strcmp(t->consts[i].name, "KV_ABI_FUNCTION")) kinds = t->consts[i].value == KV_ABI_FUNCTION;
+    KV_CHECK(c, kinds);
     if (sys) {
         const kv_abi_field& fn = sys->fields[2];
         KV_CHECK(c, !strcmp(fn.name, "fn") && fn.offset == offsetof(kv_system_desc, fn) && fn.type->kind == KV_ABI_FUNCTION && fn.type->sig->argc == 2);

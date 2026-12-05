@@ -66,6 +66,14 @@ KV_API bool kv_engine_event_info(const kv_engine* engine, uint32_t event_id, kv_
 /* How many components there are; their ids are 1..count. */
 KV_API uint32_t kv_engine_component_count(const kv_engine* engine);
 
+/* ---- handles ------------------------------------------------------------------------------- */
+/* The parts of a handle, for a language that cannot call kv_handle.h's inline functions
+ * (kv_handle_index and the rest), which C should go on using. The row a live entity's
+ * handle names in its ktable is its index. */
+KV_API uint32_t kv_handle_index_of(kv_handle handle);
+KV_API uint32_t kv_handle_gen_of(kv_handle handle);
+KV_API uint16_t kv_handle_kind_of(kv_handle handle);
+
 /* ---- entities, outside the schedule -------------------------------------------------------- */
 /* For startup, shutdown and a loop between frames. A system goes through its context. */
 
@@ -120,6 +128,9 @@ KV_API bool     kv_ctx_column(kv_tick_context* ctx, uint32_t ktable_id, uint32_t
 KV_API uint32_t kv_ctx_alive(kv_tick_context* ctx, uint32_t ktable_id, uint8_t* out, uint32_t cap);
 /* The same rows' handles: 0 where nothing lives. */
 KV_API uint32_t kv_ctx_handles(kv_tick_context* ctx, uint32_t ktable_id, kv_handle* out, uint32_t cap);
+/* How many rows a ktable has, dead ones included: what kv_ctx_alive and kv_ctx_handles
+ * return, for sizing their buffers. */
+KV_API uint32_t kv_ctx_rows(kv_tick_context* ctx, uint32_t ktable_id);
 /* How many entities of a ktable are alive. */
 KV_API uint32_t kv_ctx_live(kv_tick_context* ctx, uint32_t ktable_id);
 /* Every ktable that has all of `components`: their ids into `out`, at most `cap`. Returns

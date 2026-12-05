@@ -83,7 +83,7 @@ class _Field(ctypes.Structure):
 
 class _Record(ctypes.Structure):
     _fields_ = [("name", ctypes.c_char_p), ("size", ctypes.c_uint32), ("align", ctypes.c_uint32),
-                ("fields", ctypes.POINTER(_Field)), ("field_count", ctypes.c_uint32)]
+                ("fields", ctypes.POINTER(_Field)), ("field_count", ctypes.c_uint32), ("of", ctypes.c_char_p)]
 
 
 class _Const(ctypes.Structure):
@@ -97,8 +97,9 @@ class _Table(ctypes.Structure):
                 ("consts", ctypes.POINTER(_Const)), ("const_count", ctypes.c_uint32)]
 
 
-# KV_ABI_*: the order of the enum in kv_api.h. The one list said twice; the consts the
-# tables carry cannot describe the kinds they are read with.
+# KV_ABI_*: the order of the enum in kv_api.h. This list and the seven records above are
+# what is said twice, since a table cannot be read with what it describes; once the tables
+# are read, _check holds both to what the library says of itself.
 (_VOID, _BOOL, _CHAR, _I8, _I16, _I32, _I64, _U8, _U16, _U32, _U64, _F32, _F64,
  _POINTER, _ARRAY, _RECORD, _OPAQUE, _FUNCTION) = range(18)
 _SCALARS = {_BOOL: ctypes.c_bool, _CHAR: ctypes.c_char, _I8: ctypes.c_int8, _I16: ctypes.c_int16,
@@ -118,6 +119,7 @@ def _tables():
 c = types.SimpleNamespace()   # every function, record and constant of the library, by its C name
 modules = []                  # the modules whose tables were read, in dependency order
 _records = {}                 # name -> (class, _Record)
+_engine_types = {}            # a component's or an event type's name -> its record's class
 _callbacks = {}               # address of a kv_abi_sig -> CFUNCTYPE
 
 
@@ -211,6 +213,21 @@ def _bind(fn):
     return call
 
 
+def _check():
+    """What this file assumed to read the tables, against the tables."""
+    for mine, name in ((_Type, "kv_abi_type"), (_Sig, "kv_abi_sig"), (_Fn, "kv_abi_fn"), (_Field, "kv_abi_field"),
+                       (_Record, "kv_abi_record"), (_Const, "kv_abi_const"), (_Table, "kv_abi_table")):
+        theirs = _records[name][0]
+        same = ctypes.sizeof(mine) == ctypes.sizeof(theirs) and all(
+            getattr(mine, n).offset == getattr(theirs, n).offset for n, _ in mine._fields_)
+        if not same:
+            raise ImportError("korvid: %s is not laid out as this korvid.py reads it: the library is of another ABI" % name)
+    kinds = ("VOID", "BOOL", "CHAR", "I8", "I16", "I32", "I64", "U8", "U16", "U32", "U64", "F32", "F64",
+             "POINTER", "ARRAY", "RECORD", "OPAQUE", "FUNCTION")
+    if any(getattr(c, "KV_ABI_" + k) != i for i, k in enumerate(kinds)):
+        raise ImportError("korvid: the library numbers KV_ABI_* otherwise than this korvid.py does")
+
+
 def _make(cls, init):
     """Record.make(...): the record as its _init function leaves it, then the fields named.
     A record whose defaults are not zeros has one (kv_sprite_init)."""
@@ -219,7 +236,7 @@ def _make(cls, init):
         if init:
             init(r, *args)
         for k, v in fields.items():
-            setattr(r, k, v)
+            setattr(r, k, v.encode() if isinstance(v, str) else v)   # a const char* member takes bytes
         return r
     return staticmethod(make)
 
@@ -231,8 +248,10 @@ def _load():
         for i in range(t.record_count):
             r = t.records[i]
             _records[r.name.decode()] = (type(r.name.decode(), (ctypes.Structure,), {}), r)
-    for name in _records:
+    for name, (cls, rec) in _records.items():
         setattr(c, name, _finish(name))
+        if rec.of:
+            _engine_types[rec.of.decode()] = cls
     for t in tables:
         for i in range(t.const_count):
             setattr(c, t.consts[i].name.decode(), t.consts[i].value)
@@ -240,6 +259,7 @@ def _load():
             setattr(c, t.fns[i].name.decode(), _bind(t.fns[i]))
     for name, (cls, _) in _records.items():
         cls.make = _make(cls, getattr(c, name + "_init", None))
+    _check()
 
 
 _load()
@@ -252,8 +272,8 @@ def log(text, tag="python", level="info"):
 
 
 def handle_index(h):
-    """The row a handle names in its ktable (kv_handle_index, which is inline in C)."""
-    return h & ((1 << c.KV_HANDLE_INDEX_BITS) - 1)
+    """The row a live entity's handle names in its ktable."""
+    return c.kv_handle_index_of(h)
 
 
 def _const(prefix, value):
@@ -279,14 +299,14 @@ _FIELD_TYPES[c.KV_FIELD_CHAR] = ctypes.c_char
 
 
 def _struct_of(info):
-    """The class for a component or an event type the engine holds. A record of the C
-    headers when there is one of its name and size (Transform2 is kv_transform2, with a
-    kv_point2 in it); else one made from the engine's field table, which every type has
-    whether or not it has a header."""
+    """The class for a component or an event type the engine holds. The record a C header
+    gives it, when one does (Transform2 is kv_transform2, with a kv_point2 in it: the table
+    says so); else one made from the engine's field table, which every type has whether or
+    not it has a header."""
     name = info.name.decode()
-    known = _records.get("kv_" + _snake(name))
-    if known and ctypes.sizeof(known[0]) == info.size:
-        return known[0]
+    known = _engine_types.get(name)
+    if known and ctypes.sizeof(known) == info.size:
+        return known
     members = []
     for f in (info.fields[i] for i in range(info.field_count)):
         t = _FIELD_TYPES[f.type]
@@ -394,7 +414,7 @@ class Context:
     def rows(self, ktable):
         """The rows of a ktable that hold a living entity."""
         kt = self._ktable(ktable)
-        n = c.kv_ctx_alive(self, kt, None, 0)
+        n = c.kv_ctx_rows(self, kt)
         alive = (ctypes.c_uint8 * n)()
         c.kv_ctx_alive(self, kt, alive, n)
         return [i for i in range(n) if alive[i]]
@@ -402,7 +422,7 @@ class Context:
     def handles(self, ktable):
         """Each row's handle; 0 where nothing lives."""
         kt = self._ktable(ktable)
-        n = c.kv_ctx_handles(self, kt, None, 0)
+        n = c.kv_ctx_rows(self, kt)
         out = (ctypes.c_uint64 * n)()
         c.kv_ctx_handles(self, kt, out, n)
         return out
@@ -431,7 +451,7 @@ class Module:
         self.arena_reserve = arena_reserve
         self._events, self._ktables, self._systems, self._handlers = [], [], [], []
         self._startup = self._shutdown = None
-        self._keep = []       # what the engine holds pointers to: arrays, strings, callbacks
+        self._keep = []       # the callbacks, which the engine calls for as long as it runs (kv_module_build copies the rest)
         self.error = None     # the first exception a callback raised
         self._event_types = {}
 
