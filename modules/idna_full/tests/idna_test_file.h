@@ -101,7 +101,7 @@ u32 idna_each_line(F fn, u32* skipped, char* version) {
         for (char* p = text; *p && cols < 8; ++p) if (*p == ';') col[cols++] = p + 1;
         if (cols < 5) continue;
         col[cols] = text + strlen(text) + 1;
-        bool blank, unicode_blank, status_blank, ascii_blank, ascii_status_blank;
+        bool blank = false, unicode_blank = false, status_blank = false, ascii_blank = false, ascii_status_blank = false;
         l = IdnaLine{};
         l.number = number;
         bool fits = column(col[0], col[1] - 1, l.source, sizeof l.source, &blank)

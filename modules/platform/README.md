@@ -568,7 +568,7 @@ Header `korvid/platform/net.h`:
 | `NetSocket::send_some(data, size)`, `NetSocket::close_reset()` | methods | one send of what the kernel takes now, past the socket's own queue (bytes, 0, or -1: over), for a thread with a queue of its own; a close with a reset (ECONNRESET at the peer) |
 | `NetSocket::read_with(buf, cap, handles, cap, &got)`, `write_now_with(data, size, handles, count, seconds)`, `handles_dropped` | methods, field | descriptors across a Unix-domain socket: those received become handles (a socket, a pipe, else a file) the caller owns; at most `kNetMaxHandles` (16) a time |
 | `NetWaker` (`open`, `close`, `wake`, `is_open`), `net_wait(sock, want_write, &waker, seconds)`, `kNetReadable`, `kNetWritable`, `kNetWoken` | record, function, constants | a thread's exact wait on its socket, ended by another thread's `wake()`: what happened, or 0 when the time ran out |
-| `net_wait_many(items, count, &waker, seconds, &woken)`, `NetWaitItem` (`fd`, `want_read`, `want_write`, `got`) | function, record | a wait on many sockets and a waker: the items with something, 0 for the waker or the time, -1 when the OS refused. `poll`, `WSAPoll` |
+| `net_wait_many(items, count, &waker, seconds, &woken)`, `NetWaitItem` (`fd`, `want_read`, `want_write`, `got`) | function, record | a wait on many sockets and a waker: the items with something, 0 for the waker or the time, -1 when the OS refused. `poll`; on Windows the waker's completion port; `select` with no waker, and on Windows 10 |
 
 Header `korvid/platform/power.h`:
 

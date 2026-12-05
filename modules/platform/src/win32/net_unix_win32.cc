@@ -29,10 +29,5 @@ bool NetSocket::write_now_with(const void* data, u32 size, const Handle*, u32 co
     return false;
 }
 
-bool NetWaker::open(i32* err) { return os_fail(err, EAFNOSUPPORT); }
-void NetWaker::close() { read_end = write_end = -1; }
-void NetWaker::wake() {}
-
-u8 net_wait(NetSocket&, bool, NetWaker*, f64) { return 0; }
 
 } // namespace kv

@@ -303,11 +303,14 @@ What cannot be made the same:
 - **Half-close.** A pipe has one close, for both directions. `shut_write` on a stream
   over a pipe does nothing but log a warning, once; a protocol that ends a request by
   shutting its side does not work over a pipe, on any engine.
-- **It is not a socket**, so it is not in `WSAPoll`. The net thread on Windows needs a
-  wait that takes sockets, pipes and a wake together, which is an I/O completion port
-  (the wake is a posted completion). `NetWaker` does not open on Windows today, so the
-  Windows catch-up has to choose that wait anyway; choosing the completion port there is
-  what leaves the door open for pipes.
+- **It is not a socket**, so its readiness cannot be asked for as a socket's is. The net
+  thread's wait on Windows is an I/O completion port since the catch-up (Dec 4, 2026; Net
+  Slice 2's Status): the wake is a posted completion, and each socket's readiness arrives
+  as one (`ProcessSocketNotifications`, Windows 11). A pipe joins the same port with
+  overlapped reads and writes, whose completions arrive beside them, behind `NetWaker`
+  and `net_wait_many`, which nothing above them sees past. That is for when the pipe is
+  built. On Windows 10 the wait is `select`, which no pipe can join: a pipe there is its
+  own question.
 
 The Windows half of this section is from the documentation and from memory. None of it
 has been built, and each row of the table is to be tested on Windows before it is relied
@@ -519,8 +522,10 @@ reason it must go through events rather than reading a connection from a sim sys
 - **macOS**: a sandboxed app needs the `network.client` entitlement (and `network.server`
   to listen).
 - **Windows**: a listener open to `Any` raises the firewall's prompt. Loopback does not,
-  and neither does a local socket. The net thread's wait there is chosen in the Windows
-  catch-up ([Windows named pipes](#windows-named-pipes)).
+  and neither does a local socket. The net thread's wait there is a completion port, and
+  its wake is not a socket ([Windows named pipes](#windows-named-pipes)). Windows 10 has
+  no way to bring a socket to a port that is documented: there the wait is `select` and
+  the wake a UDP socket on loopback, which raises no prompt either.
 
 ## Slices
 

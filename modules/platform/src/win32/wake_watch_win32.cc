@@ -75,6 +75,10 @@ void watch_main(void* arg) {
         if (r == SOCKET_ERROR) {
             int err = WSAGetLastError();
             if (err == WSAEINTR) continue;
+            // A socket closed while it was in the poll (its owner's close does not wait for
+            // this thread): poll says POLLNVAL for it and goes on, WSAPoll refuses the whole
+            // call. The list is read again, where a closed handle is stale and left out.
+            if (err == WSAENOTSOCK) continue;
             KV_ERROR("platform", "the socket watch stops: WSAPoll failed (%d)", err);
             return;
         }

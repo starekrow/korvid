@@ -103,7 +103,6 @@ void test_net_lookup(kv::TestCtx& c) {
     // Failures, by name.
     KV_CHECK(c, refused("nowhere.test", Err::NoName) && refused("later.test", Err::Again));
 
-#if !defined(_WIN32)
     // A resolver that never answers costs the caller its seconds and no more. The helper
     // is left behind, and counted.
     g_hold.store(true);
@@ -162,7 +161,6 @@ void test_net_lookup(kv::TestCtx& c) {
     g_hold.store(false);
     for (u32 i = 0; i < 2000 && net_lookups_left() != 0; ++i) time_sleep(0.001);
     KV_CHECK(c, net_lookups_left() == 0 && told.load() == 2);
-#endif
     net_lookup_seam(nullptr);
 }
 

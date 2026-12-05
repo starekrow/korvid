@@ -50,12 +50,53 @@ void test_net_unix(kv::TestCtx& c) {
     using namespace kv;
     c.begin("net, Unix-domain sockets");
 #if defined(_WIN32)
+    // No Unix-domain sockets here yet (net.h): each call says so.
     NetSocket a, b;
     i32 err = 0;
     KV_CHECK(c, !net_socket_pair(&a, &b, &err) && err == EAFNOSUPPORT);
     KV_CHECK(c, !net_connect_unix_now("x", NetUnixName::Path, &a, 0.0, &err) && err == EAFNOSUPPORT);
+
+    // net_wait and the waker, which are not Unix-domain sockets' alone, over a TCP pair on
+    // loopback: the checks POSIX makes over its socket pair, below.
+    NetListener l;
+    KV_CHECK(c, l.open(0) && net_connect_local_now(l.port, &a, 2.0));
+    Handle fd = l.accept(2.0);
+    KV_CHECK(c, os_handle_open(fd));
+    b.adopt(fd);
+    char buf[16];
     NetWaker w;
-    KV_CHECK(c, !w.open(&err) && err == EAFNOSUPPORT);
+    KV_CHECK(c, w.open(&err) && w.is_open());
+    f64 t0 = time_now();
+    KV_CHECK(c, net_wait(b, false, &w, 0.05) == 0);
+    f64 took = time_now() - t0;
+    KV_CHECK(c, took >= 0.045 && took < 0.5);
+    Waking k{&w, 0.05};
+    OsThread t;
+    t0 = time_now();
+    KV_CHECK(c, os_thread_start(&t, wake_later, &k));
+    KV_CHECK(c, net_wait(b, false, &w, -1.0) == kNetWoken);
+    took = time_now() - t0;
+    os_thread_join(&t);
+    KV_CHECK(c, took >= 0.045 && took < 1.0);
+    w.wake(); w.wake();
+    KV_CHECK(c, net_wait(b, false, &w, 1.0) == kNetWoken);
+    KV_CHECK(c, net_wait(b, false, &w, 0.0) == 0); // taken: nothing left over
+    KV_CHECK(c, net_wait(b, true, &w, 1.0) == kNetWritable);
+    KV_CHECK(c, a.write_now("z", 1) && net_wait(b, false, &w, 1.0) == kNetReadable && b.read(buf, sizeof buf) == 1);
+    // The peer's end: readable, and the read says so. Then only room is waited for: the
+    // end, which WSAPoll would report for good, does not end a wait that asks for neither.
+    a.shut_write();
+    KV_CHECK(c, net_wait(b, false, &w, 2.0) == kNetReadable && b.read(buf, sizeof buf) == -1 && b.ended);
+    KV_CHECK(c, net_wait(b, false, &w, -1.0) == kNetReadable); // no more to come: at once
+    KV_CHECK(c, b.is_open() && net_wait(b, true, &w, 1.0) == kNetWritable);
+    NetWaitItem it;
+    it.fd = b.fd;
+    it.want_read = false;
+    t0 = time_now();
+    KV_CHECK(c, net_wait_many(&it, 1, &w, 0.05) == 0 && time_now() - t0 >= 0.045);
+    a.close(); b.close(); l.close();
+    w.close();
+    KV_CHECK(c, !w.is_open());
 #else
     // A pair: bytes each way, as any socket.
     NetSocket a, b;

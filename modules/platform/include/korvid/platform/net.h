@@ -423,9 +423,10 @@ i32 net_interfaces(bool (*fn)(void* user, const NetInterface& i), void* user, i3
 //       if (r & kNetWritable) s.flush();
 //   }
 //
-// POSIX (Linux and macOS); the abstract namespace is Linux's. On Windows each call fails
-// with EAFNOSUPPORT, a waker does not open, and net_wait returns 0 at once: Windows' AF_UNIX
-// takes paths but passes no descriptors, and it is taken up when something there needs it.
+// POSIX (Linux and macOS); the abstract namespace is Linux's. On Windows the calls that
+// are about a Unix-domain socket fail with EAFNOSUPPORT: Windows' AF_UNIX takes paths but
+// passes no descriptors, and it is taken up when something there needs it. The waker,
+// net_wait and net_wait_many are every OS's, and there wait on TCP sockets.
 
 // What a Unix-domain socket's name is: a path in the file system, or (Linux) a name in the
 // abstract namespace, given without its leading NUL.
@@ -446,7 +447,9 @@ constexpr u32 kNetMaxHandles = 16;
 
 // Wakes a net_wait from another thread. Opened and closed by hand; not moved while open.
 struct NetWaker {
-    i64 read_end  = -1; // the OS's: an eventfd on Linux (both ends the same), a pipe on macOS
+    i64 read_end  = -1; // the OS's: an eventfd on Linux (both ends the same), a pipe on macOS,
+                        // on Windows an I/O completion port and its bookkeeping (both ends the same;
+                        // Windows 10: a datagram socket on loopback connected to itself)
     i64 write_end = -1;
     bool open(i32* err = nullptr);
     void close();
@@ -474,8 +477,13 @@ u8 net_wait(NetSocket& s, bool want_write, NetWaker* waker, f64 seconds);
 // when any item has something, the waker is woken (*woken, if given, says so, and the
 // waker is clear again), or `seconds` pass (less than 0: as long as it takes). The number
 // of items with something; 0 when only the waker or the time ended it; -1 when the OS
-// refused the wait. poll on POSIX, WSAPoll on Windows (where a waker does not open: only
-// the sockets and the time end it), over the array as given: its cost is the count.
+// refused the wait. poll on POSIX, over the array as given: its cost is the count. On
+// Windows a wait with a waker sleeps in the waker's completion port, each item registered
+// with it again at every wait (the same cost), and a wait with none is select; a socket is
+// one waker's at a time while that waker is open. Windows 10 brings no socket to a port:
+// there every wait is select, and the waker a socket in it. An item that wants neither reading nor
+// writing is still told of a reset on POSIX; on Windows it is heard of when it next wants
+// something.
 // net_wait is this with one item.
 struct NetWaitItem {
     Handle fd;

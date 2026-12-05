@@ -107,7 +107,7 @@ void test_idna_small(kv::TestCtx& c) {
         char longer[200];
         u32 k = 0;
         for (u32 i = 0; i < 60; ++i) longer[k++] = 'a';
-        for (u32 i = 0; i < 10; ++i) { longer[k++] = (char)0xC2; longer[k++] = (char)0xAD; }
+        for (u32 i = 0; i < 10; ++i) { longer[k++] = '\xC2'; longer[k++] = '\xAD'; }
         longer[k] = 0;
         KV_CHECK(c, refused(longer, Err::NotSupported, "U+00AD needs idna_full"));
     }

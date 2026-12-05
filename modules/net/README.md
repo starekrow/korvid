@@ -102,7 +102,8 @@ thread keeps the records it reads; the rest are the thread's atomics.
 
 **Inline.** `NetBackend::Inline` has no thread: each pump does one pass of the thread's
 work without waiting. For a test that wants an order; every test of the module runs both
-ways.
+ways. It is also what the module does where the thread cannot start, and a warning says
+so once.
 
 ## Using it
 
