@@ -2,8 +2,9 @@
 
 Particles: smoke, sparks, flames, dust. An effect is one or more emitters; each spawns
 particles at a rate and in bursts, moves them under gravity and drag, scales their size and
-color over their lives, and draws them as quads of its texture in render3's blended list, sorted
-far to near with glass and everything else that blends. Everything here is cosmetic: particles
+color over their lives, and draws them as quads, ribbons or rings of its texture in render3's
+blended list, sorted far to near with glass and everything else that blends. Effects are made in
+code or in Effekseer, whose files goldberg's `efk` converter cooks to `.eok`s this module loads. Everything here is cosmetic: particles
 are stepped at the frame's rate, never hashed, never read by the sim. A particle that hurts
 someone is a game entity.
 
@@ -17,11 +18,33 @@ and hands the frame's particles to the renderer.
 
 **An emitter** (`Emitter3Desc`) has a run of `duration` seconds after a `delay`, looping or not;
 a `rate` a second and up to four bursts a run; a shape it spawns from (a point, a sphere, a
-hemisphere, a cone about +y, a box); for each particle, ranges of lifetime, speed, size, rotation,
-spin and color; `gravity` and `drag`; world space or the emitter's own (whether live particles
-follow it); curves of up to eight keys for size and color over a particle's life; and a look: a
-texture and its flipbook cells (played by a rate or over the life), alpha or additive, facing the
-camera or stretched along the velocity, lit (by the view's ambient and suns) or not.
+hemisphere, a cone about +y, a box, a circle about an axis, at random angles or in steps); for
+each particle, ranges of lifetime, speed, size, rotation, spin, color, a velocity added to the
+shape's way out, and a 3D turn and its speed; `gravity` and `drag`; world space or the emitter's
+own (whether live particles follow it); curves of up to eight keys for size, length and color over
+a particle's life; and a look: a texture and its flipbook cells (played by a rate or over the
+life), alpha or additive, an aspect and a pivot, a facing (`Camera`; `Velocity`, stretched along
+it; `Axis`, along an axis turned by the particle's 3D turn and toward the camera about it;
+`Fixed`, its quad turned in 3D), lit (by the view's ambient and suns) or not.
+
+**Children** (Effekseer's node tree): an emitter may name an earlier one as its `parent`; then
+each of the parent's particles runs it, its timing from that particle's birth, its particles
+spawned where the parent is and turned as it is. `follow_parent` moves them as their parent
+moves (and turns), `die_with_parent` ends them with it, and a `hidden` parent draws nothing and
+runs only for its children.
+
+**Ribbons** (`ribbon`): an emitter's particles drawn as strips instead of quads, one through the
+particles of each of its parent's particles, oldest to newest, a particle's size its width there,
+across the view or along each point's turned x, tapered at its newest, middle and oldest points
+(Effekseer's ribbons and tracks). **Rings** (`ring_segments`): each particle drawn as a closed
+strip of that many straight pieces around its local z, from its outer edge to its inner (each a
+radius and a height over life, so a ring may be a cone, a cylinder or a polygon), over an arc,
+faded in and out at its ends. Both are drawn whole, as a `Group`; their textures' u runs across
+the strip and v along it.
+
+**`.eok` effects** (korvid/mok's `eok.h`): `particle3_effect_from_eok` makes an effect from a
+cooked file, its textures read by path; the module's `particle3_effect_load` keeps one by asset
+path and builds it again when the file or a texture changes.
 
 **The simulation** steps by the frame's time: live particles age, move and die, in spawn order,
 which is kept; then the rate's share of the step spawns, and the bursts whose times it passed.
@@ -82,12 +105,13 @@ Header `korvid/particle3/particle3.h`:
 
 | name | kind | what |
 |---|---|---|
-| `Emitter3Desc` | record | timing (`duration`, `delay`, `loop`, `rate`, `bursts`), the shape, the ranges a particle spawns with, `gravity`, `drag`, `world_space`, the curves over life, the look (`texture`, `cols`, `rows`, `frames`, `fps`, `additive`, `facing`, `stretch`, `lit`), `sort`, `view_mask` |
+| `Emitter3Desc` | record | timing (`duration`, `delay`, `loop`, `rate`, `bursts`), the shape, the ranges a particle spawns with (`velocity_lo`/`hi`, `turn_lo`/`hi`, `turn_speed`), `gravity`, `drag`, `world_space`, the curves over life (`size`, `length`, `color`), the look (`texture`, `cols`, `rows`, `frames`, `fps`, `additive`, `facing`, `stretch`, `axis`, `aspect`, `pivot`, `lit`), `sort`, `view_mask`; its parent (`parent`, `follow_parent`, `turn_with_parent`, `die_with_parent`, `hidden`); a ribbon (`ribbon`, `ribbon_faces_camera`, `ribbon_taper`); a ring (`ring_segments`, `ring_angles`, `ring_fades`, `ring_shape`) |
 | `Effect3Desc` | record | `name`, `emitters` |
-| `EmitterShape3` | enum | `Point`, `Sphere`, `Hemisphere`, `Cone`, `Box` |
+| `EmitterShape3` | enum | `Point`, `Sphere`, `Hemisphere`, `Cone`, `Box`, `Circle` |
 | `ParticleRange3`, `ParticleCurve3` | records | a value spawned between `lo` and `hi`; up to eight keys over a life |
 | `ParticleEffect3`, `particle3_effect_make(out, renderer, desc, alloc)`, `particle3_effect_free(effect, renderer)` | record, functions | an effect made for a renderer: its emitters and a material each |
-| `Particle3State`, `EmitterRun3`, `ParticleSim3` | records | a particle as the simulation keeps it; an emitter's run; one playing effect |
+| `particle3_effect_from_eok(out, renderer, bytes, size, read, user, alloc, &why)`, `Particle3ReadFn` | function, callback | an effect from an `.eok`'s bytes, its textures read through `read` by asset path |
+| `Particle3State`, `ParticleSource3`, `EmitterRun3`, `ParticleSim3` | records | a particle as the simulation keeps it; what an emitter spawns from (the effect, or a parent particle: its clock, place and turn); an emitter's run; one playing effect |
 | `particle3_sim_init(sim, effect, seed, alloc)`, `particle3_sim_free(sim)` | functions | a simulation begun and ended |
 | `particle3_sim_step(sim, dt, at, emitting)` | function | `dt` seconds on, placed at `at` |
 | `particle3_sim_done(sim)`, `particle3_sim_alive(sim)` | functions | whether it is over; its particles alive |
@@ -101,13 +125,16 @@ Header `korvid/particle3/module.h`:
 | `particle3_module` | record | the module |
 | `Effect3` | component | `effect`, `playing`, `seed`: a placed emitter; cosmetic |
 | `particle3_effect_create(engine, desc)`, `particle3_effect_destroy(engine, effect)`, `particle3_effect(engine, effect)` | functions | effects by handle (256 at most) |
+| `particle3_effect_load(engine, path)`, `particle3_effect_ready(engine, effect)`, `particle3_effect_failed(engine, effect)` | functions | an `.eok` by asset path, built when its bytes and textures are in and again when they change |
 | `particle3_play(engine, effect, at, seed)` | function | a one-shot |
 | `particle3_sort_override(engine, sort)`, `particle3_sort_override_of(engine)` | functions | every emitter's sort forced, or each its own (`Auto`) |
 | `particle3_enable(engine, on)` | function | off: nothing steps or draws |
 | `particle3_alive(engine)` | function | particles drawn the last frame |
 
 The types the renderer takes are render's (`korvid/render/types3.h`): `Particle3`,
-`ParticleRun3`, `ParticleFacing3` (`Camera`, `Velocity`), `ParticleSort3` (`Auto`, `Each`, `Group`).
+`ParticleRun3`, `ParticleFacing3` (`Camera`, `Velocity`, `Axis`, `Fixed`), `ParticleSort3` (`Auto`,
+`Each`, `Group`), and `particle3_fixed_basis`, `particle3_fixed_across`, `particle3_fixed_angle`
+(how a `Fixed` particle's turn is packed into its velocity and rotation).
 
 What the module registers with the engine: component `Effect3` (cosmetic); system
 `particle3.step` (Frame, main thread; reads `*[Effect3].Transform3`, `*[Effect3].Effect3`).
@@ -125,19 +152,27 @@ What the module registers with the engine: component `Effect3` (cosmetic); syste
 - **The simulation is on the main thread**, an emitter after another: 10,000 particles take
   about 0.7 ms a frame, 100,000 about 11 ms (`docs/design/render3-notes.md`, "Particles").
 - **Lit particles take the view's ambient and suns**, not point lights; soft particles (`soft`)
-  are not drawn yet. Both are 3D slice 5's milestone 4's end.
+  are not drawn yet. Both come with 3D slice 5's milestone 5, which splits the world pass around
+  a read of the depth for decals.
+- **An Effekseer effect looks softer here.** Effekseer blends colors as they are encoded, render3
+  in linear light: overlapping glows stay colored where Effekseer's reach white, and soft edges
+  read broader. Tune effects for the engine in Effekseer with viewer3 playing the saved file
+  beside it.
+- **A ribbon's points go out sorted by their parent**, a strip a parent; a ring is a strip of its
+  own, `ring_segments + 1` of the frame's particles.
 - **The CPU renderer draws particles**, a sample at a time over the opaque, and pays for them: a
   screenful of overlapping smoke is most of its frame.
 - **D3D12 and Metal** draw no particles until 3D slice 5's milestones 7 and 8.
 
 ## Not in this module
 
-Effects made in Effekseer (goldberg's converter, milestone 4's second part). Particles that
-collide with the world, ribbons, trails, mesh particles, GPU simulation.
+Cooking Effekseer's files (goldberg's `efk` converter; the format is mok's `eok.h`). Particles
+that collide with the world, mesh particles, force fields, GPU simulation.
 
 ## Seen in
 
-`examples/gallery` (`particles3`), `examples/orbit` (`--particles N`).
+`examples/gallery` (`particles3`), `examples/orbit` (`--particles N`), `tools/viewer3` (an
+`.efkefc` or `.eok`, played live).
 
 ## See also
 

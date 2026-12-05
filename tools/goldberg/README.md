@@ -339,6 +339,21 @@ hashes Linux made).
   its header says how).
 - **`ktex`**: an image a rule types `texture3` to `<stem>.ktex` with its mip levels: metadata
   `slot` (`color`, the default, or `data`) and `mips` (`false` for none).
+- **`efk`** (3D slice 5, `src/efk_read.cc`, `src/efk_cook.cc`): an Effekseer `*.efkefc` (type
+  `efk`) to `<stem>.eok` (type `effect`, read by particle3) and its textures as
+  `<stem>/*.ktex`. It reads the file's `BIN_` chunk (the runtime's compiled effect, binary
+  versions 1500 to 1800, as EffekseerForCpp 1.80.8's loader lays it out; read only, nothing of
+  Effekseer's linked), and turns each node the engine draws, and each of its ancestors, into an
+  emitter: sprites (every billboard mode), ribbons, tracks and rings, under any nodes, with their
+  generation, life, binds to the parent, translation, rotation and scaling (fixed, PVA, easing;
+  easings and F-curves sampled into curves over life), spawn shapes, colors, fades, textures,
+  flipbooks and blends. A track's or a ring's colors become a texture of its own
+  (`track.N.ktex`, `ring.N.ktex`). What it leaves out (models, force fields, the material
+  editor's materials, distortion, sounds, collisions, GPU particles, UV kinds but the flipbook,
+  F-curve and NURBS motion) or approximates is said once a kind, with the nodes it touched; a
+  file with nothing the engine draws fails. The textures beside the `.efkefc` are edges.
+  Effekseer blends in gamma, the engine in linear light, so a cooked effect reads softer; tune
+  it in Effekseer with viewer3 playing it beside.
 
 `goldberg learn FILE` writes `outputs` for you. It turns the source's stem into
 `{stem}` and names that differ only in a number into one pattern. `--dry-run` shows the

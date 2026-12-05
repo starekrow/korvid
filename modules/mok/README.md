@@ -1,8 +1,9 @@
 # mok
 
-The engine's cooked 3D formats as plain functions over bytes: the model format, `.mok`, and
-the texture format, `.ktex`. goldberg writes them (its `gltf`, `blend` and `ktex` converters);
-`model3` and `asset_render` read them (3D slice 2). No engine state and no I/O, as `kim` and
+The engine's cooked 3D formats as plain functions over bytes: the model format, `.mok`, the
+texture format, `.ktex`, and the effect format, `.eok`. goldberg writes them (its `gltf`, `blend`,
+`ktex` and `efk` converters); `model3` and `asset_render` read the first two (3D slice 2),
+`particle3` the third (3D slice 5). No engine state and no I/O, as `kim` and
 `kimb` are for Krome's markup.
 
 ## How it works
@@ -47,6 +48,15 @@ sections it had at version 2, with the same bytes but for each node's `skin` (no
 them by a 2 x 2 box, a color image in linear light (decoded and encoded with kv's math), a
 data image byte by byte; the same bytes on every platform.
 
+**An `.eok`** (3D slice 5) is an effect: a header, a fixed-size `EokEmitter` record an emitter
+(particle3's `Emitter3Desc` as plain data: its timing, spawn shape, start ranges, motion, curves
+over life of eight keys at most, its look, its parent and flags, a ribbon's taper and a ring's
+shape), then a table of strings (the effect's and emitters' names, textures' asset paths). Units
+are the engine's: seconds, meters, radians, linear colors. `eok_read` checks the header, the
+version, the sizes, every curve's keys and every string's bounds; `EokBuilder` and `eok_write`
+make one. The record grows at its end as the converter learns more, and the cook's version (not
+the format's) makes old files again.
+
 ## Using it
 
 ```cpp
@@ -82,6 +92,15 @@ Header `korvid/mok/ktex.h`:
 | `KtexView`, `ktex_read` | record, function | a checked file in place |
 | `ktex_make(rgba, w, h, format, mips, out)` | function | a `.ktex`, with its levels if asked |
 
+Header `korvid/mok/eok.h`:
+
+| name | kind | what |
+|---|---|---|
+| `EokHeader`, `EokEmitter`, `EokCurve`, `kEokMagic`, `kEokVersion`, `kEokNone` | records, constants | the file's frame, an emitter, a curve over life |
+| `kEokFollowParent`, `kEokTurnWithParent`, `kEokDieWithParent`, `kEokHidden`, `kEokRibbon`, `kEokRibbonFacing` | constants | `EokEmitter::flags` |
+| `EokView`, `eok_read(data, size, &view, &why)` | record, function | a checked file in place; `view.str(offset)` a string |
+| `EokBuilder`, `eok_write(builder, name, out)` | record, function | an `.eok` built: strings, then the file |
+
 ## Behaviour worth knowing
 
 - **The formats are versioned**, and a reader refuses another version: a cook of the new
@@ -94,8 +113,10 @@ Reading files (the asset modules), glTF (goldberg, through cgltf), drawing (`ren
 
 ## Seen in
 
-goldberg's model cook (`tools/goldberg/src/model_cook.cc`); `mok`'s tests.
+goldberg's model cook (`tools/goldberg/src/model_cook.cc`) and efk cook (`efk_cook.cc`);
+`particle3`; `mok`'s tests.
 
 ## See also
 
-`docs/PRDs/3D-Slice-2-PRD.md`, `docs/PRDs/3D-Slice-4-PRD.md`, `tools/goldberg/README.md` ("The model cook").
+`docs/PRDs/3D-Slice-2-PRD.md`, `docs/PRDs/3D-Slice-4-PRD.md`, `docs/PRDs/3D-Slice-5-PRD.md`,
+`tools/goldberg/README.md` ("The model cook"), `modules/particle3/README.md`.

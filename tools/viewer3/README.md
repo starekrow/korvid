@@ -1,12 +1,14 @@
 # viewer3
 
-The model viewer (3D slice 2): a model made elsewhere, shown lit, live as its source is saved.
+The model viewer (3D slice 2): a model made elsewhere, shown lit, live as its source is saved;
+and an effect (3D slice 5), played as it is saved in Effekseer.
 
 ## Synopsis
 
 ```
 viewer3 FILE.blend | FILE.gltf | FILE.glb [--no-watch] [--shot OUT.ppm] [--clip NAME [--clip-time SECONDS]] [frameloop's options]
 viewer3 FILE.mok [--shot OUT.ppm]
+viewer3 FILE.efkefc | FILE.eok [--shot OUT.ppm [--clip-time SECONDS]]
 viewer3 --asset PATH.mok
 viewer3 KIT.glb --tileset [--cell METERS]
 ```
@@ -30,6 +32,15 @@ it is stopped when the viewer ends.
 
 **A `.mok`** is read where it is (its folder mounted at `/assets/view`), and reloaded when it
 changes, by whatever wrote it. **`--asset`** shows a model in the viewer's own tree.
+
+**An effect** (3D slice 5): an `.efkefc` is cooked by the watch as a model's source is (goldberg's
+`efk` converter, which says in the status what it left out), an `.eok` read where it is. It plays
+at the origin on near black with the sky off and no tonemap, as Effekseer's editor shows one,
+again each time it plays out; R starts it over, Space stops and starts its emitting. Saved in
+Effekseer, it plays again here, so an effect is tuned for the engine with both side by side;
+the grid and axes match the editor's. `--shot` takes a picture `--clip-time` seconds after it
+began (0.5 without it), in effect time; the window must stay uncovered, or no frame is drawn
+and no picture written.
 
 **The view**: an orbit camera framed on the model's bounds (drag to turn, the wheel to come
 nearer, F to frame again, not over the panel), and camera3's free camera (F8) and debug views
@@ -74,6 +85,8 @@ same bytes anywhere. Commit both beside the kit, and make them again when a piec
 - **The light's other choices** (a cubemap sky, the fog's other modes, the sun's color) are
   View3's but not on the panel.
 - **Two viewers on one source** share a work tree and would fight over it.
+- **A tuner for effects**: the panel shows an effect's counts, not its emitters' fields; editing
+  an `.eok` here, as Effekseer's editor edits its file, may come.
 
 ## See also
 

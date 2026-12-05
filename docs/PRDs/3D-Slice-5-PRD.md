@@ -461,13 +461,16 @@ Each leaves the tree building and every example running. The first six are done 
    numbers. (Done Dec 4.)
 3. **Billboards** (TE6). `billboard3`, its rows, quads in the opaque-as-cutout path and in
    the blended list; `billboard3`. (Done Dec 4.)
-4. **Particles and Effekseer** (TE7, TE7a, TE8, TE9, TE14). (The runtime done Dec 4; the converter,
-   soft and lit particles next.) The format first: which of the
+4. **Particles and Effekseer** (TE7, TE7a, TE8, TE9, TE14). (Done Dec 5: the runtime Dec 4, the
+   converter and viewer3's effects Dec 5; soft particles and point lights on particles moved to
+   milestone 5, below.) The format first: which of the
    `.efkefc`'s chunks the converter reads, and the subset, from effects saved by the
    Effekseer at hand; then `particle3`, the converter, `viewer3`'s effects and
    `particles3`; the numbers for 1,000 to 100,000 particles.
-5. **Decals** (TE10, TE11). The stencil beside the depth on every backend; `decal3`, the pass,
-   the stencil mask, blob shadows; `decals3`; the cost by coverage.
+5. **Decals** (TE10, TE11, and TE7's soft particles and TE8's point lights from milestone 4). The
+   stencil beside the depth on every backend; `decal3`, the pass, the stencil mask, blob shadows;
+   `decals3`; the cost by coverage. The world pass split around a read of the depth, which decals
+   need, and with it soft particles and particles lit by their emitter's point lights.
 6. **The example and the close, on Linux** (TE15 to TE17, TE20). warren's effects, the
    firebolt, the glass and foliage, `--two` and the minimap; the recording and the check
    with `--no-fx`; the notes, the docs, the roadmap.
@@ -671,25 +674,44 @@ Turned while it was built (milestone 4, its first part: the runtime, Dec 4):
 
 - [x] Which of an `.efkefc`'s chunks the converter reads: `BIN_`, binary versions 1500 and 1800
       (Effekseer 1.80.8's editor writes 1800); found Dec 4, above.
-- [ ] The subset's reach over Effekseer's 38 samples: the converter's first output.
-- [ ] Whether the subset makes the slice's three effects, or Krome's tuner is needed: the
-      roadmap's last open question, answered by milestone 4.
-- [ ] What a 65,536-item sort a view costs on the laptop's integrated GPU with every emitter
-      `Each`, against the same scene `Group`: whether `Auto`'s split by blend is the right
-      default (above, 3). Milestone 2 measured 65,536 blended instances at 1.95 ms more than
-      opaque; milestone 4 measures particles.
+- [x] The subset's reach over Effekseer's 38 samples: 36 cook and play (Dec 5); a model's
+      (Simple_Model_UV) and the material editor's (Simple_Turbulence_Particles) do not, and
+      Simple_Distortion cooks with its distortion left out. What each leaves out is said by node.
+- [x] Whether the subset makes the slice's three effects, or Krome's tuner is needed: the subset,
+      with effects made in Effekseer and checked in viewer3 beside it (Dec 5, below). A tuner over
+      `.eok`'s fields may come later, in viewer3.
+- [x] What a 65,536-item sort a view costs on the laptop's integrated GPU with every emitter
+      `Each`, against the same scene `Group`: about 2 ms of the GPU's frame (100,000 particles,
+      65,536 of them drawn, 13.2 ms `Each` against 11.1 ms `Group`; 10,000, 0.5 ms; Dec 4,
+      `docs/design/render3-notes.md`, "Particles"), so `Auto`'s split by blend stays the default.
 - [ ] Whether sample 0's depth is enough for decals' edges (above, 10): milestone 5.
 - [x] The CPU renderer's blended pass at one fragment a pixel over four samples: it does not
       hold the measure; blended a sample at a time over the resolved opaque, it does (Dec 4,
       milestone 2).
 
-To revisit (milestone 4, its second part: the converter, Dec 4):
+Turned while it was built (milestone 4, its second part: the converter, Dec 5):
 
-- **Gamma-space blending, for Effekseer's look.** Effekseer adds colors as they are encoded;
-  render3 adds linear light. Laser02's (128, 128, 255) glows reach white in two or three
-  overlaps there, a white core with blue edges; here they stay a blue haze. A throwaway test
-  (each fragment encoded before it blends, the composite decoding) matched Effekseer's picture.
-  Two ways, not chosen: a view's color space (a view blends encoded values, viewer3's effect
-  mode turning it on; small, exact, but lit surfaces in that view blend so too), or an effects
-  layer (gamma-blended materials into a target of their own, laid over the linear world; right
-  in one view, a larger change on every backend).
+- **The converter reads more than the draft's subset.** Ribbons, tracks and rings draw, and nodes
+  nest to any depth: each node the engine draws is an emitter, and so is each of its ancestors
+  (hidden when it draws nothing), a child emitter spawning from its parent's particles, following,
+  turning with and dying with it as its binds say. The `.eok` grew to carry it: `parent`, flags,
+  3D turns and their speeds, an aspect and a length curve, a pivot, an axis, circle spawns, ribbon
+  tapers, and a ring's pieces, arc, fades and shape over life. particle3 grew the facings `Axis`
+  (Effekseer's Y-axis billboard) and `Fixed` (a quad turned in 3D), ribbons (strips through a
+  parent's particles, oldest to newest) and rings (a closed strip a particle). Left out: models,
+  force fields, the material editor's materials, distortion, sounds, collisions, GPU particles,
+  UV kinds but the flipbook, F-curve and NURBS motion; each said by node when a file uses it.
+- **What the vertices' colors did becomes a texture**: a track's six colors and a ring's three, with
+  its center and its own texture turned into it, are baked by the cook into a texture of the
+  emitter's own, so neither renderer learned per-vertex colors.
+- **No `#each` or `#group` suffix**: `Auto` sorts the converted effects well enough; the override
+  is there for the rest.
+- **Effekseer blends in gamma, render3 in linear light, and it stays so.** Effekseer adds colors
+  as they are encoded; Laser02's (128, 128, 255) glows reach white in two or three overlaps there
+  and stay a blue haze here, and a ring's soft edge reads broader. A throwaway test (each fragment
+  encoded before it blends) matched Effekseer's picture. Neither way to match it (a view that
+  blends encoded values, or a gamma-blended effects layer) is taken: effects are tuned for the
+  engine in Effekseer, its editor beside viewer3, which cooks and plays the saved file live with
+  a grid and axes as Effekseer's editor has them. viewer3 may become a tuner of `.eok`s someday.
+- **Soft particles and point lights on particles move to milestone 5.** Both want the world pass
+  split around a read of the depth, which decals want too; it is built once, there.
