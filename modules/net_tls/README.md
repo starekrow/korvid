@@ -3,11 +3,24 @@
 TLS for [net](../net/README.md)'s connections: the OS's own, behind the queue's stream, so
 a holder reads and writes plaintext exactly as on a plain connection. OpenSSL 3 on Linux,
 found with `dlopen` at the first TLS connection and never linked; SChannel on Windows.
-Planned in [Net Slice 3](../../docs/PRDs/Net-Slice-3-PRD.md); **not built yet**: this
-module holds its place (Decided 1 there), and a request with `tls` fails `Err::NoTls`
-until its first backend lands.
+Planned in [Net Slice 3](../../docs/PRDs/Net-Slice-3-PRD.md). **Built on Linux**, with the
+system's roots or a caller's own, a client's and a listener's handshake, and every check
+named when it fails; pins, a client's identity, `require_peer` and ALPN are refused with
+`Err::NotSupported` until milestone 3. Windows (SChannel) is milestone 6; on any other OS
+a request with `tls` fails `Err::NoTls`.
 
 ## How it works
+
+**Linux: OpenSSL 3, by `dlopen`.** `libcrypto.so.3` and `libssl.so.3` are loaded at the
+first TLS context, on the net thread, and never linked: a program that makes no TLS
+connection never maps them, and no OpenSSL header is needed to build (the calls used are
+declared in `src/linux/openssl.cc`). A machine without them fails each TLS request
+`Err::NoTls`, with a log line naming the library. The filter is OpenSSL with two memory
+BIOs: net's ciphertext goes in one, what OpenSSL sends comes out of the other, and OpenSSL
+never touches the socket. Neither BIO is filled past about a record, so the stream's
+limits hold. The system's roots are OpenSSL's own paths (or `SSL_CERT_FILE` and
+`SSL_CERT_DIR`); where those are not there, the bundle the distribution keeps
+(`/etc/ssl/certs/ca-certificates.crt` and four others), said once in the log.
 
 `net` holds the seam: `NetTls` on a connect or a listen, a copy of it made at the request,
 the handshake as a state of the connection, and a filter between the socket and the
@@ -32,10 +45,20 @@ r.host = "example.com"; r.port = 443; r.tls = &tls;
 Handle h = net_connect(*io, r);
 ```
 
+**A tool with no engine** installs the backend itself: `net_tls_use(net_tls_os())`.
+
 ## Quick reference
 
-Header `korvid/net_tls/module.h`: `net_tls_module`, the engine module. Everything a caller
-names (`NetTls`, `NetTrust`, `NetIdentity`) is in [net](../net/README.md)'s `net.h`.
+Header `korvid/net_tls/module.h`:
+
+| name | kind | what |
+|---|---|---|
+| `net_tls_module` | module | its startup installs this OS's backend (`net_tls_use`) |
+| `net_tls_os()` | function | this OS's backend: OpenSSL on Linux; null where there is none yet |
+| `net_tls_library_names(ssl, crypto)` | function | tests: the library names `dlopen` is asked for, before the first load |
+
+Everything a caller names (`NetTls`, `NetTrust`, `NetIdentity`) is in
+[net](../net/README.md)'s `net.h`.
 
 ## Behaviour worth knowing
 
@@ -43,6 +66,13 @@ names (`NetTls`, `NetTrust`, `NetIdentity`) is in [net](../net/README.md)'s `net
   `Err::NoTls` with a log line naming `net_tls`. Nothing falls back to plain TCP.
 - **Verification cannot be turned off in ship.** `NetTrust::None` exists in dev and debug
   only, and warns on every connection.
+- **A failed check names itself at both ends**: the client's completion has `TlsExpired`,
+  `TlsName`, `TlsUntrusted` or `TlsProtocol`, and the listener counts a failed handshake
+  whose log line says the client refused its certificate (`TlsIdentity`, with OpenSSL's
+  "alert unknown ca" or "alert bad certificate").
+- **The name is always checked**: a host name against the certificate's names (and sent as
+  SNI), an address against its IP entries (and no SNI). `NetTls::server_name` checks
+  another name than the one connected to.
 - **Revocation is not checked yet**, on any OS (Net Slice 3, Decided 3). A check beside
   the connection, the default once built, comes after HTTP
   ([Revocation, later](../../docs/PRDs/Net-Slice-3-PRD.md#revocation-later)).
@@ -55,7 +85,8 @@ names (`NetTls`, `NetTrust`, `NetIdentity`) is in [net](../net/README.md)'s `net
 
 ## Seen in
 
-Nothing yet: no example asks for TLS.
+Nothing yet: no example asks for TLS. The module's tests talk to OpenSSL's own tools by hand
+(`KV_TLS_SERVER=port`, `KV_TLS_LISTEN=port`) and to `example.com` (`KV_NET_LIVE=1`).
 
 ## See also
 

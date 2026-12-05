@@ -1,8 +1,14 @@
 -- TLS for net's connections (docs/design/net.md, net slice 3): the OS's TLS behind the queue's
 -- stream, client and server. OpenSSL 3 found with dlopen on Linux, SChannel on Windows. A
 -- program that asks for TLS names this beside net; one that does not carries none of it
--- (net slice 3, Decided 1). Milestone 1 builds the seam in net; the backends come after.
+-- (net slice 3, Decided 1). The certificates its tests use are made by
+-- tests/data/make-certs.sh and checked in.
 module "net_tls" {
   deps          = { "core", "platform", "net" },
   engine_module = true,
+  test_files    = { "modules/net_tls/tests/data/root.pem", "modules/net_tls/tests/data/root2.pem",
+                    "modules/net_tls/tests/data/server.p12", "modules/net_tls/tests/data/server-chain.p12",
+                    "modules/net_tls/tests/data/server-rsa.p12", "modules/net_tls/tests/data/expired.p12",
+                    "modules/net_tls/tests/data/future.p12", "modules/net_tls/tests/data/other-name.p12",
+                    "modules/net_tls/tests/data/self.p12" },
 }

@@ -51,7 +51,10 @@ void          net_tls_config_free(NetTlsConfig* cfg);
 struct NetState;
 void* net_tls_context(NetState& s, NetTlsConfig* cfg, const NetTls** kept, const NetTlsBackend** backend, const char* what, i32* err);
 void  net_tls_contexts_free(NetState& s);
-constexpr u32 kNetTlsBuf = 16 * 1024 + 512;  // a record and its overhead, each way
+// Each way: at least TLS's largest record whole (2^14 of plaintext, 2,048 of expansion in
+// 1.2, a 5-byte header: 18,437), since a backend that decrypts in place (SChannel) needs one
+// in `cin` at once.
+constexpr u32 kNetTlsBuf = 18 * 1024 + 512;
 constexpr u32 kNetHandshakesAtOnce = 32;     // a listener's (Decided 6)
 
 // A listen as asked.

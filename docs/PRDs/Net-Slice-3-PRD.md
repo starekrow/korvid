@@ -1,6 +1,6 @@
 # Net Slice 3 — TLS, on Linux and Windows
 
-Dec 4, 2026 · reviewed Dec 4 (see [Decided](#decided)) · milestone 1 built on Linux Dec 4 (see Status)
+Dec 4, 2026 · reviewed Dec 4 (see [Decided](#decided)) · milestones 1 and 2 built on Linux Dec 4 (see Status)
 
 ## Goal and exit criteria
 
@@ -714,3 +714,70 @@ Linux, Dec 4.**
 - **Docs**: `net`'s page (TLS in How it works, Using it, the quick reference with
   `tls_backend.h`, Behaviour worth knowing), `platform`'s quick reference, a page for
   `net_tls`, `docs/tasks.md`, the design record's layer table and its Decided.
+
+**Milestone 2, OpenSSL, both ends (T2, T5, T6, T8): built on Linux, Dec 4.**
+
+- **The loader** (`net_tls`'s `src/linux/openssl.cc`): `libcrypto.so.3`, then `libssl.so.3`,
+  with `dlopen` at the first TLS context, on the net thread, marked as a blocking call
+  meant. 62 calls, each declared there and looked up once; the constants behind OpenSSL's
+  macros written out (`SSL_CTX_set_min_proto_version` is `SSL_CTX_ctrl` 123,
+  `SSL_set_tlsext_host_name` is `SSL_ctrl` 55, `SSL_CTX_add1_chain_cert` is 89). No OpenSSL
+  header on this machine, and none is needed. A load that fails is tried again at the next
+  context, so a test can rename the library away and back (`net_tls_library_names`). Not in
+  `platform` (the PRD's "one user, so it stays where it is used").
+- **Contexts**: TLS 1.2 the floor. `System` is OpenSSL's own paths when its file or directory
+  is there (this machine: `/usr/lib/ssl/cert.pem` and `/usr/lib/ssl/certs`), the environment's
+  when set, else the first distribution bundle that is (Decided 5); said once. `Only` is a
+  store of the given roots alone; `SystemAnd` adds them to the system's (built, since it is
+  the same path; tested in milestone 3). `None` in dev and debug: nothing verified, a
+  warning on every connection. A listener's identity from PKCS#12 with its chain.
+- **Refused, not ignored**: pins, `require_peer`, ALPN and a client's identity are milestone
+  3's, and a context that asks for one is `Err::NotSupported` with a log line saying so. A
+  listener with no identity is `Err::Invalid`; `Only` with no roots `Invalid`; roots that are
+  not PEM, or a PKCS#12 blob the password does not open, `Err::Malformed`.
+- **The filter**: two memory BIOs; the read BIO is fed while it holds less than 20 KiB, the
+  write BIO taken from while `cout` has room, and the holder's plaintext written while the
+  write BIO holds less than `cout` can take. `close_notify` is said sent only once the
+  write BIO is empty, so net never shuts the socket before it. The socket's end with no
+  `close_notify`, once everything before it is given out, is `TlsTruncated`.
+- **The name is always checked**: a host name with `SSL_set1_host` and sent as SNI; an
+  address (connected to by address, or a `server_name` that is one) against the
+  certificate's IP entries, no SNI.
+- **Errors**: a client's from `SSL_get_verify_result` (expired and not yet valid
+  `TlsExpired`; host and IP mismatch `TlsName`; the rest `TlsUntrusted`), else from OpenSSL's
+  error queue: the peer's alert about this end's certificate (bad, unsupported, revoked,
+  expired, unknown, unknown CA, access denied, certificate required) `TlsIdentity`,
+  anything else `TlsProtocol`. A log line in OpenSSL's words each time.
+- **Found while testing**: on the thread, a stream stopped at 16,384 bytes. The read BIO had
+  been held to 16 KiB, and a full record of 16 KiB of plaintext is larger than that as
+  ciphertext: OpenSSL waited for the rest of a record that was never fed. The toy filter's
+  records are 1 KB, so milestone 1 never saw it. The read BIO now takes 20 KiB, and
+  `kNetTlsBuf` (each of `cin` and `cout`) is 18.5 KiB, past TLS 1.2's largest record
+  (18,437 bytes), since SChannel decrypts in place and needs one whole in `cin`.
+  Milestone 1's 16.5 KiB is superseded.
+- **Tests** (`net_tls_tests`, thread and Inline, 157 checks): the library missing first,
+  `NoTls` with its name in the log, then found. Our client and our listener with
+  `server.p12` and the test root alone, by `localhost`, `127.0.0.1` and `::1`: TLS 1.3, the
+  cipher, the peer's certificate's hash (none for the server's view of a client), the
+  handle's `tls1.3`; 1 MB each way at once through 16 KiB queues, every byte checked,
+  neither queue past its limit; a shut read as the end at the other end, which still
+  answers; a close read as the end with no error. Through the intermediate, with RSA 2048,
+  and with `server_name` `other.test` at `127.0.0.1`. Each that must fail, failing by its
+  name, counted once by the listener and never seen by its owner: expired and not yet
+  valid `TlsExpired`, `other.test` at `localhost` and at `127.0.0.1` `TlsName`, self-signed,
+  the other root, and the system's roots `TlsUntrusted`. A plain client's HTTP request,
+  counted; a TLS client to a plain-text answer, `TlsProtocol`. Each refusal above. Every
+  `net` test unchanged (915 checks).
+- **By hand, against OpenSSL's own tools and a real host**: `KV_NET_LIVE=1`:
+  `example.com:443` by name with the system's roots, at `[2606:4700:10::6814:179a]`, TLS 1.3
+  `TLS_AES_256_GCM_SHA384`, lookup 6 ms, connect 30 ms, handshake 30 ms, `HTTP/1.1 200` to a
+  GET. `KV_TLS_SERVER`: our client to `openssl s_server -rev`, its line reversed, with 1.3
+  and with `-tls1_2` (`ECDHE-ECDSA-AES256-GCM-SHA384`). `KV_TLS_LISTEN`: `openssl s_client`
+  verifying our listener against the test root by name (1.3) and by address (`-tls1_2`), its
+  line echoed by `splice(c, c)`; `curl --cacert` verified it (`ssl_verify_result` 0), sent
+  its GET and was handed the GET back. On this machine a handshake between our two ends
+  over loopback is 0.5 to 1.3 ms.
+- **Verified**: every suite on linux-debug, linux-dev and linux-ship (`ninja -k 0`);
+  `--no-unity` in all three; `platform`, `net` and `net_tls` clean under `--sanitize thread`
+  and `--sanitize address,undefined` (OpenSSL is not instrumented; nothing was reported in
+  or around it). `net_tls_tests` three times in a row.

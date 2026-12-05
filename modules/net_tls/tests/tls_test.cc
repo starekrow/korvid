@@ -1,0 +1,462 @@
+// net_tls with OpenSSL (net slice 3, M2: T2, T5, T6, T8): our client and our listener over
+// loopback, with the certificates of tests/data (make-certs.sh). The handshake and its
+// info, bytes both ways, each end's close; the name checked against a host name and against
+// an address; each certificate that must fail failing by its own name; what a context
+// refuses. The library missing first, before anything loads it. Each on the thread and
+// Inline. KV_NET_LIVE=1 adds example.com:443 with the system's roots.
+#include "korvid/net_tls/module.h"
+#include "korvid/core/format.h"
+#include "korvid/core/kv_handle.h"
+#include "korvid/core/log.h"
+#include "korvid/core/memory.h"
+#include "korvid/core/os_error.h"
+#include "korvid/core/sha256.h"
+#include "korvid/core/test.h"
+#include "korvid/core/time.h"
+#include <stdlib.h>
+#include <string.h>
+
+namespace {
+
+using namespace kv;
+
+// A file of tests/data, whole.
+struct Data {
+    IoBytes b;
+    explicit Data(const char* name) {
+        char rel[128], path[1200];
+        format(rel, sizeof rel, "modules/net_tls/tests/data/%s", name);
+        test_source_path(path, sizeof path, rel);
+        if (!io_read_file(path, &b)) KV_ERROR("test", "no %s", path);
+    }
+    ~Data() { b.free(); }
+    Span<const u8> span() const { return Span<const u8>((const u8*)b.data, (u32)b.size); }
+};
+
+struct Env {
+    TestCtx&    c;
+    IoQueue     q;
+    const char* name;
+};
+
+bool wait_for(IoQueue& q, Handle h, IoCompletion* out, f64 seconds = 5.0) {
+    f64 end = time_now() + seconds;
+    while (q.is_pending(h) && time_now() < end) { q.pump(); time_sleep(0.0002); }
+    return q.take(h, out);
+}
+
+bool next_for(IoQueue& q, const void* owner, IoCompletion* out, f64 seconds = 5.0) {
+    f64 end = time_now() + seconds;
+    for (;;) {
+        q.pump();
+        if (q.completions(owner).len) {
+            *out = q.completions(owner)[0];
+            q.reap(out->request);
+            return true;
+        }
+        if (time_now() >= end) return false;
+        time_sleep(0.0002);
+    }
+}
+
+void pump_for(IoQueue& q, f64 seconds) {
+    f64 end = time_now() + seconds;
+    while (time_now() < end) { q.pump(); time_sleep(0.0005); }
+}
+
+// A TLS listener on loopback with the identity in `p12`: its handle and info.
+Handle listen_tls(Env& e, const char* p12, const void* owner, NetListenerInfo* info, u32 limit = 256 * 1024) {
+    Data id(p12);
+    NetTls tls;
+    tls.identity.pkcs12 = id.span();
+    tls.identity.password = "korvid-test";
+    NetListenRequest r;
+    r.tls = &tls;
+    r.owner = owner;
+    r.in_limit = r.out_limit = limit;
+    IoCompletion done;
+    Handle h = net_listen(e.q, r);
+    if (!wait_for(e.q, h, &done) || done.status != IoStatus::Done) {
+        KV_ERROR("test", "%s: listen with %s: %s", e.name, p12, os_error_text(done.error));
+        return Handle{};
+    }
+    net_listener_info(e.q, done.made, info);
+    return done.made;
+}
+
+// A connect with `tls`, by `host` (a name or a literal), to its end: the completion.
+IoCompletion connect_tls(Env& e, const char* host, u16 port, const NetTls& tls, u32 limit = 256 * 1024) {
+    NetConnectRequest r;
+    r.host = host;
+    r.port = port;
+    r.tls = &tls;
+    r.seconds = 5.0;
+    r.in_limit = r.out_limit = limit;
+    IoCompletion done{};
+    if (!wait_for(e.q, net_connect(e.q, r), &done)) done.status = IoStatus::Failed;
+    return done;
+}
+
+u32 read_n(IoQueue& q, Handle s, u8* out, u32 n, f64 seconds = 5.0, bool* end = nullptr) {
+    u32 got = 0;
+    f64 until = time_now() + seconds;
+    if (end) *end = false;
+    while (got < n && time_now() < until) {
+        q.pump();
+        i32 k = q.read(s, out + got, n - got);
+        if (k > 0) { got += (u32)k; continue; }
+        if (k < 0) { if (end) *end = true; break; }
+        time_sleep(0.0002);
+    }
+    return got;
+}
+
+bool reads_end(IoQueue& q, Handle s, f64 seconds = 5.0) {
+    u8 b;
+    bool end = false;
+    return read_n(q, s, &b, 1, seconds, &end) == 0 && end;
+}
+
+u8 pattern(u64 at) { return (u8)((at * 131) ^ (at >> 9) ^ 0x3c); }
+
+// The trust a test's client has: the test root alone.
+struct OnlyRoot {
+    Data   root{"root.pem"};
+    NetTls tls;
+    OnlyRoot() { tls.trust = NetTrust::Only; tls.roots = root.span(); }
+};
+
+// Our client and our listener, by a name and by each address: the handshake, its info,
+// 1 MB each way at once through 16 KiB queues, each end's close.
+void both_ends(Env& e) {
+    TestCtx& c = e.c;
+    int owner = 0;
+    NetListenerInfo li;
+    Handle l = listen_tls(e, "server.p12", &owner, &li, 16 * 1024);
+    KV_CHECK(c, !l.is_null());
+    OnlyRoot trust;
+    const char* hosts[] = {"localhost", "127.0.0.1", "::1"};
+    for (const char* host : hosts) {
+        IoCompletion done = connect_tls(e, host, li.port, trust.tls, 16 * 1024), arrived;
+        KV_CHECK(c, done.status == IoStatus::Done);
+        if (done.status != IoStatus::Done) { KV_ERROR("test", "%s: %s: %s", e.name, host, os_error_text(done.error)); continue; }
+        KV_CHECK(c, next_for(e.q, &owner, &arrived) && arrived.status == IoStatus::Done);
+        Handle a = done.made, b = arrived.made;
+        NetConnInfo ci, si;
+        KV_CHECK(c, net_conn_info(e.q, a, &ci) && ci.tls_version == 0x0304 && !strncmp(ci.cipher, "TLS_", 4));
+        u8 zero[32] = {};
+        KV_CHECK(c, memcmp(ci.peer_sha256, zero, 32) != 0);
+        KV_CHECK(c, net_conn_info(e.q, b, &si) && si.tls_version == 0x0304 && !memcmp(si.peer_sha256, zero, 32)); // no client certificate
+        KV_CHECK(c, !strcmp(ci.server_name, strcmp(host, "localhost") ? "" : "localhost"));
+        char desc[200];
+        kv_handle_describe(a.bits, desc, sizeof desc);
+        KV_CHECK(c, strstr(desc, "net tls1.3 ") != nullptr);
+        KV_INFO("test", "%s: %s: %s %s, the handshake %.1f ms", e.name, host, desc, ci.cipher, ci.handshake_seconds * 1000.0);
+
+        const u32 total = 1 << 20;
+        u8* got_a = (u8*)mem_alloc(total);
+        u8* got_b = (u8*)mem_alloc(total);
+        u32 sent_a = 0, sent_b = 0, recv_a = 0, recv_b = 0;
+        f64 until = time_now() + 20.0;
+        u8 chunk[3001];
+        while ((recv_a < total || recv_b < total) && time_now() < until) {
+            e.q.pump();
+            if (sent_a < total) {
+                u32 n = total - sent_a < sizeof chunk ? total - sent_a : (u32)sizeof chunk, room = e.q.room(a);
+                if (n > room) n = room;
+                for (u32 i = 0; i < n; ++i) chunk[i] = pattern(sent_a + i);
+                if (n && e.q.write(a, chunk, n)) sent_a += n;
+            }
+            if (sent_b < total) {
+                u32 n = total - sent_b < 999 ? total - sent_b : 999u, room = e.q.room(b);
+                if (n > room) n = room;
+                for (u32 i = 0; i < n; ++i) chunk[i] = pattern(sent_b + i + 5);
+                if (n && e.q.write(b, chunk, n)) sent_b += n;
+            }
+            i32 k = e.q.read(b, got_b + recv_b, total - recv_b);
+            if (k > 0) recv_b += (u32)k;
+            k = e.q.read(a, got_a + recv_a, total - recv_a);
+            if (k > 0) recv_a += (u32)k;
+        }
+        bool good = recv_a == total && recv_b == total;
+        for (u32 i = 0; good && i < total; ++i) good = got_b[i] == pattern(i) && got_a[i] == pattern(i + 5);
+        KV_CHECK(c, good);
+        if (!good) KV_ERROR("test", "%s: %s: a got %u, b got %u of %u", e.name, host, recv_a, recv_b, total);
+        IoStreamInfo ia;
+        KV_CHECK(c, e.q.stream_info(a, &ia) && ia.in_high <= 16 * 1024 && ia.out_high <= 16 * 1024);
+        mem_free(got_a);
+        mem_free(got_b);
+
+        e.q.shut_write(a); // close_notify: b's end, and b still answers
+        KV_CHECK(c, reads_end(e.q, b));
+        KV_CHECK(c, e.q.write(b, "late", 4));
+        u8 four[4];
+        KV_CHECK(c, read_n(e.q, a, four, 4) == 4 && !memcmp(four, "late", 4));
+        e.q.close(b); // what is queued, then close_notify: a's end, and no error
+        KV_CHECK(c, reads_end(e.q, a));
+        IoStreamInfo after;
+        KV_CHECK(c, e.q.stream_info(a, &after) && after.error == 0);
+        e.q.close(a);
+    }
+    net_close_listener(e.q, l);
+}
+
+// Through the intermediate, and with an RSA key: both verify against the root alone. A
+// server_name of the caller's: SNI and the check are that name, not the address's.
+void other_servers(Env& e) {
+    TestCtx& c = e.c;
+    OnlyRoot trust;
+    const char* ok[] = {"server-chain.p12", "server-rsa.p12"};
+    for (const char* p12 : ok) {
+        int owner = 0;
+        NetListenerInfo li;
+        Handle l = listen_tls(e, p12, &owner, &li);
+        IoCompletion done = connect_tls(e, "localhost", li.port, trust.tls), arrived;
+        KV_CHECK(c, done.status == IoStatus::Done);
+        if (done.status != IoStatus::Done) KV_ERROR("test", "%s: %s: %s", e.name, p12, os_error_text(done.error));
+        else {
+            KV_CHECK(c, next_for(e.q, &owner, &arrived) && arrived.status == IoStatus::Done);
+            e.q.close(done.made);
+            e.q.close(arrived.made);
+        }
+        net_close_listener(e.q, l);
+    }
+    int owner = 0;
+    NetListenerInfo li;
+    Handle l = listen_tls(e, "other-name.p12", &owner, &li);
+    NetTls named = trust.tls;
+    named.server_name = "other.test";
+    IoCompletion done = connect_tls(e, "127.0.0.1", li.port, named), arrived;
+    KV_CHECK(c, done.status == IoStatus::Done);
+    NetConnInfo ci;
+    KV_CHECK(c, done.status == IoStatus::Done && net_conn_info(e.q, done.made, &ci) && !strcmp(ci.server_name, "other.test"));
+    if (done.status == IoStatus::Done) {
+        KV_CHECK(c, next_for(e.q, &owner, &arrived));
+        e.q.close(done.made);
+        e.q.close(arrived.made);
+    }
+    net_close_listener(e.q, l);
+}
+
+// Each certificate that must fail, failing by its name; the listener counts each, and
+// nothing reaches its owner.
+void failures(Env& e) {
+    TestCtx& c = e.c;
+    OnlyRoot trust;
+    Data root2("root2.pem");
+    NetTls wrong_root;
+    wrong_root.trust = NetTrust::Only;
+    wrong_root.roots = root2.span();
+    NetTls system; // the test root is in no system's store
+    struct Case { const char* p12; const char* host; const NetTls* tls; i32 want; } cases[] = {
+        {"expired.p12", "localhost", &trust.tls, Err::TlsExpired},
+        {"future.p12", "localhost", &trust.tls, Err::TlsExpired},
+        {"other-name.p12", "localhost", &trust.tls, Err::TlsName},
+        {"other-name.p12", "127.0.0.1", &trust.tls, Err::TlsName},
+        {"self.p12", "localhost", &trust.tls, Err::TlsUntrusted},
+        {"server.p12", "localhost", &wrong_root, Err::TlsUntrusted},
+        {"server.p12", "localhost", &system, Err::TlsUntrusted},
+    };
+    for (const Case& k : cases) {
+        int owner = 0;
+        NetListenerInfo li;
+        Handle l = listen_tls(e, k.p12, &owner, &li);
+        IoCompletion done = connect_tls(e, k.host, li.port, *k.tls), x;
+        KV_CHECK(c, done.status == IoStatus::Failed && done.error == k.want);
+        if (done.error != k.want)
+            KV_ERROR("test", "%s: %s at %s: %s, wanted %s", e.name, k.p12, k.host, os_error_name(done.error), os_error_name(k.want));
+        pump_for(e.q, 0.05);
+        net_listener_info(e.q, l, &li);
+        KV_CHECK(c, li.handshakes_failed == 1 && li.accepted == 0 && !next_for(e.q, &owner, &x, 0.05));
+        net_close_listener(e.q, l);
+    }
+
+    // Not TLS at either end: a plain client sending something else, and a TLS client to a
+    // listener that answers in plain text.
+    int owner = 0;
+    NetListenerInfo li;
+    Handle l = listen_tls(e, "server.p12", &owner, &li);
+    NetSocket plain;
+    i32 err = 0;
+    KV_CHECK(c, net_connect_now(net_addr_loopback(NetFamily::V4, li.port), &plain, 2.0, &err) && plain.write_now("GET / HTTP/1.1\r\n\r\n", 18, 2.0));
+    pump_for(e.q, 0.1);
+    net_listener_info(e.q, l, &li);
+    KV_CHECK(c, li.handshakes_failed == 1);
+    u8 b[64];
+    KV_CHECK(c, plain.read(b, sizeof b, 2.0) != 0); // an alert, or the end: never a stream
+    plain.close();
+    net_close_listener(e.q, l);
+
+    NetListener text;
+    KV_CHECK(c, text.open(net_addr_loopback(NetFamily::V4, 0), &err));
+    NetConnectRequest r;
+    r.to = net_addr_loopback(NetFamily::V4, text.port);
+    r.tls = &trust.tls;
+    Handle h = net_connect(e.q, r);
+    NetSocket in;
+    f64 until = time_now() + 2.0;
+    while (!in.is_open() && time_now() < until) {
+        e.q.pump();
+        Handle fd = text.accept(nullptr);
+        if (os_handle_open(fd)) in.adopt(fd);
+    }
+    KV_CHECK(c, in.is_open() && in.write_now("HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n", 47, 2.0));
+    IoCompletion done;
+    KV_CHECK(c, wait_for(e.q, h, &done) && done.status == IoStatus::Failed && done.error == Err::TlsProtocol);
+    in.close();
+    text.close();
+}
+
+// What a context refuses, at the request's completion.
+void refusals(Env& e) {
+    TestCtx& c = e.c;
+    IoCompletion done;
+    NetTls bare; // a listener with no identity
+    NetListenRequest lr;
+    lr.tls = &bare;
+    KV_CHECK(c, wait_for(e.q, net_listen(e.q, lr), &done) && done.status == IoStatus::Failed && done.error == Err::Invalid);
+    NetTls only; // Only with no roots trusts nothing
+    only.trust = NetTrust::Only;
+    KV_CHECK(c, connect_tls(e, "127.0.0.1", 9, only).error == Err::Invalid);
+    NetTls junk;
+    junk.trust = NetTrust::Only;
+    static const u8 not_pem[] = "-----BEGIN NOTHING-----\n";
+    junk.roots = Span<const u8>(not_pem, sizeof not_pem - 1);
+    KV_CHECK(c, connect_tls(e, "127.0.0.1", 9, junk).error == Err::Malformed);
+    Data id("server.p12");
+    NetTls badpass;
+    badpass.identity.pkcs12 = id.span();
+    badpass.identity.password = "not it";
+    lr.tls = &badpass;
+    KV_CHECK(c, wait_for(e.q, net_listen(e.q, lr), &done) && done.status == IoStatus::Failed && done.error == Err::Malformed);
+    NetTls pinned; // milestone 3's, refused until then
+    static const u8 pin[32] = {};
+    pinned.pins = Span<const u8>(pin, 32);
+    KV_CHECK(c, connect_tls(e, "127.0.0.1", 9, pinned).error == Err::NotSupported);
+}
+
+void run(TestCtx& c, NetBackend backend) {
+    Env e{c, IoQueue{}, backend == NetBackend::Inline ? "inline" : "thread"};
+    c.begin(backend == NetBackend::Inline ? "net_tls, inline" : "net_tls, thread");
+    KV_CHECK(c, e.q.init(mem_general(), 16, IoBackend::Sync) && net_attach(e.q, nullptr, 64, backend));
+    both_ends(e);
+    other_servers(e);
+    failures(e);
+    refusals(e);
+    NetStats st;
+    KV_CHECK(c, net_stats(e.q, &st) && st.handshakes >= 10 && st.handshakes_failed >= 15);
+    e.q.free();
+}
+
+} // namespace
+
+void test_tls(TestCtx& c) {
+    c.begin("net_tls");
+    if (!net_tls_os()) { KV_INFO("test", "net_tls: no backend on this OS yet (SChannel is net slice 3's milestone 6)"); return; }
+    KV_CHECK(c, !strcmp(net_tls_os()->name, "openssl"));
+    net_tls_use(net_tls_os());
+
+    // The library missing: NoTls at the completion, and a log line naming it. Then found.
+    {
+        net_tls_library_names("libssl-not-here.so.3", "libcrypto-not-here.so.3");
+        IoQueue q;
+        KV_CHECK(c, q.init(mem_general(), 16, IoBackend::Sync) && net_attach(q, nullptr));
+        NetTls tls;
+        NetConnectRequest r;
+        r.to = net_addr_loopback(NetFamily::V4, 9);
+        r.tls = &tls;
+        IoCompletion done;
+        KV_CHECK(c, wait_for(q, net_connect(q, r), &done) && done.status == IoStatus::Failed && done.error == Err::NoTls);
+        q.free();
+        net_tls_library_names(nullptr, nullptr);
+    }
+
+    run(c, NetBackend::Thread);
+    run(c, NetBackend::Inline);
+
+    // By hand (KV_NET_LIVE=1): a real host, by name, with the system's roots.
+    if (const char* live = getenv("KV_NET_LIVE"); live && *live == '1') {
+        IoQueue q;
+        KV_CHECK(c, q.init(mem_general(), 16, IoBackend::Sync) && net_attach(q, nullptr));
+        NetTls tls;
+        NetConnectRequest r;
+        r.host = "example.com";
+        r.port = 443;
+        r.tls = &tls;
+        r.seconds = 10.0;
+        IoCompletion done;
+        if (wait_for(q, net_connect(q, r), &done, 12.0) && done.status == IoStatus::Done) {
+            NetConnInfo info;
+            net_conn_info(q, done.made, &info);
+            char addr[kNetAddrText], fp[65];
+            net_addr_format(info.peer, addr, sizeof addr);
+            sha256_hex(info.peer_sha256, fp);
+            const char* req = "GET / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n";
+            q.write(done.made, req, (u32)strlen(req));
+            u8 head[16] = {};
+            u32 n = read_n(q, done.made, head, 12, 10.0);
+            KV_INFO("test", "live: example.com:443 at %s: TLS 1.%u %s, lookup %.0f ms, connect %.0f ms, handshake %.0f ms; certificate %.16s...; \"%.12s\"",
+                    addr, info.tls_version - 0x0301, info.cipher, info.lookup_seconds * 1e3, info.connect_seconds * 1e3,
+                    info.handshake_seconds * 1e3, fp, n ? (const char*)head : "");
+            KV_CHECK(c, n == 12 && !memcmp(head, "HTTP/1.1 ", 9));
+            q.close(done.made);
+        } else KV_INFO("test", "live: example.com:443: %s (offline?)", os_error_text(done.error));
+        q.free();
+    }
+
+    // By hand, against OpenSSL's own tools. KV_TLS_SERVER=port: our client to
+    //   openssl s_server -accept port -cert server.pem -key server.key -rev -tls1_3
+    // checked by its reversed line. KV_TLS_LISTEN=port: our listener with server.p12 for 15 s,
+    // each connection echoed by splice(c, c), for openssl s_client and curl.
+    if (const char* port = getenv("KV_TLS_SERVER")) {
+        Env e{c, IoQueue{}, "s_server"};
+        KV_CHECK(c, e.q.init(mem_general(), 16, IoBackend::Sync) && net_attach(e.q, nullptr));
+        OnlyRoot trust;
+        IoCompletion done = connect_tls(e, "localhost", (u16)atoi(port), trust.tls);
+        KV_CHECK(c, done.status == IoStatus::Done);
+        if (done.status == IoStatus::Done) {
+            NetConnInfo info;
+            net_conn_info(e.q, done.made, &info);
+            e.q.write(done.made, "hello korvid\n", 13);
+            u8 back[64] = {};
+            u32 n = read_n(e.q, done.made, back, 13, 5.0);
+            KV_INFO("test", "s_server: TLS 1.%u %s, answered \"%.*s\"", info.tls_version - 0x0301, info.cipher, n ? (int)n - 1 : 0, (const char*)back);
+            KV_CHECK(c, n == 13 && !memcmp(back, "divrok olleh\n", 13));
+            e.q.close(done.made);
+        } else KV_ERROR("test", "s_server at %s: %s", port, os_error_text(done.error));
+        e.q.free();
+    }
+    if (const char* port = getenv("KV_TLS_LISTEN")) {
+        Env e{c, IoQueue{}, "listen"};
+        KV_CHECK(c, e.q.init(mem_general(), 16, IoBackend::Sync) && net_attach(e.q, nullptr));
+        Data id("server.p12");
+        NetTls tls;
+        tls.identity.pkcs12 = id.span();
+        tls.identity.password = "korvid-test";
+        int owner = 0;
+        NetListenRequest r;
+        r.port = (u16)atoi(port);
+        r.tls = &tls;
+        r.owner = &owner;
+        IoCompletion done;
+        KV_CHECK(c, wait_for(e.q, net_listen(e.q, r), &done) && done.status == IoStatus::Done);
+        KV_INFO("test", "listening with TLS on port %s for 15 s: each connection echoed", port);
+        f64 until = time_now() + 15.0;
+        while (time_now() < until) {
+            IoCompletion k;
+            if (!next_for(e.q, &owner, &k, until - time_now())) break;
+            if (k.made.is_null() || k.status != IoStatus::Done) continue; // a splice's end
+            NetConnInfo info;
+            net_conn_info(e.q, k.made, &info);
+            char addr[kNetAddrText];
+            net_addr_format(info.peer, addr, sizeof addr);
+            KV_INFO("test", "listen: %s: TLS 1.%u %s", addr, info.tls_version - 0x0301, info.cipher);
+            IoSpliceRequest sp;
+            sp.from = sp.to = k.made;
+            sp.owner = &owner;
+            e.q.splice(sp);
+        }
+        e.q.free();
+    }
+    net_tls_use(nullptr);
+}
