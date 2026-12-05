@@ -15,12 +15,43 @@
 #include "korvid/core/sha256.h"
 #include "korvid/core/test.h"
 #include "korvid/core/time.h"
+#include "korvid/core/os_thread.h"
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 namespace {
 
 using namespace kv;
+
+// A watchdog: where the main thread is, and when it last moved. A run that stops moving for
+// 20 s says where it stopped and what the net threads were doing, and exits: a hang with
+// nothing to attach to (ptrace is closed on the development machine) still says its piece.
+const char* g_where = "start";
+u64         g_case = 0;
+u64         g_moved = 0;     // atomic: bumped at each mark
+IoQueue*    g_queue = nullptr;
+u32         g_watch_stop = 0; // atomic
+void mark(const char* where, u64 n = 0) { g_where = where; g_case = n; atomic_add_fetch(&g_moved, (u64)1, MO_RELAXED); }
+
+void watchdog(void*) {
+    u64 last = 0;
+    f64 since = time_now();
+    while (!atomic_load(&g_watch_stop, MO_ACQUIRE)) {
+        time_sleep(0.25);
+        u64 now_moved = atomic_load(&g_moved, MO_RELAXED);
+        if (now_moved != last) { last = now_moved; since = time_now(); continue; }
+        if (time_now() - since < 20.0) continue;
+        KV_ERROR("test", "WATCHDOG: no progress for 20 s at \"%s\" (case %llu)", g_where, (unsigned long long)g_case);
+        NetStats st;
+        if (g_queue && net_stats(*g_queue, &st))
+            KV_ERROR("test", "WATCHDOG: net thread %s, %llu passes, %llu sleeps, %llu main wakes; handshake thread %s, %llu passes; %llu open, %llu handshakes, %llu failed; queue pending %u",
+                     st.thread ? "running" : "not started", (unsigned long long)st.passes, (unsigned long long)st.sleeps, (unsigned long long)st.main_wakes,
+                     st.handshake_thread ? "running" : "not started", (unsigned long long)st.hs_passes, (unsigned long long)st.conns_open,
+                     (unsigned long long)st.handshakes, (unsigned long long)st.handshakes_failed, g_queue->pending());
+        _exit(3);
+    }
+}
 
 // A file of tests/data, whole.
 struct Data {
@@ -472,6 +503,7 @@ struct Echo {
     u16    port = 0;
     int    owner = 0;
     u32    taken = 0;
+    Handle last;        // the last stream it took, for a report
     bool start(Env& e, const char* p12 = "server.p12") {
         NetListenerInfo li;
         l = listen_tls(e, p12, &owner, &li);
@@ -487,7 +519,8 @@ struct Echo {
             IoSpliceRequest sp;
             sp.from = sp.to = k.made;
             sp.owner = &owner;
-            if (!e.q.splice(sp).is_null()) ++taken;
+            if (!e.q.splice(sp).is_null()) { ++taken; last = k.made; }
+            else KV_ERROR("test", "%s: the echo's splice was refused", e.name);
         }
     }
 };
@@ -606,6 +639,55 @@ void splice_both_ways(Env& e) {
     }
 }
 
+// A TLS echo by splice(c, c), many rounds of 16 KB at once: sending the echo also reads and
+// decrypts what came meanwhile, into the splice's own source; a run that stopped there left
+// it unmoved for good (found in M5's hunt for a rare hang). Each round trip has a deadline.
+void echo_round_trips(Env& e) {
+    TestCtx& c = e.c;
+    Echo echo;
+    KV_CHECK(c, echo.start(e));
+    OnlyRoot trust;
+    NetConnectRequest r;
+    r.host = "localhost";
+    r.port = echo.port;
+    r.tls = &trust.tls;
+    Handle h = net_connect(e.q, r);
+    f64 until = time_now() + 5.0;
+    while (e.q.is_pending(h) && time_now() < until) { echo.tend(e); time_sleep(0.0002); }
+    IoCompletion done;
+    KV_CHECK(c, e.q.take(h, &done) && done.status == IoStatus::Done);
+    if (done.status != IoStatus::Done) return;
+    // Rounds of 16 KB written at once, several records arriving while the echo sends.
+    static u8 msg[16384], back[16384];
+    u32 trips = 0;
+    const u32 kTrips = 600;
+    for (; trips < kTrips; ++trips) {
+        for (u32 i = 0; i < sizeof msg; ++i) msg[i] = pattern(trips * 7 + i);
+        until = time_now() + 2.0;
+        u32 put = 0, got = 0;
+        while (got < sizeof back && time_now() < until) {
+            echo.tend(e);
+            if (put < sizeof msg) {
+                u32 n = sizeof msg - put, room = e.q.room(done.made);
+                if (n > room) n = room;
+                if (n && e.q.write(done.made, msg + put, n)) put += n;
+            }
+            i32 k = e.q.read(done.made, back + got, sizeof back - got);
+            if (k < 0) break;
+            got += (u32)k;
+        }
+        if (got != sizeof back || memcmp(back, msg, sizeof msg) != 0) {
+            KV_ERROR("test", "%s: echo round %u: %u of %u back", e.name, trips, got, (u32)sizeof back);
+            break;
+        }
+    }
+    KV_CHECK(c, trips == kTrips);
+    e.q.close(done.made);
+    echo.tend(e);
+    net_close_listener(e.q, echo.l);
+    pump_for(e.q, 0.05);
+}
+
 // The blocking twin (T5): net_connect_now with `tls`, its handshake on this thread, its
 // records through the backend on every read and write. Only with the thread: the listener's
 // handshake is the net thread's while this one waits.
@@ -622,15 +704,33 @@ void twin(Env& e) {
     KV_CHECK(c, s.tls && info.tls_version == 0x0304 && !strcmp(info.server_name, "localhost") && info.handshake_seconds > 0.0);
     u8 out[16384], in[16384];
     bool same = true;
-    for (u32 round = 0; round < 32 && same; ++round) {
+    // 1,000 rounds: the twin writes from this thread while the net thread runs the echo's
+    // splice, so records land mid-send; a splice that stopped there was M5's rare hang.
+    for (u32 round = 0; round < 1000 && same; ++round) {
         for (u32 i = 0; i < sizeof out; ++i) out[i] = pattern(round * sizeof out + i);
         u32 off = 0;
         KV_CHECK(c, s.write_now(out, sizeof out, 5.0));
-        while (off < sizeof in) {
+        f64 give_up = time_now() + 10.0;
+        while (off < sizeof in && time_now() < give_up) {
             echo.tend(e);
             i32 k = s.read(in + off, sizeof in - off, 0.002);
             if (k < 0) break;
             off += (u32)k;
+        }
+        if (off < sizeof in) {
+            NetListenerInfo li;
+            net_listener_info(e.q, echo.l, &li);
+            NetStats st;
+            net_stats(e.q, &st);
+            IoStreamInfo es{};
+            bool known = !echo.last.is_null() && e.q.stream_info(echo.last, &es);
+            KV_ERROR("test", "twin: round %u: %u of %u back in 10 s; the echo took %u; its listener: %llu accepted, %u waiting, %u handshaking, %llu failed; "
+                             "the twin: open %d ended %d error %s; net: %llu open, queue pending %u, %llu tls steps",
+                     round, off, (u32)sizeof in, echo.taken, (unsigned long long)li.accepted, li.waiting, li.handshaking, (unsigned long long)li.handshakes_failed,
+                     (int)s.is_open(), (int)s.ended(), os_error_name(s.error()), (unsigned long long)st.conns_open, e.q.pending(), (unsigned long long)st.tls_steps);
+            KV_ERROR("test", "twin: the echo's stream %s: bytes in %llu out %llu, in_queued %u (cap %u) out_queued %u (cap %u), ended %d closed %d shut %d error %s",
+                     known ? "live" : "unknown", (unsigned long long)es.bytes_in, (unsigned long long)es.bytes_out, es.in_queued, es.in_cap, es.out_queued, es.out_cap,
+                     (int)es.ended, (int)es.closed, (int)es.shut, os_error_name(es.error));
         }
         same = off == sizeof in && !memcmp(in, out, sizeof in);
     }
@@ -671,13 +771,14 @@ struct FaultCase {
     Fault  how = Fault::Wrong;
     i32    error = 0;
     u64    moved = 0;   // what the relay carried
+    char   why[160] = {}; // for a Wrong: which end, what it had
 };
 
 // One connection through a relay with `faults`: the client sends its three records, the
 // listener sends its three and shuts, the client reads to the end. Every byte that arrives
 // at either end is checked against what was sent.
 FaultCase through_relay(Env& e, Handle listener, u16 port, const void* owner, const NetTls& trust, const NetPeerFaults& faults) {
-    (void)listener;
+    mark(faults.flip_at ? "a flip: starting" : faults.cut_after ? "a cut: starting" : "a clean run: starting", faults.flip_at ? faults.flip_at : faults.cut_after);
     FaultCase out;
     NetPeerStep steps[1] = {peer_relay(net_addr_loopback(NetFamily::V4, port))};
     NetPeer relay;
@@ -688,9 +789,10 @@ FaultCase through_relay(Env& e, Handle listener, u16 port, const void* owner, co
     r.tls = &trust;
     r.seconds = 0.5;
     Handle h = net_connect(e.q, r);
+    mark("a fault case: connecting and reading", g_case);
     Handle server;
     u32 server_got = 0, client_got = 0;
-    bool wrong = false, client_end = false, wrote = false;
+    bool wrong = false, client_end = false, wrote = false, wrong_server = false, wrong_client = false;
     i32 client_err = 0;
     f64 until = time_now() + 1.5;
     IoCompletion done{};
@@ -728,23 +830,34 @@ FaultCase through_relay(Env& e, Handle listener, u16 port, const void* owner, co
         }
         if (!server.is_null()) {
             i32 k = e.q.read(server, buf, sizeof buf);
-            for (i32 i = 0; i < k; ++i) wrong = wrong || buf[i] != pattern(server_got + (u32)i);
+            for (i32 i = 0; i < k; ++i) wrong_server = wrong_server || buf[i] != pattern(server_got + (u32)i);
+            wrong = wrong || wrong_server;
             if (k > 0) server_got += (u32)k;
         }
         if (connected && !client_end) {
             i32 k = e.q.read(done.made, buf, sizeof buf);
-            for (i32 i = 0; i < k; ++i) wrong = wrong || buf[i] != pattern(client_got + (u32)i + 9);
+            for (i32 i = 0; i < k; ++i) wrong_client = wrong_client || buf[i] != pattern(client_got + (u32)i + 9);
+            wrong = wrong || wrong_client;
             if (k > 0) client_got += (u32)k;
             if (k < 0) {
                 client_end = true;
                 IoStreamInfo si;
-                e.q.stream_info(done.made, &si);
+                bool known = e.q.stream_info(done.made, &si);
                 client_err = si.error;
+                if (client_got < kRecordsTotal && !client_err) {
+                    IoStreamInfo sv{};
+                    bool sknown = !server.is_null() && e.q.stream_info(server, &sv);
+                    KV_ERROR("test", "the client's end: handle %s, ended %d closed %d shut %d error %s in_queued %u bytes_in %llu; the server's: %s ended %d closed %d shut %d error %s out_queued %u bytes_out %llu refused %llu",
+                             known ? "live" : "STALE", si.ended, si.closed, si.shut, os_error_name(si.error), si.in_queued, (unsigned long long)si.bytes_in,
+                             server.is_null() ? "none yet" : sknown ? "live" : "STALE", sv.ended, sv.closed, sv.shut, os_error_name(sv.error), sv.out_queued,
+                             (unsigned long long)sv.bytes_out, (unsigned long long)sv.refused);
+                }
                 break;
             }
         }
         time_sleep(0.0001);
     }
+    mark("a fault case: winding up", g_case);
     if (!completed) {
         e.q.cancel(h);
         wait_for(e.q, h, &done, 1.0);
@@ -757,12 +870,31 @@ FaultCase through_relay(Env& e, Handle listener, u16 port, const void* owner, co
         e.q.close(done.made);
     }
     if (wrong) out.how = Fault::Wrong;
+    if (out.how == Fault::Wrong)
+        format(out.why, sizeof out.why, "%s; the client had %u of %u and %s; the server had %u", wrong_server ? "wrong bytes at the server" : wrong_client ? "wrong bytes at the client" : "an end in order too soon",
+               client_got, kRecordsTotal, client_end ? (client_err ? os_error_name(client_err) : "the end in order") : "no end", server_got);
     if (!server.is_null()) e.q.close(server);
     // Inline closes at a pump: the relay sees both ends go only while this pumps.
     f64 wind = time_now() + 2.0;
     while (!atomic_load(&relay.done, MO_ACQUIRE) && time_now() < wind) { e.q.pump(); time_sleep(0.0001); }
     out.moved = atomic_load(&relay.received, MO_RELAXED) + atomic_load(&relay.sent, MO_RELAXED);
+    mark("a fault case: the relay's finish", g_case);
     relay.finish(2.0);
+    mark("a fault case: the listener's side", g_case);
+    // This case's listener side, to its end: a handshake still running on its own thread
+    // (Decided 9) ends, its arrival is closed here, and none crosses into the next case.
+    NetListenerInfo li;
+    wind = time_now() + 2.0;
+    for (;;) {
+        e.q.pump();
+        while (e.q.completions(owner).len) {
+            IoCompletion k = e.q.completions(owner)[0];
+            e.q.reap(k.request);
+            if (!k.made.is_null()) e.q.close(k.made);
+        }
+        if (!net_listener_info(e.q, listener, &li) || (!li.handshaking && !li.waiting) || time_now() >= wind) break;
+        time_sleep(0.0001);
+    }
     return out;
 }
 
@@ -806,7 +938,7 @@ void every_cut_and_flip(Env& e, u32 stride) {
             for (Tally& t : errors[kind]) {
                 if (k.error && (t.err == k.error || !t.err)) { t.err = k.error; ++t.n; break; }
             }
-            if (k.how == Fault::Wrong) KV_ERROR("test", "%s: %s at byte %llu: other bytes than were sent", e.name, kind ? "a flip" : "a cut", (unsigned long long)n);
+            if (k.how == Fault::Wrong) KV_ERROR("test", "%s: %s at byte %llu: other bytes than were sent (%s)", e.name, kind ? "a flip" : "a cut", (unsigned long long)n, k.why);
             KV_CHECK(c, k.how != Fault::Wrong);
         }
     }
@@ -874,22 +1006,28 @@ void refusals(Env& e) {
 
 void run(TestCtx& c, NetBackend backend) {
     Env e{c, IoQueue{}, backend == NetBackend::Inline ? "inline" : "thread"};
+    g_queue = &e.q;
     c.begin(backend == NetBackend::Inline ? "net_tls, inline" : "net_tls, thread");
     KV_CHECK(c, e.q.init(mem_general(), 16, IoBackend::Sync) && net_attach(e.q, nullptr, 64, backend));
-    both_ends(e);
-    other_servers(e);
-    failures(e);
-    trust_and_identity(e);
-    splice_both_ways(e);
+    mark("both ends"); both_ends(e);
+    mark("other servers"); other_servers(e);
+    mark("failures"); failures(e);
+    mark("trust and identity"); trust_and_identity(e);
+    mark("splice"); splice_both_ways(e);
     {
         const char* stride = getenv("KV_TLS_FAULT_STRIDE");
         every_cut_and_flip(e, stride ? (u32)atoi(stride) : backend == NetBackend::Thread ? 1u : 7u);
     }
+    mark("echo round trips"); echo_round_trips(e);
+    mark("twin");
     if (backend == NetBackend::Thread) twin(e);
+    mark("refusals");
     refusals(e);
+    mark("run's end");
     NetStats st;
     KV_CHECK(c, net_stats(e.q, &st) && st.handshakes >= 20 && st.handshakes_failed >= 20);
     if (backend == NetBackend::Thread) KV_CHECK(c, st.tls_steps > 0 && st.tls_steps_elsewhere == 0); // M1: TLS is the thread's alone
+    g_queue = nullptr;
     e.q.free();
 }
 
@@ -940,8 +1078,12 @@ void test_tls(TestCtx& c) {
         }
     }
 
+    OsThread dog;
+    os_thread_start(&dog, watchdog, nullptr);
     run(c, NetBackend::Thread);
     run(c, NetBackend::Inline);
+    atomic_store(&g_watch_stop, 1u, MO_RELEASE);
+    os_thread_join(&dog);
 
     // By hand (KV_NET_LIVE=1): a real host, by name, with the system's roots.
     if (const char* live = getenv("KV_NET_LIVE"); live && *live == '1') {

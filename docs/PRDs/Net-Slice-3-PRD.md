@@ -1,6 +1,6 @@
 # Net Slice 3 — TLS, on Linux and Windows
 
-Dec 4, 2026 · reviewed Dec 4 (see [Decided](#decided)) · milestones 1 to 5 built on Linux Dec 4; milestone 5's burst number sends the slice back to review (see Status)
+Dec 4, 2026 · reviewed Dec 4 (see [Decided](#decided)) · milestones 1 to 5 built on Linux Dec 4; milestone 5's review decided a handshake thread (Decided 9), built Dec 4 (see Status)
 
 ## Goal and exit criteria
 
@@ -542,6 +542,15 @@ Dec 4, 2026, by the owner, on the first read. Each was proposed by the draft.
 8. **Windows 10 is TLS 1.2 only**, as SChannel is there; the switch exists to test that
    path on Windows 11. Not run on a Windows 10 machine, as with the catch-up's wait.
 
+Dec 4, 2026, by the owner, at milestone 5's review:
+
+9. **A second thread for handshakes.** A connection's handshake runs on a thread of its
+   own, started at the first TLS connection; the net thread hands it a connection whose
+   socket is up and takes it back when the handshake has ended, to complete it and serve
+   its stream. A burst of handshakes no longer holds the net thread. Inline does all of it
+   at the pump, as before. Not decided here: a byte budget a pass for a TLS stream's own
+   long passes, and `net`'s 17 KB against the CLI's move.
+
 ## Revocation, later
 
 Dec 4, 2026, from the owner's idea on a second read of Decided 3. Not built in this slice:
@@ -958,3 +967,72 @@ sends the slice back to review before milestone 6.**
   for the filter, as splice has its one queue a pass.
 - And, apart from the burst: `net`'s 17 KB in every program that links it, against the
   CLI's move.
+
+**After milestone 5's review: handshakes on a thread of their own (Decided 9), built on
+Linux, Dec 4.**
+
+- **The thread** (`net`'s `conn.cc`): started at the first TLS connection while the net
+  thread runs, a `NetWaker` and a wait of its own on its handshaking sockets and their
+  deadlines. The net thread hands it a connection once its socket is up (a client's after
+  the race, a listener's after the accept) and takes it back when the handshake has ended,
+  up or failed, through two lists under a lock and each thread's wake. A connection in its
+  hands is in none of the net thread's lists, and the net thread touches nothing of it but
+  `abandon` (a cancel, the listener's close, a stop) and `hs_listener`; given up on, it is
+  freed when it comes back. The handshake is split in two: `hs_step`, on whichever thread
+  has the connection, which posts nothing; and `hs_finish`, on the net thread, which
+  completes the connect or posts the arrival, counts and logs. `tls_serve` no longer writes
+  the net thread's pass flags itself: the wake and "serve again" are its caller's. Inline
+  does it all at the pump, as before; a thread that would not start leaves the handshakes on
+  the net thread, with a warning.
+- **Sessions start on the handshake thread too**: `tls_start` (`SSL_new`, the BIOs, the
+  ciphertext buffers) is the handshake's first step, not the connect's or the accept's;
+  `tls_server` says which end, since the handshake thread must not read `hs_listener`,
+  which a listener's close changes.
+- **Visible**: `NetStats` gains `handshake_thread`, `hs_passes`, `hs_busy_seconds`,
+  `hs_longest_pass`; `/net/stats` a line for the thread. M1 holds: the thread marks itself
+  one of net's own, and `tls_steps_elsewhere` stays 0.
+- **Measured** (`tls burst`, dev, 4 s, the laptop at a load average of 5 to 6): in direct mode
+  the stream keeps **79 to 84%** of its rate alone beside bursts of 64 handshakes (it was 15
+  to 27%), at 1,050 to 1,120 handshakes a second; in engine mode 105%, frame p99 under a
+  microsecond. The handshake thread's longest pass is 18 to 27 ms, a burst's 64 at both
+  ends, and holds no stream up. The net thread's longest passes in a burst are 4 to 6 ms of
+  connection churn (64 connects, 64 accepts, 128 TLS closes and frees: tens of microseconds
+  each, on the thread that owns the stream), with outliers of 10 to 20 ms on the loaded
+  machine that no work in the pass accounts for. The burst row now names both threads'
+  longest pass.
+- **Found while testing it, in the test**: a fault case's listener could still be shaking
+  hands, now on its own thread, when the case ended; its arrival then crossed into the next
+  case, which took it for its own server, and closing the real one sent a clean TLS close,
+  so the client read an end in order with nothing before it. Each case now waits for its
+  listener to have nothing handshaking or waiting, closing what arrives.
+- **Found while testing it, in `net`, older than the thread**: a rare hang, twice in some
+  fifty full runs, caught by a watchdog the suite now has (it exits saying where, after 20
+  s without progress, since ptrace is closed on this machine) in the blocking twin's echo.
+  The echo's stream held a round's 16 KB, decrypted, in its inbound queue, and the splice
+  never moved it. With TLS, `tls_serve` goes both ways, so `splice_run`'s send to `to` also
+  read and decrypted what had come in on `to`; when `to` is a splice's source too (an echo,
+  `splice(c, c)`, or the other half of a relay), that plaintext landed in a source's queue
+  in a round that had moved nothing, the loop ended, and the socket's readiness was spent:
+  nothing would look again. Milestone 4's TLS splice had it; the thread's timing made it
+  likelier. Now a source's queue grown by the send is progress: the loop goes on for an
+  echo, and the other half of a relay is served again at once. The twin now runs 1,000
+  rounds of 16 KB (it ran 32): without the fix one run in four stalled, at round 16 in the
+  one caught; with it, 8 runs of 8 clean. A queue-only echo of 600 rounds of 16 KB is added
+  too; it does not reach the race (both ends are the net thread's, served in one pass), and
+  stays as a plain test of the echo.
+- **Tests**: every `net` suite unchanged, through the identity filter included (915
+  checks); `net_tls_tests` with the handshake thread in every case that runs on the thread.
+- **Soaked**, ten minutes each, the four at once, with the fix: `net_tls`'s TLS soak under
+  `--sanitize thread` 38,474 connects (12,906 through a faulty relay), 63,031 handshakes,
+  4.5 GB read and checked; under `address,undefined` 68,585 connects (23,073 through a
+  faulty relay), 115,036 handshakes, 8.6 GB. `net`'s soak, plain and through the identity
+  filter: 26,378 connects and 3.6 GB under `thread`, 26,334 and 3.5 GB under
+  `address,undefined`. Nothing wrong, no report. (An earlier ten minutes under `thread`, the
+  thread in and the splice fix not yet: 25,708 connects, 4.8 GB, clean too.)
+- **Verified**: every suite on linux-debug and linux-ship (`ninja -k 0`); on linux-dev every
+  suite but two in the full run, `cli_tests` (its TCP test's port taken by another suite
+  running at the same time, "address in use", then a crash in the test that went on without
+  its engine) and `goldberg_tests` (its watch test's waits, under the load of every suite at
+  once); neither links `net`, and both pass alone (3 and 2 runs). `--no-unity` for `net`,
+  `net_tls` and sockit2m in all three; `net` and `net_tls` clean under both sanitizers;
+  sockit2m's TLS rows in debug, `--quick`, no errors and nothing live at exit.

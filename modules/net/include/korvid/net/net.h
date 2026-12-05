@@ -130,8 +130,10 @@ struct NetConnectRequest {
 // address and what it said; the completion's error is the last attempt's, Err::TimedOut
 // at the deadline, or the lookup's. A cancel closes every attempt.
 //
-// With `tls`, the winner then shakes hands, and the connect completes when that ends: the
-// holder never has a stream whose handshake might still fail. A handshake's failure is the
+// With `tls`, the winner then shakes hands, on a thread of its own (started at the first TLS
+// connection; Inline at the pump), and the connect completes when that ends: the holder
+// never has a stream whose handshake might still fail, and a burst of handshakes does not
+// hold the other connections up. A handshake's failure is the
 // connect's (one of Err's Tls names, or NoTls), not a reason to try the next address. The
 // stream's limits count plaintext, which is what the holder reads and writes.
 Handle net_connect(IoQueue& q, const NetConnectRequest& req);
@@ -209,6 +211,9 @@ struct NetStats {
     u64  tls_steps = 0;        // the TLS filter's steps
     u64  tls_steps_elsewhere = 0; // of those, made off the net thread while it runs: 0, or the main thread did TLS work (M1)
     u64  tls_contexts = 0;     // TLS contexts held: one for each distinct NetTls
+    bool handshake_thread = false;  // the handshake thread is running (Decided 9: started at the first TLS connection)
+    u64  hs_passes = 0;        // its passes
+    f64  hs_busy_seconds = 0.0, hs_longest_pass = 0.0; // its time in them, and its longest
     u64  bytes_in = 0, bytes_out = 0;   // moved by the thread
     u64  requests     = 0;     // begun
     u64  completed    = 0;     // completed through the pump

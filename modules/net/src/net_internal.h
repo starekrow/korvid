@@ -221,6 +221,12 @@ struct NetConn {
     bool         tls_up;         // the handshake ended
     bool         tls_shut_sent;  // this end's close is in `cout`, or sent
     NetListen*   hs_listener;    // accepted, shaking hands: whose arrival it becomes
+    // The handshake thread's (Decided 9), while the connection is in its hands.
+    u32          abandon;        // atomic: the net thread gave up on it (a cancel, its listener closed, a stop)
+    bool         tls_server;     // its session is the listener's end (set at the accept; never changes)
+    i32          hs_result;      // what the handshake came to: 1 up, -1 failed
+    i32          hs_err;         // its error; with 1, the stream's, after what came before it
+    f64          hs_at;          // when it ended
 };
 
 // A listener's handle, the main thread's: what it names, and whose.
@@ -249,6 +255,7 @@ struct NetCounters { // atomics: written by the thread or the main thread, read 
     u64 handshake_ns, handshake_longest_ns; // handshakes that ended: their time, together and the longest
     u64 tls_steps, tls_steps_elsewhere;     // M1: the filter's steps, and those made off the net thread while it runs
     u64 tls_contexts;               // made and not yet freed
+    u64 hs_passes, hs_busy_ns, hs_longest_ns; // the handshake thread's
 };
 
 // The net thread's mark: true on it, false everywhere else (M1's check).
@@ -290,6 +297,21 @@ struct NetState {
     Array<NetListen*>  item_listens;
     Array<NetListen*>  listens;
     Array<NetTlsContext> tls_contexts; // one a configuration, until detach
+    // The handshake thread (Decided 9), started at the first TLS connection while the net
+    // thread runs. A connection in its hands is in `handshaking` and in none of the net
+    // thread's lists, and the net thread touches nothing of it but `abandon` and `hs_listener`.
+    OsThread         hs_thread;
+    NetWaker         hs_waker;
+    OsMutex          hs_lock;          // hs_inbox, hs_outbox, hs_stop
+    Array<NetConn*>  hs_inbox, hs_outbox; // the net thread's to it; its back
+    u32              hs_outbox_count = 0; // atomic: hs_outbox.len, read without the lock
+    bool             hs_stop = false;
+    bool             hs_started = false, hs_failed = false; // the net thread's: started; would not start (handshakes stay on the net thread)
+    u32              hs_sleeping = 0, hs_work = 0; // atomic: as the net thread's `sleeping` and `work`
+    Array<NetConn*>  hs_conns;         // the handshake thread's own
+    Array<NetWaitItem> hs_items;       // its wait's
+    Array<NetConn*>  hs_back;          // its, on the way back
+    Array<NetConn*>  handshaking;      // the net thread's record of what is in the other's hands
     // The main thread's: listeners' handles ("net.listener"), and which arrivals are whose
     // until they are taken.
     Pool<NetListenSlot>* listen_pool = nullptr;
@@ -344,6 +366,12 @@ void net_listen_arrival(NetState& s, Array<NetDone>& out, NetListen* l, struct N
 bool net_listen_full(NetListen* l);
 // The listener is closing: its connections still shaking hands are dropped (conn.cc).
 void net_conns_drop_handshakes(NetState& s, NetListen* l);
+// The handshake thread (conn.cc): what came back, completed and listed again or freed, on
+// the net thread; and its stop (net_conns_stop calls it first).
+void net_hs_collect(NetState& s, Array<NetDone>& out);
+void net_hs_stop(NetState& s);
+// Marks the calling thread as one of net's own (M1's count).
+void net_mark_thread();
 extern const IoStreamOps kNetStreamOps;
 
 } // namespace kv

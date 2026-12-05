@@ -302,9 +302,9 @@ void scenario_streams(Driver& d, StreamMode mode, u32 conns, const char* name, S
         f64 mb_alone = alone > 0.0 ? (f64)sj.rx_split / 1048576.0 / alone : 0.0, mb_beside = beside > 0.0 ? (f64)(sj.rx - sj.rx_split) / 1048576.0 / beside : 0.0;
         format(what, sizeof what, "1 TLS stream, then beside bursts of 64 handshakes, %.0f s", seconds);
         format(numbers, sizeof numbers, "%7.1f MB/s, %7.1f in bursts", mb_alone, mb_beside);
-        format(note, sizeof note, "the stream at %.0f%% of alone; %.0f handshakes/s in %llu bursts; thread's longest pass %.2f ms; %s; %s%s",
+        format(note, sizeof note, "the stream at %.0f%% of alone; %.0f handshakes/s in %llu bursts; the net thread's longest pass %.2f ms, the handshake thread's %.2f ms; %s; %s%s",
                mb_alone > 0.0 ? 100.0 * mb_beside / mb_alone : 0.0, beside > 0.0 ? (f64)sj.connects / beside : 0.0, (unsigned long long)sj.bursts,
-               b.longest_pass * 1e3, main, cn, sj.failed ? "; DATA ERRORS" : "");
+               b.longest_pass * 1e3, b.hs_longest_pass * 1e3, main, cn, sj.failed ? "; DATA ERRORS" : "");
     } else {
         format(what, sizeof what, "%u %sstreams%s%s x %u KB chunks echoed%s, %.0f s", conns, tls != StreamTls::None ? "TLS " : "", mode == StreamMode::Conns ? " (one busy)" : "",
                g_opt.v6 ? " over ::1" : "", g_opt.chunk_kb, mode == StreamMode::Splice ? " by splice" : "", seconds);
