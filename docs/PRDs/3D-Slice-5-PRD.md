@@ -458,7 +458,7 @@ Each leaves the tree building and every example running. The first six are done 
    gallery's `views3`; each extra view's cost. (Done Dec 4; the stencil moved to milestone 5.)
 2. **Blending** (TE3 to TE5). The blended list, its sort and its draw for meshes; `model3`'s
    blend; Vulkan and the CPU renderer; `blend3` and `models3_alpha` made again; the sort's
-   numbers.
+   numbers. (Done Dec 4.)
 3. **Billboards** (TE6). `billboard3`, its rows, quads in the opaque-as-cutout path and in
    the blended list; `billboard3`.
 4. **Particles and Effekseer** (TE7, TE7a, TE8, TE9, TE14). The format first: which of the
@@ -577,14 +577,46 @@ Turned while it was built (milestone 1, Dec 4):
   the HUD; Vulkan's and the CPU's pictures within the perceptual measure of each other (FLIP
   mean 0.0013).
 
+Turned while it was built (milestone 2, Dec 4):
+
+- **No scan for the keys' order: a fixed slot each.** The world keeps the blended list (the
+  instances in blended groups, by slot, made again only when one joins or leaves), and the keys
+  pass writes a pair for every slot of it, culled ones as kR3Culled; ties are broken by slot,
+  so the order is the same every frame and on every backend without placing items by a scan.
+- **A bitonic sort, not a radix sort**, over the list padded to a power of two, a dispatch a
+  step. Simple and stable by its tie rule; at 65,536 slots it is 136 dispatches a view and most
+  of the list's 1.95 ms (`docs/design/render3-notes.md`, "Blending"). A shared-memory first
+  stage is the next step if a game needs it.
+- **A draw a slot, no draw count from the GPU**: the CPU knows the list's length, a culled slot's
+  draw draws nothing, and no device feature is needed for a count. The blended pipeline is
+  non-indexed: its vertex stage reads the index and the vertex (either format, skinned or not;
+  halves decoded by their bits, since `f16tof32` asked the device for 16-bit types).
+- **`SortBias3` is a component of its own**, not a field of `Mesh3`: components are hashed field
+  by field, and a new field would have changed every game's hash and warren's recording. orbit's
+  hash at tick 600 is unchanged.
+- **A backend that does not blend draws `Blend` as a mask at 0.5**, decided by the world
+  (`blend_supported`), not by `model3` as before; D3D12 and Metal keep slice 2's picture until
+  their milestones, and their shaders neither declare nor read the blended tables.
+- **The CPU renderer blends a sample at a time**, over the opaque's resolved color: blending
+  once a pixel with a coverage-scaled alpha blended a mesh three times where its triangles met
+  inside a pixel. Answered, the open question below: one fragment a pixel does not hold the
+  measure; one a covered sample does.
+- **`blend3` keeps every blended surface out of another's plane**: the boxes first stood on the
+  ground, and the GPU and the CPU settled the tie of depths differently.
+- **Only `models3_alpha` changed**, on Vulkan and the CPU at both settings: its blended panel now
+  fades. Every other gallery picture is byte for byte what it was.
+- **orbit gains `--blended`** (the bench's boxes half transparent) for the numbers; its bench
+  holds up to 65,536 boxes, from 16,384.
+
 - [ ] Which of an `.efkefc`'s chunks the converter reads, and from which Effekseer version
       its bytes are the same: milestone 4.
 - [ ] Whether the subset makes the slice's three effects, or Krome's tuner is needed: the
       roadmap's last open question, answered by milestone 4.
 - [ ] What a 65,536-item sort a view costs on the laptop's integrated GPU with every emitter
       `Each`, against the same scene `Group`: whether `Auto`'s split by blend is the right
-      default (above, 3). Milestone 2's and 4's numbers.
+      default (above, 3). Milestone 2 measured 65,536 blended instances at 1.95 ms more than
+      opaque; milestone 4 measures particles.
 - [ ] Whether sample 0's depth is enough for decals' edges (above, 10): milestone 5.
-- [ ] The CPU renderer's blended pass at one fragment a pixel over four samples: whether the
-      perceptual measure holds at Good, or the blended list must be drawn a sample at a
-      time.
+- [x] The CPU renderer's blended pass at one fragment a pixel over four samples: it does not
+      hold the measure; blended a sample at a time over the resolved opaque, it does (Dec 4,
+      milestone 2).

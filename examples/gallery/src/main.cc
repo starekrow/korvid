@@ -783,6 +783,58 @@ View3 scene_ortho3(Gallery& g) {
     return v;
 }
 
+// A blended instance with its sort point moved `bias` meters toward the camera (SortBias3).
+void put3_biased(Gallery& g, Handle mesh, Handle material, const Placement3& p, f32 bias) {
+    put3(g, mesh, material, p);
+    g.deltas3[g.deltas3.len - 1].state.sort_bias = bias;
+}
+
+// Blended surfaces (3D slice 5), sorted far to near by their centers: three panes of colored
+// glass at angles, overlapping, before a box and a ball; a ring of spheres round a pillar, each
+// half seen through the others; and the cases the sort gets wrong, at the right: two blended
+// boxes through each other (each drawn whole over the other where it is nearer), and a glass
+// case round a candle twice, the candle's center behind the case's, so the case is drawn after
+// it and its back wall over it (left), and with the candle's sort point moved half a meter
+// toward the camera (right), the workaround. Nothing blended lies in another surface's plane:
+// the GPU and the CPU renderer settle a tie of depths differently.
+View3 scene_blend3(Gallery& g) {
+    put3(g, g.ground, g.ground3, placement3_at(point3{0, 0, 0}));
+    put3(g, g.box, g.orange, placement3_at(point3{0.2f, 0.5f, -3.2f}));
+    put3(g, g.sphere, g.blue, placement3_at(point3{-0.9f, 0.5f, -2.8f}));
+    const Handle panes[3] = {material3(g, "glass red", color_rgba(0.9f, 0.1f, 0.1f, 0.45f), Handle{}, Filter3::Linear, AlphaMode3::Blend, true),
+                             material3(g, "glass green", color_rgba(0.1f, 0.85f, 0.2f, 0.45f), Handle{}, Filter3::Linear, AlphaMode3::Blend, true),
+                             material3(g, "glass blue", color_rgba(0.15f, 0.3f, 0.95f, 0.45f), Handle{}, Filter3::Linear, AlphaMode3::Blend, true)};
+    for (u32 i = 0; i < 3; ++i) {
+        quat stand = quat_axis_angle(vec3_y(), -0.5f + 0.5f * (f32)i) * quat_axis_angle(vec3_x(), KV_PI * 0.5f);
+        put3(g, g.plane, panes[i], placement3_at(point3{-0.7f + 0.7f * (f32)i, 1.1f, -0.8f * (f32)i}, stand, vec3{2.0f, 1, 2.2f}));
+    }
+    // The ring.
+    put3(g, g.cylinder, g.grey3, placement3_at(point3{-4.2f, 0.0f, -1.5f}, quat{}, vec3{0.5f, 2.6f, 0.5f}));
+    const Handle ring[2] = {material3(g, "glass white", color_rgba(0.95f, 0.95f, 0.9f, 0.5f), Handle{}, Filter3::Linear, AlphaMode3::Blend),
+                            material3(g, "glass yellow", color_rgba(0.95f, 0.75f, 0.1f, 0.5f), Handle{}, Filter3::Linear, AlphaMode3::Blend)};
+    for (u32 i = 0; i < 8; ++i) {
+        f32 a = KV_PI * 2.0f * (f32)i / 8.0f;
+        put3(g, g.sphere, ring[i % 2], placement3_at(point3{-4.2f + 1.1f * cos(a), 1.3f, -1.5f + 1.1f * sin(a)}, quat{}, vec3{0.8f, 0.8f, 0.8f}));
+    }
+    // What still goes wrong.
+    const Handle wrong[2] = {material3(g, "glass rose", color_rgba(0.95f, 0.3f, 0.5f, 0.55f), Handle{}, Filter3::Linear, AlphaMode3::Blend),
+                             material3(g, "glass sky", color_rgba(0.3f, 0.7f, 0.95f, 0.55f), Handle{}, Filter3::Linear, AlphaMode3::Blend)};
+    put3(g, g.box, wrong[0], placement3_at(point3{3.6f, 0.65f, 0.6f}, quat_axis_angle(vec3_y(), 0.4f), vec3{1.2f, 1.2f, 1.2f}));
+    put3(g, g.box, wrong[1], placement3_at(point3{4.1f, 0.8f, 0.3f}, quat_axis_angle(vec3{1, 1, 0}, 0.5f), vec3{1.0f, 1.0f, 1.0f}));
+    const Handle case_glass = material3(g, "glass case", color_rgba(0.6f, 0.85f, 0.95f, 0.35f), Handle{}, Filter3::Linear, AlphaMode3::Blend, true);
+    const Handle flame = material3(g, "candle", color_rgba(1.0f, 0.6f, 0.15f, 0.8f), Handle{}, Filter3::Linear, AlphaMode3::Blend);
+    for (u32 k = 0; k < 2; ++k) {
+        f32 x = 2.6f + 1.9f * (f32)k;
+        put3(g, g.box, case_glass, placement3_at(point3{x, 0.78f, -2.6f}, quat{}, vec3{1.4f, 1.5f, 1.4f}));
+        put3_biased(g, g.cylinder, flame, placement3_at(point3{x, 0.12f, -2.8f}, quat{}, vec3{0.35f, 1.0f, 0.35f}), k ? 0.5f : 0.0f);
+    }
+    View3 v = look(point3{0, 3.4f, 6.4f}, point3{0, 0.9f, -1.2f});
+    v.fov_y = 0.95f;
+    v.clear = true;
+    v.clear_color = color{0.12f, 0.12f, 0.16f, 1.0f};
+    return v;
+}
+
 // Several views (3D slice 5): cubes3's objects from the front in the left half, from the side
 // and darker in the right, and from above and brighter in a corner, at a layer over the HUD; a box
 // on a mask bit of its own drawn over the left half with a field of view of its own (a weapon
@@ -1579,6 +1631,8 @@ int run(int argc, char** argv) {
             scene3("level3", scene_level3);
             // 3D slice 4: a skinned model at three poses, skinned by each backend.
             scene3("skin3", scene_skin3);
+            // 3D slice 5: blended surfaces, sorted far to near.
+            scene3("blend3", scene_blend3);
             // 3D slice 5: four views in one frame.
             if (want("views3")) {
                 clear(g); clear3(g); tick(g);

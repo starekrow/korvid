@@ -66,6 +66,21 @@ the camera) in linear light; then the sky where nothing was drawn (a gradient, o
 as a cubemap), fogged toward the horizon if the view asks. Under no light a lit material is
 its emission alone, and slice 1's views (no light, unlit materials) draw as they did.
 
+**Blending** (3D slice 5). A material with `AlphaMode3::Blend` is drawn after the opaque, the
+cutouts and the sky, far to near, premultiplied (one over one minus alpha), testing depth and
+writing none. Its groups are left out of the draw order; the world keeps a blended list, the
+slots of their instances in slot order, made again only when one joins or leaves. Per view,
+after the cull has placed every visible row, a pass keys each slot of the list by its center's
+distance along the view's forward axis less its sort bias (`RenderMesh3State::sort_bias`,
+mesh3's `SortBias3`), culled ones last; a bitonic sort orders the (key, slot) pairs, equal keys by
+slot, so the order is the same every frame and on every backend; a pass writes one draw a
+slot, none for a culled one. One pipeline draws them all with no vertex input: the vertex
+stage reads the mesh's index and its vertex itself (either format, skinned or not), and the
+fragment stage drops a single-sided material's back faces, since the pipeline culls none. The
+CPU renderer sorts by the same keys, draws the blended triangles after each tile's opaque, and
+blends them a sample at a time over the opaque's resolved color, so it matches the GPU's
+per-sample blend within the gallery's limits.
+
 **MSAA** (3D slice 2). The world target and its depth take `View3::samples` a pixel (4 by
 default; the most the device has at or below), resolved as the pass ends: color to the
 samples' average, depth to their nearest where the device can (else the first), into the
@@ -181,6 +196,19 @@ What the module registers with the engine: nothing but its startup. Its shaders 
   is lit by the four that score best at its sphere, so split a floor into tiles where lights
   should pool on it (the gallery's `lights3` shows the seam a cap makes).
 - **No shadows**: slice 5 brings blob shadows.
+- **Blended surfaces sort by their centers, a whole instance at a time.** What still goes wrong
+  (the gallery's `blend3` shows each): two blended meshes through each other, each drawn whole
+  over the other; a large blended mesh round a small one, whose center may be nearer (a glass
+  case round a candle: the case's back wall is drawn over the candle); blended triangles of one
+  mesh, drawn in index order. The workarounds: split the mesh; cut it out (`Mask`); move the
+  inner one's sort point toward the camera (`SortBias3`).
+- **A blended surface in another's plane** z-fights as any surface does, and the GPU and the
+  CPU renderer settle a tie of depths differently: keep decals off their surface (or wait for
+  slice 5's decals).
+- **D3D12 and Metal draw `Blend` as a mask at 0.5**, said once by name, until their
+  milestones of slice 5.
+- **At most 65,536 blended instances** (`kR3MaxBlended`); past it the last by slot are not
+  drawn, logged when the count changes.
 - **Skinning blends matrices** (linear blend skinning): a joint turned far bends its weighted
   vertices toward its axis (the familiar "candy wrapper"); dual quaternions are not done.
   Normals go by the blend's linear part, right for rotation and uniform scale, as joints are.

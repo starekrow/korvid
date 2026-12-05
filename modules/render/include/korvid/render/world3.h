@@ -31,6 +31,10 @@ constexpr u32 kR3Culled       = 0xFFFFFFFFu;
 constexpr u32 kR3Alive        = 1;     // GpuInstance3::flags
 constexpr u32 kR3Skinned      = 2;     // GpuInstance3::flags: drawn by the palette from `palette`
 constexpr u32 kR3MaxPalette   = 1u << 16; // joint matrices a frame, every skinned instance's
+// Blended groups (3D slice 5) have this pipeline: not in the draw order, drawn from the
+// blended list, sorted far to near, by a pipeline of their own.
+constexpr u32 kR3PipeBlend    = kR3Pipelines;
+constexpr u32 kR3MaxBlended   = 1u << 16; // blended instances sorted a view; the rest, by slot, are not drawn
 
 struct GpuInstance3 {
     f32 prev_pos[4];   // xyz; at the start of the stamped tick
@@ -40,7 +44,9 @@ struct GpuInstance3 {
     f32 cur_rot[4];
     f32 cur_scale[4];
     u32 material, group, stamp, flags; // flags: bit 0 alive, bit 1 skinned
-    u32 view_mask, palette, pad1, pad2; // palette: its first joint matrix in the frame's palette, when skinned
+    u32 view_mask, palette;              // palette: its first joint matrix in the frame's palette, when skinned
+    f32 sort_bias;                       // blended: meters toward the camera its sort point moves (3D slice 5)
+    u32 pad2;
 };
 static_assert(sizeof(GpuInstance3) == 128, "std430 instance row");
 
@@ -56,7 +62,7 @@ struct GpuMaterial3 {
     f32 base_color[4]; // linear
     f32 emissive[4];   // linear, its strength in it
     f32 metallic, roughness, normal_scale, occlusion_strength;
-    u32 alpha_mode;    // 0 opaque, 1 mask
+    u32 alpha_mode;    // 0 opaque, 1 mask, 2 blend
     u32 flags;         // bit 0 double-sided, bit 1 unlit
     f32 alpha_cutoff;
     u32 pad;
@@ -210,6 +216,17 @@ struct RenderWorld3 {
     View3          views[kR3MaxViews];
     u32            view_count = 0;
     bool           views_told = false; // more views than kR3MaxViews were asked for once: logged
+
+    // Blending (3D slice 5). Whether the backend drawing this world blends: false, and a Blend
+    // material is drawn as Mask at 0.5. The blended list: the slots of the instances in a
+    // blended group, in slot order, at most kR3MaxBlended, made again only when one joins or
+    // leaves (`blended_dirty`); a backend uploads it when `blended_version` moves.
+    bool           blend_supported = false;
+    Array<u32>     blended;
+    bool           blended_dirty = true;
+    u64            blended_version = 0;
+    u32            blended_told = 0;   // the count past kR3MaxBlended last logged
+    u32            blend_mask_told = 0; // Blend materials drawn as Mask, logged (a few)
     u32            frames_in_flight = 2;
     Array<DebugLine3> debug_lines;     // drawn by the next frame with a view, then cleared (dev and debug builds)
     u64            rows_uploaded = 0;
@@ -256,6 +273,18 @@ u32  rw3_palette_rows(const RenderWorld3& w, f32* out, u32 cap);
 // when it has none this frame).
 void rw3_frame(RenderWorld3& w);
 void rw3_build_draws(RenderWorld3& w);
+void rw3_build_blended(RenderWorld3& w);
+
+// A blended instance's sort key in a view (3D slice 5): its distance along the view's forward
+// axis from the camera to `center`, less its sort bias, as a u32 that orders farther first.
+// kR3Culled sorts after every visible one. The GPU's cull and the CPU renderer make it alike.
+inline u32 rw3_blend_key(const f32 camera[3], const f32 forward[3], const f32 center[3], f32 sort_bias) {
+    f32 d = (center[0] - camera[0]) * forward[0] + (center[1] - camera[1]) * forward[1] + (center[2] - camera[2]) * forward[2] - sort_bias;
+    u32 u = __builtin_bit_cast(u32, d);
+    u = (u & 0x80000000u) ? ~u : (u | 0x80000000u); // ascending as the floats are
+    u = ~u;                                          // descending: farther first
+    return u == kR3Culled ? kR3Culled - 1 : u;
+}
 
 // The rows as the GPU holds them.
 u32  rw3_material_row_of(const RenderWorld3& w, Handle material);

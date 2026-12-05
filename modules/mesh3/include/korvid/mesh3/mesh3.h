@@ -14,6 +14,14 @@ struct Mesh3 {
     u32    view_mask = 0xFFFFFFFFu;
 };
 
+// A blended mesh's sort point moved `meters` toward the camera (3D slice 5), beside its Mesh3:
+// the candle in a glass case drawn after the case, the case's own blended faces before a pane
+// in front of it. Nothing for a mesh that does not blend. A component of its own, so a game
+// that never sets it hashes and saves what it did.
+struct SortBias3 {
+    f32 meters = 0.0f;
+};
+
 // A skinned primitive's pose (3D slice 4), beside its Mesh3: the entity whose palette draws
 // it (the one with the model's Animator3) and the model node it belongs to. model3_spawn
 // writes it on a skinned model's primitive rows when the ktable has the column; anim3 sets

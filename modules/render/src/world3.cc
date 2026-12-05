@@ -47,11 +47,13 @@ void write_placement(f32 pos[4], f32 rot[4], f32 scale[4], const Placement3& p) 
 void count_out(RenderWorld3& w, u32 group) {
     Group3& g = w.groups[group];
     if (g.live && --g.live == 0) w.draws_dirty = true;
+    if (g.pipeline == kR3PipeBlend) w.blended_dirty = true;
 }
 
 void count_in(RenderWorld3& w, u32 group) {
     Group3& g = w.groups[group];
     if (g.live++ == 0) w.draws_dirty = true;
+    if (g.pipeline == kR3PipeBlend) w.blended_dirty = true;
 }
 
 // The group of a mesh slot and a material row: found, or made. A mesh that is gone (kNone)
@@ -81,17 +83,26 @@ void regroup(RenderWorld3& w, u32 slot, u32 group) {
     mark(w.instance_dirty, slot);
 }
 
-Material3Record record_of(const Material3Desc& d) {
+Material3Record record_of(RenderWorld3& w, const Material3Desc& d) {
     Material3Record m;
     m.desc = d;
     m.desc.name = "";
     m.name = name_intern(d.name && *d.name ? d.name : "material3");
+    if (d.alpha_mode == AlphaMode3::Blend && !w.blend_supported) { // this backend does not blend yet
+        m.desc.alpha_mode = AlphaMode3::Mask;
+        m.desc.alpha_cutoff = 0.5f;
+        if (w.blend_mask_told < 8) {
+            ++w.blend_mask_told;
+            KV_INFO("render3", "material '%s' blends: this renderer draws it as a mask at 0.5", name_str(m.name));
+        }
+    }
     return m;
 }
 
 } // namespace
 
 u32 rw3_pipeline_of(const Material3Desc& m, u32 format) {
+    if (m.alpha_mode == AlphaMode3::Blend) return kR3PipeBlend;
     return (m.alpha_mode == AlphaMode3::Mask ? 2u : 0u) + (m.double_sided ? 1u : 0u) + (format ? 4u : 0u);
 }
 
@@ -241,7 +252,7 @@ void rw3_mesh_destroy(RenderWorld3& w, Handle mesh) {
 // ---- materials ----------------------------------------------------------------------------
 
 Handle rw3_material_create(RenderWorld3& w, const Material3Desc& desc) {
-    Handle h = w.materials.create(record_of(desc));
+    Handle h = w.materials.create(record_of(w, desc));
     if (h.is_null()) { KV_ERROR("render3", "material '%s': the material table is full (%u)", desc.name ? desc.name : "", kR3MaxMaterials); return h; }
     mark(w.material_dirty, h.index());
     ++w.version;
@@ -252,7 +263,7 @@ bool rw3_material_set(RenderWorld3& w, Handle material, const Material3Desc& des
     Material3Record* m = w.materials.get(material);
     if (!m) return false;
     u32 before = rw3_pipeline_of(m->desc);
-    *m = record_of(desc);
+    *m = record_of(w, desc);
     u32 row = material.index();
     mark(w.material_dirty, row);
     ++w.version;
@@ -261,6 +272,7 @@ bool rw3_material_set(RenderWorld3& w, Handle material, const Material3Desc& des
         for (Group3& g : w.groups)
             if (g.material == row) g.pipeline = rw3_pipeline_of(m->desc, w.meshes.is_alive(g.mesh) ? w.meshes.items[g.mesh].format : 0);
         w.groups_dirty = w.draws_dirty = true;
+        if (before == kR3PipeBlend || after == kR3PipeBlend) w.blended_dirty = true;
     }
     return true;
 }
@@ -336,6 +348,7 @@ void rw3_apply(RenderWorld3& w, Span<const Mesh3Delta> deltas) {
             in->gpu.flags     = kR3Alive;
             in->gpu.palette   = 0;
             in->gpu.view_mask = st.view_mask;
+            in->gpu.sort_bias = st.sort_bias;
             if (!st.skin_owner.is_null() && in->skin_owner.is_null()) w.skin_slots.push(slot);
             in->skin_owner = st.skin_owner;
             in->skin_node  = st.skin_node;
@@ -390,7 +403,7 @@ bool draw_before(const RenderWorld3& w, u32 a, u32 b) {
 void rw3_build_draws(RenderWorld3& w) {
     w.draw_order.clear();
     for (u32 g = 0; g < w.groups.len; ++g)
-        if (w.groups[g].live && w.groups[g].mesh != kNone) w.draw_order.push(g);
+        if (w.groups[g].live && w.groups[g].mesh != kNone && w.groups[g].pipeline != kR3PipeBlend) w.draw_order.push(g);
     // Insertion sort: the list is short, and made again only when a group empties or fills.
     for (u32 i = 1; i < w.draw_order.len; ++i)
         for (u32 j = i; j > 0 && draw_before(w, w.draw_order[j], w.draw_order[j - 1]); --j) {
@@ -539,6 +552,23 @@ void rw3_frame(RenderWorld3& w) {
     retire(w.retiring_indices, w.free_indices, w.frame, w.frames_in_flight);
     retire(w.retiring_qvertices, w.free_qvertices, w.frame, w.frames_in_flight);
     if (w.draws_dirty) rw3_build_draws(w);
+    if (w.blended_dirty) rw3_build_blended(w);
+}
+
+void rw3_build_blended(RenderWorld3& w) {
+    w.blended.clear();
+    u32 past = 0;
+    for (u32 i = 0; i < w.instances.len; ++i) {
+        if (!w.instances.is_alive(i) || w.groups[w.instances.items[i].group].pipeline != kR3PipeBlend) continue;
+        if (w.blended.len < kR3MaxBlended) w.blended.push(i);
+        else ++past;
+    }
+    if (past != w.blended_told) {
+        if (past) KV_WARN("render3", "%u blended instances past the %u a view draws: the last by slot are not drawn", past, kR3MaxBlended);
+        w.blended_told = past;
+    }
+    w.blended_dirty = false;
+    ++w.blended_version;
 }
 
 namespace {

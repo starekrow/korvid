@@ -301,3 +301,59 @@ void test_world3_views(kv::TestCtx& c) {
     KV_CHECK(c, rw3_light_table(w, m1, 0.0f, out, 4) == 1 && rw3_light_table(w, m2, 0.0f, out, 4) == 2);
     rw3_free(w);
 }
+
+// Blending (3D slice 5): Blend materials' groups are left out of the draw order and listed by
+// slot in the blended list, made again when one joins or leaves; a world that does not blend
+// draws them as a mask at 0.5; the key orders farther first and moves with the sort bias.
+void test_world3_blend(kv::TestCtx& c) {
+    using namespace kv;
+    c.begin("world3 blending");
+    RenderWorld3 w;
+    KV_CHECK(c, rw3_init(w, mem_general()));
+    w.blend_supported = true;
+    Vertex3 tri[3] = {{{-1, -1, 0}, {0, 0, 1}, {0, 0}, {1, 1, 1, 1}}, {{1, -1, 0}, {0, 0, 1}, {1, 0}, {1, 1, 1, 1}}, {{0, 1, 0}, {0, 0, 1}, {0, 1}, {1, 1, 1, 1}}};
+    MeshDesc md;
+    md.vertices = Span<const Vertex3>(tri, 3);
+    Handle mesh = rw3_mesh_create(w, md);
+    Material3Desc glass;
+    glass.alpha_mode = AlphaMode3::Blend;
+    glass.base_color = color{1, 1, 1, 0.5f};
+    Handle mat = rw3_material_create(w, glass);
+    KV_CHECK(c, w.materials.get(mat)->desc.alpha_mode == AlphaMode3::Blend && rw3_pipeline_of(w.materials.get(mat)->desc) == kR3PipeBlend);
+    Mesh3Delta ds[] = {tick_delta(), set_of(1, mesh, Handle{}, point3{0, 0, 0}), set_of(2, mesh, mat, point3{1, 0, 0}), set_of(3, mesh, mat, point3{2, 0, 0})};
+    rw3_apply(w, Span<const Mesh3Delta>(ds, 4));
+    rw3_frame(w);
+    KV_CHECK(c, w.draw_order.len == 1 && w.blended.len == 2);
+    u64 version = w.blended_version;
+    rw3_frame(w); // nothing joined or left: not made again
+    KV_CHECK(c, w.blended_version == version);
+    Mesh3Delta rm{};
+    rm.kind = Mesh3DeltaKind::Remove;
+    rm.entity = Handle{2};
+    rw3_apply(w, Span<const Mesh3Delta>(&rm, 1));
+    rw3_frame(w);
+    KV_CHECK(c, w.blended.len == 1 && w.blended_version != version && w.draw_order.len == 1);
+    // The material turned opaque: its instance leaves the list for the draw order.
+    Material3Desc solid = glass;
+    solid.alpha_mode = AlphaMode3::Opaque;
+    rw3_material_set(w, mat, solid);
+    rw3_frame(w);
+    KV_CHECK(c, w.blended.len == 0 && w.draw_order.len == 2);
+    rw3_free(w);
+
+    // A world that does not blend (D3D12 and Metal until their milestones): a mask at 0.5.
+    RenderWorld3 v;
+    KV_CHECK(c, rw3_init(v, mem_general()));
+    glass.alpha_cutoff = 0.9f;
+    Handle m2 = rw3_material_create(v, glass);
+    const Material3Desc& d = v.materials.get(m2)->desc;
+    KV_CHECK(c, d.alpha_mode == AlphaMode3::Mask && d.alpha_cutoff == 0.5f && rw3_pipeline_of(d) != kR3PipeBlend);
+    rw3_free(v);
+
+    // The key: farther along the view first, the bias pulling toward the camera, culled last.
+    const f32 cam[3] = {0, 0, 10}, fwd[3] = {0, 0, -1};
+    const f32 near_c[3] = {0, 0, 5}, far_c[3] = {0, 0, -5}, behind[3] = {0, 0, 20};
+    u32 kn = rw3_blend_key(cam, fwd, near_c, 0.0f), kf = rw3_blend_key(cam, fwd, far_c, 0.0f), kb = rw3_blend_key(cam, fwd, behind, 0.0f);
+    KV_CHECK(c, kf < kn && kn < kb && kb < kR3Culled);
+    KV_CHECK(c, rw3_blend_key(cam, fwd, far_c, 11.0f) > kn); // pulled 11 m nearer: in front of the near one
+}

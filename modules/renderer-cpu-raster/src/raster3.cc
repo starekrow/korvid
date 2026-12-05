@@ -190,6 +190,23 @@ void draw_tri(const Cpu3Frame& f, const Cpu3Tri& t, u32 index, u32 tx, u32 ty, u
 
 } // namespace
 
+u32 cpu3_coverage(const Cpu3Frame& f, const Cpu3Tri& t, i32 x, i32 y) {
+    f32 inv_area = inv_area_of(t);
+    if (!(inv_area > 0.0f)) return 0;
+    Edges g = edges_at(t, x, y);
+    const u32 n = f.samples;
+    usize at = ((usize)y * f.width + (usize)x) * n;
+    u32 covered = 0;
+    for (u32 s = 0; s < n; ++s) {
+        i64 ox = n == 1 ? 0 : kOffsets4[s][0], oy = n == 1 ? 0 : kOffsets4[s][1];
+        i64 s0 = g.e[0] + ox * g.sx[0] + oy * g.sy[0], s1 = g.e[1] + ox * g.sx[1] + oy * g.sy[1], s2 = g.e[2] + ox * g.sx[2] + oy * g.sy[2];
+        if ((s0 | s1 | s2) < 0) continue;
+        f32 z = ((f32)s1 * inv_area) * t.z[0] + ((f32)s2 * inv_area) * t.z[1] + ((f32)s0 * inv_area) * t.z[2];
+        if (z > f.depth[at + s]) covered |= 1u << s; // reverse-Z: nearer is greater
+    }
+    return covered;
+}
+
 void cpu3_sample0(const CpuTexture& t, u8 filter, u8 ws, u8 wt, const CpuLuts& lut, f32 u, f32 v, f32 out[4]) {
     sample_level(t.pixels, t.width, t.height, t.srgb, filter, ws, wt, lut, u, v, out);
 }

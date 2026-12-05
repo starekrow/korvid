@@ -134,17 +134,12 @@ bool model3_build(Renderer* r, const u8* bytes, usize size, Model3ReadFn read, v
         return h;
     };
 
-    bool told_blend = false;
     for (const MokMaterial& mm : v.materials) {
         Material3Desc d;
         d.name = v.str(mm.name);
         d.base_color = color{mm.base_color[0], mm.base_color[1], mm.base_color[2], mm.base_color[3]};
-        d.alpha_mode = mm.alpha_mode == (u32)MokAlpha::Opaque ? AlphaMode3::Opaque : AlphaMode3::Mask;
-        d.alpha_cutoff = mm.alpha_mode == (u32)MokAlpha::Blend ? 0.5f : mm.alpha_cutoff;
-        if (mm.alpha_mode == (u32)MokAlpha::Blend && !told_blend) {
-            told_blend = true;
-            KV_INFO("model3", "material '%s' blends: drawn as mask at 0.5 until 3D slice 5 sorts blending", d.name);
-        }
+        d.alpha_mode = mm.alpha_mode == (u32)MokAlpha::Blend ? AlphaMode3::Blend : mm.alpha_mode == (u32)MokAlpha::Mask ? AlphaMode3::Mask : AlphaMode3::Opaque;
+        d.alpha_cutoff = mm.alpha_cutoff;
         d.double_sided = (mm.flags & kMokDoubleSided) != 0;
         d.unlit = (mm.flags & kMokUnlit) != 0;
         d.metallic = mm.metallic;

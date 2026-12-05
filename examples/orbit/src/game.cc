@@ -17,7 +17,8 @@
 // --bench N adds N small boxes that bob every tick, for the renderer's numbers; --lights N,
 // N point lights that wander the arena; --samples N, the world's MSAA samples a pixel (4);
 // --views N (1 to 4, 3D slice 5), the follow camera from N angles a quarter turn apart, tiling
-// the window, for what each view costs.
+// the window, for what each view costs; --blended, the bench's boxes half transparent, sorted
+// far to near every frame, for what the blended list costs (3D slice 5).
 #include "korvid/orbit/module.h"
 #include "korvid/camera3/camera3.h"
 #include "korvid/core/engine.h"
@@ -45,7 +46,7 @@ namespace {
 constexpr f32 kArena = 14.0f;        // the floor is 2 * kArena on a side
 constexpr f32 kSpeed = 6.0f;         // the player's top speed, meters a second
 constexpr f32 kTurn  = 8.0f;         // how fast it faces where it goes
-constexpr u32 kBenchMax = 16384;
+constexpr u32 kBenchMax = 65536;
 constexpr u32 kLightsMax = 256;
 constexpr u32 kBraziers = 8;
 const color   kNight = color_rgba(0.05f, 0.07f, 0.12f); // the backdrop, and the fog
@@ -63,6 +64,7 @@ struct Game {
     u32    lights = 0;
     u32    samples = 4;   // --samples
     u32    views = 1;     // --views
+    bool   blended = false; // --blended
     bool   made = false;
     Handle brazier;                     // the model (an asset)
     u32    brazier_generation = ~0u;    // the one spawned
@@ -396,8 +398,20 @@ bool orbit_startup(Engine& engine, ModuleInstance& self) {
         long v = strtol(n, nullptr, 10);
         g->views = v < 1 ? 1 : v > (long)kCamera3Count ? kCamera3Count : (u32)v;
     }
+    g->blended = frameloop_flag(engine, "--blended");
     g->brazier = model3_load(engine, "orbit/brazier.mok");
-    return make_look(r, g->look);
+    if (!make_look(r, g->look)) return false;
+    if (g->blended) { // the bench's boxes, half seen through
+        Material3Desc d;
+        d.name = "orbit.bench.glass";
+        d.base_color = color_rgba(0.3f, 0.7f, 0.4f, 0.5f);
+        d.unlit = false;
+        d.metallic = 0.0f;
+        d.roughness = 0.8f;
+        d.alpha_mode = AlphaMode3::Blend;
+        g->look.bench = renderer3_material_create(r, d);
+    }
+    return true;
 }
 
 constinit const KTableDesc k_ktables[] = {

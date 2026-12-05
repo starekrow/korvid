@@ -451,7 +451,7 @@ surprises, the next slice starts on Linux when one closes there, and the ports c
    in the sim when asked.
    *Done when* a Mixamo character, through Blender, walks and runs with a crossfade and
    carries a sword in its hand, the same on every backend.
-5. **Effects** ([3D-Slice-5-PRD.md](3D-Slice-5-PRD.md); its milestone 1, several views, done on Linux Dec 4). Blended sorting, billboards, particles, decals and blob shadows, several
+5. **Effects** ([3D-Slice-5-PRD.md](3D-Slice-5-PRD.md); its milestones 1 and 2, several views and blending, done on Linux Dec 4). Blended sorting, billboards, particles, decals and blob shadows, several
    views a frame.
    *Done when* a scene with smoke, sparks, glass, foliage, scorch marks and a split screen
    with a minimap draws without visible sorting errors in the documented cases.

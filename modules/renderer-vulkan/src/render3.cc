@@ -34,7 +34,7 @@ namespace {
 
 constexpr VkFormat kWorldFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
 constexpr VkFormat kDepthFormat = VK_FORMAT_D32_SFLOAT;
-constexpr u32      kBindings    = 16; // storage buffers: 0 to 11, then 13 to 16; binding 12 is the samplers' array
+constexpr u32      kBindings    = 23; // storage buffers: 0 to 11, then 13 to 23; binding 12 is the samplers' array
 constexpr u32      kSamplerBinding = 12;
 // A storage buffer's binding by its place among them.
 constexpr u32 binding_of(u32 i) { return i < kSamplerBinding ? i : i + 1; }
@@ -59,6 +59,11 @@ struct R3 {
     Buffer lights[kFramesInFlight][kR3MaxViews]; // host-visible GpuLight3 table, kR3MaxLights rows, one a view (its mask)
     Buffer palettes[kFramesInFlight]; // host-visible joint matrices (3D slice 4), kR3MaxPalette rows of three float4
     Buffer qskin;                   // the skin stream beside the quantized vertices, a uint2 each
+    // Blending (3D slice 5): the blended list, a view's (key, slot) pairs, the sorted rows and
+    // their draws; the list's slots and the pairs' power of two.
+    Buffer blended, blend_keys, blend_order, blend_draws;
+    u32    cap_blended = 0, blend_size = 0;
+    u64    blended_uploaded = ~0ull;    // the world's blended_version last uploaded
     u32    generation = 1;          // moves when a table is replaced: each frame's set is written again
     u32    set_generation[kFramesInFlight][kR3MaxViews] = {};
     bool   upload_groups = true, upload_draws = true, upload_all_materials = true;
@@ -68,8 +73,10 @@ struct R3 {
     VkDescriptorPool      pool = VK_NULL_HANDLE;
     VkDescriptorSet       sets[kFramesInFlight][kR3MaxViews] = {}; // a view's tables: its view block and light table
     VkShaderModule        cull_shader = VK_NULL_HANDLE, mesh_shader = VK_NULL_HANDLE, composite_shader = VK_NULL_HANDLE, sky_shader = VK_NULL_HANDLE;
-    VkPipeline            sky = VK_NULL_HANDLE;
+    VkShaderModule        blend_shader = VK_NULL_HANDLE;
+    VkPipeline            sky = VK_NULL_HANDLE, blend = VK_NULL_HANDLE; // blend: every blended mesh, in the sorted order
     VkPipeline            cs_cull = VK_NULL_HANDLE, cs_scan = VK_NULL_HANDLE, cs_scatter = VK_NULL_HANDLE;
+    VkPipeline            cs_blend_keys = VK_NULL_HANDLE, cs_blend_sort = VK_NULL_HANDLE, cs_blend_draws = VK_NULL_HANDLE;
     VkPipeline            pipes[kR3Pipelines] = {};
 
     // The composite: its own set (the world target) and push block.
@@ -159,16 +166,27 @@ bool fit_tables(Renderer* r, R3& s) {
             return false;
         ++s.generation;
     }
+    if (w.blended.len > s.cap_blended || !s.blended.buffer) {
+        s.cap_blended = grown(s.cap_blended, w.blended.len, 64);
+        u64 n = s.cap_blended;
+        if (!make_table(r, s.blended, n * 4, kTable, "3d blended") || !make_table(r, s.blend_keys, n * 8, kTable, "3d blend keys") ||
+            !make_table(r, s.blend_order, n * 4, kTable, "3d blend order") ||
+            !make_table(r, s.blend_draws, n * 16, kTable | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, "3d blend draws"))
+            return false;
+        s.blended_uploaded = ~0ull;
+        ++s.generation;
+    }
     if (w.vertices.len > s.cap_vertices || !s.vertices.buffer) {
         s.cap_vertices = grown(s.cap_vertices, w.vertices.len, 4096);
-        if (!make_table(r, s.vertices, (u64)s.cap_vertices * sizeof(Vertex3), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, "3d vertices"))
+        if (!make_table(r, s.vertices, (u64)s.cap_vertices * sizeof(Vertex3), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | kTable, "3d vertices"))
             return false;
+        ++s.generation; // the blended pipeline reads it as a table
         w.vertices_dirty_a = 0;
         w.vertices_dirty_b = w.vertices.len;
     }
     if (w.qvertices.len > s.cap_qvertices || !s.qvertices.buffer) {
         s.cap_qvertices = grown(s.cap_qvertices, w.qvertices.len, 4096);
-        if (!make_table(r, s.qvertices, (u64)s.cap_qvertices * sizeof(Vertex3Q), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, "3d quantized vertices") ||
+        if (!make_table(r, s.qvertices, (u64)s.cap_qvertices * sizeof(Vertex3Q), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | kTable, "3d quantized vertices") ||
             !make_table(r, s.qskin, (u64)s.cap_qvertices * sizeof(SkinVertex3), kTable, "3d skin stream"))
             return false;
         ++s.generation; // the skin stream is in the set
@@ -178,8 +196,9 @@ bool fit_tables(Renderer* r, R3& s) {
     }
     if (w.indices.len > s.cap_indices || !s.indices.buffer) {
         s.cap_indices = grown(s.cap_indices, w.indices.len, 8192);
-        if (!make_table(r, s.indices, (u64)s.cap_indices * 4, VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, "3d indices"))
+        if (!make_table(r, s.indices, (u64)s.cap_indices * 4, VK_BUFFER_USAGE_INDEX_BUFFER_BIT | kTable, "3d indices"))
             return false;
+        ++s.generation;
         w.indices_dirty_a = 0;
         w.indices_dirty_b = w.indices.len;
     }
@@ -302,10 +321,13 @@ bool make_layouts(Renderer* r, R3& s) {
     lci.pBindings = b;
     VK_CHECK(vkCreateDescriptorSetLayout(r->device, &lci, nullptr, &s.set_layout));
     VkDescriptorSetLayout sets[2] = {s.set_layout, r->textures_layout};
+    VkPushConstantRange blend_push{VK_SHADER_STAGE_COMPUTE_BIT, 0, 16}; // blend3.slang's BlendPush
     VkPipelineLayoutCreateInfo plci{};
     plci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
     plci.setLayoutCount = 2;
     plci.pSetLayouts = sets;
+    plci.pushConstantRangeCount = 1;
+    plci.pPushConstantRanges = &blend_push;
     VK_CHECK(vkCreatePipelineLayout(r->device, &plci, nullptr, &s.layout));
     constexpr u32 kSets = kFramesInFlight * kR3MaxViews;
     VkDescriptorPoolSize sizes[2] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kBindings * kSets}, {VK_DESCRIPTOR_TYPE_SAMPLER, kR3Samplers * kSets}};
@@ -350,12 +372,12 @@ bool make_layouts(Renderer* r, R3& s) {
     return true;
 }
 
-bool make_compute(Renderer* r, R3& s, const char* entry, VkPipeline* out) {
+bool make_compute(Renderer* r, R3& s, const char* entry, VkPipeline* out, VkShaderModule module = VK_NULL_HANDLE) {
     VkComputePipelineCreateInfo ci{};
     ci.sType        = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
     ci.stage.sType  = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     ci.stage.stage  = VK_SHADER_STAGE_COMPUTE_BIT;
-    ci.stage.module = s.cull_shader;
+    ci.stage.module = module ? module : s.cull_shader;
     ci.stage.pName  = entry;
     ci.layout       = s.layout;
     VK_CHECK(vkCreateComputePipelines(r->device, VK_NULL_HANDLE, 1, &ci, nullptr, out));
@@ -368,7 +390,7 @@ bool make_compute(Renderer* r, R3& s, const char* entry, VkPipeline* out) {
 // sky: no vertex layout, tested for equality with the cleared depth and not written.
 VkPipeline make_graphics(Renderer* r, VkPipelineLayout layout, VkShaderModule vm, const char* vs, VkShaderModule fm, const char* fs,
                          u32 mesh, bool cull, VkFormat color_format, const VkPipelineColorBlendAttachmentState& attachment, const char* label,
-                         bool sky = false, u32 samples = 1) {
+                         bool sky = false, u32 samples = 1, bool blended = false) {
     VkPipelineShaderStageCreateInfo stages[2]{};
     stages[0].sType  = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     stages[0].stage  = VK_SHADER_STAGE_VERTEX_BIT;
@@ -419,8 +441,9 @@ VkPipeline make_graphics(Renderer* r, VkPipelineLayout layout, VkShaderModule vm
     multisample.rasterizationSamples = (VkSampleCountFlagBits)samples;
     VkPipelineDepthStencilStateCreateInfo depth{};
     depth.sType            = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
-    depth.depthTestEnable  = mesh || sky ? VK_TRUE : VK_FALSE;
-    depth.depthWriteEnable = mesh ? VK_TRUE : VK_FALSE;
+    // blended: tested against the opaque, writing nothing.
+    depth.depthTestEnable  = mesh || sky || blended ? VK_TRUE : VK_FALSE;
+    depth.depthWriteEnable = mesh && !blended ? VK_TRUE : VK_FALSE;
     depth.depthCompareOp   = sky ? VK_COMPARE_OP_EQUAL : VK_COMPARE_OP_GREATER; // reverse-Z: nearer is greater
     VkDynamicState dynamic[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
     VkPipelineDynamicStateCreateInfo dynamic_state{};
@@ -431,7 +454,7 @@ VkPipeline make_graphics(Renderer* r, VkPipelineLayout layout, VkShaderModule vm
     rendering.sType                   = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
     rendering.colorAttachmentCount    = 1;
     rendering.pColorAttachmentFormats = &color_format;
-    rendering.depthAttachmentFormat   = mesh || sky ? kDepthFormat : VK_FORMAT_UNDEFINED;
+    rendering.depthAttachmentFormat   = mesh || sky || blended ? kDepthFormat : VK_FORMAT_UNDEFINED;
     VkPipelineColorBlendStateCreateInfo blend{};
     blend.sType           = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
     blend.attachmentCount = 1;
@@ -470,14 +493,28 @@ bool make_world_pipelines(Renderer* r, R3& s) {
         if (!s.pipes[p]) return false;
     }
     s.sky = make_graphics(r, s.layout, s.sky_shader, "vs_sky", s.sky_shader, "fs_sky", 0, false, kWorldFormat, none, "sky3", true, s.samples);
-    return s.sky != VK_NULL_HANDLE;
+    // Blended (3D slice 5): premultiplied, one over one minus alpha, no vertex input, no culling.
+    VkPipelineColorBlendAttachmentState pre{};
+    pre.colorWriteMask      = none.colorWriteMask;
+    pre.blendEnable         = VK_TRUE;
+    pre.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+    pre.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    pre.colorBlendOp        = VK_BLEND_OP_ADD;
+    pre.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+    pre.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    pre.alphaBlendOp        = VK_BLEND_OP_ADD;
+    s.blend = make_graphics(r, s.layout, s.mesh_shader, "vs_blend", s.mesh_shader, "fs_blend", 0, false, kWorldFormat, pre, "mesh3 blend", false, s.samples, true);
+    return s.sky != VK_NULL_HANDLE && s.blend != VK_NULL_HANDLE;
 }
 
 bool make_pipelines(Renderer* r, R3& s) {
     if (!rb_load_shader(r, "cull3.spv", &s.cull_shader) || !rb_load_shader(r, "mesh3.spv", &s.mesh_shader) ||
-        !rb_load_shader(r, "composite3.spv", &s.composite_shader) || !rb_load_shader(r, "sky3.spv", &s.sky_shader))
+        !rb_load_shader(r, "composite3.spv", &s.composite_shader) || !rb_load_shader(r, "sky3.spv", &s.sky_shader) ||
+        !rb_load_shader(r, "blend3.spv", &s.blend_shader))
         return false;
-    if (!make_compute(r, s, "cs_cull", &s.cs_cull) || !make_compute(r, s, "cs_scan", &s.cs_scan) || !make_compute(r, s, "cs_scatter", &s.cs_scatter))
+    if (!make_compute(r, s, "cs_cull", &s.cs_cull) || !make_compute(r, s, "cs_scan", &s.cs_scan) || !make_compute(r, s, "cs_scatter", &s.cs_scatter) ||
+        !make_compute(r, s, "cs_blend_keys", &s.cs_blend_keys, s.blend_shader) || !make_compute(r, s, "cs_blend_sort", &s.cs_blend_sort, s.blend_shader) ||
+        !make_compute(r, s, "cs_blend_draws", &s.cs_blend_draws, s.blend_shader))
         return false;
     return make_world_pipelines(r, s);
 }
@@ -495,7 +532,8 @@ bool fit_samples(Renderer* r, R3& s, u32 asked) {
     if (n == s.samples) return true;
     for (VkPipeline& p : s.pipes) { if (p) rb_defer_destroy(r, Garbage::PipelineKind, (u64)p); p = VK_NULL_HANDLE; }
     if (s.sky) rb_defer_destroy(r, Garbage::PipelineKind, (u64)s.sky);
-    s.sky = VK_NULL_HANDLE;
+    if (s.blend) rb_defer_destroy(r, Garbage::PipelineKind, (u64)s.blend);
+    s.sky = s.blend = VK_NULL_HANDLE;
     s.samples = n;
     return make_world_pipelines(r, s);
 }
@@ -542,7 +580,8 @@ bool make_ready(Renderer* r, R3& s) {
 void destroy_now(Renderer* r, R3& s) {
     if (!r->device) return;
     Buffer* bufs[] = {&s.instances, &s.materials, &s.meshes, &s.groups, &s.draw_order, &s.counts, &s.starts, &s.ranks, &s.order,
-                      &s.matrices, &s.indirect, &s.vertices, &s.indices, &s.qvertices, &s.instance_lights, &s.qskin};
+                      &s.matrices, &s.indirect, &s.vertices, &s.indices, &s.qvertices, &s.instance_lights, &s.qskin,
+                      &s.blended, &s.blend_keys, &s.blend_order, &s.blend_draws};
     for (Buffer* b : bufs) rb_destroy_buffer(r, *b);
     for (auto& per : s.views) for (Buffer& b : per) rb_destroy_buffer(r, b);
     for (auto& per : s.lights) for (Buffer& b : per) rb_destroy_buffer(r, b);
@@ -551,11 +590,11 @@ void destroy_now(Renderer* r, R3& s) {
     destroy_image_now(r, s.depth);
     destroy_image_now(r, s.ms_target);
     destroy_image_now(r, s.ms_depth);
-    VkPipeline pipes[] = {s.cs_cull, s.cs_scan, s.cs_scatter, s.composite, s.sky};
+    VkPipeline pipes[] = {s.cs_cull, s.cs_scan, s.cs_scatter, s.composite, s.sky, s.blend, s.cs_blend_keys, s.cs_blend_sort, s.cs_blend_draws};
     for (VkPipeline p : pipes) if (p) vkDestroyPipeline(r->device, p, nullptr);
     for (VkPipeline p : s.pipes) if (p) vkDestroyPipeline(r->device, p, nullptr);
     for (VkSampler& sm : s.samplers) if (sm) vkDestroySampler(r->device, sm, nullptr);
-    VkShaderModule mods[] = {s.cull_shader, s.mesh_shader, s.composite_shader, s.sky_shader};
+    VkShaderModule mods[] = {s.cull_shader, s.mesh_shader, s.composite_shader, s.sky_shader, s.blend_shader};
     for (VkShaderModule m : mods) if (m) vkDestroyShaderModule(r->device, m, nullptr);
     if (s.pool) vkDestroyDescriptorPool(r->device, s.pool, nullptr);
     if (s.comp_pool) vkDestroyDescriptorPool(r->device, s.comp_pool, nullptr);
@@ -616,7 +655,8 @@ void write_sets(Renderer* r, R3& s, u32 fi, u32 vi) {
     if (s.set_generation[fi][vi] == s.generation) return;
     const Buffer* tables[kBindings] = {&s.instances, &s.materials, &s.meshes, &s.groups, &s.draw_order, &s.counts, &s.starts,
                                       &s.ranks, &s.order, &s.matrices, &s.indirect, &s.views[fi][vi], &s.lights[fi][vi], &s.instance_lights,
-                                      &s.palettes[fi], &s.qskin};
+                                      &s.palettes[fi], &s.qskin, &s.blended, &s.blend_keys, &s.blend_order, &s.blend_draws,
+                                      &s.indices, &s.vertices, &s.qvertices};
     VkDescriptorBufferInfo info[kBindings];
     VkWriteDescriptorSet w[kBindings]{};
     for (u32 i = 0; i < kBindings; ++i) {
@@ -718,6 +758,10 @@ void uploads(Renderer* r, R3& s, FrameInFlight& f) {
         ok &= copy_in(r, f, s.draw_order, 0, w.draw_order.data, (u64)w.draw_order.len * 4);
         s.upload_draws = false;
     }
+    if (s.blended_uploaded != w.blended_version) { // the blended list, when one joined or left
+        ok &= copy_in(r, f, s.blended, 0, w.blended.data, (u64)w.blended.len * 4);
+        s.blended_uploaded = w.blended_version;
+    }
     if (w.vertices_dirty_a != w.vertices_dirty_b) {
         ok &= copy_in(r, f, s.vertices, (u64)w.vertices_dirty_a * sizeof(Vertex3), &w.vertices[w.vertices_dirty_a],
                       (u64)(w.vertices_dirty_b - w.vertices_dirty_a) * sizeof(Vertex3));
@@ -785,6 +829,32 @@ void compute(Renderer* r, R3& s, FrameInFlight& f, const RenderView& view, u32 v
     if (blocks) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s.cs_scatter);
         vkCmdDispatch(cmd, blocks, 1, 1);
+    }
+    // The blended list (3D slice 5): keys from where the cull placed each row, a bitonic sort of
+    // the pairs over the list padded to a power of two, then the draws in the sorted order.
+    u32 nb = w.blended.len;
+    if (nb) {
+        u32 size = 1;
+        while (size < nb) size *= 2;
+        struct { u32 count, size, j, k; } push{nb, size, 0, 0};
+        u32 groups = (size + kR3Group - 1) / kR3Group;
+        rb_label_begin(r, cmd, "blend3");
+        barrier(cmd, cs, rw, cs, rw);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s.cs_blend_keys);
+        vkCmdPushConstants(cmd, s.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof push, &push);
+        vkCmdDispatch(cmd, groups, 1, 1);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s.cs_blend_sort);
+        for (push.k = 2; push.k <= size; push.k *= 2)
+            for (push.j = push.k / 2; push.j > 0; push.j /= 2) {
+                barrier(cmd, cs, rw, cs, rw);
+                vkCmdPushConstants(cmd, s.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof push, &push);
+                vkCmdDispatch(cmd, groups, 1, 1);
+            }
+        barrier(cmd, cs, rw, cs, rw);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s.cs_blend_draws);
+        vkCmdPushConstants(cmd, s.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof push, &push);
+        vkCmdDispatch(cmd, (nb + kR3Group - 1) / kR3Group, 1, 1);
+        rb_label_end(r, cmd);
     }
     barrier(cmd, cs, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
             VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
@@ -940,6 +1010,17 @@ void world_view(Renderer* r, R3& s, FrameInFlight& f, u32 vi) {
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.layout, 0, 2, sets, 0, nullptr);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.sky);
         vkCmdDraw(cmd, 3, 1, 0, 0);
+    }
+    // The blended list, far to near, after the opaque and the sky (3D slice 5): a draw a slot,
+    // none for a slot culled in this view.
+    if (u32 nb = w.blended.len) {
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.layout, 0, 2, sets, 0, nullptr);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.blend);
+        if (r->multi_draw_indirect) {
+            vkCmdDrawIndirect(cmd, s.blend_draws.buffer, 0, nb, 16);
+        } else {
+            for (u32 k = 0; k < nb; ++k) vkCmdDrawIndirect(cmd, s.blend_draws.buffer, (u64)k * 16, 1, 16);
+        }
     }
     vkCmdEndRendering(cmd);
     rb_label_end(r, cmd);
@@ -1201,6 +1282,7 @@ RenderWorld3* r3_world(Renderer* r) {
     g_r3 = new (p) R3();
     if (!rw3_init(g_r3->world, r->general)) { KV_ERROR("vulkan", "the 3D world could not be made"); return nullptr; }
     g_r3->world.frames_in_flight = kFramesInFlight;
+    g_r3->world.blend_supported = true; // 3D slice 5: sorted blending
     return &g_r3->world;
 }
 

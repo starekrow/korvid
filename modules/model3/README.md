@@ -15,8 +15,10 @@ become a `TextureMap3`), and each primitive a mesh in render3's quantized format
 vertices are render's `Vertex3Q`, byte for byte, with the primitive's box to decode them. With
 no renderer the handles are null and the rest is built, which is how the tests run.
 
-A texture that will not read is left out and its map draws white, with a warning; a material
-that blends is drawn as a mask at 0.5 until blending is sorted (3D slice 5), said once.
+A texture that will not read is left out and its map draws white, with a warning. A material
+that blends is handed to render3 as `AlphaMode3::Blend`: sorted and blended where the backend
+blends (Vulkan and the CPU renderer, 3D slice 5), a mask at 0.5 where it does not yet, said
+once by name.
 
 **The nodes.** Each keeps its name, its parent, its local placement and its glTF extras as JSON
 text. `model3_instances` composes them (parents first, whatever the file's order) to each

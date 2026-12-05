@@ -61,7 +61,10 @@ struct MeshDesc {
 };
 
 // ---- materials ------------------------------------------------------------------------
-enum class AlphaMode3 : u8 { Opaque, Mask };
+// Opaque; Mask, cut out at alpha_cutoff; Blend (3D slice 5), drawn after the opaque and the
+// sky, far to near by each instance's center, premultiplied over what is behind, not writing
+// depth. A backend that does not blend yet draws Blend as Mask at 0.5, logged once by name.
+enum class AlphaMode3 : u8 { Opaque, Mask, Blend };
 // How a map is sampled: magnified Nearest or Linear; minified Nearest or Linear (from level 0)
 // or Trilinear (between levels, anisotropic where the device has it).
 enum class Filter3 : u8 { Nearest, Linear, Trilinear };
@@ -128,6 +131,9 @@ struct RenderMesh3State {
     // skin_node) by renderer3_palette_set. None set, or a mesh with no skin: drawn as cooked.
     Handle     skin_owner;
     u32        skin_node = 0xFFFFFFFFu;
+    // A blended instance's sort point moved this many meters toward the camera (3D slice 5):
+    // a candle in a glass case drawn after the case. Nothing for the rest.
+    f32        sort_bias = 0.0f;
 };
 
 enum class Mesh3DeltaKind : u8 { Tick, Set, Remove };

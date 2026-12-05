@@ -16,11 +16,20 @@ static const uint kR3Skinned = 2;
 #define KV_R3_SKIN 1
 #endif
 
+// Blending (3D slice 5) is Vulkan's for now: D3D12 and Metal draw a blended material as a mask
+// (render/world3.h's blend_supported) until their milestones, and their shaders neither declare
+// nor read the blended list.
+#if !defined(KV_TARGET_METAL) && !defined(KV_TARGET_D3D12)
+#define KV_R3_BLEND 1
+#endif
+
 struct GpuInstance3 {
     float4 prev_pos, prev_rot, prev_scale;
     float4 cur_pos, cur_rot, cur_scale;
     uint   material, group, stamp, flags;
-    uint   view_mask, palette, pad1, pad2; // palette: its first joint matrix, when skinned
+    uint   view_mask, palette;   // palette: its first joint matrix, when skinned
+    float  sort_bias;            // blended: meters toward the camera its sort point moves (3D slice 5)
+    uint   pad2;
 };
 
 struct GpuMap3 {
@@ -118,6 +127,20 @@ struct InstanceMatrix {
 // four weights (unorm bytes summing to 255).
 [[vk::binding(15, 0)]] StructuredBuffer<InstanceMatrix>   gPalette KV_REG(t15);
 [[vk::binding(16, 0)]] StructuredBuffer<uint2>            gSkin KV_REG(t16);
+#endif
+
+#if defined(KV_R3_BLEND)
+// The blended list (3D slice 5): the instance slots in blended groups; each view's keys, as
+// (key, slot in the list) pairs sorted far to near; the sorted rows and their draws (a
+// VkDrawIndirectCommand each). The blended pipeline pulls its own indices and vertices, so a
+// mesh of either format goes through it.
+[[vk::binding(17, 0)]] StructuredBuffer<uint>             gBlended;
+[[vk::binding(18, 0)]] R3_RW(uint2)          gBlendKeys;
+[[vk::binding(19, 0)]] R3_RW(uint)           gBlendOrder;
+[[vk::binding(20, 0)]] R3_RW(uint)           gBlendDraws;
+[[vk::binding(21, 0)]] StructuredBuffer<uint>             gIndices3;
+[[vk::binding(22, 0)]] StructuredBuffer<uint>             gVertices3;  // Vertex3, 12 words each
+[[vk::binding(23, 0)]] StructuredBuffer<uint>             gVertices3Q; // Vertex3Q, 7 words each
 #endif
 
 float4 clip_of(float3 world) {

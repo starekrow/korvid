@@ -18,6 +18,7 @@ struct SentKTable {
     Array<Mesh3>      sent_meshes; // by row: what it was last told
     Array<Transform3> sent_placements;
     Array<Skin3>      sent_skins;
+    Array<f32>        sent_bias;   // by row: its SortBias3 as last told (0 without one)
 };
 
 struct Mesh3State {
@@ -29,11 +30,13 @@ struct Mesh3State {
 
 constinit const FieldDesc     k_mesh3_fields[] = {KV_FIELDS(Mesh3, mesh, material, view_mask)};
 constinit const FieldDesc     k_skin3_fields[] = {KV_FIELDS(Skin3, owner, node)};
-constinit const ComponentDesc k_components[]   = {KV_COMPONENT(Mesh3, k_mesh3_fields), KV_COMPONENT(Skin3, k_skin3_fields)};
+constinit const FieldDesc     k_bias3_fields[] = {KV_FIELDS(SortBias3, meters)};
+constinit const ComponentDesc k_components[]   = {KV_COMPONENT(Mesh3, k_mesh3_fields), KV_COMPONENT(Skin3, k_skin3_fields),
+                                                  KV_COMPONENT(SortBias3, k_bias3_fields)};
 
 bool is_mesh_ktable(const KTable& t) { return t.has(ComponentType<Transform3>::id) && t.has(ComponentType<Mesh3>::id); }
 
-Mesh3Delta set_delta(Handle h, const Mesh3& m, const Transform3& t, bool snap, const Skin3& skin) {
+Mesh3Delta set_delta(Handle h, const Mesh3& m, const Transform3& t, bool snap, const Skin3& skin, f32 bias) {
     Mesh3Delta d{};
     d.kind = Mesh3DeltaKind::Set;
     d.entity = h;
@@ -41,6 +44,7 @@ Mesh3Delta set_delta(Handle h, const Mesh3& m, const Transform3& t, bool snap, c
     d.state.material = m.material;
     d.state.placement = t;
     d.state.view_mask = m.view_mask;
+    d.state.sort_bias = bias;
     d.state.snap = snap;
     d.state.skin_owner = skin.owner;
     d.state.skin_node = skin.node;
@@ -54,6 +58,7 @@ void extract(Engine& e, Mesh3State& st, u32 ticks) {
     while (st.ktables.len < e.ktables.len) {
         SentKTable t;
         t.sent.alloc = t.sent_meshes.alloc = t.sent_placements.alloc = t.sent_skins.alloc = st.alloc;
+        t.sent_bias.alloc = st.alloc;
         st.ktables.push(t);
     }
     // More than one tick since the last frame: where each row was as the last tick began goes
@@ -67,7 +72,7 @@ void extract(Engine& e, Mesh3State& st, u32 ticks) {
             for (u32 i = 0; i < n; ++i) {
                 if (et.sent[i].is_null() || !table.is_alive(i) || table.handle_at(i) != et.sent[i]) continue;
                 if (component_equal(tschema, &prev[i], &et.sent_placements[i])) continue;
-                out.push(set_delta(et.sent[i], et.sent_meshes[i], prev[i], true, i < et.sent_skins.len ? et.sent_skins[i] : Skin3{}));
+                out.push(set_delta(et.sent[i], et.sent_meshes[i], prev[i], true, i < et.sent_skins.len ? et.sent_skins[i] : Skin3{}, et.sent_bias[i]));
                 et.sent_placements[i] = prev[i];
             }
         }
@@ -86,7 +91,11 @@ void extract(Engine& e, Mesh3State& st, u32 ticks) {
             et.sent_meshes.resize_fill(n, Mesh3{});
             et.sent_placements.resize_fill(n, Transform3{});
             et.sent_skins.resize_fill(n, Skin3{});
+            et.sent_bias.resize_fill(n, 0.0f);
         }
+        bool biased = table.has(ComponentType<SortBias3>::id);
+        Span<SortBias3> biases;
+        if (biased) biases = table.rows_of<SortBias3>();
         bool skinned = table.has(ComponentType<Skin3>::id);
         Span<const Skin3> skins;
         if (skinned) { Span<Skin3> all = table.rows_of<Skin3>(); skins = Span<const Skin3>(all.data, all.len); }
@@ -107,14 +116,16 @@ void extract(Engine& e, Mesh3State& st, u32 ticks) {
             bool is_new  = et.sent[i].is_null();
             bool moved   = !component_equal(tschema, &cur[i], &et.sent_placements[i]);
             Skin3 skin = skinned ? skins[i] : Skin3{};
+            f32 bias = biased ? biases[i].meters : 0.0f;
             bool changed = is_new || !component_equal(mschema, &mesh[i], &et.sent_meshes[i]) ||
-                           skin.owner != et.sent_skins[i].owner || skin.node != et.sent_skins[i].node;
+                           skin.owner != et.sent_skins[i].owner || skin.node != et.sent_skins[i].node || bias != et.sent_bias[i];
             if (!is_new && !moved && !changed) continue;
             // A move whose previous copy already equals the new placement is a teleport.
             bool snap = moved && !is_new && component_equal(tschema, &cur[i], &prev[i]);
-            out.push(set_delta(table.handle_at(i), mesh[i], cur[i], snap, skin));
+            out.push(set_delta(table.handle_at(i), mesh[i], cur[i], snap, skin, bias));
             et.sent[i] = table.handle_at(i);
             et.sent_skins[i] = skin;
+            et.sent_bias[i] = bias;
             et.sent_meshes[i] = mesh[i];
             et.sent_placements[i] = cur[i];
         }
@@ -146,13 +157,13 @@ bool mesh3_startup(Engine&, ModuleInstance& self) {
 void mesh3_shutdown(Engine&, ModuleInstance& self) {
     Mesh3State* s = self.state_as<Mesh3State>();
     if (!s) return;
-    for (SentKTable& t : s->ktables) { t.sent.free(); t.sent_meshes.free(); t.sent_placements.free(); t.sent_skins.free(); }
+    for (SentKTable& t : s->ktables) { t.sent.free(); t.sent_meshes.free(); t.sent_placements.free(); t.sent_skins.free(); t.sent_bias.free(); }
     s->ktables.free();
     s->deltas.free();
 }
 
 constinit const SystemDesc k_systems[] = {
-    {.name = ".extract", .phase = Phase::Frame, .fn = mesh3_extract, .reads = "*[Mesh3].Transform3, *[Mesh3].Mesh3, *[Skin3].Skin3", .main_thread = true},
+    {.name = ".extract", .phase = Phase::Frame, .fn = mesh3_extract, .reads = "*[Mesh3].Transform3, *[Mesh3].Mesh3, *[Skin3].Skin3, *[SortBias3].SortBias3", .main_thread = true},
 };
 
 } // namespace

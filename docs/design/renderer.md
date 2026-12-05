@@ -293,6 +293,11 @@ way sprites are, and only in a program that links `render3`.
   scissor its rectangle; several views clear the target once, whole, and load it. The frame
   composites once a world layer the views name, each view over its rectangle, and the hook moves
   `*layer` to the next views' layer.
+- **Blending** (slice 5). Blended groups are out of the draw order; the world keeps a list of their
+  instances. Per view, after the cull, a pass keys each by its center's distance along the
+  view's forward axis, a bitonic sort orders the (key, slot) pairs, and a pass writes a draw a
+  slot; one pipeline with no vertex input draws them after the sky, pulling its indices and
+  vertices, premultiplied, testing depth and writing none.
 - **The light** (slice 2). Point lights are rows like instances (`Light3Delta`), interpolated
   into a table each frame; the cull scores each against each visible instance's sphere and
   keeps the best four beside its row, so the CPU visits no instance for its lights. The view's

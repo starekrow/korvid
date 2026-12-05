@@ -84,7 +84,10 @@ struct Cpu3 {
     mat4   view_proj;
     Array<Cpu3Tri> tris;
     Array<u32>     bin_counts, bin_items;
-    Array<u32>     order, group_start; // the visible rows by group, in the draw order
+    Array<u32>     order, group_start; // the visible rows by group, in the draw order; then the blended, far to near
+    u32            opaque_rows = 0;    // the order's rows before the blended ones
+    u32            opaque_tris = 0;    // `tris` before the blended ones' (3D slice 5)
+    Array<u32>     blend_counts, blend_items; // each tile's blended triangles, in the sorted order
     Array<affine3> placed;             // each visible row's world transform, by its place in `order`
 #if KV_DEV
     Array<DebugLine3> lines;           // this frame's debug lines, taken from the world
@@ -430,6 +433,30 @@ void cull(Cpu3& s, f32 alpha) {
         s.placed[slot] = m[i];
         if (s.lights.len) choose_lights(s, sph[i].center, sph[i].radius, &s.inst_lights[slot * kR3LightsEach]);
     }
+    s.opaque_rows = at;
+    // The blended list's visible rows (3D slice 5), far to near by the GPU's keys, ties by their
+    // place in the list, after the opaque in the order.
+    struct Item { u32 key, b; };
+    Item* items = arena_push_n<Item>(*scope.arena, w.blended.len + 1);
+    u32 nb = 0;
+    const f32 cam[3] = {s.camera.x, s.camera.y, s.camera.z}, fwd[3] = {s.forward.x, s.forward.y, s.forward.z};
+    for (u32 b = 0; b < w.blended.len; ++b) {
+        u32 i = w.blended[b];
+        if (rank[i] == kR3Culled) continue;
+        const f32 c[3] = {sph[i].center.x, sph[i].center.y, sph[i].center.z};
+        items[nb++] = Item{rw3_blend_key(cam, fwd, c, w.instances.items[i].gpu.sort_bias), b};
+    }
+    for (u32 a = 1; a < nb; ++a) // insertion sort: the blended are few, and stable as the GPU's ties are
+        for (u32 j = a; j > 0 && (items[j].key < items[j - 1].key || (items[j].key == items[j - 1].key && items[j].b < items[j - 1].b)); --j) {
+            Item t = items[j]; items[j] = items[j - 1]; items[j - 1] = t;
+        }
+    for (u32 k = 0; k < nb; ++k) {
+        u32 i = w.blended[items[k].b];
+        s.order.push(i);
+        s.placed.push(m[i]);
+        for (u32 q = 0; q < kR3LightsEach; ++q) s.inst_lights.push(kR3Culled);
+        if (s.lights.len) choose_lights(s, sph[i].center, sph[i].radius, &s.inst_lights[(s.order.len - 1) * kR3LightsEach]);
+    }
 }
 
 f32 snorm16(i16 v) { f32 f = (f32)v / 32767.0f; return f < -1.0f ? -1.0f : f; }
@@ -449,7 +476,9 @@ void setup(Renderer* r, Cpu3& s, bool fast) {
     RenderWorld3& w = s.world;
     s.tris.clear();
     s.lit.clear();
+    s.opaque_tris = 0;
     for (u32 k = 0; k < s.order.len; ++k) {
+        if (k == s.opaque_rows) s.opaque_tris = s.tris.len;
         const GpuInstance3& g = w.instances.items[s.order[k]].gpu;
         const Group3& grp = w.groups[g.group];
         const Mesh3Record& mesh = w.meshes.items[grp.mesh];
@@ -535,6 +564,7 @@ void setup(Renderer* r, Cpu3& s, bool fast) {
             setup_tri(s, v, cm, row, k);
         }
     }
+    if (s.opaque_rows >= s.order.len) s.opaque_tris = s.tris.len;
 }
 
 // ---- shading ---------------------------------------------------------------------------------
@@ -643,6 +673,7 @@ void shade(const Renderer*, const Cpu3& s, u32 index, i32 x, i32 y, f32 out[4]) 
     }
     const Environment3& e = s.v->env;
     const Material3Desc& d = *m.d;
+    const f32 alpha = d.alpha_mode == AlphaMode3::Blend ? c[3] : 1.0f; // a blended surface's coverage (3D slice 5)
     point3 world{at_px(p, l.a, 4), at_px(p, l.a, 5), at_px(p, l.a, 6)};
     const Debug3View debug = (Debug3View)s.block.debug;
     if (debug == Debug3View::MipLevel) { // the base map's level, as the sampler finds it, lit or not
@@ -665,9 +696,9 @@ void shade(const Renderer*, const Cpu3& s, u32 index, i32 x, i32 y, f32 out[4]) 
     }
     if (debug == Debug3View::BaseColor) { debug_out(out, c[0], c[1], c[2]); return; }
     if (d.unlit) {
-        if (e.fog == Fog3::None) { out[0] = c[0]; out[1] = c[1]; out[2] = c[2]; out[3] = 1.0f; return; }
+        if (e.fog == Fog3::None) { out[0] = c[0]; out[1] = c[1]; out[2] = c[2]; out[3] = alpha; return; }
         vec3 f = fogged(s, vec3{c[0], c[1], c[2]}, world);
-        out[0] = f.x; out[1] = f.y; out[2] = f.z; out[3] = 1.0f;
+        out[0] = f.x; out[1] = f.y; out[2] = f.z; out[3] = alpha;
         return;
     }
     // The normal, bent by the normal map through the tangent or the screen's frame.
@@ -766,7 +797,7 @@ void shade(const Renderer*, const Cpu3& s, u32 index, i32 x, i32 y, f32 out[4]) 
     map_texel(m, 4, p, l.a, em);
     light += vec3{d.emissive[0] * d.emissive_strength * em[0], d.emissive[1] * d.emissive_strength * em[1], d.emissive[2] * d.emissive_strength * em[2]};
     vec3 f = fogged(s, light, world);
-    out[0] = f.x; out[1] = f.y; out[2] = f.z; out[3] = 1.0f;
+    out[0] = f.x; out[1] = f.y; out[2] = f.z; out[3] = alpha;
 }
 
 // What is behind the world at pixel (x, y): the sky, or the clear (or nothing); over the view
@@ -861,10 +892,68 @@ void shade_tile(const Renderer* r, const Cpu3& s, u32 tx, u32 ty, u32 tw, u32 th
         }
 }
 
+// The blended triangles over a tile (3D slice 5), in the sorted order, blended a sample at a
+// time as a GPU's do: a pixel's samples start as the opaque's resolved color there when a
+// blended triangle first covers it; each triangle covers the samples the visibility's edges and
+// depths give it (cpu3_coverage), is shaded once at the pixel's centre, and is blended
+// premultiplied into each of them; then the touched pixels' samples are averaged back. So a mesh's
+// triangles that meet inside a pixel blend each sample once, and layers blend once each. What
+// differs from a GPU is only the opaque under a pixel, taken resolved.
+void blend_tile(const Renderer* r, const Cpu3& s, const Cpu3Frame& frame, const u32* items, u32 count, u32 tx, u32 ty, u32 tw, u32 th) {
+    f32* color = (f32*)s.color.data;
+    const u32 ns = frame.samples;
+    MemScope scope;
+    f32* samples = arena_push_n<f32>(*scope.arena, (usize)tw * th * ns * 4);
+    u8* touched = arena_push_n<u8>(*scope.arena, (usize)tw * th);
+    memset(touched, 0, (usize)tw * th);
+    for (u32 n = 0; n < count; ++n) {
+        u32 index = items[n];
+        const Cpu3Tri& t = s.tris[index];
+        i32 x0 = t.x0 > (i32)tx ? t.x0 : (i32)tx, x1 = t.x1 < (i32)(tx + tw) ? t.x1 : (i32)(tx + tw);
+        i32 y0 = t.y0 > (i32)ty ? t.y0 : (i32)ty, y1 = t.y1 < (i32)(ty + th) ? t.y1 : (i32)(ty + th);
+        for (i32 y = y0; y < y1; ++y)
+            for (i32 x = x0; x < x1; ++x) {
+                u32 covered = cpu3_coverage(frame, t, x, y);
+                if (!covered) continue;
+                usize local = (usize)(y - (i32)ty) * tw + (usize)(x - (i32)tx);
+                f32* sm = samples + local * ns * 4;
+                if (!touched[local]) {
+                    const f32* src = color + ((usize)y * s.ww + (usize)x) * 4;
+                    for (u32 k = 0; k < ns; ++k) memcpy(sm + k * 4, src, 16);
+                    touched[local] = 1;
+                }
+                f32 c[4];
+                shade(r, s, index, x, y, c);
+                f32 a = clampf(c[3], 0.0f, 1.0f);
+                for (u32 k = 0; k < ns; ++k) {
+                    if (!(covered & (1u << k))) continue;
+                    f32* d = sm + k * 4;
+                    for (u32 q = 0; q < 3; ++q) d[q] = c[q] * a + d[q] * (1.0f - a);
+                    d[3] = a + d[3] * (1.0f - a);
+                }
+            }
+    }
+    const f32 per = 1.0f / (f32)ns;
+    for (u32 y = 0; y < th; ++y)
+        for (u32 x = 0; x < tw; ++x) {
+            usize local = (usize)y * tw + x;
+            if (!touched[local]) continue;
+            const f32* sm = samples + local * ns * 4;
+            f32* dst = color + ((usize)(ty + y) * s.ww + (tx + x)) * 4;
+            for (u32 q = 0; q < 4; ++q) {
+                f32 sum = 0.0f;
+                for (u32 k = 0; k < ns; ++k) sum += sm[k * 4 + q];
+                dst[q] = sum * per;
+            }
+        }
+}
+
 struct World3Job {
     const Renderer* r;
     const Cpu3*     s;
     ViewPixels3     rect; // the view's: tiles are drawn only where they meet it
+    const u32*      blend_starts; // each tile's blended triangles (3D slice 5)
+    const u32*      blend_items;
     Cpu3Frame       frame;
     u32             across;
     const u32*      starts;
@@ -882,28 +971,38 @@ void world_tiles(u32, u32 begin, u32 end, void* user) {
         u32 tw = tx1 - tx, th = ty1 - ty;
         cpu3_raster_tile(j.frame, j.items + j.starts[t], j.starts[t + 1] - j.starts[t], tx, ty, tw, th);
         shade_tile(j.r, *j.s, tx, ty, tw, th);
+        if (j.blend_starts[t + 1] > j.blend_starts[t])
+            blend_tile(j.r, *j.s, j.frame, j.blend_items + j.blend_starts[t], j.blend_starts[t + 1] - j.blend_starts[t], tx, ty, tw, th);
     }
 }
 
 void raster_world(const Renderer* r, Cpu3& s) {
     KV_ZONE("cpu.world3");
     u32 across = (s.ww + kTile - 1) / kTile, down = (s.wh + kTile - 1) / kTile, tiles = across * down;
-    s.bin_counts.clear();
-    s.bin_counts.resize_fill(tiles + 1, 0u);
-    for (const Cpu3Tri& t : s.tris)
-        for (u32 ty = (u32)t.y0 / kTile; ty <= (u32)(t.y1 - 1) / kTile; ++ty)
-            for (u32 tx = (u32)t.x0 / kTile; tx <= (u32)(t.x1 - 1) / kTile; ++tx) ++s.bin_counts[ty * across + tx + 1];
-    for (u32 t = 1; t <= tiles; ++t) s.bin_counts[t] += s.bin_counts[t - 1];
-    s.bin_items.clear();
-    s.bin_items.resize_fill(s.bin_counts[tiles], 0u);
-    MemScope scope;
-    u32* fill = arena_push_n<u32>(*scope.arena, tiles + 1);
-    memcpy(fill, s.bin_counts.data, sizeof(u32) * tiles);
-    for (u32 i = 0; i < s.tris.len; ++i) {
-        const Cpu3Tri& t = s.tris[i];
-        for (u32 ty = (u32)t.y0 / kTile; ty <= (u32)(t.y1 - 1) / kTile; ++ty)
-            for (u32 tx = (u32)t.x0 / kTile; tx <= (u32)(t.x1 - 1) / kTile; ++tx) s.bin_items[fill[ty * across + tx]++] = i;
-    }
+    // The opaque triangles go to the visibility raster, the blended ones (after them, 3D slice
+    // 5) to each tile's list in their order: two binnings of the same kind.
+    auto bin = [&](u32 first, u32 last, Array<u32>& counts, Array<u32>& out) {
+        counts.clear();
+        counts.resize_fill(tiles + 1, 0u);
+        for (u32 i = first; i < last; ++i) {
+            const Cpu3Tri& t = s.tris[i];
+            for (u32 ty = (u32)t.y0 / kTile; ty <= (u32)(t.y1 - 1) / kTile; ++ty)
+                for (u32 tx = (u32)t.x0 / kTile; tx <= (u32)(t.x1 - 1) / kTile; ++tx) ++counts[ty * across + tx + 1];
+        }
+        for (u32 t = 1; t <= tiles; ++t) counts[t] += counts[t - 1];
+        out.clear();
+        out.resize_fill(counts[tiles], 0u);
+        MemScope scope;
+        u32* fill = arena_push_n<u32>(*scope.arena, tiles + 1);
+        memcpy(fill, counts.data, sizeof(u32) * tiles);
+        for (u32 i = first; i < last; ++i) {
+            const Cpu3Tri& t = s.tris[i];
+            for (u32 ty = (u32)t.y0 / kTile; ty <= (u32)(t.y1 - 1) / kTile; ++ty)
+                for (u32 tx = (u32)t.x0 / kTile; tx <= (u32)(t.x1 - 1) / kTile; ++tx) out[fill[ty * across + tx]++] = i;
+        }
+    };
+    bin(0, s.opaque_tris, s.bin_counts, s.bin_items);
+    bin(s.opaque_tris, s.tris.len, s.blend_counts, s.blend_items);
     World3Job j;
     j.r = r;
     j.s = &s;
@@ -918,6 +1017,8 @@ void raster_world(const Renderer* r, Cpu3& s) {
     j.across = across;
     j.starts = s.bin_counts.data;
     j.items = s.bin_items.data;
+    j.blend_starts = s.blend_counts.data;
+    j.blend_items = s.blend_items.data;
     jobs_run(tiles, 1, world_tiles, &j, "cpu.world3");
     s.tris_drawn += s.tris.len;
     s.tiles_drawn += tiles;
@@ -1125,7 +1226,7 @@ bool frame3(Renderer* r, FrameInFlight* f, const RenderView& view, Rc3Point at, 
     switch (at) {
     case Rc3Point::Destroy:
         free_buffers(r, *s);
-        s->tris.free(); s->bin_counts.free(); s->bin_items.free(); s->order.free(); s->group_start.free(); s->placed.free();
+        s->tris.free(); s->bin_counts.free(); s->bin_items.free(); s->blend_counts.free(); s->blend_items.free(); s->order.free(); s->group_start.free(); s->placed.free();
         s->lit.free(); s->texs.free(); s->tex_made.free(); s->mats.free(); s->mat_made.free(); s->lights.free(); s->inst_lights.free();
         rw3_free(s->world);
         s->~Cpu3();
@@ -1185,10 +1286,12 @@ RenderWorld3* r3_world(Renderer* r) {
     Allocator* a = r->general;
     g_cpu3->tris.alloc = a;
     g_cpu3->bin_counts.alloc = g_cpu3->bin_items.alloc = g_cpu3->order.alloc = g_cpu3->group_start.alloc = a;
+    g_cpu3->blend_counts.alloc = g_cpu3->blend_items.alloc = a;
     g_cpu3->placed.alloc = a;
     g_cpu3->lit.alloc = g_cpu3->texs.alloc = g_cpu3->tex_made.alloc = g_cpu3->mats.alloc = g_cpu3->mat_made.alloc = a;
     g_cpu3->lights.alloc = g_cpu3->inst_lights.alloc = a;
     g_cpu3->world.frames_in_flight = kFramesInFlight;
+    g_cpu3->world.blend_supported = true; // 3D slice 5: sorted blending
     return &g_cpu3->world;
 }
 

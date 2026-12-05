@@ -325,3 +325,34 @@ does), two halves about twice.
   views share out; each view adds its cull and the transform of what it sees.
 - Not measured: D3D12 and Metal, which draw the first view alone until their milestones.
 
+### Blending (milestone 2)
+
+Dec 4, 2026 (TE3 to TE5). The same laptop and run, `--bench N` with and without `--blended`: N
+boxes bobbing every tick behind the north wall, opaque or half transparent. Blended, each is a
+slot of the blended list, keyed, sorted by a bitonic sort over the list padded to a power of two
+and drawn by a draw of its own, every frame, whether or not it is in view; opaque, the boxes
+are one instanced draw. Vulkan, 4 samples, `gpu frame`, with another program's tests sharing the
+machine (read the shape):
+
+| boxes | opaque | blended | the blended list's cost |
+| --- | --- | --- | --- |
+| 0 | 3.78 ms | 3.86 ms | |
+| 1,000 | 3.92 ms | 4.11 ms | 0.19 ms |
+| 10,000 | 3.94 ms | 4.35 ms | 0.41 ms |
+| 65,536 (`kR3MaxBlended`) | 4.32 ms | 6.26 ms | 1.95 ms |
+
+- **The sort is the cost at the top**: 65,536 is 136 dispatches of the bitonic sort a view, each
+  over the whole list, with a barrier between. A sort that does its first steps in a group's
+  shared memory, as the sprites' does, would take most of them away; nothing here needs it yet.
+- **A draw a blended instance** where opaque ones are drawn by group: 65,536 draws, most of them
+  empty (culled), in one multi-draw-indirect.
+- **The CPU renderer** pays for blended instances only where they are seen: the same run with
+  the bench out of view costs it nothing more (17.1 ms against 17.5 ms for `cpu.render3`, noise).
+  Where blended surfaces are seen, each covered pixel is shaded once a triangle and blended into
+  each sample it covers.
+- **The CPU's blending a sample at a time matters.** Blending each fragment once a pixel with
+  its alpha scaled by its coverage put `blend3` outside the perceptual limits (FLIP 99th
+  percentile 0.13): where a mesh's triangles meet inside a pixel, the candle was blended three
+  times at partial strength. Blended into the samples it covers, as a GPU does, the scene is
+  within them (mean 0.0012, 99.9th percentile 0.038), as close as at one sample.
+

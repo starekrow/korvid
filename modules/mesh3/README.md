@@ -13,6 +13,11 @@ node it belongs to. The extract hands them to render3 with the row; a ktable wit
 column draws as before. `model3_spawn` writes it on a skinned model's rows when the column
 is there.
 
+**Blended meshes** (3D slice 5) sort by their centers, far to near; a `SortBias3 { meters }`
+beside a `Mesh3` moves that point toward the camera, for the cases the sort gets wrong (a
+candle in a glass case: render3's "Behaviour worth knowing"). A component of its own, so a
+game that never sets it hashes as before.
+
 **The component.** `Mesh3 { mesh, material, view_mask }`: handles from
 `renderer3_mesh_create` and `renderer3_material_create`. A null or stale material draws
 with render3's default; a null or stale mesh draws nothing.
@@ -60,6 +65,7 @@ Header `korvid/mesh3/mesh3.h`:
 |---|---|---|
 | `Mesh3` | component | `mesh`, `material` (render3 handles), `view_mask` |
 | `Skin3` | component | `owner`, `node`: a skinned primitive's pose (3D slice 4) |
+| `SortBias3` | component | `meters`: a blended mesh's sort point moved toward the camera (3D slice 5) |
 | `mesh3_of(mesh, material, view_mask)` | function | a constructor |
 
 Header `korvid/mesh3/shapes.h`:
@@ -76,8 +82,9 @@ Header `korvid/mesh3/module.h`:
 | `mesh3_module` | record | the module |
 | `mesh3_deltas(engine)` | function | the last extract's deltas |
 
-What the module registers with the engine: components `Mesh3`, `Skin3`; system `mesh3.extract`
-(Frame, main thread; reads `*[Mesh3].Transform3`, `*[Mesh3].Mesh3`, `*[Skin3].Skin3`).
+What the module registers with the engine: components `Mesh3`, `Skin3`, `SortBias3`; system
+`mesh3.extract` (Frame, main thread; reads `*[Mesh3].Transform3`, `*[Mesh3].Mesh3`,
+`*[Skin3].Skin3`, `*[SortBias3].SortBias3`).
 
 ## Behaviour worth knowing
 

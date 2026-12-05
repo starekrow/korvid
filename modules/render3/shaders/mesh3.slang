@@ -106,9 +106,8 @@ MeshVaryings vs_mesh(MeshIn i, R3_ROW_IN) {
     return place(i.position, i.normal, float4(0.0, 0.0, 0.0, 0.0), i.uv, i.uv, i.color, row);
 }
 
-[shader("vertex")]
-MeshVaryings vs_mesh_q(MeshInQ i, R3_ROW_IN, uint vid : SV_VertexID) {
-    uint row = R3_ROW;
+// A quantized vertex of `row`'s mesh; `vid` its index (without the mesh's vertex offset).
+MeshVaryings mesh_q(MeshInQ i, uint row, uint vid) {
     GpuMesh3 mesh = gMeshes[gGroups[gInstances[row].group].mesh];
     float3 local = mesh.qmin.xyz + i.position.xyz * 65535.0 * mesh.qscale.xyz;
     bool has_tangent = any(i.tangent != float2(0.0, 0.0));
@@ -138,6 +137,54 @@ MeshVaryings vs_mesh_q(MeshInQ i, R3_ROW_IN, uint vid : SV_VertexID) {
 #endif
     return place(local, normal, tangent, i.uv0, i.uv1, i.color, row);
 }
+
+[shader("vertex")]
+MeshVaryings vs_mesh_q(MeshInQ i, R3_ROW_IN, uint vid : SV_VertexID) {
+    return mesh_q(i, R3_ROW, vid);
+}
+
+#if defined(KV_R3_BLEND)
+// The blended pipeline's vertex (3D slice 5): one draw a blended instance, in the sorted order,
+// with no vertex input. The draw's first instance is its place in the order; its vertex is the
+// mesh's index at SV_VertexID, read here, and the vertex at that index, decoded here as the
+// vertex input would (Vertex3: twelve floats; Vertex3Q: seven words, render/types3.h).
+float unorm16(uint w, uint hi) { return (float)((w >> (hi * 16u)) & 0xFFFFu) / 65535.0; }
+float snorm16(uint w, uint hi) { int v = (int)(w << ((1u - hi) * 16u)) >> 16; return max((float)v / 32767.0, -1.0); }
+// A half float's value by its bits (f16tof32 would ask the device for 16-bit types).
+float half_bits(uint h) {
+    uint sign = (h & 0x8000u) << 16, e = (h >> 10) & 0x1Fu, m = h & 0x3FFu;
+    if (e == 0u) { float v = (float)m * (1.0 / 16777216.0); return sign != 0u ? -v : v; }
+    if (e == 31u) return asfloat(sign | 0x7F800000u | (m << 13));
+    return asfloat(sign | ((e + 112u) << 23) | (m << 13));
+}
+
+[shader("vertex")]
+MeshVaryings vs_blend(uint vid : SV_VertexID, uint iid : SV_InstanceID, uint base : SV_StartInstanceLocation) {
+    uint row = gBlendOrder[base + iid];
+    GpuMesh3 mesh = gMeshes[gGroups[gInstances[row].group].mesh];
+    uint index = gIndices3[mesh.first_index + vid];
+    uint at = (uint)mesh.vertex_offset + index;
+    if (mesh.format == 0u) {
+        uint o = at * 12u;
+        float3 p = asfloat(uint3(gVertices3[o], gVertices3[o + 1u], gVertices3[o + 2u]));
+        float3 n = asfloat(uint3(gVertices3[o + 3u], gVertices3[o + 4u], gVertices3[o + 5u]));
+        float2 uv = asfloat(uint2(gVertices3[o + 6u], gVertices3[o + 7u]));
+        float4 c = asfloat(uint4(gVertices3[o + 8u], gVertices3[o + 9u], gVertices3[o + 10u], gVertices3[o + 11u]));
+        return place(p, n, float4(0.0, 0.0, 0.0, 0.0), uv, uv, c, row);
+    }
+    uint o = at * 7u;
+    uint w0 = gVertices3Q[o], w1 = gVertices3Q[o + 1u], w2 = gVertices3Q[o + 2u], w3 = gVertices3Q[o + 3u];
+    uint w4 = gVertices3Q[o + 4u], w5 = gVertices3Q[o + 5u], w6 = gVertices3Q[o + 6u];
+    MeshInQ q;
+    q.position = float4(unorm16(w0, 0u), unorm16(w0, 1u), unorm16(w1, 0u), unorm16(w1, 1u));
+    q.normal   = float2(snorm16(w2, 0u), snorm16(w2, 1u));
+    q.tangent  = float2(snorm16(w3, 0u), snorm16(w3, 1u));
+    q.uv0      = float2(half_bits(w4 & 0xFFFFu), half_bits(w4 >> 16u));
+    q.uv1      = float2(half_bits(w5 & 0xFFFFu), half_bits(w5 >> 16u));
+    q.color    = float4((float)(w6 & 0xFFu), (float)((w6 >> 8u) & 0xFFu), (float)((w6 >> 16u) & 0xFFu), (float)(w6 >> 24u)) / 255.0;
+    return mesh_q(q, row, index);
+}
+#endif
 
 // A map's uv: its set, its transform.
 float2 map_uv(GpuMap3 map, MeshVaryings i) {
@@ -295,6 +342,19 @@ float4 shade(MeshVaryings i, bool front) {
 float4 fs_opaque(MeshVaryings i, bool front : SV_IsFrontFace) : SV_Target {
     return float4(shade(i, front).rgb, 1.0);
 }
+
+#if defined(KV_R3_BLEND)
+// A blended surface (3D slice 5): shaded as an opaque one, its alpha the base color's, written
+// premultiplied (the pipeline blends one over one minus alpha). A single-sided material's back
+// faces are dropped here, since the one pipeline culls none.
+[shader("fragment")]
+float4 fs_blend(MeshVaryings i, bool front : SV_IsFrontFace) : SV_Target {
+    if (!front && (gMaterials3[i.material].flags & 1u) == 0u) discard;
+    float4 c = shade(i, front);
+    float a = saturate(c.a);
+    return float4(c.rgb * a, a);
+}
+#endif
 
 struct MaskOut {
     float4 color    : SV_Target;

@@ -55,6 +55,11 @@ struct Cpu3Frame {
 // The tile (tx, ty) tw x th: cleared, then its triangles drawn in order.
 void cpu3_raster_tile(const Cpu3Frame& frame, const u32* items, u32 count, u32 tx, u32 ty, u32 tw, u32 th);
 
+// A blended triangle's coverage of pixel (x, y) (3D slice 5): the samples (of frame.samples) it
+// covers, by the visibility's edges and positions, whose depth is nearer than the frame's there,
+// as a mask; nothing is written. With one sample, the pixel's centre.
+u32 cpu3_coverage(const Cpu3Frame& frame, const Cpu3Tri& t, i32 x, i32 y);
+
 // A triangle's weights at the centre of pixel (x, y), exactly as the raster has them (corner k
 // by the edge opposite it), and their change a pixel across and a pixel down.
 void cpu3_bary(const Cpu3Tri& t, i32 x, i32 y, f32 b[3], f32 dbdx[3], f32 dbdy[3]);
