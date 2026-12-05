@@ -79,6 +79,9 @@ other way round); each end's filter does its part on the net thread.
 
 **A tool with no engine** installs the backend itself: `net_tls_use(net_tls_os())`.
 
+**See it**: `print /net/tls` in the CLI names the backend, the library loaded and where the
+system's roots came from; `ls /net/conns` gives each connection's TLS version and cipher.
+
 ## Quick reference
 
 Header `korvid/net_tls/module.h`:

@@ -207,6 +207,8 @@ i32 tls_serve(NetState& s, NetConn& c, bool closing) {
         io.sock_end = c.sock_end;
         io.shut = c.tls_up && shutting && !c.tls_shut_sent && io.pout_len == 0;
         u32 flags = 0;
+        count(&s.stats.tls_steps, 1);
+        if (s.threaded && !net_on_thread()) count(&s.stats.tls_steps_elsewhere, 1); // M1: never, with the thread
         i32 err = c.tls_b->step(c.tls, io, &flags);
         if (io.cin_used) {
             memmove(c.cin, c.cin + io.cin_used, c.cin_len - io.cin_used);
@@ -435,6 +437,9 @@ bool handshake(NetState& s, Array<NetDone>& out, NetConn& c, f64 t) {
         if (c.tls_b->info) c.tls_b->info(c.tls, &c.info);
         c.state = NetConnState::Up;
         count(&s.stats.handshakes, 1);
+        u64 ns = (u64)(c.info.handshake_seconds * 1e9);
+        count(&s.stats.handshake_ns, ns);
+        net_max(&s.stats.handshake_longest_ns, ns);
         KV_TRACE("net", "TLS with %s in %.3f s", AddrText(c.info.peer).text, c.info.handshake_seconds);
         if (NetListen* l = c.hs_listener) {
             c.hs_listener = nullptr;

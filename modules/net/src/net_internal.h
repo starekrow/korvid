@@ -126,6 +126,7 @@ struct NetListen {
     // TLS: the context its connections shake hands with, or null.
     void*       tls_ctx;
     const NetTlsBackend* tls_b;
+    bool        require_peer;
     f64         handshake_seconds;
     u32         handshaking;        // atomic: accepted, the handshake under way (the thread writes)
     u64         handshakes_failed;  // atomic
@@ -244,7 +245,16 @@ struct NetCounters { // atomics: written by the thread or the main thread, read 
     u64 connects, connects_failed, conns_open, bytes_in, bytes_out;
     u64 listeners, accepted;
     u64 handshakes, handshakes_failed;
+    u64 longest_pass_ns;            // the thread's longest pass
+    u64 handshake_ns, handshake_longest_ns; // handshakes that ended: their time, together and the longest
+    u64 tls_steps, tls_steps_elsewhere;     // M1: the filter's steps, and those made off the net thread while it runs
+    u64 tls_contexts;               // made and not yet freed
 };
+
+// The net thread's mark: true on it, false everywhere else (M1's check).
+bool net_on_thread();
+// A value into an atomic maximum.
+void net_max(u64* at, u64 v);
 
 // A TLS context the thread made, and the configuration it was made for (its key).
 struct NetTlsContext {

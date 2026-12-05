@@ -889,6 +889,7 @@ void run(TestCtx& c, NetBackend backend) {
     refusals(e);
     NetStats st;
     KV_CHECK(c, net_stats(e.q, &st) && st.handshakes >= 20 && st.handshakes_failed >= 20);
+    if (backend == NetBackend::Thread) KV_CHECK(c, st.tls_steps > 0 && st.tls_steps_elsewhere == 0); // M1: TLS is the thread's alone
     e.q.free();
 }
 
@@ -913,6 +914,30 @@ void test_tls(TestCtx& c) {
         KV_CHECK(c, wait_for(q, net_connect(q, r), &done) && done.status == IoStatus::Failed && done.error == Err::NoTls);
         q.free();
         net_tls_library_names(nullptr, nullptr);
+    }
+
+    // What a context costs (M5): the system's roots read the first time and again, the test
+    // root alone, a listener's identity. Logged; made on the net thread in use, once each.
+    {
+        const NetTlsBackend* b = net_tls_os();
+        Data root("root.pem"), id("server.p12");
+        NetTls system, only, server;
+        only.trust = NetTrust::Only;
+        only.roots = root.span();
+        server.identity.pkcs12 = id.span();
+        server.identity.password = "korvid-test";
+        struct { const char* what; const NetTls* tls; bool server; } kinds[] = {
+            {"the system's roots, first", &system, false}, {"the system's roots, again", &system, false},
+            {"the test root alone", &only, false}, {"a listener's identity", &server, true}};
+        for (const auto& k : kinds) {
+            i32 err = 0;
+            f64 t0 = time_now();
+            void* ctx = b->context(*k.tls, k.server, &err);
+            f64 took = time_now() - t0;
+            KV_CHECK(c, ctx != nullptr);
+            if (ctx) b->context_free(ctx);
+            KV_INFO("test", "a context with %s: %.2f ms", k.what, took * 1e3);
+        }
     }
 
     run(c, NetBackend::Thread);

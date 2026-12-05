@@ -6,7 +6,7 @@
 module "net_tls" {
   deps          = { "core", "platform", "net" },
   engine_module = true,
-  test_deps     = { "net_peer" }, -- the relay the fault tests put between our two ends
+  test_deps     = { "net_peer", "cli" }, -- the relay the fault tests put between our two ends; /net's tree
   test_files    = { "modules/net_tls/tests/data/root.pem", "modules/net_tls/tests/data/root2.pem",
                     "modules/net_tls/tests/data/server.p12", "modules/net_tls/tests/data/server-chain.p12",
                     "modules/net_tls/tests/data/server-rsa.p12", "modules/net_tls/tests/data/expired.p12",

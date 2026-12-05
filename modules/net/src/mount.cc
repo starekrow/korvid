@@ -5,7 +5,8 @@
 //   ls /net/listeners      1   IPv4 and IPv6 port 4000  3 accepted, 0 waiting  opened by cli
 //   ls /net/requests       9   connect api.example.com:443  0.31 s of 30  asked by updater
 //   print /net/stats       the thread's wakes, passes and time; the main thread's wakes and
-//                          pumps; lookups, connects, bytes; refusals
+//                          pumps; lookups, connects, bytes; refusals; TLS's handshakes
+//   print /net/tls         the backend, its library, the system's roots, the contexts held
 //
 // Everything is read on the main thread: the records net keeps there, a connection's info
 // (written before its stream was handed over) and counters the thread keeps as atomics.
@@ -13,6 +14,7 @@
 #include "korvid/core/atomic.h"
 #include "korvid/core/cli.h"
 #include "korvid/core/format.h"
+#include "korvid/core/sha256.h"
 #include "korvid/core/time.h"
 #include "korvid/platform/module.h"
 #include <stdlib.h>
@@ -57,15 +59,22 @@ void conn_line(IoQueue& q, const NetRecord& r, char* out, u32 cap) {
     size_text(si.bytes_in, in, sizeof in);
     size_text(si.bytes_out, outb, sizeof outb);
     bool named = info.host[0] && strcmp(info.host, peer) && strcmp(info.host, bare);
-    format(out, cap, "%s%s%s%s  up %.1f s  in %s  out %s%s  opened by %s", named ? info.host : peer, named ? " [" : "", named ? peer : "",
-           named ? "]" : "", time_now() - r.began, in, outb, si.closed ? "  over" : si.ended ? "  ended" : "", net_module_name(r.by));
+    char tls[96] = "";
+    if (info.tls_version >= 0x0301)
+        format(tls, sizeof tls, "  tls1.%u %s%s%s", (unsigned)(info.tls_version - 0x0301), info.cipher, info.alpn[0] ? " " : "", info.alpn);
+    format(out, cap, "%s%s%s%s%s  up %.1f s  in %s  out %s%s  opened by %s", named ? info.host : peer, named ? " [" : "", named ? peer : "",
+           named ? "]" : "", tls, time_now() - r.began, in, outb, si.closed ? "  over" : si.ended ? "  ended" : "", net_module_name(r.by));
 }
 
 void listener_line(const NetListenSlot& slot, char* out, u32 cap) {
     const NetListen* l = slot.l;
     const bool v4 = (l->l.families & kNetV4) != 0, v6 = (l->l.families & kNetV6) != 0;
-    format(out, cap, "%s%s%s port %u  %llu accepted, %u waiting  opened by %s", v4 ? "IPv4" : "", v4 && v6 ? " and " : "", v6 ? "IPv6" : "",
-           l->l.port, (unsigned long long)atomic_load(&l->accepted, MO_RELAXED), atomic_load(&l->untaken, MO_RELAXED), net_module_name(slot.by));
+    char tls[96] = "";
+    if (l->tls_ctx)
+        format(tls, sizeof tls, " tls%s  %u handshaking, %llu failed,", l->require_peer ? " (require peer)" : "", atomic_load(&l->handshaking, MO_RELAXED),
+               (unsigned long long)atomic_load(&l->handshakes_failed, MO_RELAXED));
+    format(out, cap, "%s%s%s port %u%s  %llu accepted, %u waiting  opened by %s", v4 ? "IPv4" : "", v4 && v6 ? " and " : "", v6 ? "IPv6" : "",
+           l->l.port, tls, (unsigned long long)atomic_load(&l->accepted, MO_RELAXED), atomic_load(&l->untaken, MO_RELAXED), net_module_name(slot.by));
 }
 
 void request_line(const NetRecord& r, char* out, u32 cap) {
@@ -95,6 +104,7 @@ void net_mount_list(CliContext& ctx, const char* dir, CliEmitFn emit, void* user
     IoQueue* q = nullptr;
     NetState* s = state_of(ctx, &q);
     tree.add("stats", false, s ? (s->started ? "the net thread running" : "no thread: nothing asked yet") : "net is not attached");
+    tree.add("tls", false, net_tls_backend_name() ? net_tls_backend_name() : "no TLS backend: net_tls is not linked");
     if (!s) return;
     prune(*s, *q);
     char name[48], text[400];
@@ -148,6 +158,21 @@ bool net_mount_describe(CliContext& ctx, const char* rel) {
         u64 refused = 0;
         for (const NetRecord& r : s->open_streams) { IoStreamInfo si; if (q->stream_info(r.h, &si)) refused += si.refused; }
         ctx.print("refused    %llu writes, on the streams open now", (unsigned long long)refused);
+        ctx.print("tls        %llu handshakes, %llu failed; %.1f ms each on average, the longest %.1f ms; %llu filter steps, %llu of them off the net thread",
+                  (unsigned long long)st.handshakes, (unsigned long long)st.handshakes_failed, st.handshakes ? st.handshake_seconds * 1e3 / (f64)st.handshakes : 0.0,
+                  st.handshake_longest * 1e3, (unsigned long long)st.tls_steps, (unsigned long long)st.tls_steps_elsewhere);
+        ctx.print("  longest pass %.3f ms", st.longest_pass * 1e3);
+        return true;
+    }
+    if (!strcmp(rel, "tls")) {
+        const NetTlsBackend* b = net_tls_backend();
+        if (!b) { ctx.print("no TLS backend: name net_tls in the program's modules"); return true; }
+        NetStats st;
+        net_stats(*q, &st);
+        char about[400] = "";
+        if (b->describe) b->describe(about, sizeof about);
+        ctx.print("backend    %s%s%s", b->name, about[0] ? ", " : "", about);
+        ctx.print("contexts   %llu held, one for each distinct NetTls", (unsigned long long)st.tls_contexts);
         return true;
     }
     if (!strcmp(rel, "conns")) { prune(*s, *q); ctx.print("%u connections", s->open_streams.len); return true; }
@@ -168,7 +193,15 @@ bool net_mount_describe(CliContext& ctx, const char* rel) {
             char local[kNetAddrText];
             net_addr_format(info.local, local, sizeof local);
             ctx.print("  local    %s", local);
-            ctx.print("  took     lookup %.3f s, connect %.3f s", info.lookup_seconds, info.connect_seconds);
+            ctx.print("  took     lookup %.3f s, connect %.3f s%s", info.lookup_seconds, info.connect_seconds, info.tls_version ? "" : "; plain TCP");
+            if (info.tls_version >= 0x0301) {
+                char fp[65];
+                sha256_hex(info.peer_sha256, fp);
+                ctx.print("  tls      1.%u %s%s%s, the handshake %.3f s", (unsigned)(info.tls_version - 0x0301), info.cipher, info.alpn[0] ? ", alpn " : "",
+                          info.alpn, info.handshake_seconds);
+                ctx.print("  name     %s", info.server_name[0] ? info.server_name : "(an address: checked against the certificate's IP entries)");
+                ctx.print("  peer     certificate sha256 %s", info.peer_sha256[0] || info.peer_sha256[31] ? fp : "(none)");
+            }
             ctx.print("  queues   in %u of %u (high %u), out %u of %u (high %u); %llu writes refused", si.in_queued, si.in_limit, si.in_high,
                       si.out_queued, si.out_limit, si.out_high, (unsigned long long)si.refused);
             return true;

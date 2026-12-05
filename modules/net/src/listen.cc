@@ -70,6 +70,7 @@ void net_listen_begin(NetState& s, Array<NetDone>& out, Handle h, const NetListe
         format(what, sizeof what, "listen at port %u", cmd.at.family != NetFamily::None ? cmd.at.port : cmd.port);
         const NetTls* kept = nullptr;
         l->tls_ctx = net_tls_context(s, cmd.tls, &kept, &l->tls_b, what, &err);
+        l->require_peer = kept && kept->require_peer;
         if (!l->tls_ctx) {
             post(out, h, IoStatus::Failed, err, nullptr, nullptr, false);
             net_listen_free(l);

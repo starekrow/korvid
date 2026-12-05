@@ -6,6 +6,6 @@
 -- prints what it saw in numbers.
 module "sockit2m" {
   output        = "exe",
-  deps = { "core", "math", "platform", "net" },
+  deps = { "core", "math", "platform", "net", "net_tls" },
   engine_module = true,
 }
