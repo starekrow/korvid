@@ -26,6 +26,12 @@
 #if defined(_WIN32)
 #include <windows.h>
 #include <io.h>
+// What MSVC's C library names otherwise, or leaves to the program.
+#if !defined(S_ISREG)
+#define S_ISREG(m) (((m) & _S_IFMT) == _S_IFREG)
+#define S_ISDIR(m) (((m) & _S_IFMT) == _S_IFDIR)
+#endif
+#define strtok_r strtok_s
 #else
 #include <fcntl.h>
 #include <sys/file.h>
