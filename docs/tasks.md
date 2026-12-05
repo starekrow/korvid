@@ -75,6 +75,9 @@ the [module catalog](README.md#modules) has everything.
 - **Find what is under the mouse in a 3D world:** [camera3](../modules/camera3/README.md), `camera3.pointer`, `camera3_ray`; [collision3](../modules/collision3/README.md#using-it), `collision3_ray`
 - **Test two shapes against each other without the engine:** [math](../modules/math/README.md#quick-reference), `convex3`, `convex3_distance`, `convex3_cast`, `ray3_convex`
 - **Put sprites under or over the 3D world:** [render3](../modules/render3/README.md), `View3::layer`
+- **Stand a sprite in the 3D world (a tree, a character, an icon):** [billboard3](../modules/billboard3/README.md), `Billboard3`, `Billboard3Facing`
+- **Draw glass or anything see-through in 3D:** [render3](../modules/render3/README.md#behaviour-worth-knowing), `AlphaMode3::Blend`; [mesh3](../modules/mesh3/README.md), `SortBias3`
+- **Split the screen, or draw a minimap or a second view:** [camera3](../modules/camera3/README.md), `Cameras3`, `Camera3::rect`; [render3](../modules/render3/README.md), `renderer3_views`
 - **Load a model made in Blender or saved as glTF:** [model3](../modules/model3/README.md), `model3_load`, `model3_spawn`; [goldberg](../tools/goldberg/README.md), `.blend`, `.gltf`, `.glb` cooked to `.mok`
 - **Light a scene: ambient, sun, point lights, fog, a sky:** [render3](../modules/render3/README.md#using-it), `View3::env`, `Environment3`; [light3](../modules/light3/README.md), `Light3`, `light3_of`
 - **Give a mesh a lit material with texture maps:** [render3](../modules/render3/README.md), `Material3Desc`, `TextureMap3`

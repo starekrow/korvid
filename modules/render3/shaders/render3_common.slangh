@@ -8,6 +8,9 @@ static const uint kR3Group  = 256;
 static const uint kR3Culled = 0xFFFFFFFFu;
 static const uint kR3Alive  = 1;
 static const uint kR3Skinned = 2;
+static const uint kR3Billboard = 4;   // 3D slice 5: its uv, tint and pivot in gBillboards
+static const uint kR3FaceCamera = 8;  // turned by the cull to face the view
+static const uint kR3FaceAxis = 16;   // turned by the cull about its up axis toward the camera
 
 // Skinning (3D slice 4) is Vulkan's and D3D12's: Metal's argument buffers gain the palette and
 // the skin stream in its own milestone, and until then its shaders neither declare nor read
@@ -43,7 +46,7 @@ struct GpuMaterial3 {
     float4  base_color;
     float4  emissive;
     float   metallic, roughness, normal_scale, occlusion_strength;
-    uint    alpha_mode, flags; // flags: 1 double-sided, 2 unlit
+    uint    alpha_mode, flags; // flags: 1 double-sided, 2 unlit, 4 additive (3D slice 5)
     float   alpha_cutoff;
     uint    pad;
     GpuMap3 maps[5];
@@ -69,6 +72,7 @@ struct GpuView3 {
     uint   tick, rows, draws, view_mask, groups, lights, suns;
     float4 camera;       // xyz; w 1 orthographic
     float4 forward;      // the camera's -z; w the samples a pixel
+    float4 right, up;    // the camera's +x and +y (3D slice 5: billboards)
     float4 inv_view_proj[4];
     float4 ambient, ambient_ground, ambient_up; // ambient_up.w 1: a hemisphere
     float4 sun_dir[4];   // toward the light
@@ -141,6 +145,13 @@ struct InstanceMatrix {
 [[vk::binding(21, 0)]] StructuredBuffer<uint>             gIndices3;
 [[vk::binding(22, 0)]] StructuredBuffer<uint>             gVertices3;  // Vertex3, 12 words each
 [[vk::binding(23, 0)]] StructuredBuffer<uint>             gVertices3Q; // Vertex3Q, 7 words each
+// A billboard's uv rect, tint and pivot, at its instance's slot (render/world3.h's GpuBillboard3).
+struct GpuBillboard3 {
+    float4 uv;    // x, y, width, height
+    float4 tint;
+    float4 pivot; // xy
+};
+[[vk::binding(24, 0)]] StructuredBuffer<GpuBillboard3>    gBillboards;
 #endif
 
 float4 clip_of(float3 world) {

@@ -357,3 +357,21 @@ void test_world3_blend(kv::TestCtx& c) {
     KV_CHECK(c, kf < kn && kn < kb && kb < kR3Culled);
     KV_CHECK(c, rw3_blend_key(cam, fwd, far_c, 11.0f) > kn); // pulled 11 m nearer: in front of the near one
 }
+
+// Billboards (3D slice 5): the turn the cull gives a quad. Facing the camera, its axes are the
+// view's, its scale kept; about its axis, its up stays its own and its face turns to the camera;
+// fixed, it is as placed.
+void test_world3_billboards(kv::TestCtx& c) {
+    using namespace kv;
+    c.begin("world3 billboards");
+    affine3 x = affine3_trs(placement3_at(point3{2, 0, 0}, quat_axis_angle(vec3_z(), 0.3f), vec3{2, 3, 1}));
+    vec3 cam{2, 5, 10}, fwd = normalize(vec3{0, -0.5f, -1}), right{1, 0, 0}, up = normalize(cross(right, fwd));
+    affine3 f = rw3_billboard_turn(x, kR3Billboard | kR3FaceCamera, cam, fwd, right, up, false);
+    KV_CHECK(c, nearly(f.m.x.x, 2.0f) && nearly(length(f.m.y), 3.0f) && nearly(dot(normalize(f.m.z), fwd), -1.0f) && f.t == x.t);
+    affine3 a = rw3_billboard_turn(x, kR3Billboard | kR3FaceAxis, cam, fwd, right, up, false);
+    vec3 own_up = normalize(x.m.y);
+    vec3 to = normalize(cam - a.t);
+    KV_CHECK(c, nearly(dot(normalize(a.m.y), own_up), 1.0f) && nearly(dot(normalize(a.m.z), own_up), 0.0f) && dot(normalize(a.m.z), to) > 0.0f);
+    affine3 fixed = rw3_billboard_turn(x, kR3Billboard, cam, fwd, right, up, false);
+    KV_CHECK(c, fixed.m.x == x.m.x && fixed.m.y == x.m.y && fixed.m.z == x.m.z);
+}

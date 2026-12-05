@@ -655,6 +655,19 @@ void make_meshes3(Gallery& g) {
     g.capsule  = mesh_of(g, shape3_capsule(m, 0.35f, 1.2f, 32, 8));
     g.plane    = mesh_of(g, shape3_plane(m, vec2{1, 1}));
     g.ground   = mesh_of(g, shape3_plane(m, vec2{12, 12}, 6));
+    { // billboard3's quad (3D slice 5): corners at +-0.5 facing +z, two unused vertices for its bounds
+        const Vertex3 v[6] = {
+            {{-0.5f, -0.5f, 0.0f}, {0, 0, 1}, {0, 1}, {1, 1, 1, 1}}, {{0.5f, -0.5f, 0.0f}, {0, 0, 1}, {1, 1}, {1, 1, 1, 1}},
+            {{0.5f, 0.5f, 0.0f}, {0, 0, 1}, {1, 0}, {1, 1, 1, 1}},   {{-0.5f, 0.5f, 0.0f}, {0, 0, 1}, {0, 0}, {1, 1, 1, 1}},
+            {{-1.0f, -1.0f, 0.0f}, {0, 0, 1}, {0, 0}, {1, 1, 1, 1}}, {{1.0f, 1.0f, 0.0f}, {0, 0, 1}, {0, 0}, {1, 1, 1, 1}},
+        };
+        const u16 idx[6] = {0, 1, 2, 0, 2, 3};
+        MeshDesc d;
+        d.vertices = Span<const Vertex3>(v, 6);
+        d.indices16 = Span<const u16>(idx, 6);
+        d.name = "gallery board quad";
+        g.quad = renderer3_mesh_create(g.r, d);
+    }
     m.free();
     g.red     = material3(g, "red", color_rgba(0.8f, 0.1f, 0.08f));
     g.green   = material3(g, "green", color_rgba(0.1f, 0.6f, 0.15f));
@@ -832,6 +845,76 @@ View3 scene_blend3(Gallery& g) {
     v.fov_y = 0.95f;
     v.clear = true;
     v.clear_color = color{0.12f, 0.12f, 0.16f, 1.0f};
+    return v;
+}
+
+// A billboard (3D slice 5): the quad billboard3 makes, as an instance with its facing, uv rect,
+// tint and pivot. The gallery builds what billboard3's extract would send.
+void put_board(Gallery& g, Handle material, point3 at, vec2 size, Billboard3Facing facing, rect2 uv = rect2{0, 0, 1, 1},
+               color tint = color_white(), vec2 pivot = vec2{0.5f, 0.5f}, quat rot = quat{}) {
+    put3(g, g.quad, material, placement3_at(at, rot, vec3{size.x, size.y, 1.0f}));
+    RenderMesh3State& st = g.deltas3[g.deltas3.len - 1].state;
+    st.facing = facing;
+    st.uv[0] = uv.x; st.uv[1] = uv.y; st.uv[2] = uv.w; st.uv[3] = uv.h;
+    st.tint = tint;
+    st.pivot[0] = pivot.x; st.pivot[1] = pivot.y;
+}
+
+// A sprite material as billboard3 makes it into a render3 one: cut out, blended or added;
+// two-sided; lit or not.
+Handle board_material(Gallery& g, const char* name, Handle tex, BlendMode blend, Filter3 filter, color tint, bool lit = false) {
+    Material3Desc d;
+    d.name = name;
+    d.base_color = tint;
+    d.base_color_map = texture_map3(tex, filter);
+    d.alpha_mode = blend == BlendMode::Opaque ? AlphaMode3::Mask : AlphaMode3::Blend;
+    d.additive = blend == BlendMode::Additive;
+    d.double_sided = true;
+    d.unlit = !lit;
+    d.metallic = 0.0f;
+    d.roughness = 1.0f;
+    return renderer3_material_create(g.r, d);
+}
+
+// Billboards (3D slice 5) from a camera looking down at them: at the left, "F"s cut out (as an
+// Opaque sprite material is), turned about their up axis and standing on their feet, one on a
+// row leaning right (its axis leans with it); in the middle, discs facing the camera, alpha over
+// additive, sorted with a blended pane; behind, an "F" fixed flat on a wall; at the right, the
+// sheet's middle cell by its uv rect at nearest, and two "F"s facing the camera under a sun from
+// the left, lit (dark on its far side's light) and unlit.
+View3 scene_billboard3(Gallery& g) {
+    put3(g, g.ground, g.ground3, placement3_at(point3{0, 0, 0}));
+    put3(g, g.box, g.grey3, placement3_at(point3{0, 1.0f, -3.6f}, quat{}, vec3{7, 2, 0.3f}));
+    const Handle cut = board_material(g, "board F", g.glyph, BlendMode::Opaque, Filter3::Nearest, color_rgba(0.3f, 0.85f, 0.35f));
+    for (u32 i = 0; i < 3; ++i)
+        put_board(g, cut, point3{-4.6f + 0.9f * (f32)i, 0.0f, -1.0f + 0.8f * (f32)i}, vec2{1.0f, 1.6f}, Billboard3Facing::Axis, rect2{0, 0, 1, 1},
+                  color_white(), vec2{0.5f, 0.0f}, quat_axis_angle(vec3_y(), 0.7f * (f32)i));
+    put_board(g, cut, point3{-2.0f, 0.0f, 1.0f}, vec2{1.0f, 1.6f}, Billboard3Facing::Axis, rect2{0, 0, 1, 1}, color_white(), vec2{0.5f, 0.0f},
+              quat_axis_angle(vec3_z(), -0.35f));
+    const Handle soft = board_material(g, "board disc", g.disc, BlendMode::Alpha, Filter3::Linear, color_rgba(1.0f, 0.55f, 0.15f, 0.9f));
+    const Handle glow = board_material(g, "board glow", g.disc, BlendMode::Additive, Filter3::Linear, color_rgba(0.25f, 0.5f, 1.0f));
+    for (u32 i = 0; i < 3; ++i) {
+        put_board(g, soft, point3{-0.6f + 0.6f * (f32)i, 1.2f + 0.2f * (f32)i, 0.4f - 0.5f * (f32)i}, vec2{1.2f, 1.2f}, Billboard3Facing::Camera);
+        put_board(g, glow, point3{-0.3f + 0.6f * (f32)i, 0.9f, 0.9f - 0.5f * (f32)i}, vec2{1.0f, 1.0f}, Billboard3Facing::Camera);
+    }
+    const Handle pane = material3(g, "board pane", color_rgba(0.6f, 0.9f, 1.0f, 0.35f), Handle{}, Filter3::Linear, AlphaMode3::Blend, true);
+    put3(g, g.plane, pane, placement3_at(point3{0.3f, 1.0f, -0.4f}, quat_axis_angle(vec3_x(), KV_PI * 0.5f), vec3{2.2f, 1, 1.8f}));
+    const Handle wall = board_material(g, "board wall", g.glyph, BlendMode::Opaque, Filter3::Nearest, color_rgba(0.9f, 0.2f, 0.15f));
+    put_board(g, wall, point3{-1.5f, 1.2f, -3.43f}, vec2{1.2f, 1.2f}, Billboard3Facing::Fixed);
+    const Handle cell = board_material(g, "board sheet", g.sheet, BlendMode::Opaque, Filter3::Nearest, color_white());
+    put_board(g, cell, point3{2.4f, 1.6f, -1.0f}, vec2{1.2f, 1.2f}, Billboard3Facing::Camera, rect2{1.0f / 3.0f, 0.0f, 1.0f / 3.0f, 1.0f});
+    const Handle lit = board_material(g, "board lit", g.glyph, BlendMode::Opaque, Filter3::Nearest, color_rgba(0.9f, 0.9f, 0.9f), true);
+    const Handle unlit = board_material(g, "board unlit", g.glyph, BlendMode::Opaque, Filter3::Nearest, color_rgba(0.9f, 0.9f, 0.9f));
+    put_board(g, lit, point3{3.5f, 0.9f, 0.5f}, vec2{1.0f, 1.0f}, Billboard3Facing::Camera);
+    put_board(g, unlit, point3{4.6f, 0.9f, 0.5f}, vec2{1.0f, 1.0f}, Billboard3Facing::Camera);
+    View3 v = look(point3{0, 4.5f, 6.5f}, point3{0, 0.8f, -1.0f});
+    v.fov_y = 0.95f;
+    v.clear = true;
+    v.clear_color = color{0.1f, 0.1f, 0.14f, 1.0f};
+    v.env.ambient = color_rgba(0.2f, 0.2f, 0.22f);
+    v.env.sun_count = 1;
+    v.env.suns[0].direction = normalize(vec3{1.0f, -0.4f, -0.3f}); // from the left
+    v.env.suns[0].lux = 3.0f;
     return v;
 }
 
@@ -1631,8 +1714,9 @@ int run(int argc, char** argv) {
             scene3("level3", scene_level3);
             // 3D slice 4: a skinned model at three poses, skinned by each backend.
             scene3("skin3", scene_skin3);
-            // 3D slice 5: blended surfaces, sorted far to near.
+            // 3D slice 5: blended surfaces, sorted far to near; billboards.
             scene3("blend3", scene_blend3);
+            scene3("billboard3", scene_billboard3);
             // 3D slice 5: four views in one frame.
             if (want("views3")) {
                 clear(g); clear3(g); tick(g);

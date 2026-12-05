@@ -298,6 +298,9 @@ way sprites are, and only in a program that links `render3`.
   view's forward axis, a bitonic sort orders the (key, slot) pairs, and a pass writes a draw a
   slot; one pipeline with no vertex input draws them after the sky, pulling its indices and
   vertices, premultiplied, testing depth and writing none.
+- **Billboards** (slice 5) are instances of a quad, turned by the cull to face the view or about
+  their up axis; their uv rect, tint and pivot a row beside the instance's, applied in the
+  vertex stage. Cut out, they are grouped as meshes are; blended, they are in the blended list.
 - **The light** (slice 2). Point lights are rows like instances (`Light3Delta`), interpolated
   into a table each frame; the cull scores each against each visible instance's sphere and
   keeps the best four beside its row, so the CPU visits no instance for its lights. The view's

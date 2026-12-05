@@ -114,9 +114,17 @@ struct Material3Desc {
     f32         emissive_strength = 1.0f;
     TextureMap3 emissive_map;
     const char* name         = "";
+    // Blend only (3D slice 5): added to what is behind rather than laid over it, its alpha
+    // scaling what it adds (a sprite material's Additive, on a billboard or a particle).
+    bool        additive     = false;
 };
 
 // ---- instances ------------------------------------------------------------------------
+// How a billboard's quad is turned (3D slice 5). None: a mesh, as placed. Camera: facing the
+// view, its up the view's up (spherical). Axis: about the placement's up axis toward the camera
+// (cylindrical: trees, characters). Fixed: a billboard as placed (a sprite lying on a wall).
+enum class Billboard3Facing : u8 { None, Camera, Axis, Fixed };
+
 // Persistent rows keyed by entity, written by deltas as sprites are (korvid/render/sprite.h):
 // a Tick begins a tick, a Set makes or changes a row, a Remove ends one. A row keeps its
 // previous and current placement and the tick it was set in; the frame interpolates rows set
@@ -134,6 +142,15 @@ struct RenderMesh3State {
     // A blended instance's sort point moved this many meters toward the camera (3D slice 5):
     // a candle in a glass case drawn after the case. Nothing for the rest.
     f32        sort_bias = 0.0f;
+    // A billboard (3D slice 5; billboard3 writes these): a quad mesh in its xy plane, its corners
+    // at +-0.5, turned each frame by the cull to face the camera or about its own up axis, or
+    // left as placed. Its uv rect (x, y, width, height; v runs down the texture, as a sprite's),
+    // a tint (linear) that multiplies its color, and its pivot: the point of the quad, as
+    // fractions from its bottom left, that sits at the placement's position.
+    Billboard3Facing facing = Billboard3Facing::None;
+    f32        uv[4] = {0.0f, 0.0f, 1.0f, 1.0f};
+    kv::color  tint{1.0f, 1.0f, 1.0f, 1.0f};
+    f32        pivot[2] = {0.5f, 0.5f};
 };
 
 enum class Mesh3DeltaKind : u8 { Tick, Set, Remove };

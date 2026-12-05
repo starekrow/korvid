@@ -100,10 +100,26 @@ MeshVaryings place(float3 local, float3 normal, float4 tangent, float2 uv0, floa
 #define R3_ROW gOrder[base + iid]
 #endif
 
+// A billboard's quad (3D slice 5): moved by its pivot, its uv into its rect (v down the
+// texture, the quad's top at the rect's top), its color times its tint.
+void billboard(uint row, inout float3 p, inout float2 uv, inout float4 color) {
+#if defined(KV_R3_BLEND)
+    if ((gInstances[row].flags & kR3Billboard) == 0u) return;
+    GpuBillboard3 b = gBillboards[row];
+    p.xy -= b.pivot.xy - 0.5;
+    uv = float2(b.uv.x + (p.x + b.pivot.x) * b.uv.z, b.uv.y + (0.5 - (p.y + b.pivot.y - 0.5)) * b.uv.w);
+    color *= b.tint;
+#endif
+}
+
 [shader("vertex")]
 MeshVaryings vs_mesh(MeshIn i, R3_ROW_IN) {
     uint row = R3_ROW;
-    return place(i.position, i.normal, float4(0.0, 0.0, 0.0, 0.0), i.uv, i.uv, i.color, row);
+    float3 p = i.position;
+    float2 uv = i.uv;
+    float4 color = i.color;
+    billboard(row, p, uv, color);
+    return place(p, i.normal, float4(0.0, 0.0, 0.0, 0.0), uv, uv, color, row);
 }
 
 // A quantized vertex of `row`'s mesh; `vid` its index (without the mesh's vertex offset).
@@ -170,6 +186,7 @@ MeshVaryings vs_blend(uint vid : SV_VertexID, uint iid : SV_InstanceID, uint bas
         float3 n = asfloat(uint3(gVertices3[o + 3u], gVertices3[o + 4u], gVertices3[o + 5u]));
         float2 uv = asfloat(uint2(gVertices3[o + 6u], gVertices3[o + 7u]));
         float4 c = asfloat(uint4(gVertices3[o + 8u], gVertices3[o + 9u], gVertices3[o + 10u], gVertices3[o + 11u]));
+        billboard(row, p, uv, c);
         return place(p, n, float4(0.0, 0.0, 0.0, 0.0), uv, uv, c, row);
     }
     uint o = at * 7u;
@@ -349,10 +366,12 @@ float4 fs_opaque(MeshVaryings i, bool front : SV_IsFrontFace) : SV_Target {
 // faces are dropped here, since the one pipeline culls none.
 [shader("fragment")]
 float4 fs_blend(MeshVaryings i, bool front : SV_IsFrontFace) : SV_Target {
-    if (!front && (gMaterials3[i.material].flags & 1u) == 0u) discard;
+    uint flags = gMaterials3[i.material].flags;
+    if (!front && (flags & 1u) == 0u) discard;
     float4 c = shade(i, front);
     float a = saturate(c.a);
-    return float4(c.rgb * a, a);
+    // Additive: its light added to what is behind, none of that taken away.
+    return float4(c.rgb * a, (flags & 4u) != 0u ? 0.0 : a);
 }
 #endif
 

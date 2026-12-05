@@ -75,7 +75,7 @@ struct Cpu3 {
     ViewPixels3  out_rects[kR3MaxViews] = {};
     mat4         vps[kR3MaxViews];
     mat4   inv_view_proj;
-    vec3   camera, forward;
+    vec3   camera, forward, right, up; // the view's, as its block has them
     bool   ortho = false;
     u32    ww = 0, wh = 0;             // its size
     f32    scale = 1.0f;               // world image pixels per target pixel
@@ -406,7 +406,8 @@ void cull(Cpu3& s, f32 alpha) {
                                      vec3{g.prev_scale[0], g.prev_scale[1], g.prev_scale[2]});
         Placement3 b = placement3_at(point3{g.cur_pos[0], g.cur_pos[1], g.cur_pos[2]}, quat{g.cur_rot[0], g.cur_rot[1], g.cur_rot[2], g.cur_rot[3]},
                                      vec3{g.cur_scale[0], g.cur_scale[1], g.cur_scale[2]});
-        affine3 x = affine3_trs(lerp(a, b, t));
+        // A billboard turned as the GPU's cull turns it (3D slice 5).
+        affine3 x = rw3_billboard_turn(affine3_trs(lerp(a, b, t)), g.flags, s.camera, s.forward, s.right, s.up, s.ortho);
         sphere3 ws = sphere3_transform(x, w.meshes.items[grp.mesh].sphere);
         if (!frustum3_sphere(f, ws)) continue;
         m[i] = x;
@@ -540,9 +541,17 @@ void setup(Renderer* r, Cpu3& s, bool fast) {
                     const Vertex3& src = w.vertices[mesh.first_vertex + is[i + j]];
                     pos[0] = src.position[0]; pos[1] = src.position[1]; pos[2] = src.position[2];
                     uv[0] = src.uv[0]; uv[1] = src.uv[1];
-                    uv0[0] = uv1[0] = src.uv[0]; uv0[1] = uv1[1] = src.uv[1];
                     for (u32 c = 0; c < 4; ++c) col[c] = src.color[c];
                     nrm = vec3{src.normal[0], src.normal[1], src.normal[2]};
+                    if (g.flags & kR3Billboard) { // its quad moved by its pivot, its uv into its rect, its tint (mesh3.slang's billboard)
+                        const GpuBillboard3& bb = w.instances.items[s.order[k]].billboard;
+                        pos[0] -= bb.pivot[0] - 0.5f;
+                        pos[1] -= bb.pivot[1] - 0.5f;
+                        uv[0] = bb.uv[0] + (pos[0] + bb.pivot[0]) * bb.uv[2];
+                        uv[1] = bb.uv[1] + (0.5f - (pos[1] + bb.pivot[1] - 0.5f)) * bb.uv[3];
+                        for (u32 c = 0; c < 4; ++c) col[c] *= bb.tint[c];
+                    }
+                    uv0[0] = uv1[0] = uv[0]; uv0[1] = uv1[1] = uv[1];
                 }
                 vec4 c = mvp * vec4{pos[0], pos[1], pos[2], 1.0f};
                 v[j].c[0] = c.x; v[j].c[1] = c.y; v[j].c[2] = c.z; v[j].c[3] = c.w;
@@ -925,9 +934,12 @@ void blend_tile(const Renderer* r, const Cpu3& s, const Cpu3Frame& frame, const 
                 f32 c[4];
                 shade(r, s, index, x, y, c);
                 f32 a = clampf(c[3], 0.0f, 1.0f);
+                // Additive: its light added, nothing of what is behind taken away.
+                const bool add = s.mats[s.lit[index].material].d->additive;
                 for (u32 k = 0; k < ns; ++k) {
                     if (!(covered & (1u << k))) continue;
                     f32* d = sm + k * 4;
+                    if (add) { for (u32 q = 0; q < 3; ++q) d[q] = c[q] * a + d[q]; continue; }
                     for (u32 q = 0; q < 3; ++q) d[q] = c[q] * a + d[q] * (1.0f - a);
                     d[3] = a + d[3] * (1.0f - a);
                 }
@@ -1048,6 +1060,8 @@ void view_state(Cpu3& s, u32 vi, f32 alpha) {
     s.vps[vi] = s.view_proj;
     s.camera = vec3{block.camera[0], block.camera[1], block.camera[2]};
     s.forward = vec3{block.forward[0], block.forward[1], block.forward[2]};
+    s.right = vec3{block.right[0], block.right[1], block.right[2]};
+    s.up = vec3{block.up[0], block.up[1], block.up[2]};
     s.ortho = block.camera[3] > 0.5f;
 }
 

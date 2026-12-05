@@ -34,7 +34,7 @@ namespace {
 
 constexpr VkFormat kWorldFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
 constexpr VkFormat kDepthFormat = VK_FORMAT_D32_SFLOAT;
-constexpr u32      kBindings    = 23; // storage buffers: 0 to 11, then 13 to 23; binding 12 is the samplers' array
+constexpr u32      kBindings    = 24; // storage buffers: 0 to 11, then 13 to 24; binding 12 is the samplers' array
 constexpr u32      kSamplerBinding = 12;
 // A storage buffer's binding by its place among them.
 constexpr u32 binding_of(u32 i) { return i < kSamplerBinding ? i : i + 1; }
@@ -53,6 +53,7 @@ struct R3 {
     // The tables, device-local; capacities in rows.
     Buffer instances, materials, meshes, groups, draw_order, counts, starts, ranks, order, matrices, indirect, vertices, indices, qvertices;
     Buffer instance_lights;        // uint4 a row: the cull's four point lights
+    Buffer billboards;             // GpuBillboard3 a row, beside the instances (3D slice 5)
     u32    cap_instances = 0, cap_groups = 0, cap_draws = 0, cap_vertices = 0, cap_indices = 0, cap_qvertices = 0;
     VkSampler samplers[kR3Samplers] = {}; // the materials' (rw3_sampler_of), immutable in the set
     Buffer views[kFramesInFlight][kR3MaxViews]; // host-visible GpuView3, one a view
@@ -136,7 +137,8 @@ bool fit_tables(Renderer* r, R3& s) {
         u64 n = s.cap_instances;
         if (!make_table(r, s.instances, n * sizeof(GpuInstance3), kTable, "3d instances") ||
             !make_table(r, s.ranks, n * 4, kTable, "3d ranks") || !make_table(r, s.order, n * 4, kTable, "3d order") ||
-            !make_table(r, s.matrices, n * 48, kTable, "3d matrices") || !make_table(r, s.instance_lights, n * 16, kTable, "3d instance lights"))
+            !make_table(r, s.matrices, n * 48, kTable, "3d matrices") || !make_table(r, s.instance_lights, n * 16, kTable, "3d instance lights") ||
+            !make_table(r, s.billboards, n * sizeof(GpuBillboard3), kTable, "3d billboards"))
             return false;
         w.instance_dirty.resize_fill((s.cap_instances + 63) / 64, 0);
         for (u32 i = 0; i < (w.instances.len + 63) / 64; ++i) w.instance_dirty[i] = ~0ull;
@@ -581,7 +583,7 @@ void destroy_now(Renderer* r, R3& s) {
     if (!r->device) return;
     Buffer* bufs[] = {&s.instances, &s.materials, &s.meshes, &s.groups, &s.draw_order, &s.counts, &s.starts, &s.ranks, &s.order,
                       &s.matrices, &s.indirect, &s.vertices, &s.indices, &s.qvertices, &s.instance_lights, &s.qskin,
-                      &s.blended, &s.blend_keys, &s.blend_order, &s.blend_draws};
+                      &s.blended, &s.blend_keys, &s.blend_order, &s.blend_draws, &s.billboards};
     for (Buffer* b : bufs) rb_destroy_buffer(r, *b);
     for (auto& per : s.views) for (Buffer& b : per) rb_destroy_buffer(r, b);
     for (auto& per : s.lights) for (Buffer& b : per) rb_destroy_buffer(r, b);
@@ -656,7 +658,7 @@ void write_sets(Renderer* r, R3& s, u32 fi, u32 vi) {
     const Buffer* tables[kBindings] = {&s.instances, &s.materials, &s.meshes, &s.groups, &s.draw_order, &s.counts, &s.starts,
                                       &s.ranks, &s.order, &s.matrices, &s.indirect, &s.views[fi][vi], &s.lights[fi][vi], &s.instance_lights,
                                       &s.palettes[fi], &s.qskin, &s.blended, &s.blend_keys, &s.blend_order, &s.blend_draws,
-                                      &s.indices, &s.vertices, &s.qvertices};
+                                      &s.indices, &s.vertices, &s.qvertices, &s.billboards};
     VkDescriptorBufferInfo info[kBindings];
     VkWriteDescriptorSet w[kBindings]{};
     for (u32 i = 0; i < kBindings; ++i) {
@@ -715,6 +717,15 @@ void uploads(Renderer* r, R3& s, FrameInFlight& f) {
         rw3_stage_instances(w, a, b, (GpuInstance3*)span.ptr);
         VkBufferCopy region{span.offset, (u64)a * sizeof(GpuInstance3), bytes};
         vkCmdCopyBuffer(cmd, span.buffer.buffer, s.instances.buffer, 1, &region);
+        // The billboards' rows beside them, the same run (zero for what is not one), once the
+        // world has any: until then the uploads are what they were before billboards.
+        if (!w.has_billboards) return;
+        u64 bb = (u64)(b - a) * sizeof(GpuBillboard3);
+        RingSpan bspan = rc_ring_alloc(r, bb, 16);
+        if (!bspan.ptr) { ok = false; return; }
+        rw3_stage_billboards(w, a, b, (GpuBillboard3*)bspan.ptr);
+        VkBufferCopy bregion{bspan.offset, (u64)a * sizeof(GpuBillboard3), bb};
+        vkCmdCopyBuffer(cmd, bspan.buffer.buffer, s.billboards.buffer, 1, &bregion);
     });
     w.rows_uploaded += rows;
     KV_COUNTER("3d rows uploaded", rows);

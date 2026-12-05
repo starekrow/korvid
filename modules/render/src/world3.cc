@@ -349,6 +349,13 @@ void rw3_apply(RenderWorld3& w, Span<const Mesh3Delta> deltas) {
             in->gpu.palette   = 0;
             in->gpu.view_mask = st.view_mask;
             in->gpu.sort_bias = st.sort_bias;
+            if (st.facing != Billboard3Facing::None) {
+                w.has_billboards = true;
+                in->gpu.flags |= kR3Billboard | (st.facing == Billboard3Facing::Camera ? kR3FaceCamera : st.facing == Billboard3Facing::Axis ? kR3FaceAxis : 0u);
+                for (u32 k = 0; k < 4; ++k) in->billboard.uv[k] = st.uv[k];
+                in->billboard.tint[0] = st.tint.r; in->billboard.tint[1] = st.tint.g; in->billboard.tint[2] = st.tint.b; in->billboard.tint[3] = st.tint.a;
+                in->billboard.pivot[0] = st.pivot[0]; in->billboard.pivot[1] = st.pivot[1];
+            }
             if (!st.skin_owner.is_null() && in->skin_owner.is_null()) w.skin_slots.push(slot);
             in->skin_owner = st.skin_owner;
             in->skin_node  = st.skin_node;
@@ -597,8 +604,8 @@ void rw3_material_row(const RenderWorld3& w, u32 row, const u32 slots[kR3Maps], 
     out.roughness = m.roughness;
     out.normal_scale = m.normal_scale;
     out.occlusion_strength = m.occlusion_strength;
-    out.alpha_mode = m.alpha_mode == AlphaMode3::Mask ? 1u : 0u;
-    out.flags = (m.double_sided ? 1u : 0u) | (m.unlit ? 2u : 0u);
+    out.alpha_mode = m.alpha_mode == AlphaMode3::Mask ? 1u : m.alpha_mode == AlphaMode3::Blend ? 2u : 0u;
+    out.flags = (m.double_sided ? 1u : 0u) | (m.unlit ? 2u : 0u) | (m.additive && m.alpha_mode == AlphaMode3::Blend ? 4u : 0u);
     out.alpha_cutoff = m.alpha_cutoff;
     const TextureMap3* maps[kR3Maps] = {&m.base_color_map, &m.metal_rough_map, &m.normal_map, &m.occlusion_map, &m.emissive_map};
     for (u32 i = 0; i < kR3Maps; ++i) map_row(*maps[i], slots[i], out.maps[i]);
@@ -629,6 +636,34 @@ void rw3_stage_instances(const RenderWorld3& w, u32 a, u32 b, GpuInstance3* dst)
     for (u32 i = a; i < b; ++i) dst[i - a] = w.instances.is_alive(i) ? w.instances.items[i].gpu : GpuInstance3{};
 }
 
+void rw3_stage_billboards(const RenderWorld3& w, u32 a, u32 b, GpuBillboard3* dst) {
+    for (u32 i = a; i < b; ++i)
+        dst[i - a] = w.instances.is_alive(i) && (w.instances.items[i].gpu.flags & kR3Billboard) ? w.instances.items[i].billboard : GpuBillboard3{};
+}
+
+affine3 rw3_billboard_turn(const affine3& x, u32 flags, vec3 camera, vec3 forward, vec3 right, vec3 up, bool ortho) {
+    if (!(flags & (kR3FaceCamera | kR3FaceAxis))) return x;
+    // The placement's scale, along its own axes; its rotation replaced.
+    f32 sx = length(x.m.x), sy = length(x.m.y), sz = length(x.m.z);
+    vec3 r, u, b;
+    if (flags & kR3FaceCamera) {
+        r = right;
+        u = up;
+        b = -forward; // toward the camera's plane
+    } else {
+        u = sy > 0.0f ? x.m.y * (1.0f / sy) : vec3{0, 1, 0};
+        vec3 to = ortho ? -forward : camera - x.t;
+        vec3 c = cross(u, to);
+        f32 cl = length(c);
+        r = cl > 1e-6f ? c * (1.0f / cl) : right;
+        b = cross(r, u);
+    }
+    affine3 o;
+    o.m = mat3{r * sx, u * sy, b * sz};
+    o.t = x.t;
+    return o;
+}
+
 mat4 view3_view(const View3& v) {
     mat3 r = transpose(quat_to_mat3(v.rotation));
     return mat4_from_mat3(r, -(r * as_vec(v.position)));
@@ -656,6 +691,9 @@ void rw3_view_block(const RenderWorld3& w, const View3& v, f32 aspect, f32 alpha
     out.camera[0] = v.position.x; out.camera[1] = v.position.y; out.camera[2] = v.position.z;
     out.camera[3] = v.projection == Projection3::Orthographic ? 1.0f : 0.0f;
     out.forward[0] = fwd.x; out.forward[1] = fwd.y; out.forward[2] = fwd.z;
+    vec3 rt = rotate(v.rotation, vec3{1, 0, 0}), upv = rotate(v.rotation, vec3{0, 1, 0});
+    out.right[0] = rt.x; out.right[1] = rt.y; out.right[2] = rt.z;
+    out.up[0] = upv.x; out.up[1] = upv.y; out.up[2] = upv.z;
     auto put = [](f32 dst[4], const color& c) { dst[0] = c.r; dst[1] = c.g; dst[2] = c.b; dst[3] = c.a; };
     put(out.ambient, v.env.ambient);
     put(out.ambient_ground, v.env.hemisphere ? v.env.ambient_ground : v.env.ambient);

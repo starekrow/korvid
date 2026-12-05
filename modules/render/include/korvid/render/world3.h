@@ -30,6 +30,9 @@ constexpr u32 kR3Group        = 256;   // threads per workgroup in the 3D comput
 constexpr u32 kR3Culled       = 0xFFFFFFFFu;
 constexpr u32 kR3Alive        = 1;     // GpuInstance3::flags
 constexpr u32 kR3Skinned      = 2;     // GpuInstance3::flags: drawn by the palette from `palette`
+constexpr u32 kR3Billboard    = 4;     // GpuInstance3::flags: a billboard, its uv, tint and pivot in its GpuBillboard3 (3D slice 5)
+constexpr u32 kR3FaceCamera   = 8;     // GpuInstance3::flags: turned by the cull to face the view
+constexpr u32 kR3FaceAxis     = 16;    // GpuInstance3::flags: turned by the cull about its up axis toward the camera
 constexpr u32 kR3MaxPalette   = 1u << 16; // joint matrices a frame, every skinned instance's
 // Blended groups (3D slice 5) have this pipeline: not in the draw order, drawn from the
 // blended list, sorted far to near, by a pipeline of their own.
@@ -58,12 +61,22 @@ struct GpuMap3 {
 };
 static_assert(sizeof(GpuMap3) == 48, "std430 map");
 
+// A billboard's row beside its instance's (3D slice 5), at the same slot: what the vertex stage
+// makes of its quad.
+struct GpuBillboard3 {
+    f32 uv[4];    // x, y, width, height
+    f32 tint[4];  // linear
+    f32 pivot[2]; // fractions of the quad from its bottom left
+    f32 pad[2];
+};
+static_assert(sizeof(GpuBillboard3) == 48, "std430 billboard row");
+
 struct GpuMaterial3 {
     f32 base_color[4]; // linear
     f32 emissive[4];   // linear, its strength in it
     f32 metallic, roughness, normal_scale, occlusion_strength;
     u32 alpha_mode;    // 0 opaque, 1 mask, 2 blend
-    u32 flags;         // bit 0 double-sided, bit 1 unlit
+    u32 flags;         // bit 0 double-sided, bit 1 unlit, bit 2 additive (3D slice 5)
     f32 alpha_cutoff;
     u32 pad;
     GpuMap3 maps[kR3Maps]; // base color, metal/rough, normal, occlusion, emissive
@@ -107,6 +120,8 @@ struct GpuView3 {
     u32 suns;          // directional lights, up to 4
     f32 camera[4];     // xyz; w 1 for orthographic (the view's direction is then `forward`)
     f32 forward[4];    // the camera's -z in the world; w the samples a pixel (the backend's)
+    f32 right[4];      // the camera's +x in the world (3D slice 5: billboards)
+    f32 up[4];         // the camera's +y in the world
     f32 inv_view_proj[16]; // clip to world, column-major: the sky's directions
     f32 ambient[4];        // linear
     f32 ambient_ground[4];
@@ -121,7 +136,7 @@ struct GpuView3 {
     u32 debug;             // the debug view (Debug3View)
     u32 pad_;
 };
-static_assert(sizeof(GpuView3) == 592, "std430 view");
+static_assert(sizeof(GpuView3) == 624, "std430 view");
 
 struct Mesh3Record {
     u32     format = 0;     // 0 Vertex3, 1 Vertex3Q
@@ -150,6 +165,7 @@ struct RenderInstance3 {
     Handle       entity;
     u32          group = 0;
     GpuInstance3 gpu{};
+    GpuBillboard3 billboard{};             // a billboard's uv, tint and pivot (3D slice 5)
     Handle       skin_owner;              // whose palette poses it (3D slice 4); null: none
     u32          skin_node = 0xFFFFFFFFu;
 };
@@ -227,6 +243,9 @@ struct RenderWorld3 {
     u64            blended_version = 0;
     u32            blended_told = 0;   // the count past kR3MaxBlended last logged
     u32            blend_mask_told = 0; // Blend materials drawn as Mask, logged (a few)
+    // Whether a billboard was ever set (3D slice 5): until one is, a backend uploads no
+    // billboard rows, so a world without them uploads what it did before.
+    bool           has_billboards = false;
     u32            frames_in_flight = 2;
     Array<DebugLine3> debug_lines;     // drawn by the next frame with a view, then cleared (dev and debug builds)
     u64            rows_uploaded = 0;
@@ -298,6 +317,13 @@ u32  rw3_sampler_of(const TextureMap3& m);
 void rw3_mesh_row(const RenderWorld3& w, u32 slot, GpuMesh3& out);
 void rw3_group_row(const RenderWorld3& w, u32 group, GpuGroup3& out);
 void rw3_stage_instances(const RenderWorld3& w, u32 a, u32 b, GpuInstance3* dst);
+// The billboard rows of slots [a, b), zero for the rest (3D slice 5).
+void rw3_stage_billboards(const RenderWorld3& w, u32 a, u32 b, GpuBillboard3* dst);
+
+// A billboard's world transform, turned as its flags say (3D slice 5): `x` its placement's, the
+// view's camera, its right and up and whether it is orthographic. The GPU's cull and the CPU
+// renderer turn it alike. Not a billboard, or Fixed: `x` as it is.
+affine3 rw3_billboard_turn(const affine3& x, u32 flags, vec3 camera, vec3 forward, vec3 right, vec3 up, bool ortho);
 u32  rw3_pipeline_of(const Material3Desc& m, u32 format = 0);
 
 // The frame's view constants for an output of `aspect`: the matrix, the frustum, the alpha,

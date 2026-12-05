@@ -81,6 +81,16 @@ CPU renderer sorts by the same keys, draws the blended triangles after each tile
 blends them a sample at a time over the opaque's resolved color, so it matches the GPU's
 per-sample blend within the gallery's limits.
 
+**Billboards** (3D slice 5). An instance whose `RenderMesh3State::facing` is not `None` is a
+billboard (billboard3 sends them): a quad mesh, turned in the cull, every view, to face the
+camera (`Camera`, the view's right and up from its block) or about its own up axis toward it
+(`Axis`), its scale kept (`rw3_billboard_turn` is the rule, which the CPU renderer follows); or
+left as placed (`Fixed`). Its uv rect, tint and pivot are a row of their own beside its instance
+(`GpuBillboard3`, uploaded with the instance rows once the world has a billboard), which the
+vertex stage applies. Otherwise it is any instance: grouped and instanced when cut out, in the
+blended list when blended, lit by its four point lights. A blended material may be `additive`:
+its light is added to what is behind, its alpha scaling it.
+
 **MSAA** (3D slice 2). The world target and its depth take `View3::samples` a pixel (4 by
 default; the most the device has at or below), resolved as the pass ends: color to the
 samples' average, depth to their nearest where the device can (else the first), into the
@@ -171,7 +181,7 @@ a `.mok`'s own, decoded by the mesh's `qmin` and `qmax`), `MeshDesc`, `AlphaMode
 filters and wraps, its uv set and KHR_texture_transform), `texture_map3`, `Material3Desc`,
 `RenderMesh3State`, `Mesh3DeltaKind`, `Mesh3Delta`, `DirLight3`, `RenderLight3State`,
 `Light3DeltaKind`, `Light3Delta`, `Fog3`, `Sky3`, `Environment3` (a view's light, fog and sky),
-`Projection3`, `Tonemap3`, `Debug3View`, `debug3_view_name`, `View3` (with 3D slice 5's `rect`
+`Billboard3Facing` (3D slice 5), `Projection3`, `Tonemap3`, `Debug3View`, `debug3_view_name`, `View3` (with 3D slice 5's `rect`
 and `over_previous`), `view3_view`, `view3_projection`, `kR3MaxViews`, `ViewPixels3`,
 `view3_pixels` (a view's rectangle in a window's pixels).
 

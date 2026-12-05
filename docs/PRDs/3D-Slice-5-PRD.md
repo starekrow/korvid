@@ -460,7 +460,7 @@ Each leaves the tree building and every example running. The first six are done 
    blend; Vulkan and the CPU renderer; `blend3` and `models3_alpha` made again; the sort's
    numbers. (Done Dec 4.)
 3. **Billboards** (TE6). `billboard3`, its rows, quads in the opaque-as-cutout path and in
-   the blended list; `billboard3`.
+   the blended list; `billboard3`. (Done Dec 4.)
 4. **Particles and Effekseer** (TE7, TE7a, TE8, TE9, TE14). The format first: which of the
    `.efkefc`'s chunks the converter reads, and the subset, from effects saved by the
    Effekseer at hand; then `particle3`, the converter, `viewer3`'s effects and
@@ -607,6 +607,30 @@ Turned while it was built (milestone 2, Dec 4):
   fades. Every other gallery picture is byte for byte what it was.
 - **orbit gains `--blended`** (the bench's boxes half transparent) for the numbers; its bench
   holds up to 65,536 boxes, from 16,384.
+
+Turned while it was built (milestone 3, Dec 4):
+
+- **A billboard is a render3 instance of a quad**, not a row of a table of its own. The cull
+  turns it (`Camera`, `Axis`) by flags on its instance row, and its uv rect, tint and pivot are a
+  row of their own at its instance's slot (`GpuBillboard3`), read by the vertex stage. So the
+  opaque groups, the blended list, the lights, MSAA, every view and the CPU renderer serve
+  billboards unchanged; billboard3 is an extract and a material cache.
+- **The material is a render3 material made from the sprite material**, once, the first time a
+  billboard names it, not the sprite material table bound in the 3D half: a sprite material
+  changed after is seen at `billboard3_refresh`. Opaque is a mask at 0.5, Alpha a blend, and
+  Additive a blend with the material's new `additive` (its alpha written as 0, so nothing behind
+  is taken away), which particles will want too.
+- **billboard3 sends no Tick**: render3's instance table has one tick count, which mesh3's
+  extract moves, so billboard3 runs after it and depends on it.
+- **The quad's bounds reach a meter each way**, by two vertices no triangle uses, so a quad
+  pivoted at its corner stays inside the sphere the cull tests.
+- **Billboard rows upload only once the world has a billboard.** Uploading them for every
+  instance run moved `models3_alpha` and `models3_mirror` on Vulkan by a few hundred pixels (the
+  frame ring filling sooner, as slice 4 found); every earlier picture is byte for byte what it was.
+- **The gallery's `billboard3` builds what billboard3's extract would send** (it drives render3
+  directly, as every gallery scene does); billboard3's extract is held by its own tests. warren
+  uses the module itself in milestone 6.
+- **The tint is linear**, as 3D colors are; on a 2D sprite it multiplies the encoded output.
 
 - [ ] Which of an `.efkefc`'s chunks the converter reads, and from which Effekseer version
       its bytes are the same: milestone 4.

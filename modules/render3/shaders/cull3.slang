@@ -67,6 +67,22 @@ void cs_cull(uint3 id : SV_DispatchThreadID) {
     float3 c0 = float3(r[0][0], r[1][0], r[2][0]) * scale.x;
     float3 c1 = float3(r[0][1], r[1][1], r[2][1]) * scale.y;
     float3 c2 = float3(r[0][2], r[1][2], r[2][2]) * scale.z;
+    // A billboard (3D slice 5) turned to the view, or about its up axis toward the camera, its
+    // scale along its own axes kept (render/world3.h's rw3_billboard_turn).
+    if ((s.flags & (kR3FaceCamera | kR3FaceAxis)) != 0u) {
+        float3 rt, u, b;
+        if ((s.flags & kR3FaceCamera) != 0u) {
+            rt = v.right.xyz; u = v.up.xyz; b = -v.forward.xyz;
+        } else {
+            u = float3(r[0][1], r[1][1], r[2][1]);
+            float3 to = v.camera.w > 0.5 ? -v.forward.xyz : v.camera.xyz - pos;
+            float3 c = cross(u, to);
+            float cl = length(c);
+            rt = cl > 1e-6 ? c / cl : v.right.xyz;
+            b = cross(rt, u);
+        }
+        c0 = rt * abs(scale.x); c1 = u * abs(scale.y); c2 = b * abs(scale.z);
+    }
     InstanceMatrix m;
     m.r0 = float4(c0.x, c1.x, c2.x, pos.x);
     m.r1 = float4(c0.y, c1.y, c2.y, pos.y);
