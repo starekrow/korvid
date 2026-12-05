@@ -399,3 +399,11 @@ Reviewed Nov 27; built Nov 27 on Linux (below).
 **The slice, Nov 27:** milestones 1 to 6 built on Linux; Windows and macOS written and not
 built here; the phones' keep-awake and sleep not offered (above). Blackwing's own keep-awake and
 sleep in `media_platform` are still its own, and can move onto `power.h` in Blackwing's tree.
+
+**On Windows, Dec 4, 2026** (built with 3D slices 1 to 4, df9315eb). Windows had not built
+since this slice: its build stopped at the D-Bus wire code's gcc byte swaps, which now have
+their own. The Win32 halves (the window put back, the power requests, the suspend and resume
+callback) build, and `platform_tests` and `platform_hid_tests` pass; the D-Bus tests and the
+stand-in logind's say they are skipped, being Linux's. **Not tried on Windows:** `examples/window
+--pos` putting a window back, a power request seen held (`powercfg /requests`, as an
+administrator), and a real sleep and wake.

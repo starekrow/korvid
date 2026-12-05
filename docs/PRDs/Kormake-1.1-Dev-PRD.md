@@ -256,3 +256,8 @@ added or settled beyond the text above:
   matched at 1 and 16 threads.
 - **Not verified:** Windows (`bootstrap.bat`, `cl`, a backslash path NAME) and macOS/iOS.
   Their replays want recording again there.
+- **Windows since** (Dec 4, 2026): `bootstrap.bat` builds kormake and `kvbinlink` with cl
+  (Visual Studio 18) and exits 0, and the recordings `tools/determinism-check.sh` replays
+  (rocks, arcfire's two, orbit's, warren's), made on Linux, reach their hashes on Windows
+  (`3D-Slice-1-PRD.md`, "On Windows"). Shoreline's demo and arcanum's were not replayed there,
+  and a backslash path NAME is still not checked.

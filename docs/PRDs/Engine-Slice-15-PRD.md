@@ -399,3 +399,11 @@ breaking: `.kim` first, then the JSON formats with Lua and the reload lines. As 
   timed out waiting on its fallback face's read and passed on four reruns. kromedemo driven over
   stdin: `print /assets`, `ls /assets/krome`, `print` and `cat /assets/krome/std.kimb` (5,787
   bytes), `cat /krome/kromedemo` refused.
+
+**On Windows, Dec 4, 2026.** The Windows halves build (df9315eb) and pass, the long paths with
+them: `cli_tests`' mount at 4,992 bytes and its 5,000-byte reads, and `platform_tests`' paths past
+`MAX_PATH`.
+`cli_tests`' `print /assets` check failed there at first, counting five mounts for four: a test
+binary has no `<exe>.assets`, so it mounted a stale `build/windows-dev/bin/assets/` beside it.
+The test now starts with nothing mounted (`PlatformMounts::none`, a18253f7;
+`docs/design/windows-port-notes.md`, "Tests and the machine").

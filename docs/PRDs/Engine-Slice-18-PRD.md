@@ -300,3 +300,12 @@ render-gate on Vulkan, and on the CPU renderer, whose first run missed its scree
 frames drawn of the 300 it waits for, on a busy machine) and whose next two passed, as did
 `main`'s. KR66 and KR67 are still to be checked by hand, and Blackwing has yet to take its
 workarounds out.
+
+**On Windows, Dec 4, 2026.** The Win32 halves build (df9315eb), and `platform_hid_tests` passes
+on Win32 with real windows: what `keep_above`, `kept_above` and `raise` return (a window kept
+above, one opened above, a hidden one refused), and the bounds held through scales 1, 2 and 3
+(KR71). The stacking itself is read back on X11 alone (`x11_order`): on Windows the order is not
+checked. KR73 and KR74 are Wayland's and X11's. **Not checked on Windows:** the order of windows
+kept above and raised, windows kept above staying over another program's window
+that is clicked, the program's windows raised as one gets the focus, and a drag between them,
+which want a person at the desktop.

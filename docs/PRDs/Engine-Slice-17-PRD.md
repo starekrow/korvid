@@ -315,3 +315,9 @@ is set, and GNOME focuses a window on the click itself: the first click is the f
 The confinement is not it. The backend now sets the hint, so a click on an unfocused window of
 the program's is its own everywhere SDL is the backend, as on Win32. **Not checked** at a GNOME
 desktop: two of the program's windows, a button in each, clicked one after the other.
+
+**On Windows, Dec 4, 2026.** The Win32 halves build (df9315eb), and `platform_hid_tests` passes
+on Win32 with real windows (`a window's states`: a framed window maximized, and a frameless
+transparent one). KR62 and KR66 are SDL's and do not apply. **Not checked on
+Windows:** a resize of one of three windows by hand, and two of the program's windows clicked one
+after the other.

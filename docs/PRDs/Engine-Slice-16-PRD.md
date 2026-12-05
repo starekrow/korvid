@@ -593,3 +593,13 @@ still named their textures from the asset root (`testbed/ball.png`), which slice
 `kvpaths migrate` missed, so testbed loaded none of its textures. A dry run of `migrate` over
 the tree found no others: the rest it would change are already written the new way, and
 `migrate` would wrongly rewrite them.
+
+**On Windows, Dec 4, 2026.** The Win32 halves build (df9315eb). `platform_hid_tests`' real
+windows run on Win32 and pass: a popup and its menu at their parents' points, the menu moved up
+at the work area's bottom, a window's own scale on a display at 1.5. Under a loaded machine
+(every suite at once) the scale check's "sized after 20 frames" missed twice in three runs, and
+passed alone; it wants more frames. `platform_tests`' watched archive failed at first: the
+rename onto the archive the mount holds open was refused (MoveFileExW). `os_rename` now renames
+with POSIX semantics (a18253f7; `docs/design/windows-port-notes.md`, "Files", says what an outside
+tool saving over the archive can and cannot do). **Not checked on Windows:** a click outside a
+popup closing it, and submenus' focus, which want a person at the desktop.

@@ -508,6 +508,13 @@ their tests, and the numbers are in `docs/design/render3-notes.md` ("On Windows"
   touched too, while no shader source main has differs from main's: main's shaders and its
   shader rule moved a few hours after the local baseline was kept (Krome slices 7 and 8). It
   is to be taken again at main, which does not build on Windows without this branch's fixes.
+  The two tests were fixed the same day (a18253f7: the cli test mounts nothing of its own, and
+  `os_rename` renames with POSIX semantics onto a file held open; `windows-port-notes.md`).
+  Three full runs of the suite since then each failed one timing check on a loaded machine,
+  a different one each time and each passing alone: goldberg's streaming converter, goldberg's
+  watch with a small share (its 60 s limit; the build before a18253f7 failed it too), and
+  platform_hid's window scale (20 frames for a resize to land). The shader baseline is still
+  the stale one.
 - `tools/model-cook-check.sh`: the cook's 36 files of every sample but the helmet are the
   bytes Linux made, on one thread and on every core, Recast's navmesh (`Cellar.nok`) and the
   rig's skin and clips among them. The helmet was not fetched: its script could not write
@@ -518,4 +525,7 @@ their tests, and the numbers are in `docs/design/render3-notes.md` ("On Windows"
   Windows had also not built engine slices 14 to 18: what stopped the build is fixed here
   (the D-Bus code's byte swaps, a few narrowing conversions, tests' gcc builtins); kormake's
   `bootstrap.bat` still fails at `kvbinlink.c` (POSIX calls), after it has rebuilt
-  `kormake.exe`.
+  `kormake.exe`. Fixed in a18253f7: the shim builds and runs on Windows
+  (`Kormake-Link-Tools-PRD.md`, milestone 3, in part). Each engine slice's PRD has an "On
+  Windows" paragraph at its status's end: what ran there, and what still wants a person at the
+  desktop.
