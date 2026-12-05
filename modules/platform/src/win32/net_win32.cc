@@ -4,18 +4,22 @@
 // it with SO_EXCLUSIVEADDRUSE instead; and there is no SIGPIPE to suppress.
 #include "korvid/platform/net.h"
 #include "../os_err.h"
+#include "../blocking.h"
 #include "../misuse.h"
 #include "../net_internal.h"
 #include "../os_handle_table.h"
+#include "korvid/core/atomic.h"
 #include "korvid/core/format.h"
 #include "korvid/core/log.h"
 #include "korvid/core/memory.h"
+#include "korvid/core/time.h"
 #include "wide.h"
 #include <winsock2.h>
 #include <ws2tcpip.h>
-#include <mstcpip.h> // SIO_UDP_CONNRESET
+#include <mswsock.h> // SIO_UDP_CONNRESET
 #include "korvid/core/os_error.h"
 #include <errno.h>
+#include <new>
 #include <string.h>
 #include "../net_sockaddr.h" // after the socket headers: it is written in their types
 #pragma comment(lib, "ws2_32.lib")
@@ -115,7 +119,15 @@ i64 net_os_bound(const NetAddr& at, bool datagram, bool shared, u16* port, i32* 
         DWORD got = 0;
         WSAIoctl(s, SIO_UDP_CONNRESET, &off, sizeof off, nullptr, 0, &got, nullptr, nullptr);
     }
-    if (bind(s, (sockaddr*)&addr, len) != 0 || (!datagram && listen(s, backlog ? (int)backlog : 8) != 0) || !set_nonblocking(s)) {
+    // A port another socket holds alone is refused with WSAEACCES when this one asked to
+    // share, WSAEADDRINUSE when it did not: one error, a port in use (net.h).
+    if (bind(s, (sockaddr*)&addr, len) != 0) {
+        int e = WSAGetLastError();
+        *err = e == WSAEACCES ? EADDRINUSE : errno_from_wsa(e);
+        closesocket(s);
+        return -1;
+    }
+    if ((!datagram && listen(s, backlog ? (int)backlog : 8) != 0) || !set_nonblocking(s)) {
         *err = errno_from_wsa(WSAGetLastError());
         closesocket(s);
         return -1;
@@ -298,43 +310,384 @@ void net_wait_readable(const Handle* fds, u32 count, f64 seconds) {
     select(0, &can_read, nullptr, &failed, &t);
 }
 
-// net_wait_many (net.h, N12): WSAPoll over the items. A waker does not open on Windows,
-// so only the sockets and the time end it. Written and not yet built (net slice 2).
-i32 net_wait_many(NetWaitItem* items, u32 count, NetWaker*, f64 seconds, bool* woken) {
-    if (woken) *woken = false;
-    constexpr u32 kStack = 64;
-    WSAPOLLFD stack[kStack];
-    WSAPOLLFD* p = count <= kStack ? stack : (WSAPOLLFD*)mem_alloc(sizeof(WSAPOLLFD) * count);
-    if (!p) return -1;
-    bool any = false;
+// ---- NetWaker, net_wait_many, net_wait (net.h, N12; the Windows catch-up).
+//
+// A waker is an I/O completion port, and a wait given one sleeps in the port: Winsock's
+// socket notifications (ProcessSocketNotifications, Windows 11 and Server 2022) bring each
+// socket's readiness to it as a completion, and wake() posts one of its own. So a wake is
+// no socket, no port number, and nothing a firewall sees.
+//
+// Windows 10 has no such call. There the same waker is a socket and the wait is select
+// with it in the read set, described below with the wait that has no waker: the same
+// answers, a thread that sleeps as exactly, and a loopback UDP socket more a waker.
+// KV_NET_WAIT=select in the environment chooses it on a Windows that has the call, which
+// is how it is tested.
+//
+// The seam is poll's (the items stated afresh at every wait, nothing kept between), so the
+// port is used the same way, and what it keeps is never trusted:
+//   - Each wait first empties the port of what is left from before, wakes apart. What is
+//     left was found for a wait that has returned; a socket may have been closed since and
+//     its number given to another.
+//   - Each item that wants something is then registered again, one-shot and level-triggered,
+//     in the one call that sleeps: registering over a registration replaces its filter, and
+//     a level trigger answers at once for what already holds. One-shot, so a socket no
+//     later wait names is heard at most once more, by a wait that passes over it.
+//   - The key is the socket's number: the one thing an item, a registration and a
+//     completion all have. A table made for the call finds the items from it.
+// What is asked of a socket is what its item wants, as with select below:
+//   want_read   IN and HANGUP: bytes, a connection to accept, the peer's end (which IN
+//               alone does not report). Not asked for once the end is read, when it would
+//               answer for good.
+//   want_write  OUT: room, a connect that is up.
+//   either      an error (a reset, a connect that failed) is reported whatever was asked,
+//               and is an answer to each thing wanted.
+//   neither     not registered. POSIX hears a reset even so; here it is found when the
+//               item next wants something.
+// A socket belongs to one port at a time: one waited on with a waker is not then waited on
+// with another while the first is open. A wait with no waker does not use a port at all.
+//
+// With no waker (and with any on Windows 10) the wait is select, not WSAPoll, though
+// WSAPoll is the one shaped like poll.
+// Measured on Windows 11 (26200): once a peer has sent its end, WSAPoll answers POLLHUP for
+// that socket at once and for good, whatever was asked of it, the end read or not. A
+// connection that goes on sending after its peer's end (N4) would end every wait of the
+// thread that serves it. select is asked about reading, writing and a failed connect apart:
+// the read set for want_read, the write set and the exception set (a connect that failed,
+// which Windows puts nowhere else) for want_write. Winsock's fd_set is a count and an array,
+// not a bitmap, and select reads the count, not FD_SETSIZE: a set made here holds as many
+// sockets as there are items.
+
+namespace {
+
+// ws2_32's, as the Windows 11 SDK's winsock2.h has them (SOCK_NOTIFY_REGISTRATION and its
+// constants), stated here so that an older SDK builds this and an older Windows loads it:
+// the call is looked up by name when a waker opens.
+struct PortReg {
+    SOCKET socket;
+    PVOID  key;
+    UINT16 filter;
+    UINT8  op;
+    UINT8  trigger;
+    DWORD  result;
+};
+typedef DWORD(WSAAPI* PortNotifyFn)(HANDLE port, UINT32 reg_count, PortReg* regs, UINT32 timeout_ms, ULONG entry_cap, OVERLAPPED_ENTRY* entries, UINT32* entry_count);
+constexpr UINT16 kPortIn = 0x01, kPortOut = 0x02, kPortHangup = 0x04, kPortErr = 0x40;
+constexpr UINT8  kPortEnable = 0x01;
+constexpr UINT8  kPortOneShot = 0x01, kPortLevel = 0x04;
+constexpr ULONG_PTR kPortWakeKey = ~(ULONG_PTR)0; // INVALID_SOCKET's number: no socket's key
+
+constexpr u32 kNoItem = 0xFFFFFFFFu;
+
+// What a waker is: the port, and the room one wait's bookkeeping takes, kept between waits.
+struct Port {
+    HANDLE       port = nullptr;
+    PortNotifyFn notify = nullptr;   // null: Windows 10, and the wait is select with `wake` in it
+    SOCKET       wake = INVALID_SOCKET; // then: a datagram in it means woken
+    u32          posted = 0;      // atomic: a wake is in the port, or on its way there
+    bool         refused = false; // a registration was refused, and said so once
+    // The wait's own: one thread waits on a waker at a time.
+    void*             block = nullptr;
+    u32               cap = 0;       // items there is room for
+    u32               slot_count = 0; // a power of two, at least twice cap
+    PortReg*          regs = nullptr;    // one for each socket of the wait, a socket named twice once
+    OVERLAPPED_ENTRY* entries = nullptr; // cap + kPortSpare of them
+    u32*              slots = nullptr;   // the socket's number hashed -> its registration's index + 1
+    u32*              head = nullptr;    // registration -> the last item naming its socket
+    u32*              next = nullptr;    // item -> the one before it naming the same socket
+};
+constexpr u32 kPortSpare = 8;
+
+bool port_room(Port& p, u32 count) {
+    if (p.block && count <= p.cap) return true;
+    u32 cap = count < 16 ? 16 : count + count / 2;
+    u32 slot_count = 32;
+    while (slot_count < cap * 2) slot_count *= 2;
+    usize regs = sizeof(PortReg) * (usize)cap;
+    usize entries = sizeof(OVERLAPPED_ENTRY) * (usize)(cap + kPortSpare);
+    usize words = sizeof(u32) * ((usize)slot_count + cap + cap);
+    void* block = mem_alloc(regs + entries + words);
+    if (!block) return false;
+    mem_free(p.block);
+    p.block = block;
+    p.cap = cap;
+    p.slot_count = slot_count;
+    p.regs = (PortReg*)block;
+    p.entries = (OVERLAPPED_ENTRY*)((u8*)block + regs);
+    p.slots = (u32*)((u8*)block + regs + entries);
+    p.head = p.slots + slot_count;
+    p.next = p.head + cap;
+    return true;
+}
+
+// Where the socket's registration is, or would go: the slot holds its index + 1, or 0.
+u32 port_slot(const Port& p, SOCKET s) {
+    u32 mask = p.slot_count - 1;
+    u32 at = (u32)(((u64)s * 0x9E3779B97F4A7C15ull) >> 32) & mask;
+    while (p.slots[at] && p.regs[p.slots[at] - 1].socket != s) at = (at + 1) & mask;
+    return at;
+}
+
+// A wake taken out of the port: the next wake() posts another.
+void port_woken(Port& p, bool* woke) {
+    atomic_store(&p.posted, 0u, MO_RELEASE);
+    *woke = true;
+}
+
+// net_wait_many's work with a waker: asleep in its port.
+i32 port_items(Port& p, NetWaitItem* items, u32 count, f64 seconds, bool* woken) {
+    if (!port_room(p, count)) return -1;
+    bool woke = false;
+    const ULONG entry_cap = p.cap + kPortSpare;
+    // What the port holds from before this wait: a wake counts, the rest is found again.
+    for (;;) {
+        ULONG n = 0;
+        if (!GetQueuedCompletionStatusEx(p.port, p.entries, entry_cap, &n, 0, FALSE)) break;
+        for (ULONG k = 0; k < n; ++k)
+            if (p.entries[k].lpCompletionKey == kPortWakeKey) port_woken(p, &woke);
+        if (n < entry_cap) break;
+    }
+    memset(p.slots, 0, sizeof(u32) * p.slot_count);
+    u32 reg_count = 0;
     for (u32 i = 0; i < count; ++i) {
         items[i].got = 0;
+        if (!items[i].want_read && !items[i].want_write) continue;
         i64 v = os_handle_value(items[i].fd, OsKind::Socket);
-        if (v >= 0) any = true;
-        p[i].fd = v >= 0 ? (SOCKET)v : INVALID_SOCKET; // passed over, as a negative one is by poll
-        p[i].events = (SHORT)((items[i].want_read ? POLLRDNORM : 0) | (items[i].want_write ? POLLWRNORM : 0));
-        p[i].revents = 0;
+        if (v < 0) continue; // passed over: the item keeps its place
+        u32 at = port_slot(p, (SOCKET)v);
+        if (!p.slots[at]) {
+            p.regs[reg_count] = PortReg{(SOCKET)v, (PVOID)(ULONG_PTR)(SOCKET)v, 0, kPortEnable, (UINT8)(kPortOneShot | kPortLevel), 0};
+            p.head[reg_count] = kNoItem;
+            p.slots[at] = ++reg_count;
+        }
+        u32 r = p.slots[at] - 1;
+        if (items[i].want_read) p.regs[r].filter |= (UINT16)(kPortIn | kPortHangup);
+        if (items[i].want_write) p.regs[r].filter |= kPortOut;
+        p.next[i] = p.head[r];
+        p.head[r] = i;
     }
-    if (!any || !winsock_up()) {
-        if (p != stack) mem_free(p);
-        if (seconds > 0.0) Sleep((DWORD)(seconds * 1000.0));
+    f64 until = seconds > 0.0 ? time_now() + seconds : 0.0;
+    i32 found = 0;
+    for (bool first = true;; first = false) {
+        UINT32 ms = 0;
+        if (!woke && seconds < 0.0) ms = INFINITE;
+        else if (!woke && seconds > 0.0) {
+            f64 left = (until - time_now()) * 1000.0;
+            ms = left <= 0.0 ? 0 : left > 2.0e9 ? 2000000000u : (UINT32)(left + 0.999);
+        }
+        UINT32 n = 0;
+        DWORD rc = p.notify(p.port, first ? reg_count : 0, first && reg_count ? p.regs : nullptr, ms, entry_cap, p.entries, &n);
+        if (rc != ERROR_SUCCESS && rc != WAIT_TIMEOUT) {
+            KV_ERROR("platform", "a wait in a completion port was refused (%lu)", (unsigned long)rc);
+            return -1;
+        }
+        if (first && !p.refused)
+            for (u32 r = 0; r < reg_count; ++r)
+                if (p.regs[r].result != ERROR_SUCCESS) {
+                    // WSAEINVAL: it is another open waker's (one port a socket). Not heard here.
+                    p.refused = true;
+                    KV_ERROR("platform", "a socket could not be waited on in a waker's port (%lu); said once a waker", (unsigned long)p.regs[r].result);
+                    break;
+                }
+        for (UINT32 k = 0; k < n; ++k) {
+            const OVERLAPPED_ENTRY& e = p.entries[k];
+            if (e.lpCompletionKey == kPortWakeKey) { port_woken(p, &woke); continue; }
+            u32 slot = p.slots[port_slot(p, (SOCKET)e.lpCompletionKey)];
+            if (!slot) continue; // a socket of an earlier wait's, not of this one: heard once, and no more
+            DWORD events = e.dwNumberOfBytesTransferred;
+            for (u32 i = p.head[slot - 1]; i != kNoItem; i = p.next[i]) {
+                u8 got = 0;
+                if (items[i].want_read && (events & (kPortIn | kPortHangup | kPortErr))) got |= kNetReadable;
+                if (items[i].want_write && (events & (kPortOut | kPortErr))) got |= kNetWritable;
+                if (got && !items[i].got) ++found;
+                items[i].got |= got;
+            }
+        }
+        if (found || woke || seconds == 0.0) break;
+        if (seconds > 0.0 && time_now() >= until) break;
+    }
+    if (woken) *woken = woke;
+    return found;
+}
+
+struct SockSet {
+    u_int  count;
+    SOCKET s[1]; // `count` of them
+};
+usize sock_set_size(u32 n) { return sizeof(SockSet) + sizeof(SOCKET) * (usize)n; }
+
+// After select a set holds what was found, in the order given as far as has been seen:
+// `at` walks it, and a socket not at `at` is looked for in the whole of it.
+bool sock_set_has(const SockSet* set, SOCKET s, u32* at) {
+    if (*at < set->count && set->s[*at] == s) { ++*at; return true; }
+    for (u32 i = 0; i < set->count; ++i)
+        if (set->s[i] == s) return true;
+    return false;
+}
+
+// net_wait_many's work with no waker, or with Windows 10's (`wake`, a datagram in it a wake).
+i32 select_items(NetWaitItem* items, u32 count, SOCKET wake, f64 seconds, bool* woken) {
+    constexpr u32 kStack = 64;
+    alignas(SOCKET) u8 stack[3 * (sizeof(SockSet) + sizeof(SOCKET) * (kStack + 1))];
+    usize each = sock_set_size(count + 1);
+    u8* block = count <= kStack ? stack : (u8*)mem_alloc(each * 3);
+    if (!block) return -1;
+    SockSet* rd = (SockSet*)block;
+    SockSet* wr = (SockSet*)(block + each);
+    SockSet* ex = (SockSet*)(block + each * 2);
+    rd->count = wr->count = ex->count = 0;
+    for (u32 i = 0; i < count; ++i) {
+        items[i].got = 0;
+        if (!items[i].want_read && !items[i].want_write) continue;
+        i64 v = os_handle_value(items[i].fd, OsKind::Socket);
+        if (v < 0) continue; // passed over: the item keeps its place
+        if (items[i].want_read) rd->s[rd->count++] = (SOCKET)v;
+        if (items[i].want_write) { wr->s[wr->count++] = (SOCKET)v; ex->s[ex->count++] = (SOCKET)v; }
+    }
+    if (wake != INVALID_SOCKET) rd->s[rd->count++] = wake;
+    if (!rd->count && !wr->count) { // select refuses three empty sets
+        if (block != stack) mem_free(block);
+        if (seconds > 0.0) time_sleep(seconds);
         return 0;
     }
-    int ms = seconds < 0.0 ? -1 : (int)(seconds * 1000.0 + 0.999);
-    int r = WSAPoll(p, (ULONG)count, ms);
+    timeval t{0, 0};
+    if (seconds > 0.0) {
+        f64 whole = seconds > 2.0e9 ? 2.0e9 : seconds;
+        t.tv_sec = (long)whole;
+        t.tv_usec = (long)((whole - (f64)t.tv_sec) * 1e6 + 0.999);
+        if (t.tv_usec >= 1000000) { t.tv_sec += 1; t.tv_usec -= 1000000; }
+    }
+    int r = select(0, rd->count ? (fd_set*)rd : nullptr, wr->count ? (fd_set*)wr : nullptr, ex->count ? (fd_set*)ex : nullptr, seconds < 0.0 ? nullptr : &t);
     i32 found = 0;
     if (r > 0) {
+        u32 ri = 0, wi = 0, xi = 0;
         for (u32 i = 0; i < count; ++i) {
-            SHORT re = p[i].revents;
+            if (!items[i].want_read && !items[i].want_write) continue;
+            i64 v = os_handle_value(items[i].fd, OsKind::Socket);
+            if (v < 0) continue;
             u8 got = 0;
-            if (re & (POLLRDNORM | POLLHUP | POLLERR | POLLNVAL)) got |= kNetReadable;
-            if (re & POLLWRNORM) got |= kNetWritable;
+            if (items[i].want_read && sock_set_has(rd, (SOCKET)v, &ri)) got |= kNetReadable;
+            if (items[i].want_write) {
+                // A connect that failed is an answer to the one waiting to write, as POLLOUT
+                // with POLLERR is on POSIX: the next look at the socket says which.
+                bool can = sock_set_has(wr, (SOCKET)v, &wi);
+                bool failed = sock_set_has(ex, (SOCKET)v, &xi);
+                if (can || failed) got |= kNetWritable;
+            }
             items[i].got = got;
             if (got) ++found;
         }
+        if (wake != INVALID_SOCKET && sock_set_has(rd, wake, &ri)) {
+            if (woken) *woken = true;
+            char drain[64];
+            while (recv(wake, drain, sizeof drain, 0) > 0) {} // a datagram a wake
+        }
     }
-    if (p != stack) mem_free(p);
+    if (block != stack) mem_free(block);
     return r < 0 ? -1 : found;
+}
+
+// net_wait_many's work, without the blocking call's warning (net_wait says its own).
+i32 wait_items(NetWaitItem* items, u32 count, NetWaker* waker, f64 seconds, bool* woken) {
+    if (woken) *woken = false;
+    if (!waker || !waker->is_open()) return select_items(items, count, INVALID_SOCKET, seconds, woken);
+    Port& p = *(Port*)(intptr_t)waker->read_end;
+    return p.notify ? port_items(p, items, count, seconds, woken) : select_items(items, count, p.wake, seconds, woken);
+}
+
+// Windows 10's wake, since select takes nothing but sockets: UDP on 127.0.0.1, connected to
+// its own port, so a byte sent to it comes back to it and nothing else's can.
+SOCKET wake_socket(i32* err) {
+    // Overlapped, as socket() makes one: wake() sends from one thread while another is in
+    // select on it, and a handle that is not is the one thread's at a time.
+    SOCKET s = WSASocketW(AF_INET, SOCK_DGRAM, IPPROTO_UDP, nullptr, 0, WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
+    if (s == INVALID_SOCKET) { os_fail(err, errno_from_wsa(WSAGetLastError())); return s; }
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    int len = (int)sizeof a;
+    BOOL one = TRUE;
+    setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char*)&one, sizeof one); // nobody else binds its port
+    if (bind(s, (sockaddr*)&a, len) != 0 || getsockname(s, (sockaddr*)&a, &len) != 0 || connect(s, (sockaddr*)&a, len) != 0 || !set_nonblocking(s)) {
+        os_fail(err, errno_from_wsa(WSAGetLastError()));
+        closesocket(s);
+        return INVALID_SOCKET;
+    }
+    return s;
+}
+
+} // namespace
+
+bool NetWaker::open(i32* err) {
+    close();
+    if (!winsock_up()) return os_fail(err, ENETDOWN);
+    HMODULE ws2 = GetModuleHandleW(L"ws2_32.dll");
+    PortNotifyFn notify = ws2 ? (PortNotifyFn)(void*)GetProcAddress(ws2, "ProcessSocketNotifications") : nullptr;
+    // KV_NET_WAIT=select: Windows 10's wait on a Windows that has the port, to test it there.
+    char forced[16];
+    DWORD got = GetEnvironmentVariableA("KV_NET_WAIT", forced, sizeof forced);
+    if (got > 0 && got < sizeof forced && !strcmp(forced, "select")) {
+        if (notify) KV_INFO("platform", "KV_NET_WAIT=select: a waker is a socket, its wait select");
+        notify = nullptr;
+    }
+    HANDLE port = nullptr;
+    SOCKET wake = INVALID_SOCKET;
+    if (notify) {
+        port = CreateIoCompletionPort(INVALID_HANDLE_VALUE, nullptr, 0, 1);
+        if (!port) return os_fail(err, errno_from_win32(GetLastError()));
+    } else {
+        wake = wake_socket(err);
+        if (wake == INVALID_SOCKET) return false;
+    }
+    Port* p = new (mem_alloc(sizeof(Port))) Port{};
+    p->port = port;
+    p->notify = notify;
+    p->wake = wake;
+    read_end = write_end = (i64)(intptr_t)p;
+    return true;
+}
+
+void NetWaker::close() {
+    if (read_end < 0) return;
+    Port* p = (Port*)(intptr_t)read_end;
+    read_end = write_end = -1;
+    if (p->port) CloseHandle(p->port);
+    if (p->wake != INVALID_SOCKET) closesocket(p->wake);
+    mem_free(p->block);
+    p->~Port();
+    mem_free(p);
+}
+
+void NetWaker::wake() {
+    if (write_end < 0) return;
+    Port* p = (Port*)(intptr_t)write_end;
+    if (!p->notify) {
+        char one = 1;
+        send(p->wake, &one, 1, 0); // its buffer full: there are wakes waiting already
+        return;
+    }
+    // One in the port stands for every wake since the wait last took one out.
+    if (atomic_exchange(&p->posted, 1u, MO_ACQ_REL) == 0) PostQueuedCompletionStatus(p->port, 0, kPortWakeKey, nullptr);
+}
+
+i32 net_wait_many(NetWaitItem* items, u32 count, NetWaker* waker, f64 seconds, bool* woken) {
+    BlockingCall blocking("net_wait_many", nullptr);
+    return wait_items(items, count, waker, seconds, woken);
+}
+
+u8 net_wait(NetSocket& s, bool want_write, NetWaker* waker, f64 seconds) {
+    BlockingCall blocking("net_wait", nullptr);
+    i64 v = os_handle_value(s.fd, OsKind::Socket);
+    if (v >= 0 && (s.closed || (s.ended && !want_write))) return kNetReadable; // no more to come: the next read says so
+    if (v < 0) misuse_socket(s, "net_wait");
+    // After the peer's end only room is waited for: the end stays readable for good, and
+    // would end every wait at once.
+    NetWaitItem it;
+    it.fd = v >= 0 ? s.fd : Handle{};
+    it.want_read = !s.ended;
+    it.want_write = want_write;
+    bool woken = false;
+    wait_items(&it, 1, waker, seconds, &woken);
+    return (u8)(it.got | (woken ? kNetWoken : 0));
 }
 
 bool NetSocket::write_str(const char* s) { return write(s, (u32)strlen(s)); }

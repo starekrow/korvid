@@ -119,7 +119,7 @@ bool describe(AssetState_& s, FontBitmap& b, const BitmapFontDesc& d, const char
     b.cell_w = d.cell_w;
     b.cell_h = d.cell_h;
     b.advance = d.advance;
-    b.char_count = utf8_count(d.chars);
+    b.char_count = (u32)utf8_count(d.chars);
     b.chars = (u32*)alloc_in(s.general, sizeof(u32) * b.char_count);
     const char* p = d.chars;
     for (u32 i = 0; i < b.char_count; ++i) b.chars[i] = utf8_next(p);

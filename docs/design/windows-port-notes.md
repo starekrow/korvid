@@ -92,6 +92,61 @@ stderr on pipes, only the three standard handles inherited
   directory, so each root keeps the directories it knows of, found by hash (5,541 of them:
   760 ms to 320 ms to start).
 
+## Sockets
+
+`modules/platform/src/win32/net_win32.cc`, `net_lookup_win32.cc`; found Dec 4, 2026, when
+net slices 1 and 2 were first built here (Net Slice 2's Status).
+
+- **`WSAPoll` cannot wait for room on a half-closed connection.** Once a peer has sent its
+  end, `WSAPoll` answers `POLLHUP` for the socket at once and for good: with no events
+  asked, with only `POLLWRNORM` asked and the send buffer full, before the end is read and
+  after. `select` keeps reading, writing and a failed connect apart, and a socket in the
+  write set alone waits for room. So a wait on many sockets with no waker is `select`.
+  Its `fd_set` is a count and an array, and `select` reads the count, not `FD_SETSIZE`:
+  300 sockets in one set made by hand worked.
+- **`WSAPoll` fails whole for one bad socket.** A socket closed while another thread is in
+  the call is `WSAENOTSOCK` for the call, where `poll` says `POLLNVAL` for the one. An
+  entry with `INVALID_SOCKET` is passed over (`POLLNVAL`, not counted), but a call with
+  nothing else is refused. The socket watch reads its list again and goes on.
+- **A failed connect is in the exception set only**, never the write set; `WSAPoll` says
+  `POLLERR | POLLHUP | POLLWRNORM` for it. On loopback it comes about 2 seconds after the
+  connect, since Windows tries a refused connect again first.
+- **A waker is a completion port**, and a wait with one sleeps in
+  `ProcessSocketNotifications` (ws2_32, Windows 11 and Server 2022; looked up by name, so
+  Windows 10 loads the program). On Windows 10 the waker is a UDP socket on 127.0.0.1
+  connected to its own port, and the wait is `select` with it in the read set. It is made
+  overlapped (`socket()`'s default, `WSASocketW` only with the flag): one thread sends on
+  it while another is in `select` on it. `KV_NET_WAIT=select` in the environment chooses
+  that wait on Windows 11, to test it. What the port's call did when tried:
+  - Level-triggered and persistent, it answers again for as long as the condition holds,
+    as `epoll` does. One-shot, it answers once and is armed again by registering again.
+    Registering over a registration replaces its filter. A filter of nothing is refused.
+  - **A peer's end is `HANGUP`, not `IN`**: a socket registered for `IN` alone never
+    hears it. `HANGUP` then answers for good, the end read or not, so it is not asked
+    for once the end is read.
+  - `OUT` alone on a half-closed socket with a full buffer waits, and answers when the
+    peer reads: what `WSAPoll` cannot do.
+  - A reset is `ERR` whatever was asked. A refused connect is `ERR` to one registered
+    for `OUT`, about 2 seconds in. A connection to accept is `IN`.
+  - **One port a socket.** Registering a socket with a second port is `WSAEINVAL` for
+    that registration. Closing the socket ends its registration and queues nothing more,
+    but a completion already in the port stays there, under a key the next socket with
+    that number may share: `net_wait_many` empties the port before each wait.
+  - The key cannot be changed without removing the registration and waiting to be told
+    it is gone. The socket's number as the key needs no change.
+  - A posted completion (`PostQueuedCompletionStatus`) comes out with the sockets': the
+    wake. A wait that ends by time returns `WAIT_TIMEOUT`.
+- **A wait's time is the system's tick.** 50 ms asked returns after about 62.
+- **A bind refused for a port held alone** is `WSAEADDRINUSE` when the asker set nothing
+  and `WSAEACCES` when it set `SO_REUSEADDR`.
+- **`SIO_UDP_CONNRESET`** is declared in `mswsock.h`.
+- **Multicast on loopback works**, both families, by the loopback interface's index (1),
+  with or without a member.
+- **A UDP socket's receive buffer is 64 KB by default**, where Linux's is 208 KB: 64
+  datagrams of 1,200 bytes sent at once to one socket lose some.
+- **The firewall asks once** for a program that opens a socket to every interface. A test
+  that sends while the prompt is up can fail.
+
 ## Tests and the machine
 
 - **`sh`.** The platform and goldberg tests run shell scripts, and Windows PowerShell has no

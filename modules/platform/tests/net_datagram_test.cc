@@ -149,8 +149,9 @@ const char* const kChildGroup = "239.255.77.78";
 bool start_child(Process& p, u16 port, const char* how) {
     static char self[1024];
 #if defined(_WIN32)
-    if (!platform_exe_dir(self, sizeof self - 32)) return false;
-    format(self + strlen(self), 32, "platform_tests.exe");
+    LocalPath dir; // it ends with its separator
+    if (!platform_exe_dir(dir)) return false;
+    format(self, sizeof self, "%splatform_tests.exe", dir.c_str());
 #elif defined(__APPLE__)
     uint32_t cap = sizeof self;
     if (_NSGetExecutablePath(self, &cap) != 0) return false;

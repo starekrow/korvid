@@ -6,7 +6,9 @@
 // done() (net slice 2, N15); whoever of the callback and the caller is last frees it. The interfaces are
 // GetAdaptersAddresses', which brings iphlpapi: a system DLL, delay-loaded as ws2_32 is.
 //
-// Written, not built (net slices 1 and 2): the first Windows build is where it is first compiled.
+// A test's resolver (net_lookup_seam) stands where Winsock's would: it runs on the thread
+// pool, and since nothing can cancel it, a lookup of it given up on is left behind and
+// counted, as POSIX's helper is.
 #include "../net_internal.h"
 #include "korvid/core/log.h"
 #include "korvid/core/os_error.h"
@@ -16,6 +18,7 @@
 #include <ws2tcpip.h>
 #include <iphlpapi.h>
 #include <errno.h>
+#include <atomic>
 #include <new>
 #include <stdlib.h>
 #include <string.h>
@@ -53,8 +56,13 @@ i32 err_from_lookup(int code) {
 
 } // namespace
 
-void net_lookup_seam(NetResolveFn) {} // POSIX's helper thread is what a test's resolver stands behind
-u32  net_lookups_left() { return 0; } // none is ever left: the lookup is cancelled
+namespace {
+std::atomic<u32>          g_left{0};       // seamed lookups whose caller gave up
+std::atomic<NetResolveFn> g_seam{nullptr}; // a test's resolver, or none
+} // namespace
+
+void net_lookup_seam(NetResolveFn fn) { g_seam.store(fn); }
+u32  net_lookups_left() { return g_left.load(); } // of Winsock's own none is ever left: the lookup is cancelled
 
 struct NetOsLookup {
     OsMutex      lock;
@@ -68,6 +76,8 @@ struct NetOsLookup {
     HANDLE       wait = nullptr;    // the thread pool's wait on ov.hEvent
     HANDLE       cancel = nullptr;  // GetAddrInfoExCancel's
     PADDRINFOEXW found = nullptr;
+    NetResolveFn seam = nullptr;    // a test's resolver in Winsock's place, asked on the thread pool
+    char         host[256];         // for the seam
     NetAddrs     out;
     i32          err = 0;
 };
@@ -117,6 +127,25 @@ void CALLBACK answered(void* arg, BOOLEAN) {
     }
 }
 
+// The thread pool's, for a test's resolver: as long as it takes, then as `answered`.
+DWORD CALLBACK seam_asked(void* arg) {
+    NetOsLookup* l = (NetOsLookup*)arg;
+    NetAddrs found;
+    i32 why = l->seam(l->host, l->port, l->only, &found);
+    os_mutex_lock(&l->lock);
+    l->out = found;
+    l->err = why;
+    l->done = true;
+    bool alone = l->abandoned;
+    if (!alone && l->told) l->told(l->user);
+    os_mutex_unlock(&l->lock);
+    if (alone) {
+        lookup_free(l);
+        g_left.fetch_sub(1);
+    }
+    return 0;
+}
+
 // The caller's, once done: the pool's wait over (waited for, so the callback has returned).
 void finish(NetOsLookup* l) {
     if (l->wait) UnregisterWaitEx(l->wait, INVALID_HANDLE_VALUE);
@@ -127,7 +156,9 @@ void finish(NetOsLookup* l) {
 } // namespace
 
 NetOsLookup* net_os_lookup_start(const char* host, u16 port, NetFamily only, void (*done)(void* user), void* user, i32* err) {
-    if (!winsock_up_for_lookup()) { *err = ENETDOWN; return nullptr; }
+    NetResolveFn seam = g_seam.load();
+    if (seam && g_left.load() >= kNetLookupsLeft) { *err = Err::Busy; return nullptr; }
+    if (!seam && !winsock_up_for_lookup()) { *err = ENETDOWN; return nullptr; }
     wchar_t wide[260];
     if (!widen(host, wide, 260)) { *err = Err::Invalid; return nullptr; }
     NetOsLookup* l = (NetOsLookup*)malloc(sizeof(NetOsLookup));
@@ -138,6 +169,15 @@ NetOsLookup* net_os_lookup_start(const char* host, u16 port, NetFamily only, voi
     l->user = user;
     l->port = port;
     l->only = only;
+    if (seam) {
+        l->seam = seam;
+        usize n = strlen(host);
+        if (n >= sizeof l->host) n = sizeof l->host - 1;
+        memcpy(l->host, host, n);
+        l->host[n] = 0;
+        if (!QueueUserWorkItem(seam_asked, l, WT_EXECUTELONGFUNCTION)) { lookup_free(l); *err = Err::NoMemory; return nullptr; }
+        return l;
+    }
     l->ov.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!l->ov.hEvent) { lookup_free(l); *err = Err::NoMemory; return nullptr; }
     ADDRINFOEXW hints{};
@@ -176,9 +216,11 @@ void net_os_lookup_cancel(NetOsLookup* l) {
     os_mutex_lock(&l->lock);
     if (l->done) { os_mutex_unlock(&l->lock); finish(l); return; }
     l->abandoned = true;
+    bool seamed = l->seam != nullptr;
+    if (seamed) g_left.fetch_add(1); // nothing ends a test's resolver: left behind until it answers
     HANDLE cancel = l->cancel; // `l` is the callback's to free from the unlock on
     os_mutex_unlock(&l->lock);
-    GetAddrInfoExCancel(&cancel); // the event is set soon: the callback frees it
+    if (!seamed) GetAddrInfoExCancel(&cancel); // the event is set soon: the callback frees it
 }
 
 i32 net_interfaces(bool (*fn)(void* user, const NetInterface& i), void* user, i32* err) {

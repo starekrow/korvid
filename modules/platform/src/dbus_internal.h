@@ -17,4 +17,8 @@ u32  dbus_container_len(const char* s, u32 n);
 // the descriptors that came with the stream are its. False if the header cannot be read.
 bool dbus_header_unix_fds(const u8* bytes, u32 len, u32* n);
 
+// A u32 of the other byte order. Written out: no compiler's builtin, and each of them
+// makes the one instruction of it.
+inline u32 dbus_swap32(u32 v) { return (v >> 24) | ((v >> 8) & 0xFF00u) | ((v << 8) & 0xFF0000u) | (v << 24); }
+
 } // namespace kv

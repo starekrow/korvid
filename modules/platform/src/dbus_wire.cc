@@ -433,7 +433,7 @@ bool get_string(DbusReader& r, char code, const char** s, u32* len_out) {
         if (!align_to(r, 4)) return false;
         if (r.pos + 4 > frame_limit(r)) return fail(r, "a string's length past the end of its bytes");
         memcpy(&len, r.data + r.pos, 4);
-        if (r.swap) len = __builtin_bswap32(len);
+        if (r.swap) len = dbus_swap32(len);
         r.pos += 4;
     }
     u32 lim = frame_limit(r);
@@ -529,7 +529,7 @@ bool DbusReader::array_begin() {
     if (pos + 4 > frame_limit(*this)) return fail(*this, "an array's length past the end of its bytes");
     kv::u32 len;
     memcpy(&len, data + pos, 4);
-    if (swap) len = __builtin_bswap32(len);
+    if (swap) len = dbus_swap32(len);
     pos += 4;
     if (len > kDbusMaxArray) return fail(*this, "an array past the spec's 64 MiB");
     if (!align_to(*this, dbus_align_of(f->at[1]))) return false; // even when empty

@@ -529,7 +529,30 @@ void test_net_wait_many(TestCtx& c) {
         many[199].fd = b[1].fd;
         KV_CHECK(c, a[1].write_now("y", 1, 2.0));
         KV_CHECK(c, net_wait_many(many.data, many.len, nullptr, 2.0) == 1 && many[199].got == kNetReadable);
+        // The same with the waker, and a socket named a hundred times: each naming is told.
+        KV_CHECK(c, net_wait_many(many.data, many.len, &w, 2.0) == 1 && many[199].got == kNetReadable);
+        KV_CHECK(c, a[0].write_now("z", 1, 2.0));
+        i32 found = 0;
+        for (f64 until = time_now() + 2.0; found != 100 && time_now() < until;) found = net_wait_many(many.data, many.len, &w, 0.05);
+        KV_CHECK(c, found == 100 && many[1].got == kNetReadable && many[197].got == kNetReadable && !many[0].got && many[199].got == kNetReadable);
         many.free();
+        KV_CHECK(c, b[1].read(&one, 1) == 1);
+    }
+    // A socket closed with bytes unread, found by a wait and never read: what was found of it
+    // is not said of the socket opened next, whatever number the OS gives that one.
+    KV_CHECK(c, net_wait_many(items, 4, &w, 2.0) >= 1 && (items[0].got & kNetReadable));
+    for (u32 round = 0; round < 8; ++round) {
+        a[0].close();
+        b[0].close();
+        KV_CHECK(c, net_connect_local_now(l.port, &a[0], 2.0));
+        Handle fd = l.accept(2.0);
+        KV_CHECK(c, os_handle_open(fd));
+        b[0].adopt(fd);
+        items[0].fd = b[0].fd;
+        items[2].want_read = false; // its peer's end stays readable
+        KV_CHECK(c, net_wait_many(items, 4, &w, 0.02, &woken) == 0 && !items[0].got && !woken);
+        KV_CHECK(c, a[0].write_now("q", 1, 2.0));
+        KV_CHECK(c, net_wait_many(items, 4, &w, 2.0) == 1 && items[0].got == kNetReadable);
     }
     for (u32 i = 0; i < 3; ++i) { a[i].close(); b[i].close(); }
     w.close();

@@ -1,3 +1,14 @@
+- **Verified** on windows-debug, windows-dev and windows-ship, with the port: `net_tests`
+  395 checks, `cli_tests` 126, all passing (`idna_tests` 81, `idna_small_tests` 26 and
+  `idna_full_tests` 38 passed before it and are not touched by it); `platform_tests` all
+  but 3 of 4,368, the three being `io tree, a watched archive` (engine slice 16:
+  `io_rename` onto a mounted zip is refused on Windows), not this work's. `net_tests` and
+  `platform_tests` six more times each in dev. `--no-unity` builds of `platform` and
+  `net` in dev. sockit2m built in all three; `--quick --compare` in dev: every scenario,
+  0 errors, nothing live at exit. The same again with `KV_NET_WAIT=select`, Windows 10's
+  wait: the three suites in all three configurations with the same results, `net_tests`
+  four more times in dev, sockit2m `--quick --compare` in dev. `net wait many` gained the port's cases: a socket named
+  a hundred times in one wait, and a socket closed unread whose number the next may get.
 # Net Slice 2 — The net thread, on the I/O queue
 
 Dec 3, 2026 · reviewed Dec 3 (see Decided) · milestones 1 to 6 built on Linux; milestone 7 back to review (Decided 8's numbers)
@@ -945,3 +956,91 @@ The numbers send milestone 7 back to review.**
   and its debug `--quick` clean. On linux-dev `platform_hid_tests` failed 2 of 337 checks
   in the full run and 1 in one of the next five runs alone; 52 runs after passed. Nothing
   on this branch touches it (it talks to the desktop's X server); noted, not chased.
+
+**The Windows catch-up (Decided 11): built Dec 4, for net slices 1 and 2.**
+
+Windows 11 (26200), MSVC 14.51, the development laptop. The Win32 halves of both slices
+compiled for the first time; what they needed is below, and what Windows does differently
+is in `docs/design/windows-port-notes.md` ("Sockets").
+
+- **The wait is a completion port, and so is the waker** (the owner's call, Dec 4: the
+  catch-up first built it as `select` with a loopback UDP socket for the wake, and said
+  the port could wait for pipes). `NetWaker` is an I/O completion port; `wake()` posts a
+  completion to it, so a wake is no socket and no port number. A wait given a waker
+  sleeps in `ProcessSocketNotifications`, Winsock's documented way to have a socket's
+  readiness arrive at a port as a completion. The seam stays poll's, the items stated
+  afresh at each wait: a wait empties the port of what an earlier wait left, registers
+  each item that wants something again (one-shot, level-triggered, keyed by the socket's
+  number) and sleeps, all but the emptying in one call. Reading asks for `IN` and
+  `HANGUP` (a peer's end is not `IN`), writing for `OUT`; an error answers either. An
+  item that wants neither is not registered, so a reset on a paused connection is heard
+  when it next wants something.
+- **Windows 10 has no such call** (it came with Windows 11 and Server 2022), and keeps the
+  wait the catch-up first built (the owner's call again, Dec 4: a thread by default, at
+  the cost of a socket). There a waker is a UDP socket on 127.0.0.1 connected to its own
+  port, and the wait is `select` with it in the read set: the net thread starts and
+  sleeps as exactly as with the port. Which one a waker is is decided when it opens, by
+  whether ws2_32 has the call. `KV_NET_WAIT=select` in the environment chooses `select`
+  on Windows 11, and every suite was run that way; not run on a Windows 10 machine. The
+  other way to a port there is the undocumented AFD poll that `select` itself is made
+  of; not built.
+- **A wait with no waker is still `select`**, over sets made to the count (Winsock's
+  `fd_set` is a count and an array): the blocking twins and `connect_now` wait that way.
+  A socket belongs to one port at a time, so a wait with no waker cannot borrow one. Not
+  `WSAPoll` as first written: `WSAPoll` reports a socket whose peer has sent its end as
+  hung up at once and for good, whatever was asked, so a connection still sending after
+  its peer's end (slice 1's N4) would end every wait.
+- **What the port did not simplify.** The socket watch (`wake_watch_win32.cc`) stays on
+  `WSAPoll` with a socket of its own for its wake: it is engine slice 12's and must run
+  on Windows 10, so a port there would be a second path, not a simpler one, and a socket
+  it watched could then be in no waker's wait. The lookup's event and the file watch
+  wait on things that are not sockets and already complete on the thread pool.
+- **The lookup** (`GetAddrInfoExW`, overlapped, its event on the thread pool) worked as
+  written. It had no place for a test's resolver, so no lookup test ran against it:
+  `net_lookup_seam` now stands there too, on the thread pool, and a seamed lookup given
+  up on is left behind and counted as POSIX's helper is. `net_lookup_test.cc` runs whole.
+- **A port another socket holds alone** is `WSAEACCES` to a bind that asked to share, not
+  `WSAEADDRINUSE`: both are `EADDRINUSE` now, as net.h says.
+- **The socket watch's thread stopped** (`wake_watch_win32.cc`, from slice 12) when a
+  watched socket was closed while it was in `WSAPoll`: the call fails whole with
+  `WSAENOTSOCK`, where `poll` marks the one descriptor. It reads its list again. About
+  one run of `platform_tests` in two showed it.
+- **`SIO_UDP_CONNRESET`** is in `mswsock.h`. `__builtin_bswap32` in the D-Bus wire format
+  (engine slice 14, compiled on every OS) is written out.
+- **Tests.** `net_unix_test.cc`'s Windows half tests the waker and `net_wait` over a TCP
+  pair, the peer's end included. `dbus_conn_test.cc` tests the refusal there. The name
+  tests give a refusal 5 seconds (Windows takes about 2 to say so) and the race with
+  nothing on `::1` 0.6 s (there `::1` has not answered when 127.0.0.1 is started, a
+  quarter second in). `test_source_path` takes either separator: cl names an included
+  header with backslashes, and the idna suites could not find their data files.
+- **Verified** on windows-debug, windows-dev and windows-ship: `net_tests` 395 checks,
+  `cli_tests` 126, `idna_tests` 81, `idna_small_tests` 26, `idna_full_tests` 38, all
+  passing; `platform_tests` all but 3 of 4,323, the three being `io tree, a watched
+  archive` (engine slice 16: `io_rename` onto a mounted zip is refused on Windows), not
+  this work's. `net_tests` six times in a row and `platform_tests` seven. `--no-unity`
+  builds of `platform` and `net` in dev. sockit2m built in all three; `--quick --compare`
+  in dev: every scenario, 0 errors, nothing live at exit.
+- **By hand**: `KV_NET_LIVE=1 net_tests`: `example.com` through Windows' resolver, 4
+  addresses in 0.031 s, the first IPv6, and a connect to it on port 80 over IPv6 in
+  0.030 s.
+- **sockit2m, dev, `--quick`, engine mode at 60 Hz**: sockets bulk 122 MB/s each way,
+  stream bulk 118, stream splice 120 (the flow mark times eight times the tick rate, as
+  on Linux), with `select` and with the port alike; direct: sockets bulk 213 MB/s, stream
+  bulk 160, stream lines 1.6 million a second with `select`, and 1,061, 1,319 and 3.9
+  million in a later run with the port. The polled sockets do not use the wait at all and
+  rose as much, so the laptop differed between the runs and the two waits are not
+  compared by these. Datagrams lose 33 at the start of a run in both modes, where Linux loses none:
+  64 of 1,200 bytes out at once is more than Windows' default 64 KB receive buffer holds.
+  One-second runs on a laptop: for the shape, not for the table.
+
+**Left open on Windows.**
+
+- `net_tests` ends with 3 allocations (160 bytes) live, from its engine test: a small map
+  and two pointer arrays of the general allocator's. No other suite reports any, and
+  sockit2m's engine mode ends with none. Not found.
+- The first run raised the firewall's prompt (the tests open sockets to every interface),
+  and one multicast send failed while it was up; not seen in the 14 runs after.
+- A wait's time is rounded up to the system's tick: 50 ms asked is about 62 ms.
+- The rest of the tree has not been built on Windows since before engine slice 14: `kimc` and others
+  stop at warnings, `kvbinlink` does not compile (link tools milestone 3), and goldberg
+  and the games were not reached. A catch-up of its own.

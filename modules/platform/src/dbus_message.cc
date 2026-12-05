@@ -16,7 +16,7 @@ constexpr u8 kFieldPath = 1, kFieldInterface = 2, kFieldMember = 3, kFieldErrorN
 u32 read32(const u8* p, bool big) {
     u32 v;
     memcpy(&v, p, 4);
-    return big ? __builtin_bswap32(v) : v;
+    return big ? dbus_swap32(v) : v;
 }
 
 bool refuse(const char** why, const char* text) {

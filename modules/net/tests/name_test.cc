@@ -82,7 +82,9 @@ void run(TestCtx& c, NetBackend backend) {
         while (!atomic_load(&peer.done, MO_ACQUIRE) && time_now() < until) { q.pump(); time_sleep(0.001); }
         KV_CHECK(c, peer.finish(1.0));
     }
-    // Nothing on ::1: refused at once there, so 127.0.0.1 at once, not 250 ms later.
+    // Nothing on ::1: refused at once there, so 127.0.0.1 at once, not 250 ms later. Windows
+    // tries a refused connect again for about 2 seconds before it says so (platform's
+    // net.h), so there ::1 has not answered when the race's quarter second starts 127.0.0.1.
     {
         NetListener only4;
         NetAddr at = net_addr_loopback(NetFamily::V4, 0);
@@ -90,7 +92,12 @@ void run(TestCtx& c, NetBackend backend) {
         f64 t0 = time_now();
         KV_CHECK(c, wait_for(q, connect(q, "localhost", only4.port), &done) && done.status == IoStatus::Done);
         f64 took = time_now() - t0;
-        KV_CHECK(c, net_conn_info(q, done.made, &info) && info.peer.family == NetFamily::V4 && took < 0.2);
+#if defined(_WIN32)
+        const f64 soon = 0.6;
+#else
+        const f64 soon = 0.2;
+#endif
+        KV_CHECK(c, net_conn_info(q, done.made, &info) && info.peer.family == NetFamily::V4 && took < soon);
         KV_INFO("test", "%s: localhost with nothing on ::1: 127.0.0.1 in %.3f s", name, took);
         q.close(done.made);
         Handle fd = only4.accept(1.0);
@@ -162,14 +169,15 @@ void test_names(TestCtx& c) {
     KV_CHECK(c, s.shut_write(2.0) && s.read(got, sizeof got, 2.0) == -1 && s.ended() && s.error() == 0);
     s.close();
     KV_CHECK(c, peer.finish(2.0));
-    // Refused at both addresses; a name that does not exist; one idna refuses.
+    // Refused at both addresses; a name that does not exist; one idna refuses. Five seconds:
+    // a refusal is at once on POSIX and about 2 seconds coming on Windows.
     NetListener l;
     KV_CHECK(c, l.open(0));
     u16 port = l.port;
     l.close();
-    KV_CHECK(c, !net_connect_now("localhost", port, &s, 2.0, &err) && err == Err::Refused && !s.is_open());
+    KV_CHECK(c, !net_connect_now("localhost", port, &s, 5.0, &err) && err == Err::Refused && !s.is_open());
     KV_CHECK(c, !net_connect_now("a b", port, &s, 2.0, &err) && err == Err::Invalid);
-    KV_CHECK(c, !net_connect_now("127.0.0.1", port, &s, 2.0, &err) && err == Err::Refused);
+    KV_CHECK(c, !net_connect_now("127.0.0.1", port, &s, 5.0, &err) && err == Err::Refused);
 
     // By hand (KV_NET_LIVE=1): a real host of both families, by name, on the queue. Logged,
     // not judged: the machine may be offline, or have one family.

@@ -17,9 +17,25 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if !defined(_WIN32)
 #include <unistd.h>
+#endif
 
 using namespace kv;
+
+#if defined(_WIN32)
+// Windows has no bus and no socket pair to play one over (net.h): what is tested there is
+// that asking for one is refused with its reason, and nothing started.
+void test_fake_bus(TestCtx& c) {
+    c.begin("dbus, refused on Windows");
+    char why[160] = {};
+    KV_CHECK(c, !dbus_open(DbusBus::Session, 0.5, why, sizeof why) && why[0]);
+    why[0] = 0;
+    KV_CHECK(c, !dbus_open_address("unix:path=/nowhere", 0.5, why, sizeof why) && why[0]);
+}
+void test_private_bus(TestCtx&) {}
+void test_session_bus(TestCtx&) {}
+#else
 
 namespace {
 
@@ -601,3 +617,4 @@ void test_session_bus(TestCtx& c) {
     dbus_release_name(s, name, 2.0);
     dbus_close(s);
 }
+#endif // !_WIN32

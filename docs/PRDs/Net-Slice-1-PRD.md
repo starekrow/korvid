@@ -549,5 +549,5 @@ none lost or wrong; TCP over `::1` equal to `127.0.0.1` in engine mode.
 **Left open.**
 
 - **The Win32 halves**: `net_win32.cc`, `net_lookup_win32.cc`, the `iphlpapi` delay load.
-  Not built.
+  Built Dec 4, with net slice 2's: see its Status, "The Windows catch-up".
 - **`getifaddrs` on Android** against the toolchain's API level: with the Android catch-up.
