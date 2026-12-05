@@ -1,0 +1,407 @@
+# The C ABI
+
+Dec 5, 2026. An exploration, on the branch `c_abi`: what a C interface to the engine looks
+like, sketched for core and sprite, with what it asks of kormake and of a Python package
+built on it. Nothing here is decided. The sketch compiles and has tests; the parts marked
+*proposed* are not written.
+
+**The goal.** A game can be written in Python against the engine with no glue of its own:
+no extension module, no struct declared twice, no wrapper per engine function. Python is
+the test because it is the furthest from C++ that people will ask for. What serves it
+serves C, Zig, Rust, C# and Lua's FFI the same way.
+
+**Principles.** This record leans on
+[2. Declarative stomps immediate](../principles.md#2-declarative-stomps-immediate),
+[6. Plain data at every boundary](../principles.md#6-plain-data-at-every-boundary),
+[9. Minimize dependencies](../principles.md#9-minimize-dependencies-especially-from-outside)
+and [10. Say it once](../principles.md#10-say-it-once). It puts
+[1. Deterministic behavior](../principles.md#1-deterministic-behavior) and
+[4. Every byte has an owner](../principles.md#4-every-byte-has-an-owner) under strain, and
+says where ([what a foreign language costs](#what-a-foreign-language-costs)).
+
+## What was sketched
+
+| file | what |
+|---|---|
+| `modules/core/include/korvid/core/kv_api.h` | the ground: opaque types, `KV_API`, the version, the log, and the tables the ABI describes itself with |
+| `modules/core/include/korvid/core/kv_module.h` | a module declared from C: `kv_module_desc` and its tables, `kv_module_build` |
+| `modules/core/include/korvid/core/kv_engine.h` | making and running an engine, lookups and field tables by name, entities, the tick context |
+| `modules/core/include/korvid/core/abi_table.h` | C++, for the `.cc` behind a C header: the casts, and the macros that make a module's table |
+| `modules/core/src/c_module.cc`, `c_engine.cc` | the two headers' implementation, and core's table |
+| `modules/math/include/korvid/math/kv_math.h` | `kv_vec2`, `kv_point2`, `kv_rect2`, `kv_color` |
+| `modules/sprite/include/korvid/sprite/kv_sprite.h`, `src/c_sprite.cc` | the two components as C structs, the sprite world, the camera, layer scroll, sprite's table |
+| `modules/core/tests/c_abi_test.cc`, `modules/sprite/tests/c_sprite_test.cc` | a module built and run through the C calls alone |
+
+`kormake test linux-debug core sprite` and `linux-dev` pass (core: 6712 checks, sprite:
+89). The three C headers compile as C11 under `gcc -std=c11 -Wall -Wextra -pedantic`.
+Nothing was built for Windows, macOS, iOS or Android: `abi_table.h` leans on `__VA_OPT__`
+recursion and on class template specializations in constant expressions, and cl has
+disagreed with gcc about `constinit` before (`korvid/core/component.h`, `KV_FIELD`).
+
+One line of the engine changed (`modules/core/src/engine.cc`, the handler loop of
+`engine_init`): a handler whose event slot is empty and whose `event_name` is set has the
+type looked up by name. A C handler has no `EventType<E>::id` to point at.
+
+## The shape
+
+**C headers sit beside the C++ ones, in the module they describe.** `kv_handle.h` already
+does: a `kv_*.h` file in `include/korvid/<m>/` is C, and `src/c_*.cc` is its
+implementation. A module's C side then has the module's dependencies and no others
+(principle 9): a tool that links `image` and its C header gets no renderer. The
+alternative, one `c_api` module over everything, would depend on every module and would
+have to be split the moment anyone wanted half of it.
+
+**The C side is thin and second.** The C++ headers stay the engine's interface and its
+reference. A `kv_` function is a few lines over the C++ call it stands for, and its
+comment says which. It adds no behaviour and no state, except what C cannot express
+without it (below). When the two could drift, a `static_assert` holds them together: C's
+enumerators against the `enum class` values, C's struct layouts against the C++ structs'.
+
+**The dialect.** What a `kv_*.h` header may contain:
+
+- C11, `<stdint.h>` and `<stdbool.h>` types only. No `int`, `long` or `size_t` in a
+  signature or a record: their widths differ between the platforms the engine builds
+  for. (`kv_handle.h` predates the rule and uses `size_t` and `int` in a few places.)
+- Records are plain structs. Enumerations are anonymous `enum`s of constants, and a
+  field or parameter that holds one is a `uint8_t` or `uint32_t`: a C `enum`'s size is
+  the compiler's choice.
+- The engine's own records (`Engine`, `TickContext`, `ModuleDesc`, `ModuleInstance`) are
+  opaque: `kv_engine*`. Everything a C++ caller reads from their fields is a function.
+- Records cross by pointer, never by value, in and out (`kv_sprite_init(&s)`, not
+  `s = kv_sprite_default()`). Every FFI can pass a pointer; struct returns are where
+  they differ.
+- No varargs (`kv_log` takes the finished text) and no function that exists only as a
+  macro or an inline.
+- Every callback takes a `void* user`, handed back on each call.
+- Strings are NUL-terminated UTF-8. One the engine keeps, it copies: a caller's string
+  may be a temporary. One the engine returns belongs to the engine and lives as long as
+  the comment says.
+- A record that may grow starts with `uint32_t struct_size`. Fields past the caller's
+  size read as zero, so an older caller keeps working.
+- Failure is a return value (null, false, 0, a null handle), logged where it is found,
+  as everywhere else (principle 5). There is no error code to fetch and no last-error
+  string.
+
+**The same bytes.** `kv_sprite` is `kv::Sprite` and `kv_field_desc` is `kv::FieldDesc`,
+byte for byte, asserted in the `.cc`. A column handed to C is the engine's own rows, and
+a field table handed to C is the engine's own table. Nothing is converted and nothing is
+copied at the boundary (principle 6). The cost is that a C++ struct with a C twin can no
+longer change shape freely: the assert fails and both change together.
+
+## A module from C
+
+A C module is the same record a C++ module writes, as C structs: `kv_module_desc` with
+tables of `kv_component_desc`, `kv_ktable_desc`, `kv_event_desc`, `kv_resource_desc`,
+`kv_system_desc` and `kv_handler_desc`. The names, the name language, the sets and every
+rule `engine_init` holds a module to are unchanged; [Modules](../concepts/modules.md)
+describes a C module as it stands.
+
+`kv_module_build` copies the record into one arena as a real `ModuleDesc`, strings and
+field tables included, and returns it as a `kv_module*`. The engine never learns the
+module came from C: it goes in the module list beside the C++ ones
+(`kv_engine_create(modules, count, config)`), and a C++ module's `ModuleDesc*` is a
+`kv_module*` by a cast, which is how the sprite test starts `sprite_module`.
+
+What differs from C++ is what C has no way to say:
+
+| C++ | C | why |
+|---|---|---|
+| `constinit` tables | any memory; copied by `kv_module_build` | a binding builds its tables at run time and frees them |
+| `void fn(TickContext&)` | `void fn(kv_tick_context*, void* user)` | a closure needs somewhere to live |
+| `KV_ON(Event, fn)` | `.event = "Event"` | no type to take an id slot from |
+| `u32* id` slots | `kv_engine_ktable_id(e, "hello.blob")` after init | a slot is a pointer the caller must keep alive |
+| `set_state<T>`, `state_as<T>` | `kv_module_set_state(self, ptr)`, `kv_ctx_state(ctx)` | no type key; `StateUse` is still checked, read against write is not |
+| `ctx.write<T>(column)` | `kv_ctx_column(ctx, ktable, component, sizeof(T), write, &rows)` | the type check becomes a size check |
+
+The thunks: every C system runs through one C++ function and every C handler through
+another. Each finds its C function and `user` from the unit that is running
+(`ctx.system->desc`, by its index in the module's table), so `SystemDesc` and
+`HandlerDesc` gain no field. The cost is one indirect call per unit per tick.
+
+**Principle 2 holds, read with care.** "Nothing can be added at runtime" stays true: a C
+module is built before `engine_init` and read once, like any other. What goes is the
+compiler holding it: `constinit` can't reject a table Python made. The rule that stands
+in for it is that `kv_module_build` is called before the engine exists, and the proof is
+the same as for C++: an unknown name, a race or a cycle fails the engine's start and
+names it. Rule 1 of `korvid/core/module.h` ("nothing runs before main") is untouched for
+the engine's own modules.
+
+**Principle 3 holds outright.** C reaches data through the context, and the context
+checks every access against the unit's sets in dev builds, as it does for C++. The
+test's handler reads `.mover.@alive` and writes `.score` because it declared both; leave
+one out and the dev build stops and names it.
+
+Not in the sketch: parts, triggers, CLI commands and mounts, append resources,
+attachments, property bags, `parallel_for`, the module's random stream. None looks
+harder than what is there. `parallel_for` is the exception worth a thought of its own:
+a chunk function called from a worker thread is where a language with a global lock
+stops being simple.
+
+## Data, a column at a time
+
+The C calls are shaped so that nothing is called once per entity. `kv_ctx_column` hands
+back one component's rows in one ktable (`data`, `prev`, `rows`, `stride`), `kv_ctx_alive`
+fills a byte per row, `kv_ctx_handles` the handles. A C loop walks them. A Python system
+wraps them as an array over the engine's memory and does the tick in a few vector
+operations.
+
+This is the decision the Python goal turns on. A call through `ctypes` costs on the order of
+a microsecond (the usual figure; not timed here). An interface of `kv_entity_get` and
+`kv_entity_set` per entity per component would make a thousand sprites cost milliseconds
+a tick before the game did anything. With columns, the count of FFI calls per tick is
+the count of columns a system touches. **Not measured yet** (principle 8): the first
+thing the Python package owes this record is a `--stress` run of rocks or arcfire in
+Python against the C++ one, at 1,000 and 10,000 entities.
+
+**Layouts come from the engine.** `kv_engine_component_info` and `kv_engine_event_info`
+return the field table the engine already has for every component and event type: name,
+scalar type, count, offset. A binding builds its struct or array type from that when it
+asks for a column, so `Sprite` is declared once, in `korvid/sprite/sprite.h`, and Python
+never types it out. A component a Python game declares itself goes the other way: the
+binding writes the field table from the Python declaration.
+
+**Resources.** A resource a C module published is plain data of a size, reached with
+`kv_ctx_resource`. A C++ module's resource has a C++ type, which the engine checks by
+its type key; C has none to offer, so the owning module gives it an accessor
+(`kv_sprite_ctx_camera`). Where a resource has a field table (`ResourceDesc::fields`), a
+generic by-field access could replace the accessor; that needs a small change in
+`ctx_resource` and is not sketched.
+
+## The ABI describes itself
+
+*This is the part that removes the glue, and the part most worth arguing with.*
+
+Each module with C headers has one `kv_abi_table` (`kv_abi_core()`, `kv_abi_sprite()`):
+every function with its signature, every record with its fields and offsets, every
+constant with its value. A binding for a language is written once against the tables. It
+loads the library, reads the tables, and from then on can call every function, lay out
+every record and name every constant, for the engine's modules and for a game's own C
+functions alike. Nothing is generated per header and nothing is parsed.
+
+The tables are made by the compiler from the declarations (`korvid/core/abi_table.h`):
+
+```cpp
+constinit const kv_abi_field  k_rows[]    = {KV_ABI_FIELDS(kv_rows, data, prev, rows, stride)};
+constinit const kv_abi_record k_records[] = {KV_ABI_RECORD(kv_rows, k_rows)};
+constinit const kv_abi_fn     k_fns[]     = {KV_ABI_FN(kv_engine_frame), KV_ABI_FN(kv_ctx_column)};
+constinit const kv_abi_const  k_consts[]  = {KV_ABI_CONST(KV_PHASE_SIM)};
+```
+
+`KV_ABI_FN(kv_ctx_column)` is the function's name and
+`AbiFnSig<decltype(&kv_ctx_column)>`, a template that turns the function's own type into
+a `kv_abi_sig`. A row can't state a signature the header doesn't have, because it states
+none (principle 10). A parameter of a type the ABI doesn't allow (`int`, `size_t`, a C++
+class) has no `AbiType` and fails to compile, so the table is also what enforces the
+dialect. The tables are `constinit`: no registration, no static initializer (principle
+2). What is still said twice is the list of names: a function left out of its table is
+callable from C and invisible to a binding. `tools/doccheck.sh` already compares headers
+with quick references by name and could compare them with tables the same way.
+
+Alternatives, and why not:
+
+- **Parse the headers at build time** (cffi's `cdef`, a libclang script, a parser of our
+  own for the dialect). Works, and is what most engines do. It adds a parser or a
+  dependency to the build of every binding, and a generated file per header per language
+  to keep fresh. It stays available: the tables don't prevent it.
+- **Write an interface description** (JSON, a Lua table) and generate the C header and
+  the bindings from it. The header stops being the reference, against
+  [DOCSTYLE.md](../../DOCSTYLE.md), and the description language becomes a second C.
+- **A CPython extension module written by hand.** The fastest calls, and exactly the glue
+  the goal rules out: one wrapper per function, per language.
+
+What the tables cost: read-only data (a row per function, record and constant; its size
+was not measured), and one `KV_ABI_FN` per function. What they don't give: argument names (a row could carry them,
+at the price of saying them twice) and the comments, so a Python stub file for an
+editor's completion still wants a tool that reads the headers. That tool is optional and
+runs on the developer's machine, not in the path of running a game.
+
+## The Python package (*proposed*)
+
+Not in the engine: a project of its own beside it, `korvid-python`, with a `korvid.config`
+pointing here like any game's. It holds two modules.
+
+**`pykorvid`**, the shared library: `output = "shared"`, depending on the engine modules
+a Python game may use. No source of its own beyond what kormake generates for it (the
+module list and the list of ABI tables).
+
+**`korvid`**, the Python package: pure Python, standard library only (`ctypes`), with
+`numpy` used when it is installed. One loader, written once:
+
+```python
+# korvid/_abi.py, in outline
+lib = ctypes.CDLL(path_from_kormake)
+for table in tables(lib.kv_abi_list()):            # every module the library links
+    for rec in table.records:  types[rec.name] = make_structure(rec)     # fields, offsets
+    for c   in table.consts:   setattr(ns(table.module), c.name, c.value)
+    for fn  in table.fns:
+        f = getattr(lib, fn.name)
+        f.restype, f.argtypes = ctype_of(fn.sig.ret), [ctype_of(a) for a in fn.sig.args]
+        setattr(ns(table.module), fn.name, f)
+```
+
+Over it, the part people write games against, by hand and small: `Module`, the
+decorators, a context with `column()` returning an array, event types as classes. The
+game the introduction builds, as the target (`examples/hello/src/game.cc` is the C++):
+
+```python
+import korvid as kv
+from korvid import asset, hid
+
+game = kv.Module("hello")
+blob = game.ktable(".blob", "Transform2, Sprite", capacity=1)
+Pulsed = game.event("Pulsed", blob=kv.Handle)
+Calm   = game.event("Calm", blob=kv.Handle)
+
+SPEED, SIZE, PULSE = 360.0, 128.0, 192.0
+
+@game.startup
+def startup(engine):
+    hid.input_actions(engine, move=("axis2", "keys Up Down Left Right, stick left"),
+                              pulse=("button", "key Space, pad South"))
+    ball = asset.load_material(engine, "hello/ball.material.json")
+    blob.spawn(engine, Transform2=kv.at(0, 0), Sprite=dict(material=ball, size=(SIZE, SIZE), layer=1))
+
+@game.system(phase=kv.SIM, reads="input.actions, .blob.@alive", writes=".blob.Transform2", emits="Pulsed")
+def steer(ctx):
+    t = ctx.column(blob, "Transform2", write=True)      # the engine's rows, not a copy
+    live = ctx.alive(blob)
+    t["position"][live] += hid.action_axis(ctx, "move") * (SPEED * ctx.dt)
+    if hid.action_pressed(ctx, "pulse"):
+        for h in ctx.handles(blob)[live]:
+            ctx.emit(Pulsed(blob=h))
+
+@game.handler(Pulsed, phase=kv.SIM, writes=".blob.Sprite")
+def on_pulsed(ctx, pulses):
+    s = ctx.column(blob, "Sprite", write=True)
+    for p in pulses:
+        s[kv.index(p.blob)]["size"] = (PULSE, PULSE)
+        ctx.schedule_in(Calm(blob=p.blob), 20)
+
+kv.run(game, title="hello, korvid", width=960, height=540)
+```
+
+Everything `hid`, `asset` and `kv.run` call needs a C header in its module
+(`platform_hid`, `asset`, `asset_render`, `frameloop`). Those are the next headers, in
+that order of need; the sketch stops at core and sprite.
+
+**Who owns main.** Python does: the interpreter is the process, and the engine is a
+library it loads. `frameloop_main` takes the generated `kv_module_list()`, so frameloop's
+C header wants `kv_frameloop_main(argc, argv, config, extra_modules, count)`, which
+appends the built modules to the linked ones, and a stepped form over `frameloop_step`
+for a host that keeps its own loop (a notebook, a test).
+
+## What a foreign language costs
+
+**Threads.** The schedule runs units on the job pool. A CPython callback from a worker
+thread must take the global lock, and two Python systems never run at once. The binding
+declares every Python system `main_thread = true` and leaves handlers on the main thread
+(their default), so Python is only ever entered from the thread that started the engine.
+C++ systems keep running beside each other. A free-threaded Python could lift this
+later; nothing in the ABI assumes the lock.
+
+**Determinism (principle 1).** The engine's promise rests on no platform `libm` and no
+unseeded randomness in the sim. Python has both in easy reach: `math.sin`, `random`,
+`numpy`'s own transcendentals, set iteration order. The package has to offer the
+engine's math (`kv.sin`, array forms over the math module) and the module's random
+stream, and say plainly that a sim system using anything else has left `--hash` and
+replays behind. The engine cannot check this from outside. The state hash will catch it
+across platforms and will not catch it on one machine.
+
+**Memory (principle 4).** What Python allocates is Python's, charged to no module and
+bounded by no heap. What the engine allocates on a Python module's behalf still is: its
+ktables, its arena, its record. The leak report then speaks for the engine side only.
+
+**Errors (principle 5).** A Python exception can't unwind through C++ built with
+`-fno-exceptions`. The binding catches at the callback's edge, logs the traceback through
+`kv_log` at Error with the unit's name, and requests quit. A system that raised has left
+its columns half written, so carrying on would be the silent failure the engine avoids.
+
+**Speed.** Per tick, a Python system pays the interpreter for its own body and one FFI
+call per column. Per entity it pays nothing if it stays in array operations, and
+interpreter time if it loops. That is the bargain to explain to people and to measure.
+
+## What kormake has to learn (*proposed*)
+
+Three things, each useful without the others.
+
+**1. A shared library output.** `output = "shared"`: the module's closure linked as one
+`.so`, `.dll` or `.dylib`, exporting what `KV_API` marks, with the generated
+`modules.gen.cc` it already writes for an executable and one new generated file,
+`abi.gen.cc`: `kv_abi_list()`, the tables of every module in the closure that has one. A
+module says it has one with `c_abi = true` in its `module.lua`, as `engine_module = true`
+says it has a `ModuleDesc`. Toolchains gain `shared_file`, `shared_ldflags` and position
+independent code for objects that go into one. Android's `app_module` already links an
+application as a shared library, so the link rule has a precedent.
+
+**2. Language modules.** Today a toolchain module (`provides = "toolchain"`) knows C++,
+and tool modules export rules over files (`exports = { rule ... }`, shaders through
+slang). A language is the same idea one level up: a module with `provides = "language"`
+that says which of a module's files are its sources and what happens to them.
+
+```lua
+-- modules/lang-python/module.lua, in the Python project
+module "lang-python" {
+  provides = "language",
+  system   = "python3",                        -- found on PATH, as slang's slangc is
+  exports  = {
+    rule "py"      { inputs = "src/**.py", outputs = "%{tree}/py/%{module}/%{rel}", command = "copy" },
+    rule "pystubs" { inputs = "c_abi", per = "exe", outputs = "%{tree}/py/korvid/_stubs.pyi",
+                     command = "%{tool} %{dir}/stubs.py %{in} -o %{out}" },
+  },
+  run = "%{tool} -m %{module}",                -- what `kormake run` starts
+}
+
+-- a game written in Python
+module "hello" {
+  language = "python",
+  output   = "app",                            -- nothing native to link: a tree and a launcher
+  deps     = { "pykorvid", "korvid" },
+  licenses = { "assets/CREDITS.md" },
+}
+```
+
+What is new in that: `language` on a module, choosing whose rules read its `src/`;
+`output = "app"`, a program that is an output tree and a command instead of a linked
+executable; a rule input `"c_abi"`, the C headers of the closure, beside today's
+`"assets"`; and `run` on the language module. Assets need nothing: goldberg cooks a
+Python game's `assets/` into its output tree as it does a C++ game's, and `kormake
+package` copies the tree. `kormake test` for such a module runs the language's own
+runner over `tests/`.
+
+**3. Mixed modules.** A game that is mostly Python with one hot system in C++ is a C++
+module (`output = "lib"`, linked into the shared library, with a C header and a table)
+and a Python module that depends on it. No new mechanism: the table is how Python finds
+the C++ module's functions. This is the case the self-describing ABI pays for best.
+
+The open question for kormake is how far "language" goes. Python needs copy, an optional
+stub rule and a launcher. A compiled language (Zig, Rust) needs its own compile and link
+rules feeding the same closure, which is closer to a second toolchain than to a tool
+rule. The proposal above is enough for interpreted languages and leaves that door alone.
+
+## Open
+
+- **Is the table worth its machinery?** The alternative is plain C headers and a
+  generator per language. The table costs templates that only gcc has compiled so far.
+- **Where the tables stop.** Argument names and doc comments are not in them.
+- **Stability.** `KV_ABI_VERSION` is one number for everything. Whether the ABI is
+  promised across engine versions, or only within one build of engine and package, is a
+  decision. The sketch assumes one build: the package ships its library.
+- **Handler slots.** `abi_modules_reset` clears the by-name event slots before each
+  `kv_engine_create`. An engine started another way over C modules (frameloop, once it
+  has a C header) must call it too, or the slot should move into the engine.
+- **Typed resources from C.** By field table, or an accessor per module as sketched.
+- **`kv_ctx_state` and `KV_STATE_READ`.** C can't say it will only read. A second
+  call (`kv_ctx_state_const`) would let the check mean something.
+- **The quick references.** The new headers are not in core's or sprite's README yet;
+  `tools/doccheck.sh --module core` lists the ones it sees. Deliberate while this is a sketch.
+- **Other platforms.** Symbol visibility on Windows (`KV_ABI_BUILD`), a static engine
+  inside a host on iOS, where a Python game is not a goal anyway.
+
+## Next
+
+1. Read this and decide on the table.
+2. C headers for `frameloop`, `platform_hid`, `asset` and `asset_render`: with those, hello
+   can be written in C against the ABI, as an example in the engine, before any Python.
+3. `output = "shared"` in kormake, and `abi.gen.cc`.
+4. The Python project: the loader, `Module` and the context, hello, then a stress run for
+   the numbers this record doesn't have.

@@ -18,6 +18,7 @@ void test_context(kv::TestCtx&);
 void test_schedule(kv::TestCtx&);
 void test_reset(kv::TestCtx&);
 void test_handler(kv::TestCtx&);
+void test_c_abi(kv::TestCtx&);
 void test_trigger(kv::TestCtx&);
 void test_job(kv::TestCtx&);
 void test_parallel(kv::TestCtx&);
@@ -98,6 +99,7 @@ int main() {
     test_utf8(c);
     test_pause(c);
     test_qualify(c);
+    test_c_abi(c);
     kv::names_shutdown();
     kv::mem_shutdown(); // the leak report, if anything is left
     return kv::test_report(c, "core_tests");
