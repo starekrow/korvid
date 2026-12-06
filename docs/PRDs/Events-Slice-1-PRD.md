@@ -1,6 +1,6 @@
 # Events Slice 1 — What needs no dispatcher
 
-Dec 6, 2026 · reviewed Dec 6 (see Decided) · milestone 1 of 5 built
+Dec 6, 2026 · reviewed Dec 6 (see Decided) · milestones 1 and 2 of 5 built
 
 ## Goal and exit criteria
 
@@ -292,3 +292,24 @@ Near enough to say the record holds in its shape and its order. Where it differs
 
 Back to back is quicker than the record's (0.03 against 0.06 ms): the client is now the
 engine's own, in C++, where the record's was Python.
+
+**Milestone 2, names (EV2): built.** `os_thread_start` takes a name and `os_thread_name`
+names a thread the engine did not start; both call `prof_thread_name`, which now only
+remembers the name (a thread's ring takes it when the thread first records, so naming
+claims no ring). Every thread in the table is named, the three `prof_thread_name` calls
+are gone, and the lookup's helper, Android's ring workers and its audio restart thread name
+themselves (`lookup`, `io ring`, `audio restart`): `OsThread` cannot say detached. Not in
+the table and named here: `net peer`, `window` (Win32's), `floor` (cpukiller's). A
+`tool_task` is `task ` and its name, cut to 15 bytes where it is made, so the dev build's
+warning for a cut name stays for names that were not meant to be. Windows' and Apple's
+halves are written, not built.
+
+One change from the table. On Linux the process's first thread keeps the program's name
+for the OS and is `main` only in the profiler: that thread's name is the process's, in
+`ps`, `pgrep`, `killall` and `top` without `-H`, and every game would be called `main`
+there. `top -H` shows it as the program, every other thread by its own name; a profile
+calls it `main`. A loop on another thread (Android's game thread) takes `main` in both.
+
+`wake-numbers.sh` after it, a line every 10 ms, wakeups a line: watch 2.0, main 1.7, the
+Wayland reader 1.3, a job worker 1.0. The record's split exactly, with the job worker it
+left out. Idle, the job workers wake 4 times a second between them, one a heartbeat.

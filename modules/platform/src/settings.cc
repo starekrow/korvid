@@ -363,7 +363,7 @@ Entry* begin_set(SettingsStore* s, const char* key) {
 void end_set(SettingsStore* s, Entry* e) {
     e->dirty = true;
     ++s->asked;
-    if (!s->started) s->started = os_thread_start(&s->writer, writer_main, s);
+    if (!s->started) s->started = os_thread_start(&s->writer, writer_main, s, "settings");
     os_cond_signal(&s->wake);
     os_mutex_unlock(&s->m);
 }

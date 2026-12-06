@@ -12,6 +12,7 @@
 #include "../io_ring.h"
 #include "korvid/core/log.h"
 #include "korvid/core/memory.h"
+#include "korvid/core/os_thread.h"
 
 #if defined(__ANDROID__)
 
@@ -62,6 +63,7 @@ struct IoRing {
 namespace {
 
 void* ring_worker(void* ctx) {
+    os_thread_name("io ring");
     IoRing* r = (IoRing*)ctx;
     pthread_mutex_lock(&r->lock);
     for (;;) {

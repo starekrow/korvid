@@ -462,7 +462,7 @@ HttpJob* job_new(HttpFiles* f) {
 HttpJob* job_add(HttpFiles* f, HttpJob* j) {
     os_mutex_lock(&f->lock);
     if (!f->started) {
-        f->started = os_thread_start(&f->thread, files_main, f);
+        f->started = os_thread_start(&f->thread, files_main, f, "http files");
         if (!f->started) { os_mutex_unlock(&f->lock); job_free(j); KV_ERROR("http", "the file thread could not be started"); return nullptr; }
     }
     f->jobs.push(j);

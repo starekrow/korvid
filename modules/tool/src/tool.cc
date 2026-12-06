@@ -136,7 +136,9 @@ bool tool_task(Engine& e, ToolTaskFn fn, void* arg, const char* name) {
     t->fn     = fn;
     t->arg    = arg;
     format(t->name, sizeof t->name, "%s", name ? name : "task");
-    if (!os_thread_start(&t->thread, task_main, t)) {
+    char thread_name[kOsThreadNameMax + 1]; // cut here, as the OS would, and without its warning
+    format(thread_name, sizeof thread_name, "task %s", t->name);
+    if (!os_thread_start(&t->thread, task_main, t, thread_name)) {
         KV_ERROR("tool", "tool_task: no thread for '%s'", t->name);
         mem_free(t);
         return false;
@@ -203,7 +205,7 @@ int tool_run(int argc, char** argv, Span<const ModuleDesc* const> modules, const
         if (!KV_PROFILE) print_err("%s: the profiler exists in dev builds only\n", config.name);
         prof_enable(true);
         prof_cpu_time(prof_report); // CPU beside wall: what a zone computed against what it waited for
-        prof_thread_name("main");
+        os_thread_name("main");
         if (trace_path) prof_trace_open(trace_path);
     }
     Engine e;

@@ -74,7 +74,7 @@ void test_thread_audio_class(kv::TestCtx& c) {
     for (u32 i = 0; i < 2; ++i) { // twice: the second refusal is not logged again
         AudioClass a;
         OsThread t;
-        KV_CHECK(c, os_thread_start(&t, enter_audio_class, &a));
+        KV_CHECK(c, os_thread_start(&t, enter_audio_class, &a, "test"));
         os_thread_join(&t);
         KV_CHECK(c, a.marked);
 #if defined(__linux__) && !defined(__ANDROID__)
@@ -125,7 +125,7 @@ void test_cond_timed_wait(kv::TestCtx& c) {
     KV_CHECK(c, waited < 1.0);
     // A signal before the deadline: true, long before it.
     OsThread t;
-    KV_CHECK(c, os_thread_start(&t, signal_later, &w));
+    KV_CHECK(c, os_thread_start(&t, signal_later, &w, "test"));
     t0 = time_now();
     bool signalled = true;
     while (!w.ready && signalled) signalled = os_cond_timed_wait(&w.cv, &w.m, 5.0);
@@ -141,13 +141,13 @@ void test_thread_slots(kv::TestCtx& c) {
     c.begin("thread slots");
     for (u32 i = 0; i < 300; ++i) { // more threads than slots, one after another
         OsThread t;
-        KV_CHECK(c, os_thread_start(&t, churn, nullptr));
+        KV_CHECK(c, os_thread_start(&t, churn, nullptr, "test"));
         os_thread_join(&t);
     }
     u64 base = mem_live_allocations();
     Holder h;
     OsThread t;
-    KV_CHECK(c, os_thread_start(&t, hold, &h));
+    KV_CHECK(c, os_thread_start(&t, hold, &h, "test"));
     while (!atomic_load(&h.held, MO_ACQUIRE)) time_sleep(0.001);
     KV_CHECK(c, mem_live_allocations() == base + 50); // seen while the thread runs
     atomic_store(&h.release, 1u, MO_RELEASE);

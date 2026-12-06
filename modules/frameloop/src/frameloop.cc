@@ -1,5 +1,6 @@
 #include "korvid/frameloop/frameloop.h"
 #include "korvid/core/format.h"
+#include "korvid/core/os_thread.h"
 #include "korvid/frameloop/module.h"
 #include "frameloop_internal.h"
 #include "korvid/asset/font.h"
@@ -1110,7 +1111,7 @@ int frameloop_run(int argc, char** argv, void*) {
     if (g_trace_path || g_prof_report || g_hitch_ms > 0.0) {
         if (!KV_PROFILE) KV_WARN("frameloop", "the profiler exists in dev builds only");
         prof_enable(true);
-        prof_thread_name("main");
+        os_thread_name("main");
         if (g_hitch_ms > 0.0) prof_keep_frame(true);
         if (g_trace_path) prof_trace_open(g_trace_path);
     }

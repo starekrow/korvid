@@ -1190,7 +1190,7 @@ void test_tls(TestCtx& c) {
     }
 
     OsThread dog;
-    os_thread_start(&dog, watchdog, nullptr);
+    os_thread_start(&dog, watchdog, nullptr, "test");
     run(c, NetBackend::Thread);
     run(c, NetBackend::Inline);
     atomic_store(&g_watch_stop, 1u, MO_RELEASE);

@@ -93,8 +93,8 @@ u32 run_round(Pair* pairs) {
     OsThread threads[2 * kPairs];
     for (u32 i = 0; i < kPairs; ++i) {
         pairs[i] = Pair();
-        os_thread_start(&threads[2 * i], producer, &pairs[i]);
-        os_thread_start(&threads[2 * i + 1], consumer, &pairs[i]);
+        os_thread_start(&threads[2 * i], producer, &pairs[i], "test");
+        os_thread_start(&threads[2 * i + 1], consumer, &pairs[i], "test");
     }
     for (OsThread& t : threads) os_thread_join(&t);
     u32 bad = 0;

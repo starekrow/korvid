@@ -196,7 +196,7 @@ bool wake_watch_set(WakeWatch* w, const void* owner, const Handle* fds, u32 n) {
     bool start = !w->running && w->count;
     os_mutex_unlock(&w->lock);
     if (start) {
-        if (os_thread_start(&w->thread, watch_main, w)) w->running = true;
+        if (os_thread_start(&w->thread, watch_main, w, "watch")) w->running = true;
         else { KV_ERROR("platform", "the socket watch's thread did not start"); return false; }
     } else if (changed && w->running) {
         poke(*w);

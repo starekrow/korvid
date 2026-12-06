@@ -144,7 +144,7 @@ OsPower* os_power_start(PowerWakeFn wake, void* user, char* why, u32 cap) {
     os_event_init(&p->started);
     p->wake = wake;
     p->wake_user = user;
-    if (os_thread_start(&p->thread, power_macos::run, p)) os_event_wait(&p->started, 2.0);
+    if (os_thread_start(&p->thread, power_macos::run, p, "power")) os_event_wait(&p->started, 2.0);
     else KV_INFO("platform", "the machine's sleep is not heard: its thread would not start");
     return p;
 }

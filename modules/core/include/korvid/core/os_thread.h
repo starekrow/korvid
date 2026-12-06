@@ -64,16 +64,29 @@ bool os_event_wait(OsEvent* ev, f64 seconds);
 // thread ends when it returns.
 typedef void (*OsThreadFn)(void* arg);
 
-// The thread reads fn and arg from here when it starts, so the OsThread must stay where
-// it is until os_thread_join.
+// The longest name the OS keeps whole: Linux's 15 bytes (16 with the NUL).
+constexpr u32 kOsThreadNameMax = 15;
+
+// The thread reads fn, arg and name from here when it starts, so the OsThread must stay
+// where it is until os_thread_join.
 struct OsThread {
     u64        handle = 0;       // the platform's thread handle; 0 before start and after join
     OsThreadFn fn     = nullptr; // set by os_thread_start
     void*      arg    = nullptr; // set by os_thread_start
+    char       name[kOsThreadNameMax + 1] = {}; // set by os_thread_start
 };
 
-// Starts a thread running fn(arg); false when the OS cannot create it.
-bool os_thread_start(OsThread* t, OsThreadFn fn, void* arg);
+// Starts a thread running fn(arg); false when the OS cannot create it. `name` is what the
+// OS and the profiler call the thread ("net", "job 3": `top -H`, a debugger, a profile's
+// track), set on the new thread before fn runs. Required: a thread nobody named is twenty
+// threads called after the program. kOsThreadNameMax bytes are kept; a longer name is cut,
+// and a dev or debug build says so once.
+bool os_thread_start(OsThread* t, OsThreadFn fn, void* arg, const char* name);
+// Names the calling thread, as os_thread_start does a thread it starts: for one the engine
+// did not start (the loop's, "main"; an audio device's). On Linux the process's first
+// thread keeps the program's name for the OS, since that one is the process's name in
+// `ps`, `pgrep` and `killall`, and takes `name` only in the profiler.
+void os_thread_name(const char* name);
 // Waits for the thread to return and releases it. Once for each thread started.
 void os_thread_join(OsThread* t);
 

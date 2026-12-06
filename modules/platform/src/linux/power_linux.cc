@@ -382,7 +382,7 @@ OsPower* os_power_start(PowerWakeFn wake, void* user, char* why, u32 cap) {
     power_linux::app_name(p->app, sizeof p->app);
     os_mutex_init(&p->lock);
     os_event_init(&p->event);
-    if (!os_thread_start(&p->thread, power_linux::run, p)) {
+    if (!os_thread_start(&p->thread, power_linux::run, p, "power")) {
         format(why, cap, "the power thread would not start");
         os_event_destroy(&p->event);
         os_mutex_destroy(&p->lock);

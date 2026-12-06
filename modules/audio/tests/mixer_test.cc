@@ -191,7 +191,7 @@ void test_mixer(kv::TestCtx& c) {
     SpscRing<u64, 64> ring;
     Hammer h{&ring, 200000};
     OsThread t;
-    KV_CHECK(c, os_thread_start(&t, hammer, &h));
+    KV_CHECK(c, os_thread_start(&t, hammer, &h, "test"));
     u64 expect = 1, v, bad = 0;
     while (expect <= h.count) { if (ring.pop(v)) { if (v != expect) ++bad; ++expect; } }
     os_thread_join(&t);

@@ -68,7 +68,7 @@ bool floor_init(u32 workers) {
     if (!f.threads) return false;
     for (u32 i = 0; i < workers; ++i) {
         f.threads[i] = OsThread();
-        if (!os_thread_start(&f.threads[i], floor_worker, nullptr)) { floor_shutdown(); return false; }
+        if (!os_thread_start(&f.threads[i], floor_worker, nullptr, "floor")) { floor_shutdown(); return false; }
         ++f.workers;
     }
     return true;

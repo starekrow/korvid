@@ -79,8 +79,10 @@ inline bool prof_enabled() { return g_prof_on; }
 // --prof-report and --hitch-ms, the tool module for --profile and --prof-report.
 void prof_enable(bool on);
 void prof_cpu_time(bool on);           // record per-thread CPU time at zone edges (a system call each)
-// Names the calling thread in the stats and the trace ("main", "worker 2"); unnamed, it
-// is "thread <thread_id()>".
+// Names the calling thread in the stats and the trace ("main", "job 2"); unnamed, it
+// is "thread <thread_id()>". os_thread_start and os_thread_name call it, so a thread the
+// engine names has the same name here and in the OS. Claims no ring: a thread that never
+// records costs nothing for being named.
 void prof_thread_name(const char* name); // this thread's; copied, 31 characters kept
 
 // Open a zone or a wait on this thread, and close the innermost open one: what KV_ZONE

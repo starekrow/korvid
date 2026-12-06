@@ -441,7 +441,7 @@ bool NetPeer::start(const NetPeerStep* script, u32 n, const NetPeerFaults& f, u3
     atomic_store(&stop, 0u, MO_RELAXED);
     atomic_store(&done, 0u, MO_RELAXED);
     if (!listener.is_open() && !listener.open(0)) { format(why, sizeof why, "no listener"); return false; }
-    running = os_thread_start(&thread, peer_main, this);
+    running = os_thread_start(&thread, peer_main, this, "net peer");
     return running;
 }
 

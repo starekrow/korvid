@@ -47,6 +47,7 @@ Ring g_rings[KV_PROF_MAX_RINGS];
 u32  g_ring_lock = 0;
 bool g_cpu_time  = false;
 thread_local Ring* t_ring = nullptr;
+thread_local char  t_name[32] = {}; // prof_thread_name's, for the ring this thread claims when it first records
 
 void lock_rings()   { while (kv::atomic_exchange(&g_ring_lock, 1u, kv::MO_ACQUIRE)) {} }
 void unlock_rings() { kv::atomic_store(&g_ring_lock, 0u, kv::MO_RELEASE); }
@@ -81,7 +82,8 @@ Ring* ring() {
         r->dead = 0;
         ++r->claims;
         r->tid = thread_id();
-        snprintf(r->name, sizeof r->name, "thread %u", r->tid);
+        if (t_name[0]) memcpy(r->name, t_name, sizeof r->name);
+        else snprintf(r->name, sizeof r->name, "thread %u", r->tid);
         kv::atomic_store(&r->in_use, 1u, kv::MO_RELEASE);
         break;
     }
@@ -259,8 +261,10 @@ int by_wall_desc(const void* a, const void* b) {
 void prof_enable(bool on) { g_prof_on = on; }
 void prof_cpu_time(bool on) { g_cpu_time = on; }
 void prof_thread_name(const char* name) {
-    Ring* r = ring();
-    if (r && name) { strncpy(r->name, name, sizeof r->name - 1); r->name[sizeof r->name - 1] = 0; }
+    if (!name) return;
+    strncpy(t_name, name, sizeof t_name - 1);
+    t_name[sizeof t_name - 1] = 0;
+    if (t_ring) memcpy(t_ring->name, t_name, sizeof t_ring->name);
 }
 
 void prof_begin(const char* name)      { put(ProfKind::ZoneBegin, name, g_cpu_time ? os_thread_cpu_ticks() : 0); }

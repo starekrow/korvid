@@ -685,7 +685,7 @@ bool HostWindow::open(const WindowDesc& desc) {
         g_q.up = true;
     }
     w.thread = OsThread();
-    if (!os_thread_start(&w.thread, window_main, &w)) {
+    if (!os_thread_start(&w.thread, window_main, &w, "window")) {
         KV_ERROR("window", "could not start the window thread");
         return false;
     }

@@ -134,13 +134,7 @@ bool spin_for_work(u32 seen) {
 void worker_main(void* arg) {
     JobPool& p = g_pool;
     thread_id();
-#if KV_PROFILE
-    char name[32];
-    format(name, sizeof name, "worker %u", (u32)(usize)arg);
-    prof_thread_name(name);
-#else
-    (void)arg;
-#endif
+    (void)arg; // its number, in its name (os_thread_start)
     os_mutex_lock(&p.mu);
     while (!p.quit) {
         Batch* b = find_open(nullptr);
@@ -197,7 +191,9 @@ bool jobs_init(u32 workers) {
         }
         for (u32 i = 0; i < workers; ++i) {
             p.threads[i] = OsThread();
-            if (!os_thread_start(&p.threads[i], worker_main, (void*)(usize)(i + 1))) {
+            char name[16];
+            format(name, sizeof name, "job %u", i + 1);
+            if (!os_thread_start(&p.threads[i], worker_main, (void*)(usize)(i + 1), name)) {
                 KV_ERROR("jobs", "could not start worker %u of %u", i + 1, workers);
                 jobs_shutdown();
                 return false;

@@ -158,7 +158,9 @@ bool IoQueue::start_tasks(u32 workers) {
     tasks = t;
     for (u32 i = 0; i < workers; ++i) {
         t->workers[i].owner = t;
-        if (!os_thread_start(&t->workers[i].thread, worker_main, &t->workers[i])) {
+        char name[16];
+        format(name, sizeof name, "io %u", i + 1);
+        if (!os_thread_start(&t->workers[i].thread, worker_main, &t->workers[i], name)) {
             KV_ERROR("io", "task worker %u of %u did not start", i + 1, workers);
             break;
         }

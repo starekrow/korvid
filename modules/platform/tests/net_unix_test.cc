@@ -75,7 +75,7 @@ void test_net_unix(kv::TestCtx& c) {
     Waking k{&w, 0.05};
     OsThread t;
     t0 = time_now();
-    KV_CHECK(c, os_thread_start(&t, wake_later, &k));
+    KV_CHECK(c, os_thread_start(&t, wake_later, &k, "test"));
     KV_CHECK(c, net_wait(b, false, &w, -1.0) == kNetWoken);
     took = time_now() - t0;
     os_thread_join(&t);
@@ -147,7 +147,7 @@ void test_net_unix(kv::TestCtx& c) {
     Waking k{&w, 0.05};
     OsThread t;
     t0 = time_now();
-    KV_CHECK(c, os_thread_start(&t, wake_later, &k));
+    KV_CHECK(c, os_thread_start(&t, wake_later, &k, "test"));
     KV_CHECK(c, net_wait(b, false, &w, -1.0) == kNetWoken);
     took = time_now() - t0;
     os_thread_join(&t);

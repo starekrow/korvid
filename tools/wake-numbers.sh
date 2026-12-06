@@ -204,7 +204,7 @@ if command -v strace >/dev/null 2>&1; then
         top = ""
         for (i = 0; i < 4; i++) {
           best = ""; for (cl in calls) if (k[who, cl] > 0 && !((who, cl) in used) && (best == "" || k[who, cl] > k[who, best])) best = cl
-          if (best == "") break
+          if (best == "" || k[who, best] / per < 0.05) break
           used[who, best] = 1
           top = top (top == "" ? "" : ", ") sprintf("%s %.1f", best, k[who, best] / per)
         }

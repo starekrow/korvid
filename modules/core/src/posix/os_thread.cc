@@ -3,11 +3,15 @@
 #include "korvid/core/atomic.h"
 #include "korvid/core/format.h"
 #include "korvid/core/log.h"
+#include "korvid/core/profile.h"
 #include "korvid/core/thread.h"
 #include <errno.h>
 #include <pthread.h>
 #include <string.h>
 #include <unistd.h>
+#if defined(__linux__)
+#include <sys/syscall.h>
+#endif
 #if defined(__linux__) && !defined(__ANDROID__)
 #include <sched.h>
 #include <sys/resource.h>
@@ -119,15 +123,56 @@ bool os_event_wait(OsEvent* ev, f64 seconds) {
     return was;
 }
 
+// The name cut to what the OS keeps; a dev or debug build says once that one was cut.
+static void copy_name(char (&out)[kOsThreadNameMax + 1], const char* name) {
+    if (!name) name = "";
+    usize n = strlen(name);
+    if (n > kOsThreadNameMax) {
+#if KV_DEV
+        static u32 warned = 0;
+        if (atomic_exchange(&warned, 1u, MO_RELAXED) == 0)
+            KV_WARN("thread", "thread name '%s' cut to %u bytes, as the OS keeps it", name, kOsThreadNameMax);
+#endif
+        n = kOsThreadNameMax;
+    }
+    memcpy(out, name, n);
+    out[n] = 0;
+}
+
+// The calling thread's name, for the OS (`os` false: the profiler's alone) and the profiler.
+// Linux and Android name any thread by its pthread_t; Apple only the calling one.
+static void name_self(const char* name, bool os) {
+    if (os) {
+#if defined(__APPLE__)
+        pthread_setname_np(name);
+#elif defined(__linux__)
+        pthread_setname_np(pthread_self(), name);
+#endif
+    }
+    prof_thread_name(name);
+}
+
+void os_thread_name(const char* name) {
+    char cut[kOsThreadNameMax + 1];
+    copy_name(cut, name);
+    bool os = true;
+#if defined(__linux__)
+    os = (long)getpid() != syscall(SYS_gettid); // the first thread's name is the process's (os_thread.h)
+#endif
+    name_self(cut, os);
+}
+
 static void* thread_start(void* arg) {
     OsThread* t = (OsThread*)arg;
+    name_self(t->name, true);
     t->fn(t->arg);
     return nullptr;
 }
 
-bool os_thread_start(OsThread* t, OsThreadFn fn, void* arg) {
+bool os_thread_start(OsThread* t, OsThreadFn fn, void* arg, const char* name) {
     t->fn = fn;
     t->arg = arg;
+    copy_name(t->name, name);
     pthread_attr_t attr;
     pthread_attr_init(&attr);
     pthread_attr_setstacksize(&attr, 8u << 20);

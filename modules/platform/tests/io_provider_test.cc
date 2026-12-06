@@ -236,7 +236,7 @@ bool open(Backend& b, IoQueue& q, u32 requests = 16) {
     p.owner_gone = owner_gone;
     p.stop = stop;
     b.id = io_provider_add(q, p);
-    b.started = b.id && os_thread_start(&b.thread, backend_main, &b);
+    b.started = b.id && os_thread_start(&b.thread, backend_main, &b, "test");
     return b.started;
 }
 

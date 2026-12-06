@@ -681,7 +681,8 @@ bool read_line(NetSocket& s, char* line, u32 cap, f64 deadline, Array<u8>& rest)
     }
 }
 
-DbusConnection* start(NetSocket* s, f64 seconds, char* why, u32 cap) {
+// `thread_name`: "dbus system" or "dbus session" when dbus_open knows which.
+DbusConnection* start(NetSocket* s, f64 seconds, char* why, u32 cap, const char* thread_name) {
     f64 deadline = time_now() + (seconds > 0 ? seconds : 5.0);
     DbusConnection* c = mem_push<DbusConnection>();
     if (!c) {
@@ -736,7 +737,7 @@ DbusConnection* start(NetSocket* s, f64 seconds, char* why, u32 cap) {
     if (!c->sock.write_now(begin, (u32)strlen(begin), deadline - time_now())) return give_up("the bus went during the authentication");
 
     c->open = true;
-    if (!os_thread_start(&c->thread, run, c)) { c->open = false; return give_up("no thread for the connection"); }
+    if (!os_thread_start(&c->thread, run, c, thread_name)) { c->open = false; return give_up("no thread for the connection"); }
     c->running = true;
 
     DbusHeader h;
@@ -772,12 +773,13 @@ DbusConnection* start(NetSocket* s, f64 seconds, char* why, u32 cap) {
 
 DbusConnection* dbus_open_socket(NetSocket* s, f64 seconds, char* why, u32 cap) {
     if (!s->is_open()) { set_why(why, cap, "the socket is not open"); return nullptr; }
-    return start(s, seconds, why, cap);
+    return start(s, seconds, why, cap, "dbus");
 }
 
-DbusConnection* dbus_open_address(const char* address, f64 seconds, char* why, u32 cap) {
+namespace {
+DbusConnection* open_address(const char* address, f64 seconds, char* why, u32 cap, const char* name) {
 #if !defined(__linux__)
-    (void)address; (void)seconds;
+    (void)address; (void)seconds; (void)name;
     set_why(why, cap, "D-Bus is Linux's here: this OS's media surface is its own");
     return nullptr;
 #else
@@ -795,11 +797,16 @@ DbusConnection* dbus_open_address(const char* address, f64 seconds, char* why, u
             kv::format(last, sizeof last, "%s%s: %s", list[i].abstract ? "@" : "", list[i].path, os_error_text(err));
             continue;
         }
-        return start(&s, deadline - time_now(), why, cap);
+        return start(&s, deadline - time_now(), why, cap, name);
     }
     set_why(why, cap, last);
     return nullptr;
 #endif
+}
+} // namespace
+
+DbusConnection* dbus_open_address(const char* address, f64 seconds, char* why, u32 cap) {
+    return open_address(address, seconds, why, cap, "dbus");
 }
 
 DbusConnection* dbus_open(DbusBus bus, f64 seconds, char* why, u32 cap) {
@@ -812,7 +819,7 @@ DbusConnection* dbus_open(DbusBus bus, f64 seconds, char* why, u32 cap) {
         if (!run || !run[0]) { set_why(why, cap, "no session bus: neither DBUS_SESSION_BUS_ADDRESS nor XDG_RUNTIME_DIR is set"); return nullptr; }
         kv::format(address, sizeof address, "unix:path=%s/bus", run);
     }
-    return dbus_open_address(address, seconds, why, cap);
+    return open_address(address, seconds, why, cap, bus == DbusBus::System ? "dbus system" : "dbus session");
 }
 
 void dbus_close(DbusConnection* c) {

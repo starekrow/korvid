@@ -2,10 +2,12 @@
 #include "korvid/core/atomic.h"
 #include "korvid/core/format.h"
 #include "korvid/core/log.h"
+#include "korvid/core/profile.h"
 #include "korvid/core/thread.h"
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <string.h>
 #include <avrt.h> // MMCSS; avrt.lib, the toolchain's external "avrt"
 
 namespace kv {
@@ -73,15 +75,48 @@ bool os_event_wait(OsEvent* ev, f64 seconds) {
     return WaitForSingleObject(h, wait) == WAIT_OBJECT_0;
 }
 
+// The name cut to what the OS keeps; a dev or debug build says once that one was cut.
+static void copy_name(char (&out)[kOsThreadNameMax + 1], const char* name) {
+    if (!name) name = "";
+    usize n = strlen(name);
+    if (n > kOsThreadNameMax) {
+#if KV_DEV
+        static u32 warned = 0;
+        if (atomic_exchange(&warned, 1u, MO_RELAXED) == 0)
+            KV_WARN("thread", "thread name '%s' cut to %u bytes, as the OS keeps it", name, kOsThreadNameMax);
+#endif
+        n = kOsThreadNameMax;
+    }
+    memcpy(out, name, n);
+    out[n] = 0;
+}
+
+// The calling thread's name, for the OS (SetThreadDescription, Windows 10 1607 and on: a
+// debugger's and a profiler's view) and the engine's profiler.
+static void name_self(const char* name) {
+    wchar_t wide[kOsThreadNameMax + 1];
+    if (MultiByteToWideChar(CP_UTF8, 0, name, -1, wide, (int)(kOsThreadNameMax + 1)) > 0)
+        SetThreadDescription(GetCurrentThread(), wide);
+    prof_thread_name(name);
+}
+
+void os_thread_name(const char* name) {
+    char cut[kOsThreadNameMax + 1];
+    copy_name(cut, name);
+    name_self(cut);
+}
+
 static DWORD WINAPI thread_start(LPVOID arg) {
     OsThread* t = (OsThread*)arg;
+    name_self(t->name);
     t->fn(t->arg);
     return 0;
 }
 
-bool os_thread_start(OsThread* t, OsThreadFn fn, void* arg) {
+bool os_thread_start(OsThread* t, OsThreadFn fn, void* arg, const char* name) {
     t->fn = fn;
     t->arg = arg;
+    copy_name(t->name, name);
     // The stack is reserved, not committed: pages are committed as the thread uses them.
     HANDLE h = CreateThread(nullptr, 8u << 20, thread_start, t, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
     if (!h) return false;

@@ -736,7 +736,7 @@ bool hs_give(NetState& s, NetConn* c) {
     if (!s.hs_started) {
         i32 err = 0;
         s.hs_waker.shares_sockets = true; // the net thread waits on each before and after (Windows: one port a socket)
-        if (!s.hs_waker.open(&err) || !os_thread_start(&s.hs_thread, hs_main, &s)) {
+        if (!s.hs_waker.open(&err) || !os_thread_start(&s.hs_thread, hs_main, &s, "net tls")) {
             KV_WARN("net", "the handshake thread would not start (%s): handshakes run on the net thread", os_error_text(err ? err : (i32)Err::Io));
             s.hs_waker.close();
             s.hs_failed = true;

@@ -168,7 +168,7 @@ void test_net_write_now(kv::TestCtx& c) {
     NowReader reader;
     reader.sock = &server;
     OsThread t;
-    KV_CHECK(c, os_thread_start(&t, now_read, &reader));
+    KV_CHECK(c, os_thread_start(&t, now_read, &reader, "test"));
     u64 before = client.bytes_out;
     KV_CHECK(c, client.write_now(big, kNowBytes));
     os_thread_join(&t);
@@ -202,7 +202,7 @@ void test_net_write_now(kv::TestCtx& c) {
         drain.want = given;
         drain.check = false;
         OsThread dt;
-        KV_CHECK(c, os_thread_start(&dt, now_read, &drain));
+        KV_CHECK(c, os_thread_start(&dt, now_read, &drain, "test"));
         KV_CHECK(c, client.write_now(nullptr, 0) && client.pending() == 0);
         os_thread_join(&dt);
         KV_CHECK(c, drain.got == given);

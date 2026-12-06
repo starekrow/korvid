@@ -48,6 +48,7 @@
 #include "korvid/core/log.h"
 #include "korvid/core/memory.h"
 #include "korvid/core/name.h"
+#include "korvid/core/os_thread.h"
 #include "korvid/core/profile.h"
 #include "korvid/core/sort.h"
 #include "korvid/core/thread.h"
@@ -516,7 +517,7 @@ void breakdown_add(EngineRun& r) {
     for (const ProfThreadStat& t : prof_thread_stats()) {
         if (!t.name) continue;
         dropped += t.dropped;
-        if (strncmp(t.name, "worker", 6) != 0) continue;
+        if (strncmp(t.name, "job ", 4) != 0) continue;
         r.busy_ms += prof_ms(t.busy); r.wait_ms += prof_ms(t.waiting);
     }
     r.dropped = dropped; // a ring counts from when it was claimed: run_engine takes off what was there before the run
@@ -842,7 +843,7 @@ int main(int argc, char** argv) {
     if (g_sweep && g_window) { print_err("%s: --sweep runs without the window\n", argv[0]); return 2; }
     // The profiler is always on here: the breakdown reads it. A trace is written on request.
     prof_enable(true);
-    prof_thread_name("main");
+    os_thread_name("main");
     if (g_trace) prof_trace_open(g_trace);
     print("cpukiller: %u threads (%u cpus), %s build, idle spin %.0f us%s%s%s\n", g_threads, os_cpu_count(), build_name(), jobs_idle_spin() * 1e6, g_quick ? ", quick" : "",
           g_window ? ", window" : "", g_sweep ? ", sweep" : "");

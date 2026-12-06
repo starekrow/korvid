@@ -319,7 +319,7 @@ void thread_main(void* arg) {
 void start_thread(NetState& s) {
     if (s.started || !s.threaded) return;
     i32 err = 0;
-    if (!s.waker.open(&err) || !os_thread_start(&s.thread, thread_main, &s)) {
+    if (!s.waker.open(&err) || !os_thread_start(&s.thread, thread_main, &s, "net")) {
         KV_WARN("net", "the net thread would not start (%s): its work is done at each pump instead", os_error_text(err ? err : (i32)Err::Io));
         s.waker.close();
         s.threaded = false;

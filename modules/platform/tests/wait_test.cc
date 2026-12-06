@@ -61,7 +61,7 @@ void test_wait(kv::TestCtx& c) {
     // From another thread, mid-wait.
     Waker w{&e, 0.05, 0.0};
     OsThread th;
-    KV_CHECK(c, os_thread_start(&th, wake_later, &w));
+    KV_CHECK(c, os_thread_start(&th, wake_later, &w, "test"));
     t0 = time_now();
     PlatformWoken why = platform_wait(e, 5.0);
     f64 woke = time_now();

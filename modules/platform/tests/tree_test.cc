@@ -247,7 +247,7 @@ void test_io_tree(kv::TestCtx& c) {
         Reader rd;
         rd.path = "/user/race/sub/x.txt";
         OsThread t;
-        KV_CHECK(c, os_thread_start(&t, reader_main, &rd));
+        KV_CHECK(c, os_thread_start(&t, reader_main, &rd, "test"));
         for (u32 i = 0; i < 300; ++i) {
             KV_CHECK(c, q.mount(i & 1 ? skin : zpath, "/user/race", 0, &err));
             time_sleep(0.0001);

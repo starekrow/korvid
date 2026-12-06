@@ -235,7 +235,7 @@ void test_fake_bus(TestCtx& c) {
     KV_CHECK(c, net_socket_pair(&mine, &f.sock));
 #endif
     OsThread t;
-    os_thread_start(&t, fake_bus, &f);
+    os_thread_start(&t, fake_bus, &f, "test");
     char why[200] = {};
     DbusConnection* conn = dbus_open_socket(&mine, 5.0, why, sizeof why);
     KV_CHECK(c, conn != nullptr);

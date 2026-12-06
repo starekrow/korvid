@@ -99,6 +99,7 @@ i32 resolve(const char* host, u16 port, NetFamily only, NetAddrs* out) {
 }
 
 void* helper_main(void* arg) {
+    os_thread_name("lookup"); // started by pthread_create, detached, which OsThread cannot say
     Lookup* l = (Lookup*)arg;
     NetAddrs found;
     i32 why = resolve(l->host, l->port, l->only, &found); // as long as the resolver takes

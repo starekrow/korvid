@@ -93,7 +93,7 @@ void test_profile(kv::TestCtx& c) {
     const ProfStat* chunk = find(st, "spin chunk");
     KV_CHECK(c, batch && chunk && batch->calls == 64 && chunk->calls == 64 && batch->wall >= chunk->wall);
     u32 workers_seen = 0;
-    for (const ProfThreadStat& t : prof_thread_stats()) if (t.name && strncmp(t.name, "worker", 6) == 0 && t.busy) ++workers_seen;
+    for (const ProfThreadStat& t : prof_thread_stats()) if (t.name && strncmp(t.name, "job ", 4) == 0 && t.busy) ++workers_seen;
     KV_CHECK(c, workers_seen >= 1);
     jobs_shutdown();
     prof_collect(); // the dead rings are drained and their slots freed

@@ -1,6 +1,7 @@
 #include "korvid/platform_audio/audio.h"
 #include "korvid/core/engine.h"
 #include "korvid/core/log.h"
+#include "korvid/core/os_thread.h"
 #include "korvid/core/thread.h"
 #include "../audio_backend.h"
 #include <SDL3/SDL.h>
@@ -23,7 +24,7 @@ bool        g_null_device = false;
 // frames from a stack buffer; no allocation, no logging.
 void SDLCALL audio_pull(void* user, SDL_AudioStream* stream, int additional, int) {
     AudioDevice& d = *(AudioDevice*)user;
-    if (!d.marked) { thread_set_realtime(true); d.marked = true; }
+    if (!d.marked) { os_thread_name("audio"); thread_set_realtime(true); d.marked = true; } // named before it is realtime: it may log
     u32 bytes_per_frame = d.info.channels * 4;
     u32 frames = bytes_per_frame ? (u32)additional / bytes_per_frame : 0;
     f32 buf[1024 * 8];

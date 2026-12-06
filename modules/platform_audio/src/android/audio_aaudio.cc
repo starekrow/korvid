@@ -11,6 +11,7 @@
 #include "korvid/platform/android.h"
 #include "korvid/core/engine.h"
 #include "korvid/core/log.h"
+#include "korvid/core/os_thread.h"
 #include "korvid/core/thread.h"
 #include "../audio_backend.h"
 #include <aaudio/AAudio.h>
@@ -36,7 +37,7 @@ bool        g_null_device = false;
 
 aaudio_data_callback_result_t audio_data(AAudioStream*, void* user, void* data, int32_t frames) {
     AudioDevice& d = *(AudioDevice*)user;
-    if (!thread_is_realtime()) thread_set_realtime(true); // each stream brings a thread of its own
+    if (!thread_is_realtime()) { os_thread_name("audio"); thread_set_realtime(true); } // each stream brings a thread of its own
     f32* p = (f32*)data;
     u32 ch = d.info.channels;
     u32 left = (u32)frames;
@@ -92,6 +93,7 @@ bool open_stream() {
 }
 
 void* restart_thread(void*) {
+    os_thread_name("audio restart");
     AudioDevice& d = g_audio;
     pthread_mutex_lock(&d.lock);
     if (d.stream && !d.closing) {
