@@ -57,7 +57,8 @@ root "macos" {
                 "rocks", "arcanum", "arcfire", "gallery", "script", "truetype", "dejavu", "typeset", "krome", "goldberg", "kromedemo", "kromescreens", "patherizer",
                 "scene3", "render3", "mesh3", "camera3", "debug3", "light3", "mok", "model3", "anim3", "lok", "collision3", "level3",
                 "billboard3", "decal3", "particle3", "samples3",
-                "recast", "detour", "navbake", "nav3", "audio3", "orbit", "warren", "viewer3" },
+                "recast", "detour", "navbake", "nav3", "audio3", "orbit", "warren", "viewer3",
+                "idna", "net", "net_peer", "net_tls", "http" },
   tests     = true,
   platforms = { "macos" },
 }
