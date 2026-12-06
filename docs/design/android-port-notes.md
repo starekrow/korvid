@@ -617,3 +617,28 @@ in the emulator as before (Android 16, x86-64).
 - The software path honours no `software_size`: the surface could be set smaller and
   scaled up by the compositor, but that scaling is filtered, not nearest-neighbour.
 - `HostWindow::wait` is still slice 12's 4 ms poll here.
+
+## Catching up: 3D slices 1 to 5, the net slices, the window's wait
+
+Dec 6, 2026, in the emulator as before (Android 16, x86-64, the host's RADV through the
+guest's Vulkan 1.3).
+
+### The 3D slices
+
+- **The root** names the 3D modules the Windows root does (scene3, render3, mesh3, camera3,
+  debug3, light3, mok, model3, anim3, lok, collision3, level3, recast, detour, navbake, nav3,
+  audio3), with billboard3, decal3, particle3, asset_live, orbit and warren. Not viewer3,
+  which is the host's. They built for Android with no change to compile.
+- **The gallery read its models from a directory** (`platform_assets_dir`), and an app's
+  assets are entries of its package, not a directory: the model, level and skin scenes
+  drew nothing ("no asset tree"). It reads them through the engine's queue now
+  (`IoQueue::read_now` on `/assets/...`), which is a directory on the desktop and the
+  package on Android.
+
+What ran:
+
+- The gallery at 960x540 (`wm size 540x960`) against `references/vulkan`: 53 of 53, every
+  3D scene among them, largest channel difference 0.
+- warren and orbit, `--demo`, at 2424x1080: 60 fps, no error. warren's debug package under
+  the validation layer: 2,390 frames, 0 validation errors, 0 warnings.
+- Every 3D suite in `kormake test androidemu-dev`.

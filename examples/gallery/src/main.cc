@@ -1290,18 +1290,26 @@ View3 scene_mips3(Gallery& g) {
     return v;
 }
 
+// A file of the asset tree (/assets/...), read whole through the engine's queue: the cooked
+// tree beside the program, or the package's own entries on Android, where there is no
+// directory to name.
+bool read_tree(Gallery& g, const char* path, IoBytes* out) {
+    IoQueue* q = platform_io(*g.e);
+    return q && q->read_now(path, out);
+}
+
 // A cooked model's files, read whole from the gallery's asset tree.
 struct ModelRead {
-    const char* dir;
-    IoBytes     bytes; // the last texture read, until the next
+    Gallery* g;
+    IoBytes  bytes; // the last texture read, until the next
 };
 
 bool read_cooked(void* user, const char* asset_path, const u8** data, usize* size) {
     ModelRead& mr = *(ModelRead*)user;
     mr.bytes.free();
     char path[1024];
-    format(path, sizeof path, "%s/%s", mr.dir, asset_path);
-    if (!io_read_file(path, &mr.bytes)) return false;
+    format(path, sizeof path, "/assets/%s", asset_path);
+    if (!read_tree(*mr.g, path, &mr.bytes)) return false;
     *data = mr.bytes.data;
     *size = mr.bytes.size;
     return true;
@@ -1325,15 +1333,13 @@ View3 scene_model3(Gallery& g, const char* name, f32 yaw = 0.0f, f32 pitch = 0.0
     View3 v = look(point3{0, 0, 5}, point3{0, 0, 0});
     v.clear = true;
     v.clear_color = color_rgba(0.18f, 0.19f, 0.21f);
-    LocalPath dir;
-    if (!platform_assets_dir(dir)) { KV_ERROR("gallery", "no asset tree: the model scenes draw nothing"); ++g.failed; return v; }
     char path[1024];
-    format(path, sizeof path, "%s/samples3/%s/%s.mok", dir.c_str(), name, name);
-    ModelRead mr{dir.c_str(), IoBytes{}};
+    format(path, sizeof path, "/assets/samples3/%s/%s.mok", name, name);
+    ModelRead mr{&g, IoBytes{}};
     IoBytes mok;
     Model3 model;
     const char* why = "the file would not read";
-    if (!io_read_file(path, &mok) || !model3_build(g.r, mok.data, mok.size, read_cooked, &mr, model, &why)) {
+    if (!read_tree(g, path, &mok) || !model3_build(g.r, mok.data, mok.size, read_cooked, &mr, model, &why)) {
         KV_ERROR("gallery", "model '%s': %s", path, why);
         ++g.failed;
         mok.free();
@@ -1374,12 +1380,10 @@ View3 scene_level3(Gallery& g) {
     v.env.hemisphere = true;
     v.env.ambient = color_rgba(0.10f, 0.10f, 0.13f);
     v.env.ambient_ground = color_rgba(0.04f, 0.035f, 0.03f);
-    LocalPath dir;
-    if (!platform_assets_dir(dir)) { KV_ERROR("gallery", "no asset tree: the level scene draws nothing"); ++g.failed; return v; }
     char path[1024];
-    format(path, sizeof path, "%s/samples3/Cellar/Cellar.lok", dir.c_str());
+    format(path, sizeof path, "/assets/samples3/Cellar/Cellar.lok");
     IoBytes file;
-    if (!io_read_file(path, &file)) { KV_ERROR("gallery", "level '%s' would not read", path); ++g.failed; return v; }
+    if (!read_tree(g, path, &file)) { KV_ERROR("gallery", "level '%s' would not read", path); ++g.failed; return v; }
     u8* bytes = (u8*)alloc_in(mem_general(), file.size + 16, 16); // the reader wants them 16-aligned
     memcpy(bytes, file.data, file.size);
     LokView lok;
@@ -1388,12 +1392,12 @@ View3 scene_level3(Gallery& g) {
         KV_ERROR("gallery", "level '%s': %s", path, lok.models.len == 1 ? why : "not one model");
         ++g.failed;
     } else {
-        format(path, sizeof path, "%s/%s", dir.c_str(), lok.str(lok.models[0]));
-        ModelRead mr{dir.c_str(), IoBytes{}};
+        format(path, sizeof path, "/assets/%s", lok.str(lok.models[0]));
+        ModelRead mr{&g, IoBytes{}};
         IoBytes mok;
         Model3 model;
         why = "the file would not read";
-        if (!io_read_file(path, &mok) || !model3_build(g.r, mok.data, mok.size, read_cooked, &mr, model, &why)) {
+        if (!read_tree(g, path, &mok) || !model3_build(g.r, mok.data, mok.size, read_cooked, &mr, model, &why)) {
             KV_ERROR("gallery", "model '%s': %s", path, why);
             ++g.failed;
         } else {
@@ -1426,15 +1430,13 @@ View3 scene_skin3(Gallery& g) {
     v.clear = true;
     v.clear_color = color_rgba(0.18f, 0.19f, 0.21f);
     studio(v);
-    LocalPath dir;
-    if (!platform_assets_dir(dir)) { KV_ERROR("gallery", "no asset tree: the skin scene draws nothing"); ++g.failed; return v; }
     char path[1024];
-    format(path, sizeof path, "%s/samples3/Rig/Rig.mok", dir.c_str());
-    ModelRead mr{dir.c_str(), IoBytes{}};
+    format(path, sizeof path, "/assets/samples3/Rig/Rig.mok");
+    ModelRead mr{&g, IoBytes{}};
     IoBytes mok;
     Model3 model;
     const char* why = "the file would not read";
-    bool built = io_read_file(path, &mok) && model3_build(g.r, mok.data, mok.size, read_cooked, &mr, model, &why);
+    bool built = read_tree(g, path, &mok) && model3_build(g.r, mok.data, mok.size, read_cooked, &mr, model, &why);
     mok.free();
     mr.bytes.free();
     u32 node = built ? model3_node_find(model, name_intern("column")) : 0xFFFFFFFFu;
