@@ -61,31 +61,32 @@ struct Array {
     // Appends v. Out of memory it stops (array_grow_failed): for what the caller cannot do
     // without. try_push is the recoverable form.
     T& push(const T& v) {
-        if (!reserve(len + 1)) array_grow_failed(allocator(), ((usize)len + 1) * sizeof(T));
+        if (len == 0xFFFFFFFFu || !reserve(len + 1)) array_grow_failed(allocator(), ((usize)len + 1) * sizeof(T));
         data[len] = v;
         return data[len++];
     }
 
     // Appends v and returns its slot, or null if the array could not grow (nothing changes).
     T* try_push(const T& v) {
-        if (!reserve(len + 1)) return nullptr;
+        if (len == 0xFFFFFFFFu || !reserve(len + 1)) return nullptr;
         data[len] = v;
         return &data[len++];
     }
 
-    // Appends n uninitialized slots and returns a pointer to the first. Out of memory it
-    // stops, as push does; try_push_n returns null instead.
-    T* push_n(u32 n) {
-        if (!reserve(len + n)) array_grow_failed(allocator(), ((usize)len + n) * sizeof(T));
+    // Appends n uninitialized slots and returns a pointer to the first. Out of memory, or
+    // past the 32-bit count, it stops, as push does; try_push_n returns null instead. n is
+    // a usize so a byte count is never cut to 32 bits on the way in.
+    T* push_n(usize n) {
+        if (n > 0xFFFFFFFFu - len || !reserve((u32)(len + n))) array_grow_failed(allocator(), ((usize)len + n) * sizeof(T));
         T* p = data + len;
-        len += n;
+        len += (u32)n;
         return p;
     }
 
-    T* try_push_n(u32 n) {
-        if (!reserve(len + n)) return nullptr;
+    T* try_push_n(usize n) {
+        if (n > 0xFFFFFFFFu - len || !reserve((u32)(len + n))) return nullptr;
         T* p = data + len;
-        len += n;
+        len += (u32)n;
         return p;
     }
 

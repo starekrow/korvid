@@ -785,7 +785,9 @@ namespace {
 
 bool set_prop(TickContext& ctx, Handle h, const char* key, const PropValue& v) {
     KTable* t = ctx_props(ctx, h, true);
-    return t && key && key[0] && t->prop_set(h, name_intern(key), v);
+    if (!t || !key || !key[0]) return false;
+    Name n = name_intern(key);
+    return !n.is_null() && t->prop_set(h, n, v); // null: the name table is full (logged)
 }
 
 const PropValue* get_prop(TickContext& ctx, Handle h, const char* key) {
@@ -799,7 +801,12 @@ const PropValue* get_prop(TickContext& ctx, Handle h, const char* key) {
 bool TickContext::prop_set_int(Handle h, const char* key, i64 v) { PropValue p; p.type = PropType::Int; p.i = v; return set_prop(*this, h, key, p); }
 bool TickContext::prop_set_float(Handle h, const char* key, f64 v) { PropValue p; p.type = PropType::Float; p.f = v; return set_prop(*this, h, key, p); }
 bool TickContext::prop_set_bool(Handle h, const char* key, bool v) { PropValue p; p.type = PropType::Bool; p.i = v ? 1 : 0; return set_prop(*this, h, key, p); }
-bool TickContext::prop_set_str(Handle h, const char* key, const char* v) { PropValue p; p.type = PropType::String; p.bits = name_intern(v ? v : "").hash; return set_prop(*this, h, key, p); }
+bool TickContext::prop_set_str(Handle h, const char* key, const char* v) {
+    Name s = name_intern(v ? v : "");
+    if (s.is_null() && v && v[0]) return false; // the name table is full (logged): not stored as ""
+    PropValue p; p.type = PropType::String; p.bits = s.hash;
+    return set_prop(*this, h, key, p);
+}
 bool TickContext::prop_set_handle(Handle h, const char* key, Handle v) { PropValue p; p.type = PropType::Handle; p.bits = v.bits; return set_prop(*this, h, key, p); }
 bool TickContext::prop_remove(Handle h, const char* key) {
     KTable* t = ctx_props(*this, h, true);
@@ -829,7 +836,9 @@ Handle TickContext::prop_handle(Handle h, const char* key) {
 }
 
 void ctx_name(TickContext& ctx, CommandBuffer* cb, Handle h, const char* name) {
-    command_name(buffer_of(ctx, cb), h, name && name[0] ? name_intern(name).hash : 0);
+    u64 n = name && name[0] ? name_intern(name).hash : 0;
+    if (!n && name && name[0]) return; // the name table is full (logged): 0 would clear the name
+    command_name(buffer_of(ctx, cb), h, n);
 }
 
 bool ctx_cancel(TickContext& ctx, u32 ticket) { return ctx.engine->timers.cancel(ticket); }

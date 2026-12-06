@@ -23,7 +23,7 @@ struct TimerRecord {
 usize record_bytes(u32 size) { return sizeof(TimerRecord) + ((size + 7) & ~7u); }
 
 void append(Array<u8>& dst, const TimerRecord& r, const void* data) {
-    u8* p = dst.push_n((u32)record_bytes(r.size));
+    u8* p = dst.push_n(record_bytes(r.size));
     memcpy(p, &r, sizeof r);
     memcpy(p + sizeof r, data, r.size);
     usize padded = (r.size + 7) & ~7u;

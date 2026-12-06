@@ -370,7 +370,7 @@ namespace {
 
 void put(Array<u8>& out, const char* s, usize n) {
     if (!n) return;
-    memcpy(out.push_n((u32)n), s, n);
+    memcpy(out.push_n(n), s, n);
 }
 
 // A float in the fewest digits that read back to the same double (or, `single`, the same
@@ -452,7 +452,7 @@ struct Writer {
 
     void bytes(const JsonValue& v) {
         usize n = base64_encoded_len(v.len());
-        u8* p = out.push_n((u32)(n + 2));
+        u8* p = out.push_n(n + 2);
         p[0] = '"';
         base64_encode(v.bytes(), v.len(), (char*)p + 1);
         p[n + 1] = '"';

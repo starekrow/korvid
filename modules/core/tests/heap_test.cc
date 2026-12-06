@@ -143,6 +143,9 @@ void test_heap(kv::TestCtx& c) {
         KV_CHECK(c, arr.try_push_n(200 * 1024) == nullptr && !arr.reserve(300 * 1024)); // would pass 256 KB
         KV_CHECK(c, arr.data == before && arr.cap == cap && arr.len == 100 * 1024 && arr.data[100 * 1024 - 1] == 7);
         KV_CHECK(c, arr.try_push(9) != nullptr && arr.len == 100 * 1024 + 1); // room in what it has
+        // A count past 32 bits, with what is there, is refused, not wrapped to a small one.
+        KV_CHECK(c, arr.try_push_n(0xFFFFFFFFu) == nullptr && arr.len == 100 * 1024 + 1);
+        if (sizeof(usize) > 4) KV_CHECK(c, arr.try_push_n((usize)1 << 32 | 16) == nullptr && arr.len == 100 * 1024 + 1);
         arr.free();
         KV_CHECK(c, mem_heap_used(heap) == 0);
     }

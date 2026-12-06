@@ -429,7 +429,7 @@ struct Encoder {
         b[0] = (u8)(m | (n == 1 ? 24 : n == 2 ? 25 : n == 4 ? 26 : 27));
         for (u32 i = 0; i < n; ++i) b[n - i] = (u8)(arg >> (8 * i));
     }
-    void bytes(const void* data, usize n) { if (n) memcpy(out.push_n((u32)n), data, n); }
+    void bytes(const void* data, usize n) { if (n) memcpy(out.push_n(n), data, n); }
 
     void number(const JsonValue& v) {
         if (v.integer()) {

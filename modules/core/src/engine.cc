@@ -314,7 +314,9 @@ bool register_ktables(Engine& e, Span<const ModuleDesc* const> modules, const En
             {
                 char alive[KV_KTABLE_NAME_MAX + 8];
                 format(alive, sizeof alive, "%s.@alive", name);
-                t.alive_resource = add(name_str(name_intern(alive)), ResourceClass::Liveness, false);
+                Name alive_name = name_intern(alive);
+                if (alive_name.is_null()) { KV_ERROR("engine", "ktable '%s': no room for the name of its liveness", name); return false; }
+                t.alive_resource = add(name_str(alive_name), ResourceClass::Liveness, false);
             }
             for (Column& c : t.columns) c.resource = add(c.resource_name, ResourceClass::Column, !c.desc->is_sim());
             for (Attachment& a : t.attachments) a.resource = add(a.resource_name, ResourceClass::Attachment, !a.desc->is_sim());
@@ -1727,6 +1729,7 @@ bool engine_entity_name_set(Engine& e, Handle entity, const char* name) {
     KTable* t = engine_ktable_of_now(e, entity);
     if (!t || !t->valid(entity)) { KV_WARN("engine", "naming a stale entity '%s'", name ? name : ""); return false; }
     Name n = name && name[0] ? name_intern(name) : Name{};
+    if (n.is_null() && name && name[0]) return false; // the name table is full (logged): not cleared instead
     names_lock(e);
     Name old = t->name_of(entity);
     if (!n.is_null()) {
@@ -2068,7 +2071,11 @@ const char* engine_qualify(const char* module, const char* name) {
     char full[2 * KV_KTABLE_NAME_MAX + 64];
     int n = format(full, sizeof full, "%s%s%s", optional ? "?" : "", module, body);
     if (n <= 0 || (usize)n >= sizeof full) { KV_ERROR("engine", "name '%s' in module '%s' is too long", name, module); return name; }
-    return name_str(name_intern(full));
+    // A full name table: the name as written, which resolves to nothing, rather than ""
+    // (the null name's string), which could match another unnamed thing.
+    Name interned = name_intern(full);
+    if (interned.is_null()) { KV_ERROR("engine", "name '%s' in module '%s': no room to qualify it", name, module); return name; }
+    return name_str(interned);
 }
 
 bool name_list_next(const char*& cursor, char* out, usize cap) {
