@@ -347,7 +347,8 @@ int listen_describe(kv_handle h, void* ctx, char* out, size_t cap) {
 // The handle for a listener the thread bound: the completion's `made`.
 Handle listen_slot(NetState& s, IoQueue&, NetListen* l, u16 by) {
     if (!s.listen_pool) {
-        s.listen_pool = new (mem_alloc(sizeof(Pool<NetListenSlot>))) Pool<NetListenSlot>{};
+        s.listen_pool = mem_new<Pool<NetListenSlot>>();
+        if (!s.listen_pool) { KV_ERROR("net", "no memory for the listeners' handles"); return Handle{}; }
         kv_handle_kind_desc desc{};
         desc.name     = "net.listener";
         desc.type_key = type_key<NetListenSlot>();
@@ -440,6 +441,18 @@ void provider_pump(void* user, IoQueue& q) {
             continue;
         }
         if (d.listener) c.made = listen_slot(s, q, d.listener, had ? rec.by : 0);
+        if (d.listener && c.made.is_null() && c.status == IoStatus::Done) { // no handle for it: the listen fails, and its sockets close
+            c.status = IoStatus::Failed;
+            c.error = Err::NoMemory;
+            NetCmd close{};
+            close.kind = NetCmdKind::CloseListen;
+            close.listener = d.listener;
+            os_mutex_lock(&s.lock);
+            s.inbox.push(close);
+            os_mutex_unlock(&s.lock);
+            net_give_work(s, true);
+            d.listener = nullptr; // closed: not again below
+        }
         if (io_provider_complete(q, c)) ++s.completed;
         else { // no longer out: io_provider_remove completed it
             if (c.bytes.data) c.bytes.free();
@@ -559,7 +572,8 @@ bool net_attach(IoQueue& q, Allocator* storage, u32 max_conns, NetBackend b) {
     NetAttached* slot = nullptr;
     for (NetAttached& a : g_nets) if (!a.q) { slot = &a; break; }
     if (!slot) return false;
-    NetState* s = new (mem_alloc(sizeof(NetState))) NetState{};
+    NetState* s = mem_new<NetState>();
+    if (!s) { KV_ERROR("net", "net_attach: no memory for its state"); return false; }
     s->q = &q;
     s->storage = storage;
     s->max_conns = max_conns ? max_conns : 64;
@@ -729,7 +743,8 @@ NetGuestConn* net_guest_connect(IoQueue& q, u32 guest, const NetConnectRequest& 
     if (!s || !s->pass_out) { KV_ERROR("net", "net_guest_connect: not from a guest's pass"); return nullptr; }
     NetConnectCmd k;
     if (!net_connect_cmd(req, &k, "net_guest_connect")) return nullptr;
-    NetGuestConn* g = new (mem_alloc(sizeof(NetGuestConn))) NetGuestConn{};
+    NetGuestConn* g = mem_new<NetGuestConn>();
+    if (!g) { KV_ERROR("net", "net_guest_connect to %s: no memory for it", k.host); net_tls_config_free(k.tls); return nullptr; }
     g->net = s;
     g->guest = guest;
     net_conn_begin(*s, *s->pass_out, Handle{}, k, nullptr, s->pass_seams, g); // a failure at once is the state's

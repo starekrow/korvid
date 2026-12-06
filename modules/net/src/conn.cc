@@ -817,7 +817,15 @@ const IoStreamOps kNetStreamOps = {conn_poke, conn_describe, net_splice_op};
 void net_conn_begin(NetState& s, Array<NetDone>& out, Handle h, const NetConnectCmd& cmd, const void* owner, const NetSeams& seams,
                     NetGuestConn* gc) {
     count(&s.stats.connects, 1);
-    NetConn* c = new (mem_alloc(sizeof(NetConn))) NetConn{};
+    NetConn* c = mem_new<NetConn>();
+    if (!c) {
+        KV_ERROR("net", "connect to %s: no memory for the connection", cmd.host);
+        net_tls_config_free(cmd.tls); // the thread's to take: nobody else will
+        if (gc) { gc->state = -1; gc->err = Err::NoMemory; gc->conn = nullptr; }
+        else post(out, h, IoStatus::Failed, Err::NoMemory);
+        count(&s.stats.connects_failed, 1);
+        return;
+    }
     c->net = &s;
     c->req = h;
     c->gc = gc;
@@ -1042,7 +1050,13 @@ f64 net_conns_deadline(const NetState& s) {
 }
 
 NetConn* net_conn_accepted(NetState& s, Handle fd, const NetAddr& peer, NetListen* l) {
-    NetConn* c = new (mem_alloc(sizeof(NetConn))) NetConn{};
+    NetConn* c = mem_new<NetConn>();
+    if (!c) { // turned away: the peer sees its connection closed
+        NetSocket turned;
+        turned.adopt(fd);
+        turned.close();
+        return nullptr;
+    }
     c->net = &s;
     c->owner = l->owner;
     c->started = time_now();
@@ -1073,7 +1087,7 @@ NetConn* net_conn_accepted(NetState& s, Handle fd, const NetAddr& peer, NetListe
 }
 
 NetConn* net_conn_owned_accepted(NetState& s, NetListen* l) {
-    NetConn* c = new (mem_alloc(sizeof(NetConn))) NetConn{};
+    NetConn* c = mem_new<NetConn>();
     if (!c) return nullptr;
     c->net = &s;
     c->owner = l->owner;

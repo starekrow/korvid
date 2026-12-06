@@ -62,7 +62,13 @@ void net_listen_free(NetListen* l) {
 }
 
 void net_listen_begin(NetState& s, Array<NetDone>& out, Handle h, const NetListenCmd& cmd, const void* owner) {
-    NetListen* l = new (mem_alloc(sizeof(NetListen))) NetListen{};
+    NetListen* l = mem_new<NetListen>();
+    if (!l) {
+        KV_ERROR("net", "listen at port %u: no memory for the listener", cmd.at.family != NetFamily::None ? cmd.at.port : cmd.port);
+        net_tls_config_free(cmd.tls); // the thread's to take: nobody else will
+        post(out, h, IoStatus::Failed, Err::NoMemory, nullptr, nullptr, false);
+        return;
+    }
     l->net = &s;
     l->req = h;
     l->owner = owner;
