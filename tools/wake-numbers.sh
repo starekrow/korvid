@@ -7,7 +7,13 @@
 # p99), spaced and back to back; and, if strace is here, each thread's syscalls a line by
 # name, with main's zero-time polls counted apart. Markdown on stdout.
 #
-#   tools/wake-numbers.sh [build/<platform>-<config>] [program] [--port N] > numbers.md
+#   tools/wake-numbers.sh [build/<platform>-<config>] [program] [--port N] [--pads] > numbers.md
+#
+# --pads measures the window's wait in place of the rest: the program idle on the display it
+# has and on X11 (SDL_VIDEO_DRIVER=x11, by XWayland under Wayland), each with no gamepad and
+# with one open. The gamepad is a virtual one made by uinput where /dev/uinput can be written
+# (a udev rule or an ACL: python3 makes it), or one plugged in. About 4 wakeups a second of
+# main's is the window's wait holding; hundreds are a library sleeping a millisecond at a time.
 #
 # The build is linux-dev unless named; the program is ticker (--hidden --pacing demand), built
 # if it is not. With no display (neither WAYLAND_DISPLAY nor DISPLAY) ticker cannot open its
@@ -22,11 +28,14 @@ cd "$(dirname "$0")/.."
 build=build/linux-dev
 prog=ticker
 port=47311
+pads=
+video=   # SDL_VIDEO_DRIVER for the program, when set
 while [ $# -gt 0 ]; do
   case $1 in
     build/*) build=$1 ;;
     --port) port=$2; shift ;;
-    -*) echo "usage: tools/wake-numbers.sh [build/<platform>-<config>] [program] [--port N]" >&2; exit 2 ;;
+    --pads) pads=1 ;;
+    -*) echo "usage: tools/wake-numbers.sh [build/<platform>-<config>] [program] [--port N] [--pads]" >&2; exit 2 ;;
     *) prog=$1 ;;
   esac
   shift
@@ -47,7 +56,8 @@ client="$build/bin/sockit2m"
 
 tmp=$(mktemp -d)
 pid=
-cleanup() { [ -n "$pid" ] && kill "$pid" 2>/dev/null; rm -rf "$tmp"; }
+pad=
+cleanup() { [ -n "$pid" ] && kill "$pid" 2>/dev/null; [ -n "$pad" ] && kill "$pad" 2>/dev/null; rm -rf "$tmp"; }
 trap cleanup EXIT INT TERM
 
 # Starts the program, its CLI on `port` when the first argument is "cli", in the background:
@@ -59,7 +69,7 @@ start() {
     "$@" "$build/bin/goldberg" $cli watch --roots "$build/goldberg/$headless.roots" --out "$tmp/out" >"$tmp/prog.log" 2>&1 &
   else
     # shellcheck disable=SC2086
-    "$@" "$build/bin/$prog" --hidden --pacing demand --run-seconds 120 $cli >"$tmp/prog.log" 2>&1 &
+    "$@" env ${video:+SDL_VIDEO_DRIVER=$video} "$build/bin/$prog" --hidden --pacing demand --run-seconds 120 $cli >"$tmp/prog.log" 2>&1 &
   fi
   pid=$!
   if [ $# -gt 0 ]; then # under a tracer: its child is the program
@@ -129,6 +139,70 @@ echo "- Program: $( [ -n "$headless" ] && echo "goldberg headless, watching $hea
 echo "- Build: ${build#build/}, at $(git rev-parse --short HEAD 2>/dev/null || echo unknown)$(git diff --quiet 2>/dev/null || echo ', with uncommitted changes')"
 echo "- Date: $(date +%Y-%m-%d)"
 echo
+
+# --pads: the window's wait, idle, on each display server, with no gamepad and with one.
+if [ -n "$pads" ]; then
+  [ -z "$headless" ] || { echo "wake-numbers: --pads needs a display"; exit 2; }
+  # A virtual gamepad, made by uinput: buttons and two sticks, as SDL maps one on its own.
+  cat >"$tmp/pad.py" <<'PAD'
+import fcntl, os, struct, time
+fd = os.open("/dev/uinput", os.O_WRONLY | os.O_NONBLOCK)
+UI_SET_EVBIT, UI_SET_KEYBIT, UI_SET_ABSBIT = 0x40045564, 0x40045565, 0x40045567
+UI_DEV_SETUP, UI_ABS_SETUP, UI_DEV_CREATE = 0x405c5503, 0x401c5504, 0x5501
+fcntl.ioctl(fd, UI_SET_EVBIT, 1)  # EV_KEY: south, east, north, west, the shoulders, select, start, mode, the sticks
+for b in (0x130, 0x131, 0x133, 0x134, 0x136, 0x137, 0x13a, 0x13b, 0x13c, 0x13d, 0x13e):
+    fcntl.ioctl(fd, UI_SET_KEYBIT, b)
+fcntl.ioctl(fd, UI_SET_EVBIT, 3)  # EV_ABS: two sticks and two triggers
+for a in (0, 1, 2, 3, 4, 5):
+    fcntl.ioctl(fd, UI_SET_ABSBIT, a)
+    lo, hi = (0, 255) if a in (2, 5) else (-32768, 32767)
+    fcntl.ioctl(fd, UI_ABS_SETUP, struct.pack("HHiiiiii", a, 0, 0, lo, hi, 16, 128, 0))
+fcntl.ioctl(fd, UI_DEV_SETUP, struct.pack("HHHH80sI", 0x03, 0x1209, 0x0001, 1, b"korvid wake-numbers pad", 0))
+fcntl.ioctl(fd, UI_DEV_CREATE)
+print("up", flush=True)
+while True:
+    time.sleep(60)  # the pad goes when the process does
+PAD
+  # One idle run: main's wakeups a second and all threads', and whether a gamepad was opened.
+  idle_row() {
+    start
+    sleep 3; snapshot >"$tmp/a"
+    sleep 4; snapshot >"$tmp/b"
+    stop
+    opened=$(grep -c "input: gamepad" "$tmp/prog.log" || true)
+    wakeups "$tmp/a" "$tmp/b" 4 "a second" >"$tmp/t"
+    m=$(sed -n 's/^| main | 1 | \(.*\) |$/\1/p' "$tmp/t")
+    all=$(sed -n 's/^| \*\*all\*\* | [0-9]* | \(.*\) |$/\1/p' "$tmp/t")
+    echo "| $1 | $2 | $([ "$opened" -gt 0 ] && echo yes || echo no) | $m | $all |"
+  }
+  here=$([ -n "${WAYLAND_DISPLAY:-}" ] && echo Wayland || echo X11)
+  echo "### The window's wait"
+  echo
+  echo "Idle, wakeups a second over 4 s from 3 s after the start. \"opened\" is whether the"
+  echo "program said it opened a gamepad."
+  echo
+  echo "| display | gamepad | opened | main | all threads |"
+  echo "|---|---|---|---:|---:|"
+  for v in "" x11; do
+    [ -z "$v" ] && [ "$here" = X11 ] && continue # X11 already: one row of it
+    video=$v; name=$([ -n "$v" ] && echo "X11 (SDL_VIDEO_DRIVER=x11)" || echo "$here")
+    idle_row "$name" none
+    if [ -w /dev/uinput ] && command -v python3 >/dev/null 2>&1; then
+      python3 -I "$tmp/pad.py" >"$tmp/pad.out" 2>&1 &
+      pad=$!
+      i=0; until grep -q up "$tmp/pad.out" 2>/dev/null || [ $i -ge 50 ]; do sleep 0.1; i=$((i + 1)); done
+      sleep 0.5 # udev's tagging, before the program looks
+      idle_row "$name" "virtual (uinput)"
+      kill "$pad" 2>/dev/null; wait "$pad" 2>/dev/null || true; pad=
+    elif ls /dev/input/js* >/dev/null 2>&1; then
+      idle_row "$name" "plugged in"
+    else
+      echo "| $name | none to open: /dev/uinput cannot be written and none is plugged in | | | |"
+    fi
+  done
+  video=
+  exit 0
+fi
 
 # 1. Idle: from 3 s to 7 s after the start.
 start

@@ -42,6 +42,7 @@ struct WakeWatch {
     int      ctl[2] = {-1, -1}; // the thread's own pipe: a byte in it means look again
     OsThread thread;
     bool     running = false;
+    u64      passes  = 0; // atomic: wake_watch_passes
 };
 
 namespace {
@@ -82,6 +83,7 @@ void watch_main(void* arg) {
         struct kevent got[kMaxWatched + 1];
         int r = kevent(kq, nullptr, 0, got, (int)n, nullptr);
         int why = errno;
+        atomic_add_fetch(&w.passes, (u64)1, MO_RELAXED);
         close(kq);
         if (r < 0) {
             if (why == EINTR) continue;
@@ -94,6 +96,7 @@ void watch_main(void* arg) {
         }
 #else
         int r = poll(fds, (nfds_t)n, -1);
+        atomic_add_fetch(&w.passes, (u64)1, MO_RELAXED);
         if (r < 0) {
             if (errno == EINTR) continue;
             KV_ERROR("platform", "the socket watch stops: poll failed (%d)", errno);
@@ -203,6 +206,8 @@ bool wake_watch_set(WakeWatch* w, const void* owner, const Handle* fds, u32 n) {
     }
     return fits;
 }
+
+u64 wake_watch_passes(WakeWatch* w) { return w ? atomic_load(&w->passes, MO_RELAXED) : 0; }
 
 void wake_watch_rearm(WakeWatch* w, u64 returned) {
     os_mutex_lock(&w->lock);

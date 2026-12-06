@@ -156,12 +156,18 @@ comes up to 1 ms late.
   `fsync`, the tool's `reap_tasks`, `settings_close`.
 - The audio command mutex is held on the main thread across a stream's decode and its
   allocation, and a worker's `audio_play` waits behind it.
-- *Suspected:* a watched descriptor closed and its number given out again while the
-  watch thread is in `poll`. The thread then polls a descriptor no entry matches, disarms
-  nothing, and if it stays readable spins until the main loop next idles: under
-  continuous pacing, never.
-- *Suspected:* `SDL_WaitEventTimeout` falls back to pumping and sleeping 1 ms at a time
-  with a gamepad open or no window shown. From memory of SDL3, not read in its source.
+- ~~*Suspected:* a watched descriptor closed and its number given out again while the
+  watch thread is in `poll` makes it spin.~~ Struck by a test (Events slice 1, EV8:
+  `platform_tests`, "a number given out again"). A `poll` under way holds the file it was
+  given, not the number, so it never sees the new one; when it returns for the old one, the
+  pass that follows builds its set from each handle's value now, and a closed handle has
+  none. One pass, then sleep. The test fails, at about 78,000 passes in 50 ms, if the stale
+  number is polled.
+- **Measured:** `SDL_WaitEventTimeout` does fall back to waking every millisecond with a
+  gamepad open: main wakes about 930 times a second idle on Wayland and 950 on X11, where it
+  wakes 4 with none (Events slice 1, EV9: `tools/wake-numbers.sh --pads`, a virtual gamepad
+  by uinput). With no window shown and no gamepad the wait holds, on both. A game with a
+  gamepad plugged in does not sleep: one of slice 3's reasons.
 
 ## The proposal
 
@@ -286,5 +292,6 @@ Each is a change that stands alone and is measured with `ticker` and the CLI lin
   slice 1's fixes? It is paced by the present; the pump after it would find the same
   things by one `epoll_wait` with no time.
 - DNS on the task workers against a helper of its own: the owner's to decide.
-- The two *suspected* items above want confirming or striking before slice 2 changes the
-  code they are in.
+- ~~The two *suspected* items above want confirming or striking before slice 2 changes the
+  code they are in.~~ Done in Events slice 1: the watch's spin struck, the gamepad's
+  millisecond wakes confirmed.

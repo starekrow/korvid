@@ -46,6 +46,7 @@ void test_fs_watch(kv::TestCtx&);
 void test_process(kv::TestCtx&);
 void test_settings(kv::TestCtx&);
 void test_wait(kv::TestCtx&);
+void test_watch_reused_number(kv::TestCtx&);
 // D-Bus (dbus.h, engine slice 14 D1): the wire format, fuzzed, and the connection.
 void test_names(kv::TestCtx&);
 void test_wire(kv::TestCtx&);
@@ -112,6 +113,7 @@ int main(int argc, char** argv) {
     test_process(c);
     test_settings(c);
     test_wait(c);
+    test_watch_reused_number(c);
     test_names(c);
     test_wire(c);
     test_messages(c);

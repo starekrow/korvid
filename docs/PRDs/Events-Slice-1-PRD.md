@@ -1,6 +1,6 @@
 # Events Slice 1 — What needs no dispatcher
 
-Dec 6, 2026 · reviewed Dec 6 (see Decided) · milestones 1 and 2 of 5 built
+Dec 6, 2026 · reviewed Dec 6 (see Decided) · milestones 1 to 3 of 5 built
 
 ## Goal and exit criteria
 
@@ -313,3 +313,28 @@ calls it `main`. A loop on another thread (Android's game thread) takes `main` i
 `wake-numbers.sh` after it, a line every 10 ms, wakeups a line: watch 2.0, main 1.7, the
 Wayland reader 1.3, a job worker 1.0. The record's split exactly, with the job worker it
 left out. Idle, the job workers wake 4 times a second between them, one a heartbeat.
+
+**Milestone 3, the suspected items (EV8, EV9): measured, nothing to fix.**
+
+EV8 is struck. `platform_tests`' "a number given out again" closes a standing member's
+pipe under the watch thread's `poll`, opens a pipe that takes its number, puts a byte in
+it, and counts the thread's passes over 50 ms (`wake_watch_passes`, a counter in
+`WakeWatch`). It makes none: a `poll` under way holds the file, not the number, and never
+sees the new pipe. A byte down the old pipe's write end makes it return for a number no
+entry names; it then builds its set from each handle's value, the closed one's is -1, and
+it sleeps after one pass. With the set built from the stale number instead (tried, not
+kept) the test fails at 78,214 passes. No fix is made; the PRD's for it (left out for a
+pass, a poke on close) is not built.
+
+EV9 is confirmed for a gamepad and struck for a hidden window. `wake-numbers.sh --pads`,
+idle, a virtual gamepad by uinput (`/dev/uinput` is writable here by an ACL):
+
+| display | gamepad | main's wakeups a second | all threads' |
+|---|---|---:|---:|
+| Wayland | none | 4 | 8 |
+| Wayland | virtual | 932 | 936 |
+| X11 (XWayland) | none | 4 | 8 |
+| X11 (XWayland) | virtual | 948 | 952 |
+
+With a gamepad open SDL wakes every millisecond on both; with none the wait holds on both,
+the window hidden. The record says so in place of *suspected*, as one of slice 3's reasons.

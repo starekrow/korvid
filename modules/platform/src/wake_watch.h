@@ -43,5 +43,8 @@ bool       wake_watch_set(WakeWatch* w, const void* owner, const Handle* fds, u3
 // the pass, or in this very wait) stays out till the wait after: rearming it unread would
 // fire it again, and end that wait for nothing.
 void       wake_watch_rearm(WakeWatch* w, u64 returned);
+// The thread's passes so far: one each time its wait returns. For a test that a pass is not
+// spent on nothing (a number polled that no entry names any longer). Any thread.
+u64        wake_watch_passes(WakeWatch* w);
 
 } // namespace kv

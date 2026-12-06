@@ -45,6 +45,7 @@ struct WakeWatch {
     SOCKET   ctl = INVALID_SOCKET; // the thread's own: a datagram in it means look again
     OsThread thread;
     bool     running = false;
+    u64      passes  = 0; // atomic: wake_watch_passes
 };
 
 namespace {
@@ -71,6 +72,7 @@ void watch_main(void* arg) {
             }
         os_mutex_unlock(&w.lock);
         int r = WSAPoll(fds, (ULONG)n, -1);
+        atomic_add_fetch(&w.passes, (u64)1, MO_RELAXED);
         if (r == SOCKET_ERROR) {
             int err = WSAGetLastError();
             if (err == WSAEINTR) continue;
@@ -267,6 +269,8 @@ bool wake_watch_set(WakeWatch* w, const void* owner, const Handle* fds, u32 n) {
     }
     return fits;
 }
+
+u64 wake_watch_passes(WakeWatch* w) { return w ? atomic_load(&w->passes, MO_RELAXED) : 0; }
 
 void wake_watch_rearm(WakeWatch* w, u64 returned) {
     os_mutex_lock(&w->lock);

@@ -14,6 +14,11 @@
 #include "korvid/core/format.h"
 #include "korvid/core/atomic.h"
 #include "../src/platform_state.h"
+#include "../src/os_handle_table.h"
+#include "../src/wake_watch.h"
+#if !defined(_WIN32)
+#include <unistd.h>
+#endif
 
 namespace {
 
@@ -324,4 +329,64 @@ void test_wait(kv::TestCtx& c) {
         l.close();
     }
     engine_shutdown(e);
+}
+
+// The record's suspicion (docs/design/thread-event-refactor.md, Shutdown and safety): a
+// watched descriptor closed while the watch thread is in its poll, its number given out
+// again to something readable. Were the thread to poll that number for an entry that no
+// longer names it, it would match nothing, disarm nothing, and poll again at once: a spin
+// until the loop next waited. Counted here as the thread's passes over 50 ms with no wait
+// called. POSIX: Windows' watch holds sockets alone, and a SOCKET is not handed out again so.
+void test_watch_reused_number(kv::TestCtx& c) {
+    using namespace kv;
+    c.begin("platform watch, a number given out again");
+#if defined(_WIN32)
+    KV_INFO("test", "not here: Windows' watch takes sockets, whose values are not given out again so");
+#else
+    const ModuleDesc* const list[] = {&platform_module};
+    Engine e;
+    KV_CHECK(c, engine_init(e, list));
+    PlatformState* s = engine_module_state_as<PlatformState>(e, "platform");
+    int p[2];
+    KV_CHECK(c, pipe(p) == 0);
+    const int number = p[0];
+    Handle h = os_handle_make(OsKind::Pipe, p[0], "test pipe");
+    int owner = 0;
+    platform_watch_add(e, &owner, h); // a standing member: the thread polls it from the next wait
+    KV_CHECK(c, platform_wait(e, 0.05) == PlatformWoken::Time);
+    KV_CHECK(c, s && s->watch);
+    time_sleep(0.02); // asleep in its poll, on the pipe and its own
+    u64 before = wake_watch_passes(s->watch);
+
+    // Closed under the poll, and its number taken by a new pipe's read end, with a byte in it.
+    close((int)os_handle_release(h));
+    int q[2] = {-1, -1}, spare[16][2];
+    u32 spares = 0;
+    while (spares < 16 && pipe(q) == 0 && q[0] != number) { spare[spares][0] = q[0]; spare[spares][1] = q[1]; ++spares; q[0] = q[1] = -1; }
+    KV_CHECK(c, q[0] == number);
+    if (q[1] >= 0) KV_CHECK(c, write(q[1], "x", 1) == 1);
+    // A poll under way holds the file it was given, not the number: on Linux it does not see
+    // the new pipe at all. A byte down the old pipe, whose write end is still open, makes it
+    // return for a number no entry names now: the case where nothing is disarmed.
+    KV_CHECK(c, write(p[1], "y", 1) == 1);
+    time_sleep(0.05);
+    u64 during = wake_watch_passes(s->watch) - before;
+    KV_INFO("test", "the watch thread made %llu passes in 50 ms with its member's number readable under another pipe",
+            (unsigned long long)during);
+    KV_CHECK(c, during >= 1 && during <= 2); // it returned, built its set without the closed member, and slept
+
+    // The loop waits again: the closed member is let go, and nothing polls the number after.
+    KV_CHECK(c, platform_wait(e, 0.05) == PlatformWoken::Time);
+    time_sleep(0.01);
+    before = wake_watch_passes(s->watch);
+    time_sleep(0.05);
+    KV_CHECK(c, wake_watch_passes(s->watch) - before <= 1);
+
+    platform_unwatch(e, &owner);
+    if (q[0] >= 0) close(q[0]);
+    if (q[1] >= 0) close(q[1]);
+    close(p[1]);
+    for (u32 i = 0; i < spares; ++i) { close(spare[i][0]); close(spare[i][1]); }
+    engine_shutdown(e);
+#endif
 }
