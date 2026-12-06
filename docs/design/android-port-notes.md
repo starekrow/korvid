@@ -677,3 +677,14 @@ was. Linux's own kernel (7.0 here) has fine-grained times since 6.13 and never s
 A listing made within 2 s of the directory's time is not trusted now: a miss lists it
 again, as git treats its "racy" entries. Any file system with coarse times (FAT's 2 s) had
 the same hole.
+
+### A still window drew every frame
+
+ticker (`--pacing decoupled`, asking for nothing) drew 604 frames in 10 s and never waited.
+The frame loop says whether input came by copying the raw input before the pump
+(`before = in->raw`) and comparing the bytes after (`memcmp`). `InputState` ends in four
+bytes of padding, and Android's clang copies it member by member, so those bytes differed on
+every pass: every pass was input, and drew. The snapshot is a `memcpy` now
+(`input_snapshot`): 42 frames in the same run, the first ones and the heartbeat's. GCC copies
+the struct whole, which is why Linux never showed it (44 waits in ten seconds, as before).
+ticker joins the Android root, as the measure of the window's wait below.

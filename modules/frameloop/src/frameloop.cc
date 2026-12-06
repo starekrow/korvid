@@ -640,6 +640,12 @@ void modal_frame(void* user) {
     if (render_frame(engine, s)) ++s.frames_drawn;
 }
 
+// The raw input as it is, byte for byte, for a memcmp after the pump to say whether any came.
+// Not an assignment: that copies the members and may leave the padding (InputState ends in
+// four bytes of it), and Android's clang did, so every pass read as input and a still
+// window drew every frame there.
+void input_snapshot(InputState& out, const InputState& raw) { memcpy((void*)&out, (const void*)&raw, sizeof out); }
+
 // Pacing::OnDemand: whether this pass of the loop should tick and draw. The platform is
 // pumped here; what it delivered, the window's size, I/O under way, a load being held for,
 // a frame someone asked for, or a quarter second gone by, says yes.
@@ -649,7 +655,7 @@ constexpr f64 k_self_pace_period = 1.0 / 60.0;
 bool demand_frame(Engine& engine, FrameLoopState& s) {
     Input* in = platform_input(engine);
     InputState before;
-    if (in) before = in->raw;
+    if (in) input_snapshot(before, in->raw);
     platform_pump(engine);
     bool want = engine.frame_wanted || engine.ticks_wanted || s.demand_tail > 0; // ticks come with frames here
     if (in && memcmp(&before, &in->raw, sizeof before) != 0) want = true;
@@ -717,7 +723,7 @@ f64 idle_wait_time(Engine& engine, FrameLoopState& s, f64 now, bool ticks) {
 bool decoupled_pass(Engine& engine, FrameLoopState& s, bool& slept, bool tick_always) {
     Input* in = platform_input(engine);
     InputState before;
-    if (in) before = in->raw;
+    if (in) input_snapshot(before, in->raw);
     platform_pump(engine);
     f64 now = time_now();
     bool shown = any_shown(s); // any window: one seen is drawn, the hidden ones skipped
