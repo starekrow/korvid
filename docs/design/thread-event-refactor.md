@@ -265,6 +265,8 @@ Each is a change that stands alone and is measured with `ticker` and the CLI lin
    of closed members under continuous pacing. No `os_event_set` while a window's waiter is
    set. The CLI accepts when its listener stirred. The tool loop waits while a read is out.
    Android's and iOS's `wake`.
+   ([Events Slice 1](../PRDs/Events-Slice-1-PRD.md), which moves three of these to later
+   slices and says why.)
 2. **The dispatcher, with no window** (tools, tests, goldberg headless): epoll under
    `platform_wait`, the eventfd, write interest, the ring's descriptor. The watch thread
    stays for programs with a window.

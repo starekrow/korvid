@@ -1,0 +1,267 @@
+# Events Slice 1 — What needs no dispatcher
+
+Dec 6, 2026 · not reviewed · not built
+
+## Goal and exit criteria
+
+The first slice of [docs/design/thread-event-refactor.md](../design/thread-event-refactor.md)
+(slice 1 of its eight). It fixes what the survey found that does not wait for the
+dispatcher: threads the OS can name, two spins that stand for a wake, a pump run twice, a
+tick run for a read that has not finished, and what continuous pacing never does. It
+confirms or strikes the record's two *suspected* items, since slice 2 changes the code
+they are in. And it builds the measurement every later slice is held to, so the record's
+numbers can be taken again by a script and not by hand.
+
+No dispatcher, no epoll, no change to how `platform_wait` waits or to what the watch
+thread is. Nothing here changes a public type but `os_thread_start`. No game's behaviour
+changes: every demo hashes as it did.
+
+It is done when:
+
+- `tools/wake-numbers.sh` runs `ticker` idle and with a CLI line every 10 ms and prints the
+  record's table (threads, wakeups a thread, main's syscalls a line, the round trip), and
+  its numbers on `main` are the record's, near enough to say so (EV1).
+- `top -H` on a running game shows each of the engine's threads by a name that says whose
+  it is, and a profile's tracks carry the same names (EV2).
+- `http_provider_stop` and net_tls's loader contain no `time_sleep`, and their tests pass
+  as before, under `--sanitize thread` too (EV3, EV4).
+- A pass of the frame loop that draws pumps once: main's zero-time polls a CLI line fall
+  by about half in EV1's table (EV5).
+- A tool reading a file through the queue runs no tick between the submit and the
+  completion: `ticks` in its last line is what it is for the same work with `--io sync`,
+  give or take the heartbeat's (EV6).
+- Under `Pacing::Continuous` a standing member that closed is let go within a frame, and
+  `engine_wake` is called once a pass (EV7).
+- The watch thread with a member closed under it, its number given out again and left
+  readable, is shown by a test to spin or not to; if it spins it no longer does (EV8).
+- The window's wait with a gamepad open, and with no window shown, is measured, and the
+  record says what was found in place of *suspected* (EV9).
+- The net thread's wait for a deadline less than a millisecond off is no longer rounded
+  up to one (EV10).
+
+## What the code has
+
+Checked Dec 6 on `main` (783a81e8).
+
+| ID | Where | What is there now |
+|---|---|---|
+| EV1 | — | The record's numbers were taken by hand: a Python script in a scratch directory, `/proc/<pid>/task/*/status` read twice, `strace -f -ttt` and awk. `tools/concurrency-numbers.sh` and `tools/cpu-numbers.sh` are the shape a script of the engine's has |
+| EV2 | core `os_thread.h`, `posix/os_thread.cc` (128), `profile.cc` (261) | `os_thread_start(t, fn, arg)` takes no name. `prof_thread_name` names the profiler's track and is called in three places: the job workers and the two loops' "main". Nothing calls `pthread_setname_np`. 33 calls of `os_thread_start` in the tree, 14 of them outside tests; three threads are made by `pthread_create` directly (`net_lookup_posix.cc` 169, Android's ring and its game thread) |
+| EV3 | http `client.cc` (1561 to 1572) | `http_provider_stop` sets `stop_req`, wakes the guest, then reads `stopped` every 0.2 ms for 5 s at most. Past that it warns and goes on to free what the net thread may still hold |
+| EV4 | net_tls `linux/openssl.cc` (136) | `while (atomic_exchange(&g_loading, 1u)) time_sleep(0.0005)` around the one `dlopen` and its `dlsym`s. Taken by the net thread's first context and by any `net_connect_now` caller |
+| EV5 | frameloop `frameloop.cc` (653, 721, 874) | `demand_frame` and `decoupled_pass` pump to decide; a pass that draws then pumps again in the frame's body. Measured: about six zero-time `poll`s a pump under Wayland, twelve a line |
+| EV6 | tool `tool.cc` (262, 263, 279) | `io_busy` (a read queued, in flight, or a completion to take) makes every pass a tick, and a tick that only waited sleeps 0.1 ms. A read out is a full `engine_frame` up to 10,000 times a second |
+| EV7 | frameloop (864 to 906), platform `module.cc` (222), `watch.cc` (171) | The continuous body is pump, ticks, work, render. It never calls `engine_wake` or `platform_idle_time`. Modules that hold a waker pair it with an Input system (asset_live's `live_pump`, the CLI's), so nothing is missed there today; what does not happen is `platform_members_soon`, where a standing member that closed is let go, and `wake_due` is never cleared |
+| EV8 | platform `posix/wake_watch_posix.cc` (60 to 124), `fs_watch.cc` (254), `process_posix.cc` (306) | The poll set is built from each handle's value at the top of a pass. An entry whose handle closed while the thread is in `poll` is still in the set by number. If the number is given out again and is readable, `poll` returns, the match by `os_handle_value` finds no entry, nothing is disarmed, and the loop polls again. *Suspected*, not run |
+| EV9 | platform_hid `sdl3/host_window_sdl3.cc` (1164) | `SDL_WaitEventTimeout(nullptr, ms)`. Seen in the trace with a hidden window and no gamepad: one `ppoll` on the display's descriptor for the whole 250 ms. With a gamepad open, or on X11: not looked at |
+| EV10 | platform `posix/net_unix_posix.cc` (58, 317) | `poll_ms` rounds up to a whole millisecond for `net_wait_many`, `net_wait` and the connect's wait: three calls. The net thread's deadlines (a race's next attempt, a guest's) come up to 1 ms late |
+
+## What is built
+
+### The measurement (EV1)
+
+`tools/wake-numbers.sh [program] [--port N]`, beside `concurrency-numbers.sh`. It builds
+`ticker` in dev if it is not built, and runs three things:
+
+1. **Idle**: `ticker --hidden --pacing demand --run-seconds 8`. Reads each thread's name
+   and voluntary switches from `/proc` at 3 s and at 7 s. Prints the threads and each
+   one's wakeups a second.
+2. **A line every 10 ms**: the same with `--cli-port`, 300 lines of a command the CLI
+   refuses, one sent after the last is answered and 10 ms have passed. Prints the round
+   trip (least, p50, p90, p99) and each thread's wakeups a line. Then 2,000 lines back to back.
+3. **The syscalls**, if `strace` is there: the second run again under `strace -f -ttt`,
+   and each thread's syscalls a line by name.
+
+The client is a few lines of a tool of the engine's own, not Python: `sockit2m` gains a
+`lines` scenario's twin that takes a port of another program's (`--to PORT --every MS`),
+since it already has the socket, the clock and the percentiles. The script's output is
+the table in the record, and its first run's numbers on `main` go into Status as the
+baseline every later Events slice quotes.
+
+With no display (`ticker` cannot open a window) the script says so and runs the same
+against goldberg headless, which is the no-window wait.
+
+### Threads with names (EV2)
+
+```cpp
+// `name`: what the OS and the profiler call the thread, 15 bytes at most on Linux (the
+// kernel's limit; a longer one is cut, and a debug build says so once).
+bool os_thread_start(OsThread* t, OsThreadFn fn, void* arg, const char* name);
+// The calling thread's name, for one the engine did not start (main, the audio device's).
+void os_thread_name(const char* name);
+```
+
+The name is required: a thread nobody named is the thing being fixed. `thread_start` sets
+it on the new thread before `fn` runs: `pthread_setname_np` on Linux and Android,
+`pthread_setname_np(name)` from the thread itself on Apple, `SetThreadDescription` on
+Windows (written, not built). Both functions also call `prof_thread_name`, so a profile's
+tracks and `top -H` agree and the three calls of `prof_thread_name` in the tree go.
+
+| thread | name |
+|---|---|
+| the loop's (frameloop, tool) | `main` |
+| job workers | `job 1` … `job N` |
+| the I/O queue's task workers | `io 1` … |
+| the watch thread | `watch` |
+| the net thread, its handshakes | `net`, `net tls` |
+| a lookup's helper | `lookup` |
+| http's files | `http files` |
+| a D-Bus connection | `dbus system`, `dbus session` |
+| power | `power` |
+| settings' writer | `settings` |
+| a `tool_task` | `task` and the task's own name, cut |
+| the audio device's (marked in the callback, where realtime is) | `audio` |
+
+The lookup's helper moves from `pthread_create` to `os_thread_start` if it can keep being
+detached; if `OsThread` has no way to say that, it calls `os_thread_name` itself and stays
+as it is. Tests name theirs `test`.
+
+### Two spins become waits (EV3, EV4)
+
+**`http_provider_stop`.** `HttpState` gains an `OsEvent stopped_ev`. The guest's pass sets
+it where it stores `stopped`; the stop waits `os_event_wait(&stopped_ev, 5.0)`. The 5 s and
+its warning stay. What follows the warning does not: today the main thread goes on to
+`http_let_go` over connections the net thread may still be in. After a timeout it leaves
+them, says how many, and frees only what is its own (the inbox, the outbox, the shares):
+a leak at a shutdown that already went wrong, in place of a use after free.
+
+**net_tls's loader.** `g_loading` becomes an `OsMutex` made once (`g_state`'s compare and
+exchange decides who makes it, as `os_handle.cc`'s `ensure` does for its table, whose own
+`time_sleep(0.0001)` at line 112 goes the same way). The fast path is unchanged: one atomic
+load when the library is loaded.
+
+### One pump a pass (EV5)
+
+`demand_frame` and `decoupled_pass` have pumped by the time they say "draw". The frame's
+body is told so (`s.pumped`), and skips its own `platform_pump` for that pass. Under
+continuous pacing nothing changes: the body's pump is the only one. The raw input
+compared before and after is the first pump's, which is the one that read it.
+
+### A read in flight is pumped for, not ticked for (EV6)
+
+In the tool's loop, `io_busy` splits. A completion to take, or a request queued that the
+pump has yet to hand over, is a reason to tick, as now. A read in flight with nothing to
+take is a reason to come round again and pump, and nothing else:
+
+```
+platform_pump
+if (in flight, nothing completed, nothing else asks)  ->  time_sleep(0.0001), continue
+```
+
+The 0.1 ms stays until the ring's descriptor is in the wait (slice 2): a tool that reads
+many files one after another would otherwise wait `kPlatformSoon`, 4 ms, for each. What
+goes is the `engine_frame` between. The comment above the loop that says the workers wake
+it is made true of what it describes (tasks) and says of reads what is so.
+
+The frame loop's `demand_frame` has the same `io->pending()` test and gets the same split.
+
+### Continuous pacing does its housekeeping (EV7)
+
+Once a pass, after the pump, the continuous body calls `engine_wake(engine)` and a new
+`platform_members_tend(engine)`: `platform_members_soon`'s letting-go without its answer.
+`engine_wake`'s result is not used there (a frame is coming anyway); what it does is ask
+each waker, so a watch is restated and `wake_due` means the same under every pacing.
+`platform_idle_time` calls `platform_members_tend` too, so the letting-go is written once.
+
+### The watch thread and a number given out again (EV8)
+
+A test first, in `platform_tests`: a pipe added as a standing member, the watch thread
+asleep on it, the pipe's read end closed with `os_handle` and a new pipe opened until one
+has its number, a byte written to that one. The thread's passes are counted (a counter in
+`WakeWatch`, read by the test) over 50 ms with no `platform_wait` called.
+
+If the count runs away, the fix is in `watch_main`: a descriptor that fired and matched no
+entry is remembered for that pass and left out of the next `poll`, and the set is built
+again only when it is poked. Closing a watched handle also pokes the thread
+(`os_handle_close` knows the handle's kind; the watch keeps one flag saying it has
+members), so a closed number leaves the set before anything else can have it.
+
+If it does not run away, the test stays, the record's line is struck, and Status says why.
+
+### What the window's wait does (EV9)
+
+Measured, not changed: `wake-numbers.sh --pads` runs idle with a gamepad open (a virtual
+one by `uinput` where the machine allows; by hand otherwise), and once with
+`SDL_VIDEO_DRIVER=x11`. The number is main's wakeups a second. About 4 is the wait
+holding; about 1,000 is SDL sleeping a millisecond at a time. What is found goes into the
+record in place of *suspected*, and into slice 3's reasons either way.
+
+### A deadline is not rounded (EV10)
+
+`net_unix_posix.cc`'s three waits call `ppoll` with a `timespec` on Linux and Android,
+and keep `poll` and `poll_ms` on Apple, which has no `ppoll`. The watch thread waits
+without a time and is not touched.
+
+## Out of scope
+
+- **The dispatcher, and everything that needs one.** epoll under `platform_wait`, write
+  interest, the ring's descriptor in the wait, the 64 handles: slice 2.
+- **The CLI accepting only when its listener stirred.** The record put it here. It needs
+  the wait to say which handle fired, and `wake_watch_readable` is a `poll` of its own:
+  no syscall saved. Slice 2, where the dispatcher hands the handle back.
+- **No `os_event_set` while a window's waiter is set.** Also the record's. `hid_wait`
+  answers -1 while the window is closed and the platform then waits on the event, so a
+  wake that skipped the event could be lost; guarding that is a flag and a second look
+  on each side. With no waiter asleep on it the set is a lock and a signal that make no
+  syscall. Not worth the race. It goes with the event itself in slice 2.
+- **Android's and iOS's `wake`.** The record's too. Nothing here can build or measure
+  them: the ports' catch-up, with the looper's pipe named there.
+- **The other timeouts in the record's table**: goldberg's 2 ms and 50 ms, power's 50 ms,
+  `Process::wait`'s 1 ms, the 250 ms slices. Each is in code a later slice rewrites.
+- **A job worker woken for a tick that has nothing for it.** Seen in the trace, one a
+  line. The pool's, and a measurement of its own.
+- **The audio mutex held across a decode.** Not an event. Noted in the record.
+- **Windows and macOS**: `SetThreadDescription` and Apple's name are written, not built.
+
+## Requirements
+
+| ID | Requirement | Priority |
+|---|---|---|
+| EV1 | `tools/wake-numbers.sh`: idle, a line every 10 ms, back to back, the syscalls; `sockit2m`'s client for another program's port; the baseline on `main` in Status | P0 |
+| EV2 | `os_thread_start` takes a name; `os_thread_name`; both name the profiler's track; every thread of the engine's named as in the table | P0 |
+| EV3 | `http_provider_stop` waits on an event; after its timeout it frees nothing the net thread holds | P0 |
+| EV8 | The test; the fix if the test shows the spin; the record corrected either way | P0 |
+| W1 | Every game's demo hashes and render-gate's pictures as they were; `kormake test` as it was | P0 |
+| EV5 | One pump a pass that draws, under demand and decoupled pacing | P1 |
+| EV6 | No tick for a read in flight, in the tool's loop and `demand_frame` | P1 |
+| EV7 | `engine_wake` and `platform_members_tend` once a pass under continuous pacing | P1 |
+| EV4 | net_tls's loader and `os_handle.cc`'s `ensure` wait on a mutex | P1 |
+| EV9 | The window's wait measured with a gamepad and on X11; the record corrected | P1 |
+| EV10 | `ppoll` with a `timespec` in the net waits, Linux and Android | P2 |
+| R14 | core's module page and quick reference change with `os_thread.h`; `docs/tasks.md` gains "measure what a wake costs"; `tools/doccheck.sh` reports nothing new | P0 |
+
+## Milestones
+
+1. **The measurement** (EV1). Before any fix, so the baseline is `main`'s. Its numbers
+   against the record's are the first check of the record itself.
+2. **Names** (EV2). The signature changes, every call follows. No behaviour changes;
+   `wake-numbers.sh` then prints threads by name, which every later milestone reads.
+3. **The suspected items** (EV8, EV9). The test and the measurement, then the fix if
+   there is one to make. The record is edited here.
+4. **The spins** (EV3, EV4). http's and net_tls's tests, and platform's, under
+   `--sanitize thread`.
+5. **The loops** (EV5, EV6, EV7, EV10). `wake-numbers.sh` after each, and the tool's
+   tick count for EV6 from `sockit2m`'s file scenario under the tool loop.
+
+**Verification.** `kormake test` on linux-debug, linux-dev and linux-ship after every
+milestone. core, platform, net, net_tls and http under `--sanitize thread` after
+milestones 2 and 4. `tools/determinism-check.sh` and `tools/render-gate.sh` after
+milestone 5, since it is the one that touches the frame loop. `wake-numbers.sh` before
+and after, both tables in Status. The Win32 and Apple halves of EV2 are written, not
+built.
+
+## To decide at review
+
+1. **Is the name a required argument of `os_thread_start`**, breaking 33 calls, or an
+   `os_thread_name` each thread calls for itself? Written here as required.
+2. **After `http_provider_stop`'s 5 s, leak or free?** Written here as leak, with a count.
+3. **Does EV6's 0.1 ms sleep stay until slice 2**, or does the tool loop wait in
+   `io_uring_enter` for one completion with `kPlatformSoon` as its bound? The second is
+   closer to right and is thrown away a slice later.
+4. **The client for EV1**: a scenario of `sockit2m`'s, as written, or a tool of its own?
+5. **What the record listed for this slice and this PRD moves** (the CLI's accept, the
+   event's set, Android's and iOS's wake): agreed, or back in?
+
+## Status
+
+Not started.
