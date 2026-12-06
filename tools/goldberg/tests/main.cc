@@ -1220,6 +1220,17 @@ struct Running {
         for (;;) { i32 r = p.read_err(buf, sizeof buf); if (r <= 0) break; if (err.len) --err.len; memcpy(err.push_n((u32)r), buf, (usize)r); err.push(0); }
     }
     const char* text() { pump(); return out.len ? out.data : ""; }
+    // The port the tool's CLI is on, as it says once started with --cli-port 0. 0 if it
+    // has not said within ten seconds.
+    u16 cli_port() {
+        const char said[] = "goldberg: cli on port ";
+        for (f64 t0 = time_now(); time_now() - t0 < 10.0; time_sleep(0.005)) {
+            pump();
+            const char* at = err.len ? strstr(err.data, said) : nullptr;
+            if (at && strchr(at, '\n')) return (u16)atoi(at + sizeof said - 1);
+        }
+        return 0;
+    }
     const char* errors() { pump(); return err.len ? err.data : ""; }
     // Waits for the process to end by itself; its exit status, or -1 after `seconds`.
     int wait(f64 seconds) {
@@ -1284,20 +1295,20 @@ void test_watch(TestCtx& c) {
         const char* backend = pass ? "poll" : "auto";
         Tree t;
         KV_CHECK(c, t.make("kv-goldberg-watch"));
-        char root[600], out[600], port_text[16], a_png[600], hud[600];
+        char root[600], out[600], a_png[600], hud[600];
         snprintf(root, sizeof root, "g=%s/assets", t.dir.c_str());
         snprintf(out, sizeof out, "%s/out", t.dir.c_str());
         snprintf(a_png, sizeof a_png, "%s/assets/a.png", t.dir.c_str());
         snprintf(hud, sizeof hud, "%s/assets/ui/hud.json", t.dir.c_str());
-        u16 port = (u16)(41000 + (u32)(os_ticks() % 20000));
-        snprintf(port_text, sizeof port_text, "%u", port);
         t.put("assets/a.png", "a1");
         t.put("assets/ui/hud.json", "{}");
         t.put("assets/ships/ship.png", "ship");
         t.put("assets/goldberg.berg", "{}");
 
         Running w;
-        KV_CHECK(c, w.start("--cli-port", port_text, "watch", "game", "--root", root, "--project", t.dir.c_str(), "--out", out, "--watch", backend));
+        KV_CHECK(c, w.start("--cli-port", "0", "watch", "game", "--root", root, "--project", t.dir.c_str(), "--out", out, "--watch", backend));
+        u16 port = w.cli_port();
+        KV_CHECK(c, port != 0);
         KV_CHECK(c, eventually(w, [&] { return has(w.text(), "3 files, 3 cooked, 0 clean, 0 failed") && has(w.text(), ", watching with "); }));
         KV_CHECK(c, file_is(t, "out/g/a.png", "a1") && file_is(t, "out/g/ui/hud.json", "{}") && file_is(t, "out/g/ships/ship.png", "ship"));
 
@@ -1383,15 +1394,15 @@ void test_programs(TestCtx& c) {
     if (!process_supported()) return;
     Tree t;
     KV_CHECK(c, t.make("kv-goldberg-programs"));
-    char root[600], out[600], cli[16];
+    char root[600], out[600];
     snprintf(root, sizeof root, "g=%s/assets", t.dir.c_str());
     snprintf(out, sizeof out, "%s/out", t.dir.c_str());
-    u16 cli_port = (u16)(41000 + (u32)(os_ticks() % 20000));
-    snprintf(cli, sizeof cli, "%u", cli_port);
     t.put("assets/a.png", "a1");
     t.put("assets/b.png", "b1");
     Running w;
-    KV_CHECK(c, w.start("--cli-port", cli, "watch", "game", "--root", root, "--project", t.dir.c_str(), "--out", out));
+    KV_CHECK(c, w.start("--cli-port", "0", "watch", "game", "--root", root, "--project", t.dir.c_str(), "--out", out));
+    u16 cli_port = w.cli_port();
+    KV_CHECK(c, cli_port != 0);
     KV_CHECK(c, eventually(w, [&] { return has(w.text(), ", watching with ") && io_is_file(t.path("out/.goldberg-port")); }));
     u16 port = (u16)atoi(t.read("out/.goldberg-port"));
     KV_CHECK(c, port > 0);
@@ -1439,18 +1450,18 @@ void test_berg_cli(TestCtx& c) {
     if (!process_supported()) return;
     Tree t;
     KV_CHECK(c, t.make("kv-goldberg-berg-cli"));
-    char root[600], out[600], cli[16];
+    char root[600], out[600];
     snprintf(root, sizeof root, "g=%s/assets", t.dir.c_str());
     snprintf(out, sizeof out, "%s/out", t.dir.c_str());
-    u16 cli_port = (u16)(41000 + (u32)(os_ticks() % 20000));
-    snprintf(cli, sizeof cli, "%u", cli_port);
     const char* berg = "{\n  // art, sharp\n  \"rules\": [\n    { \"match\": \"art/*.png\", \"meta\": { \"filter\": \"nearest\" } }\n  ]\n}\n";
     t.put("assets/goldberg.berg", berg);
     t.put("assets/art/a.png", "a");
     t.put("assets/art/b.png", "b");
     t.put("assets/c.png", "c");
     Running w;
-    KV_CHECK(c, w.start("--cli-port", cli, "watch", "game", "--root", root, "--project", t.dir.c_str(), "--out", out));
+    KV_CHECK(c, w.start("--cli-port", "0", "watch", "game", "--root", root, "--project", t.dir.c_str(), "--out", out));
+    u16 cli_port = w.cli_port();
+    KV_CHECK(c, cli_port != 0);
     KV_CHECK(c, eventually(w, [&] { return has(w.text(), ", watching with "); }));
     KV_CHECK(c, ask(w, cli_port, "berg g:goldberg.berg") && has(g_out.data, "rules 1 match") && has(g_out.data, "\"art/*.png\"")
                 && has(g_out.data, "rules 1 meta filter") && has(g_out.data, "\"nearest\""));
@@ -1484,18 +1495,18 @@ void test_kim_edges(TestCtx& c) {
     if (!process_supported()) return;
     Tree t;
     KV_CHECK(c, t.make("kv-goldberg-kim-edges"));
-    char root[600], std_root[600], out[600], cli[16], dump[600];
+    char root[600], std_root[600], out[600], dump[600];
     snprintf(root, sizeof root, "g=%s/assets", t.dir.c_str());
     snprintf(std_root, sizeof std_root, "krome=%s/std", t.dir.c_str());
     snprintf(out, sizeof out, "%s/out", t.dir.c_str());
     snprintf(dump, sizeof dump, "%s/dump.txt", t.dir.c_str());
-    u16 cli_port = (u16)(41000 + (u32)(os_ticks() % 20000));
-    snprintf(cli, sizeof cli, "%u", cli_port);
     t.put("std/std.kim", "style card { bg=#202430 }\n");
     t.put("assets/ui/a.kim", "use \"krome/std\"\nscreen s {\n  box [card]\n}\n");
     t.put("assets/ui/b.kim", "screen s { box }\n"); // uses nothing
     Running w;
-    KV_CHECK(c, w.start("--cli-port", cli, "watch", "game", "--root", root, "--root", std_root, "--project", t.dir.c_str(), "--out", out));
+    KV_CHECK(c, w.start("--cli-port", "0", "watch", "game", "--root", root, "--root", std_root, "--project", t.dir.c_str(), "--out", out));
+    u16 cli_port = w.cli_port();
+    KV_CHECK(c, cli_port != 0);
     KV_CHECK(c, eventually(w, [&] { return has(w.text(), ", watching with ") && io_is_file(t.path("out/g/ui/a.kimb")); }));
     // The prelude loses the style: a.kim fails, at its line; b.kim is not looked at.
     t.put("std/std.kim", "style other { bg=#202430 }\n");
@@ -1529,7 +1540,7 @@ void test_state_slices(TestCtx& c) {
     if (!process_supported()) return;
     Tree t;
     KV_CHECK(c, t.make("kv-goldberg-slices"));
-    char root[600], out[600], port_text[16], name[64], body[64];
+    char root[600], out[600], name[64], body[64];
     snprintf(root, sizeof root, "g=%s/assets", t.dir.c_str());
     snprintf(out, sizeof out, "%s/out", t.dir.c_str());
     t.put("assets/goldberg.berg", R"({ "types": { "raw": { "runtime": false } },
@@ -1546,10 +1557,10 @@ void test_state_slices(TestCtx& c) {
     }
     KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir.c_str(), "--out", out, "--watch", "none") == 0);
     KV_CHECK(c, has(g_out.data, " 3300 cooked, 0 clean, 0 failed"));
-    u16 port = (u16)(41000 + (u32)(os_ticks() % 20000));
-    snprintf(port_text, sizeof port_text, "%u", port);
     Running w;
-    KV_CHECK(c, w.start("--cli-port", port_text, "watch", "game", "--root", root, "--project", t.dir.c_str(), "--out", out, "--share", "20"));
+    KV_CHECK(c, w.start("--cli-port", "0", "watch", "game", "--root", root, "--project", t.dir.c_str(), "--out", out, "--share", "20"));
+    u16 port = w.cli_port();
+    KV_CHECK(c, port != 0);
     KV_CHECK(c, eventually(w, [&] { return has(w.text(), ", watching with "); }, 30.0));
     KV_CHECK(c, has(w.text(), " 0 cooked, 3300 clean, 0 failed"));
     t.put("assets/d3/f170.raw", "changed while watched");

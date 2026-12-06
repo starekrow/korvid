@@ -19,7 +19,7 @@ struct Engine;
 KV_MODULE_DECLARE(cli_module);
 
 struct CliConfig {
-    u16  port  = 0;     // 0: no listener
+    i32  port  = -1;    // -1: no listener; 0: a free port the OS picks (cli_port says which)
     bool stdin_ = false; // read commands from stdin even when it is a terminal
     bool no_stdin = false; // never read stdin, even when it is a pipe (a tool in a build)
     bool local_only = true;
@@ -29,6 +29,9 @@ struct CliConfig {
 // Before engine_init: what the module opens at startup. The frame loop's --cli-port and
 // --cli-stdin set it.
 void cli_configure(const CliConfig& config);
+
+// The port the listener is on, the OS's pick when it was asked for 0. 0 with no listener.
+u16 cli_port(Engine& e);
 
 // Runs one line as a request and hands each response line to `sink`. For tools and
 // tests; the transports call it too. A null `sink` discards the lines, failure's

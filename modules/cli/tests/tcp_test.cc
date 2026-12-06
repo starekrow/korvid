@@ -62,14 +62,15 @@ void test_cli_tcp(kv::TestCtx& c) {
     file.setf("%s/big.bin", dir.c_str());
     KV_CHECK(c, io_write_file(file.c_str(), big.data, big.len));
 
-    u16 port = (u16)(42000 + (u32)(time_now() * 1000) % 20000);
     CliConfig cfg;
-    cfg.port = port;
+    cfg.port = 0; // the OS's pick: never one another test, or a socket in TIME-WAIT, holds
     cfg.no_stdin = true;
     cli_configure(cfg);
     const ModuleDesc* const list[] = {&platform_module, &cli_module};
     Engine e;
     KV_CHECK(c, engine_init(e, list));
+    u16 port = cli_port(e);
+    KV_CHECK(c, port != 0);
     KV_CHECK(c, platform_io(e)->mount(dir.c_str(), "/assets"));
     NetSocket sock;
     KV_CHECK(c, net_connect_local_now(port, &sock, 2.0));

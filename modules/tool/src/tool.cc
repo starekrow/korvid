@@ -158,7 +158,7 @@ int tool_run(int argc, char** argv, Span<const ModuleDesc* const> modules, const
     u32 threads = 0;
     u64 max_ticks = 0;
     bool verbose = false;
-    u32 cli_port = 0;
+    i32 cli_asked = -1; // --cli-port: none
     const char* trace_path = nullptr; // --profile FILE: a Chrome trace of the run
     bool prof_report = false;          // --prof-report: every zone's total over the run, at the end
     int first = 1;
@@ -166,7 +166,7 @@ int tool_run(int argc, char** argv, Span<const ModuleDesc* const> modules, const
         if (strcmp(argv[first], "--threads") == 0 && first + 1 < argc) threads = (u32)atoi(argv[++first]);
         else if (strcmp(argv[first], "--max-ticks") == 0 && first + 1 < argc) max_ticks = (u64)atoll(argv[++first]);
         else if (strcmp(argv[first], "--verbose") == 0) verbose = true;
-        else if (strcmp(argv[first], "--cli-port") == 0 && first + 1 < argc) cli_port = (u32)atoi(argv[++first]);
+        else if (strcmp(argv[first], "--cli-port") == 0 && first + 1 < argc) cli_asked = atoi(argv[++first]);
         else if (strcmp(argv[first], "--profile") == 0 && first + 1 < argc) trace_path = argv[++first];
         else if (strcmp(argv[first], "--prof-report") == 0) prof_report = true;
         else { print_err("%s: unknown option %s\n", config.name, argv[first]); usage(config.name); return 2; }
@@ -191,7 +191,7 @@ int tool_run(int argc, char** argv, Span<const ModuleDesc* const> modules, const
     CliConfig cli;
     cli.no_stdin = true; // a tool's stdin is the build's, not a CLI session
     if (config.session && strcmp(argv[first], config.session) == 0) { cli.no_stdin = false; cli.stdin_ = true; }
-    cli.port = (u16)cli_port;
+    cli.port = cli_asked;
     cli_configure(cli);
     PlatformMounts mounts;
     mounts.none = true; // a tool mounts what its commands name, never the assets beside it
@@ -214,6 +214,9 @@ int tool_run(int argc, char** argv, Span<const ModuleDesc* const> modules, const
     } else {
         ToolState* s = state(e);
         if (!s) { KV_ERROR("tool", "the tool module is not in the list"); engine_shutdown(e); log_set_level(was); return 1; }
+        // Asked for any port: which one, or nobody could reach it. Before the command, so
+        // a program that started the tool can wait for this line and then connect.
+        if (cli_asked == 0) print_err("%s: cli on port %u\n", config.name, cli_port(e));
         s->running = true;
         bool failed = false;
         bool ran;

@@ -339,10 +339,10 @@ bool cli_startup(Engine& e, ModuleInstance& self) {
         sess.is_stdin = true;
         sess.ascii    = s->config.ascii;
     }
-    if (s->config.port) {
+    if (s->config.port >= 0) {
         i32 err = 0;
-        if (!s->listener.open(s->config.port, s->config.local_only ? NetScope::Loopback : NetScope::Any, &err)) {
-            KV_ERROR("cli", "cannot listen on port %u: %s", s->config.port, os_error_text(err));
+        if (s->config.port > 65535 || !s->listener.open((u16)s->config.port, s->config.local_only ? NetScope::Loopback : NetScope::Any, &err)) {
+            KV_ERROR("cli", "cannot listen on port %d: %s", s->config.port, err ? os_error_text(err) : "not a port");
             return false;
         }
         // Both families where the machine has both, so `nc localhost N` works whichever
@@ -451,6 +451,11 @@ CliStats cli_stats(Engine& e) {
     CliStats st{};
     if (cli) { st.sessions = cli->session_count; st.requests = cli->requests; st.failed = cli->failed; st.dropped = cli->dropped; }
     return st;
+}
+
+u16 cli_port(Engine& e) {
+    CliState* cli = state(e);
+    return cli && cli->listener.is_open() ? cli->listener.port : 0;
 }
 
 } // namespace kv

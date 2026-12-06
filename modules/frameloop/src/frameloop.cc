@@ -327,7 +327,7 @@ bool parse_options(int argc, char** argv, FrameLoopConfig& cfg) {
         else if (strcmp(argv[i], "--screenshot-frame") == 0 && i + 1 < argc) g_shot_frame = (u64)atoll(argv[++i]);
         else if (strcmp(argv[i], "--screenshot-tick") == 0 && i + 1 < argc) g_shot_tick = (u64)atoll(argv[++i]);
         else if (strcmp(argv[i], "--check-sort") == 0) g_check_sort = true;
-        else if (strcmp(argv[i], "--cli-port") == 0 && i + 1 < argc) g_cli.port = (u16)atoi(argv[++i]);
+        else if (strcmp(argv[i], "--cli-port") == 0 && i + 1 < argc) g_cli.port = atoi(argv[++i]);
         else if (strcmp(argv[i], "--cli-stdin") == 0) g_cli.stdin_ = true;
         else if (strcmp(argv[i], "--cli-ascii") == 0) g_cli.ascii = true;
         else if (strcmp(argv[i], "--pack") == 0 && i + 1 < argc) {

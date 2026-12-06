@@ -157,7 +157,7 @@ renders once.
 | `--check-sort` | read the GPU sort back every 30th frame and verify it |
 | `--io sync\|ring` | the I/O queue's backend; `ring` (or `uring`) is the platform's async ring, the default where it exists |
 | `--pack FILE` (repeatable), `--assets DIR` | mounts over `<exe dir>/assets/` and `<exe dir>/<exe>.kpak`, later ones winning |
-| `--cli-port N`, `--cli-stdin`, `--cli-ascii` | the CLI's transports: loopback TCP, stdin even on a terminal; ASCII-only escapes non-ASCII as `\u{XXXX}` both ways |
+| `--cli-port N`, `--cli-stdin`, `--cli-ascii` | the CLI's transports: loopback TCP (`0`: a free port, in the `cli` log line), stdin even on a terminal; ASCII-only escapes non-ASCII as `\u{XXXX}` both ways |
 | `--goldberg PORT`, `--no-goldberg` | for a program that links `asset_live`: the running goldberg watch to reload from, on this port; or none this run (they set `KV_GOLDBERG`) |
 | `--idle-margin-ms N`, `--no-idle` | the slack kept back from the Work cycle (1.5 ms); one Work cycle a frame and no more |
 | `--capacity KTABLE=N` (repeatable) | a ktable's capacity over the game's, by its full name (`arcfire.bullet=131072`) |

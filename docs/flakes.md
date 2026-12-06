@@ -33,22 +33,9 @@ machine far more than any one suite does.
   A guess, not a finding: the reload and font tests wait about two seconds for an asset
   to settle, and a loaded machine could miss that.
 - **`goldberg_tests`' `berg cli` test**, linux-ship, Nov 24. Passed on rerun
-  ([Engine Slice 12](PRDs/Engine-Slice-12-PRD.md)).
+  ([Engine Slice 12](PRDs/Engine-Slice-12-PRD.md)). Its port was random then, and a
+  random port could collide with a socket in TIME-WAIT, so this may have been that.
+  Since Dec 5 the tests take a port the OS picks. If it is not seen again, remove it.
 - **`platform_tests`' `io tasks`** on windows-debug, Nov 24, during a full run. Its
   `free()` must return within a second. Passed on rerun
   ([Engine Slice 12](PRDs/Engine-Slice-12-PRD.md)).
-
-## Explained, not fixed
-
-- **A random test port inside Linux's range for outgoing ports.** Two tests pick their
-  listening port at random from a range that overlaps the ports Linux hands out for
-  outgoing connections:
-  - `cli`'s TCP test uses 42,000 to 62,000;
-  - `goldberg`'s `watch` test uses 41,000 to 61,000.
-
-  After the network suites, tens of thousands of sockets sit in TIME-WAIT (14,709 and
-  34,108 were counted), and the port the test picked can be one of them. Each passes alone,
-  or once those sockets have gone. Seen on Dec 5 at linux-dev and linux-ship
-  ([Net Slice 4](PRDs/Net-Slice-4-PRD.md), milestones 2 to 5), and earlier as an
-  unexplained `goldberg` `watch` failure ([Krome Slice 7](PRDs/Krome-Slice-7-PRD.md)). The
-  fix is a port the OS picks (bind to 0), or a range below 32,768.

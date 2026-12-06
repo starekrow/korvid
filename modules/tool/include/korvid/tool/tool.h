@@ -31,7 +31,9 @@
 // Engine flags come before the command; the scan stops at the first word not starting
 // with "--", so the command's own words (a "--", a "-n") reach it untouched: --threads N, --verbose (INFO lines; a tool logs
 // warnings and errors only by default), --max-ticks N (stop with 2 if not finished).
-// --cli-port N opens the CLI's listener on loopback for the length of the run.
+// --cli-port N opens the CLI's listener on loopback for the length of the run. With 0 the
+// OS picks a free port, and the tool says which on stderr before the command runs
+// ("<name>: cli on port N"): what a test that starts a tool should ask for.
 // --profile FILE writes the engine's profiler's trace of the run (Chrome's JSON events, as
 // the frame loop's), a tick a frame; --prof-report prints every zone's total over the run,
 // wall and CPU, on stderr at the end. Dev builds only: the profiler is compiled out of ship.

@@ -63,7 +63,8 @@ solved again, and only what got a different answer is cooked); the project's
 `goldberg.berg`; a converter's script. A rule file that stops parsing is reported with
 its line and keeps its last good version in force. While it runs it takes commands on
 stdin, and on a TCP port with `--cli-port N` (loopback; one line in, lines out, then
-`ok` or `err: why`):
+`ok` or `err: why`). `--cli-port 0` takes a free port and says which on stderr
+(`goldberg: cli on port N`):
 
 | Command | Answer |
 |---|---|
