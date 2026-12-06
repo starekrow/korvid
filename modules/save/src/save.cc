@@ -267,6 +267,7 @@ void save_json(SaveWriter& w, const JsonDoc& doc, const JsonValue& v) {
         MemScope scope;
         usize n = base64_encoded_len(v.len());
         char* text = (char*)alloc_in(mem_scratch(), n + 1, 1);
+        if (!text) { w.failed = true; w.null_value(); return; } // finish() then refuses the save
         base64_encode(v.bytes(), v.len(), text);
         w.string_value(text, (u32)n);
         return;
