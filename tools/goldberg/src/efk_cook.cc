@@ -947,10 +947,14 @@ i32 cook_efk(const char* in, const char* asset, const char* out_dir, const CookO
         // Read back as particle3 will read it: a writer's mistake fails the cook, not the game.
         EokView v;
         const char* why = nullptr;
-        u8* copy = (u8*)alloc_in(mem_general(), out.len, 16);
-        memcpy(copy, out.data, out.len);
-        bool ok = eok_read(copy, out.len, &v, &why);
-        free_in(mem_general(), copy, out.len);
+        u8* copy = (u8*)alloc_in(mem_general(), out.len ? out.len : 16, 16);
+        bool ok = copy != nullptr;
+        if (!ok) why = "no memory to read it back";
+        else {
+            memcpy(copy, out.data, out.len);
+            ok = eok_read(copy, out.len, &v, &why);
+            free_in(mem_general(), copy, out.len ? out.len : 16);
+        }
         char path[900];
         format(path, sizeof path, "%s/%s.eok", out_dir, c.stem.c_str());
         if (!ok) { efk_say(o, "the .eok written does not read: %s", why); rc = 1; }

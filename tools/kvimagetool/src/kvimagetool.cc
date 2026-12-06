@@ -264,8 +264,13 @@ void write_png(Engine& e, PictureState& s, const char* name, const u8* rgb, u32 
 bool compare_flip(Engine& e, PictureState& s, const Pic& a, const Pic& b) {
     usize n = (usize)a.width * a.height;
     f32* map = s.out.empty() ? nullptr : (f32*)alloc_in(s.general, n * 4);
+    if (!s.out.empty() && !map) KV_WARN("kvimagetool", "%s: no memory for its error map; not written", a.name.c_str());
     FlipResult r;
-    flip_measure(s.general, b.rgb, a.rgb, a.width, a.height, s.ppd, &r, map);
+    if (!flip_measure(s.general, b.rgb, a.rgb, a.width, a.height, s.ppd, &r, map)) {
+        say("FAIL %-28s FLIP: no memory to measure it", a.name.c_str());
+        free_in(s.general, map, n * 4);
+        return false;
+    }
     bool ok = r.mean <= s.max_mean && r.p99 <= s.max_p99 && r.p999 <= s.max_p999;
     say("%s %-28s FLIP mean %.4f, p99 %.4f, p99.9 %.4f, max %.4f (limits %.3f, %.3f, %.3f)", ok ? "ok  " : "FAIL", a.name.c_str(), r.mean, r.p99, r.p999,
         r.max, s.max_mean, s.max_p99, s.max_p999);

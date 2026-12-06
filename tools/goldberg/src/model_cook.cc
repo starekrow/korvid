@@ -67,6 +67,7 @@ void safe_name(const char* in, LocalPath& out) {
 // not the game. The bytes are copied to 16-aligned memory, as a loaded file is.
 bool check_back(const Array<u8>& bytes, bool model, const char** why) {
     u8* p = (u8*)alloc_in(mem_general(), bytes.len ? bytes.len : 16, 16);
+    if (!p) { *why = "no memory to read it back"; return false; }
     memcpy(p, bytes.data, bytes.len);
     bool ok;
     if (model) { MokView v; ok = mok_read(p, bytes.len, &v, why); }
@@ -1147,11 +1148,14 @@ bool lok_write(LokWriter& lw, const char* out_dir, const char* stem, const CookO
     out.alloc = mem_general();
     lw.write(out);
     u8* copy = (u8*)alloc_in(mem_general(), out.len ? out.len : 16, 16);
-    memcpy(copy, out.data, out.len);
     LokView v;
-    const char* why = nullptr;
-    bool ok = lok_read(copy, out.len, &v, &why);
-    free_in(mem_general(), copy, out.len ? out.len : 16);
+    const char* why = "no memory to read it back";
+    bool ok = copy != nullptr;
+    if (ok) {
+        memcpy(copy, out.data, out.len);
+        ok = lok_read(copy, out.len, &v, &why);
+        free_in(mem_general(), copy, out.len ? out.len : 16);
+    }
     if (!ok) { sayf(o, "the cook made a .lok its reader refuses (%s)", why); out.free(); return false; }
     char path[800];
     format(path, sizeof path, "%s/%s.lok", out_dir, stem);
@@ -1585,7 +1589,7 @@ i32 cook_blend(const char* in, const char* asset, const char* out_dir, const cha
         bool live = p.running();
         i32 a = p.read_out(buf, sizeof buf);
         i32 b = p.read_err(buf, sizeof buf);
-        if (b > 0) { memcpy(err.push_n((u32)b), buf, (usize)b); if (err.len > 8000) { memmove(err.data, err.data + err.len - 4000, 4000); err.len = 4000; } }
+        if (b > 0) { memcpy(err.push_n(b), buf, (usize)b); if (err.len > 8000) { memmove(err.data, err.data + err.len - 4000, 4000); err.len = 4000; } }
         if (!live && a < 0 && b < 0) break;
         if (a <= 0 && b <= 0) p.wait(0.05);
     }
@@ -1617,7 +1621,7 @@ bool cook_image_rgba(const u8* data, usize size, const char* what, u32* w, u32* 
     PngImage img;
     if (!decode_image(data, size, what, img, o)) return false;
     usize n = (usize)img.width * img.height * 4;
-    memcpy(out.push_n((u32)n), img.rgba, n);
+    memcpy(out.push_n(n), img.rgba, n);
     *w = img.width;
     *h = img.height;
     free_in(mem_general(), img.rgba, n);

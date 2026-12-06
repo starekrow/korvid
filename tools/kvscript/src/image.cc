@@ -87,13 +87,15 @@ struct Coeffs {
     i32* bounds = nullptr; // 2 per output: first, count
     i32* k = nullptr;      // ksize per output
 };
-void coeffs(i32 in_size, i32 out_size, const Filter& f, Coeffs* c, Allocator* a) {
+// False when the allocator refuses its tables: free_coeffs gives back what was had.
+bool coeffs(i32 in_size, i32 out_size, const Filter& f, Coeffs* c, Allocator* a) {
     f64 scale = (f64)in_size / out_size, filterscale = scale < 1.0 ? 1.0 : scale;
     f64 support = f.support * filterscale;
     c->ksize = (i32)kv::ceil(support) * 2 + 1;
     c->bounds = (i32*)a->alloc(a, sizeof(i32) * 2 * (usize)out_size, 8);
     c->k = (i32*)a->alloc(a, sizeof(i32) * (usize)c->ksize * (usize)out_size, 8);
     f64* kd = (f64*)a->alloc(a, sizeof(f64) * (usize)c->ksize, 8);
+    if (!c->bounds || !c->k || !kd) { free_in(a, kd, sizeof(f64) * (usize)c->ksize); return false; }
     for (i32 xx = 0; xx < out_size; ++xx) {
         f64 center = (xx + 0.5) * scale, ww = 0.0, ss = 1.0 / filterscale;
         i32 xmin = (i32)(center - support + 0.5);
@@ -115,6 +117,7 @@ void coeffs(i32 in_size, i32 out_size, const Filter& f, Coeffs* c, Allocator* a)
         c->bounds[xx * 2 + 1] = xmax;
     }
     a->free(a, kd, sizeof(f64) * (usize)c->ksize);
+    return true;
 }
 u8 clip8(i64 v) {
     if (v >= (1ll << kPrecisionBits << 8)) return 255;
@@ -147,8 +150,8 @@ void pass_y(const u8* in, i32 iw, u8* out, i32 oh, const Coeffs& c) {
     }
 }
 void free_coeffs(Coeffs& c, i32 out_size, Allocator* a) {
-    a->free(a, c.bounds, sizeof(i32) * 2 * (usize)out_size);
-    a->free(a, c.k, sizeof(i32) * (usize)c.ksize * (usize)out_size);
+    free_in(a, c.bounds, sizeof(i32) * 2 * (usize)out_size);
+    free_in(a, c.k, sizeof(i32) * (usize)c.ksize * (usize)out_size);
 }
 
 bool filter_named(const char* name, Filter* f) {
@@ -487,8 +490,11 @@ int l_resize(lua_State* L) {
     Image* o = push_image(L, w, h);
     Allocator* a = mem_general();
     Coeffs cx, cy;
-    coeffs(m->w, w, f, &cx, a);
-    coeffs(m->h, h, f, &cy, a);
+    if (!coeffs(m->w, w, f, &cx, a) || !coeffs(m->h, h, f, &cy, a)) {
+        free_coeffs(cx, w, a);
+        free_coeffs(cy, h, a);
+        return luaL_error(L, "image: no memory to resize to %dx%d", w, h);
+    }
     pass_x(image_px(src), m->w, m->h, image_px(mid), w, cx);
     pass_y(image_px(mid), w, image_px(o), h, cy);
     free_coeffs(cx, w, a);

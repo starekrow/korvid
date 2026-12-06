@@ -121,17 +121,24 @@ void separable(const f32* src, f32* dst, f32* tmp, u32 w, u32 h, const f32* k, i
 struct Csf { f32 a1, b1, a2, b2; };
 const Csf k_csf[3] = {{1.0f, 0.0047f, 0.0f, 1e-5f}, {1.0f, 0.0053f, 0.0f, 1e-5f}, {34.1f, 0.04f, 13.5f, 0.025f}};
 
-// A picture's three channels, filtered: YCxCz in, YCxCz out.
-void csf_filter(Allocator* a, const f32* in[3], f32* out[3], u32 w, u32 h, f32 ppd) {
+// A picture's three channels, filtered: YCxCz in, YCxCz out. False when the allocator refuses.
+bool csf_filter(Allocator* a, const f32* in[3], f32* out[3], u32 w, u32 h, f32 ppd) {
     usize n = (usize)w * h;
     f32* tmp = (f32*)alloc_in(a, n * 4);
     f32* part = (f32*)alloc_in(a, n * 4);
-    for (u32 c = 0; c < 3; ++c) {
+    bool ok = tmp && part;
+    for (u32 c = 0; ok && c < 3; ++c) {
         const Csf& f = k_csf[c];
         f32 bmax = f.b1 > f.b2 ? f.b1 : f.b2;
         i32 radius = (i32)ceil(3.0f * sqrt(bmax / (2.0f * kPi * kPi)) * ppd);
         f32* k1 = (f32*)alloc_in(a, (usize)(2 * radius + 1) * 4);
         f32* k2 = (f32*)alloc_in(a, (usize)(2 * radius + 1) * 4);
+        if (!k1 || !k2) {
+            free_in(a, k1, (usize)(2 * radius + 1) * 4);
+            free_in(a, k2, (usize)(2 * radius + 1) * 4);
+            ok = false;
+            break;
+        }
         gauss_1d(k1, radius, ppd, f.b1);
         gauss_1d(k2, radius, ppd, f.b2);
         f32 s1 = 0.0f, s2 = 0.0f;
@@ -149,16 +156,19 @@ void csf_filter(Allocator* a, const f32* in[3], f32* out[3], u32 w, u32 h, f32 p
     }
     free_in(a, tmp, n * 4);
     free_in(a, part, n * 4);
+    return ok;
 }
 
-// The feature detectors on luminance: edge and point magnitudes per pixel.
-void features(Allocator* a, const f32* lum, f32* edge, f32* point, u32 w, u32 h, f32 ppd) {
+// The feature detectors on luminance: edge and point magnitudes per pixel. False when the
+// allocator refuses.
+bool features(Allocator* a, const f32* lum, f32* edge, f32* point, u32 w, u32 h, f32 ppd) {
     f32 sigma = 0.5f * 0.082f * ppd;
     i32 radius = (i32)ceil(3.0f * sigma);
     u32 side = (u32)(2 * radius + 1);
     usize kn = (usize)side * side;
     f32* ke = (f32*)alloc_in(a, kn * 4); // x-direction edge kernel
     f32* kp = (f32*)alloc_in(a, kn * 4); // x-direction point kernel
+    if (!ke || !kp) { free_in(a, ke, kn * 4); free_in(a, kp, kn * 4); return false; }
     f32 pe = 0.0f, ne = 0.0f, pp = 0.0f, np = 0.0f;
     for (i32 y = -radius; y <= radius; ++y)
         for (i32 x = -radius; x <= radius; ++x) {
@@ -196,6 +206,7 @@ void features(Allocator* a, const f32* lum, f32* edge, f32* point, u32 w, u32 h,
         }
     free_in(a, ke, kn * 4);
     free_in(a, kp, kn * 4);
+    return true;
 }
 
 void sort_floats(f32* v, usize n) {
@@ -224,12 +235,37 @@ bool flip_measure(Allocator* a, const u8* ref, const u8* test, u32 w, u32 h, f32
     f32 wt[3];
     white(wt);
     // Both pictures in YCxCz, and their luminance (Y / Yn) for the features.
-    f32* chan[2][3];
-    f32* filt[2][3];
-    f32* lum[2];
+    // Every picture-sized buffer had first: one refused, all are given back.
+    f32* chan[2][3] = {};
+    f32* filt[2][3] = {};
+    f32* lum[2] = {};
+    f32* edge[2] = {};
+    f32* point[2] = {};
+    f32* err = nullptr;
+    auto free_all = [&] {
+        for (u32 p = 0; p < 2; ++p) {
+            for (u32 c = 0; c < 3; ++c) { free_in(a, chan[p][c], n * 4); free_in(a, filt[p][c], n * 4); }
+            free_in(a, lum[p], n * 4);
+            free_in(a, edge[p], n * 4);
+            free_in(a, point[p], n * 4);
+        }
+        free_in(a, err, n * 4);
+    };
+    bool had = true;
     for (u32 p = 0; p < 2; ++p) {
-        for (u32 c = 0; c < 3; ++c) { chan[p][c] = (f32*)alloc_in(a, n * 4); filt[p][c] = (f32*)alloc_in(a, n * 4); }
+        for (u32 c = 0; c < 3; ++c) {
+            chan[p][c] = (f32*)alloc_in(a, n * 4);
+            filt[p][c] = (f32*)alloc_in(a, n * 4);
+            had = had && chan[p][c] && filt[p][c];
+        }
         lum[p] = (f32*)alloc_in(a, n * 4);
+        edge[p] = (f32*)alloc_in(a, n * 4);
+        point[p] = (f32*)alloc_in(a, n * 4);
+        had = had && lum[p] && edge[p] && point[p];
+    }
+    err = (f32*)alloc_in(a, n * 4);
+    if (!had || !err) { free_all(); return false; }
+    for (u32 p = 0; p < 2; ++p) {
         const u8* src = p ? test : ref;
         for (usize i = 0; i < n; ++i) {
             f32 rgb[3] = {srgb_to_linear(src[i * 3] / 255.0f), srgb_to_linear(src[i * 3 + 1] / 255.0f), srgb_to_linear(src[i * 3 + 2] / 255.0f)};
@@ -240,7 +276,7 @@ bool flip_measure(Allocator* a, const u8* ref, const u8* test, u32 w, u32 h, f32
             lum[p][i] = (y[0] + 16.0f) / 116.0f;
         }
         const f32* in[3] = {chan[p][0], chan[p][1], chan[p][2]};
-        csf_filter(a, in, filt[p], w, h, ppd);
+        if (!csf_filter(a, in, filt[p], w, h, ppd)) { free_all(); return false; }
     }
     // The largest color distance: green against blue.
     f32 g[3] = {0, 1, 0}, b[3] = {0, 0, 1}, lg[3], lb[3];
@@ -248,14 +284,8 @@ bool flip_measure(Allocator* a, const u8* ref, const u8* test, u32 w, u32 h, f32
     hunt_lab(b, wt, lb);
     const f32 qc = 0.7f, pc = 0.4f, pt = 0.95f;
     f32 cmax = pow(hyab(lg, lb), qc);
-    f32* edge[2];
-    f32* point[2];
-    for (u32 p = 0; p < 2; ++p) {
-        edge[p] = (f32*)alloc_in(a, n * 4);
-        point[p] = (f32*)alloc_in(a, n * 4);
-        features(a, lum[p], edge[p], point[p], w, h, ppd);
-    }
-    f32* err = (f32*)alloc_in(a, n * 4);
+    for (u32 p = 0; p < 2; ++p)
+        if (!features(a, lum[p], edge[p], point[p], w, h, ppd)) { free_all(); return false; }
     f64 sum = 0.0;
     for (usize i = 0; i < n; ++i) {
         f32 lab[2][3];
@@ -281,13 +311,7 @@ bool flip_measure(Allocator* a, const u8* ref, const u8* test, u32 w, u32 h, f32
     out->p99 = err[i99];
     out->p999 = err[i999];
     out->max = err[n - 1];
-    for (u32 p = 0; p < 2; ++p) {
-        for (u32 c = 0; c < 3; ++c) { free_in(a, chan[p][c], n * 4); free_in(a, filt[p][c], n * 4); }
-        free_in(a, lum[p], n * 4);
-        free_in(a, edge[p], n * 4);
-        free_in(a, point[p], n * 4);
-    }
-    free_in(a, err, n * 4);
+    free_all();
     return true;
 }
 

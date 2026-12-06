@@ -494,6 +494,7 @@ i32 hash_task(void* arg, const IoTaskCtl&) {
         sha256(bytes.data, bytes.size, r.hash);
         r.size = bytes.size;
         r.text = (char*)mem_alloc(bytes.size + 1);
+        if (!r.text) { bytes.free(); r.ok = false; return 0; }
         memcpy(r.text, bytes.data, bytes.size);
         r.text[bytes.size] = 0;
         r.text_len = (u32)bytes.size;
@@ -794,7 +795,7 @@ void drain(Proc& pr) {
     for (;;) {
         i32 r = pr.p.read_err(buf, sizeof buf);
         if (r <= 0) break;
-        memcpy(pr.err.push_n((u32)r), buf, (usize)r);
+        memcpy(pr.err.push_n(r), buf, (usize)r);
         if (pr.err.len > 8192) { memmove(pr.err.data, pr.err.data + pr.err.len - 4096, 4096); pr.err.len = 4096; }
     }
 }
@@ -921,7 +922,7 @@ i32 run_model_cook(Proc& pr, const Array<const char*>& argv, const Array<const c
         Proc& p = *(Proc*)u;
         char line[700];
         i32 n = format(line, sizeof line, "goldberg:use-file %s\n", asset_path);
-        if (n > 0) memcpy(p.err.push_n((u32)n), line, (usize)n);
+        if (n > 0) memcpy(p.err.push_n(n), line, (usize)n);
     };
     auto meta = [&](const char* key) -> const char* {
         usize kl = strlen(key);
@@ -1069,7 +1070,7 @@ i32 run_task(void* arg, const IoTaskCtl& ctl) {
             usize n = strlen(argv[i]);
             if (i) line.push(' ');
             line.push('"');
-            memcpy(line.push_n((u32)n), argv[i], n);
+            memcpy(line.push_n(n), argv[i], n);
             line.push('"');
         }
         line.push(0);
@@ -1466,7 +1467,7 @@ int host_run(lua_State* L) {
                 usize len = 0;
                 const char* w = lua_type(L, -1) == LUA_TSTRING ? lua_tolstring(L, -1, &len) : nullptr;
                 if (!w) return fail("argv and env are lists of strings");
-                memcpy(pr->words.push_n((u32)len + 1), w, len + 1);
+                memcpy(pr->words.push_n(len + 1), w, len + 1);
                 if (pass) ++pr->envc; else ++pr->argc;
                 lua_pop(L, 1);
             }
@@ -1487,8 +1488,8 @@ int host_run(lua_State* L) {
         for (const Root& r : s.roots) {
             if (!r.name[0]) continue;
             usize a = strlen(r.name) + 1, b = r.dir.len() + 1;
-            memcpy(pr->roots_text.push_n((u32)a), r.name, a);
-            memcpy(pr->roots_text.push_n((u32)b), r.dir.c_str(), b);
+            memcpy(pr->roots_text.push_n(a), r.name, a);
+            memcpy(pr->roots_text.push_n(b), r.dir.c_str(), b);
         }
     }
     lua_pop(L, 1);

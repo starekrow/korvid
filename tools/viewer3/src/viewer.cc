@@ -181,7 +181,7 @@ void drain_watch(Viewer& v) {
     char buf[2048];
     for (u32 pass = 0; pass < 2; ++pass)
         for (i32 n; (n = pass ? v.watch.read_err(buf, sizeof buf) : v.watch.read_out(buf, sizeof buf)) > 0;)
-            memcpy(v.out_tail.push_n((u32)n), buf, (usize)n);
+            memcpy(v.out_tail.push_n(n), buf, (usize)n);
     u32 start = 0;
     for (u32 i = 0; i < v.out_tail.len; ++i) {
         if (v.out_tail[i] != '\n') continue;
@@ -229,7 +229,10 @@ void read_mok(Engine& e, Viewer& v, IoBytes& b) {
     // mok_read wants 16-aligned bytes.
     Array<u8> copy;
     copy.alloc = mem_general();
-    copy.reserve((u32)b.size + 16);
+    if (b.size > 0xFFFFFFF0u || !copy.reserve((u32)b.size + 16)) {
+        KV_WARN("viewer3", "%s: no memory for a copy of its %llu bytes", v.files[0].disk.c_str(), (unsigned long long)b.size);
+        return;
+    }
     u8* at = (u8*)(((usize)copy.data + 15) & ~(usize)15);
     memcpy(at, b.data, b.size);
     MokView m;
@@ -564,7 +567,7 @@ void tileset_write(Viewer& v) {
             va_start(ap, fmt);
             i32 n = vformat(line, sizeof line, fmt, ap);
             va_end(ap);
-            if (n > 0) memcpy(t.push_n((u32)n), line, (usize)n);
+            if (n > 0) memcpy(t.push_n(n), line, (usize)n);
         };
         add("{ \"type\": \"tileset\", \"name\": \"%s\", \"tiledversion\": \"1.10\", \"version\": \"1.10\",\n", v.src_stem.c_str());
         add("  \"tilewidth\": %u, \"tileheight\": %u, \"tilecount\": %u, \"columns\": %u, \"margin\": 0, \"spacing\": 0,\n", kTilePixels, kTilePixels, v.ts_count, kTileColumns);
