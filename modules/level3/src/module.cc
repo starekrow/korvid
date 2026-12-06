@@ -130,10 +130,11 @@ void advance(Engine& e, Level3State& s, Handle h, Level3Record& m) {
             return;
         }
         u8* bytes = (u8*)alloc_in(s.general, b->size + 16, 16);
+        m.seen = seen;
+        if (!bytes) { fail(e, h, m, AssetError::Read, "no memory for a copy of its bytes"); return; }
         memcpy(bytes, b->data, b->size);
         LokView v;
         const char* why = nullptr;
-        m.seen = seen;
         if (!lok_read(bytes, b->size, &v, &why)) {
             free_in(s.general, bytes, b->size + 16);
             fail(e, h, m, AssetError::Parse, why);

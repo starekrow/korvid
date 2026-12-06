@@ -109,6 +109,7 @@ void advance(Engine& e, Nav3State& s, Handle h, Nav3Record& m) {
     if (seen == m.seen) return;
     m.seen = seen;
     u8* bytes = (u8*)alloc_in(s.general, b->size + 16, 16);
+    if (!bytes) { fail(e, h, m, AssetError::Read, "no memory for a copy of its bytes"); return; }
     memcpy(bytes, b->data, b->size);
     NokView v;
     const char* why = nullptr;

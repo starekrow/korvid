@@ -116,6 +116,11 @@ void advance(Engine& e, Model3State_& s, Handle h, Model3Record& m) {
     // The bytes 16-aligned for the reader, then its textures asked for.
     Allocator* a = s.general;
     u8* bytes = (u8*)alloc_in(a, b->size + 16, 16);
+    if (!bytes) {
+        m.seen = seen;
+        fail(e, s, h, m, AssetError::Read, "no memory for a copy of its bytes");
+        return;
+    }
     memcpy(bytes, b->data, b->size);
     MokView v;
     const char* why = nullptr;

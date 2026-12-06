@@ -111,8 +111,9 @@ bool model3_build(Renderer* r, const u8* bytes, usize size, Model3ReadFn read, v
         // A .ktex read where its bytes are may not be aligned for the level table: copied.
         if (r && read && read(user, v.str(path), &data, &n)) {
             u8* copy = (u8*)alloc_in(a, n ? n : 16, 16);
-            memcpy(copy, data, n);
-            if (ktex_read(copy, n, &kv, &kwhy)) {
+            if (copy) memcpy(copy, data, n);
+            else kwhy = "no memory for a copy of its bytes";
+            if (copy && ktex_read(copy, n, &kv, &kwhy)) {
                 TextureDesc d;
                 d.name = v.str(path);
                 d.format = kv.format == KtexFormat::RGBA8_SRGB ? TextureFormat::RGBA8_SRGB : TextureFormat::RGBA8_UNORM;
@@ -124,7 +125,7 @@ bool model3_build(Renderer* r, const u8* bytes, usize size, Model3ReadFn read, v
             } else {
                 KV_WARN("model3", "texture '%s': %s; its map draws white", v.str(path), kwhy);
             }
-            free_in(a, copy, n ? n : 16);
+            if (copy) free_in(a, copy, n ? n : 16);
         } else if (r) {
             KV_WARN("model3", "texture '%s' would not read; its map draws white", v.str(path));
         }

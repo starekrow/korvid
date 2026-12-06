@@ -130,6 +130,11 @@ void advance(Engine& e, ModuleState& s, EffectRec& r) {
     if ((r.ready || r.failed) && seen == r.seen) return;
     // Its textures, asked for first.
     u8* bytes = (u8*)alloc_in(s.alloc, b->size ? b->size : 16, 16);
+    if (!bytes) {
+        r.seen = seen;
+        fail(r, "no memory for a copy of its bytes");
+        return;
+    }
     memcpy(bytes, b->data, b->size);
     EokView v;
     const char* why = nullptr;

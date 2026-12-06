@@ -244,11 +244,11 @@ namespace {
 Handle texture_of(Renderer* r, const char* path, const u8* data, usize size, Allocator* a) {
     // Read where its bytes are, the level table may not be aligned: copied.
     u8* copy = (u8*)alloc_in(a, size ? size : 16, 16);
-    memcpy(copy, data, size);
     KtexView kv;
-    const char* why = nullptr;
+    const char* why = "no memory for a copy of its bytes";
     Handle h;
-    if (ktex_read(copy, size, &kv, &why)) {
+    if (copy) memcpy(copy, data, size);
+    if (copy && ktex_read(copy, size, &kv, &why)) {
         TextureDesc d;
         d.name = path;
         d.format = kv.format == KtexFormat::RGBA8_SRGB ? TextureFormat::RGBA8_SRGB : TextureFormat::RGBA8_UNORM;
@@ -259,7 +259,7 @@ Handle texture_of(Renderer* r, const char* path, const u8* data, usize size, All
     } else {
         KV_WARN("particle3", "texture '%s': %s; its emitter draws white squares", path, why);
     }
-    free_in(a, copy, size ? size : 16);
+    if (copy) free_in(a, copy, size ? size : 16);
     return h;
 }
 
@@ -277,6 +277,7 @@ bool particle3_effect_from_eok(ParticleEffect3& out, Renderer* r, const u8* eok,
                                Allocator* alloc, const char** why) {
     // The bytes 4-aligned for the reader.
     u8* bytes = (u8*)alloc_in(alloc, size ? size : 16, 16);
+    if (!bytes) { if (why) *why = "no memory for a copy of its bytes"; return false; }
     memcpy(bytes, eok, size);
     EokView v;
     if (!eok_read(bytes, size, &v, why)) { free_in(alloc, bytes, size ? size : 16); return false; }
