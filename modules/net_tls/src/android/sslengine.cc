@@ -224,7 +224,8 @@ bool cache(JNIEnv* e) {
     J j{};
 #define X(name, path) \
     if (jclass c = e->FindClass(path)) { j.name = (jclass)e->NewGlobalRef(c); e->DeleteLocalRef(c); } \
-    else { e->ExceptionClear(); KV_WARN("net_tls", "the Java VM has no %s: TLS cannot be done", path); return false; }
+    else { e->ExceptionClear(); KV_WARN("net_tls", "the Java VM has no %s: TLS cannot be done", path); return false; } \
+    if (!j.name) { e->ExceptionClear(); KV_WARN("net_tls", "no memory in the Java VM to hold %s: TLS cannot be done", path); return false; }
     KV_JCLASSES(X)
 #undef X
 #define X(cls, field, is_static, name, sig) \
@@ -459,8 +460,8 @@ jobjectArray identity_of(JNIEnv* e, const NetIdentity& id, i32* err) {
 }
 
 // "kv/2,kv/1" as a String[]. False for a name past 255 bytes or the list past 255 (ALPN's
-// wire form, as OpenSSL's backend counts it).
-bool alpn_list(JNIEnv* e, const char* list, jobjectArray* out) {
+// wire form, as OpenSSL's backend counts it), or with *err for a Java heap that refused.
+bool alpn_list(JNIEnv* e, const char* list, jobjectArray* out, i32* err) {
     *out = nullptr;
     char names[16][256];
     u32 count = 0, wire = 0;
@@ -473,18 +474,21 @@ bool alpn_list(JNIEnv* e, const char* list, jobjectArray* out) {
     }
     if (!count) return true;
     jobjectArray a = e->NewObjectArray((jsize)count, g_j.String, nullptr);
-    for (u32 i = 0; i < count; ++i) {
+    for (u32 i = 0; a && i < count; ++i) {
         jstring s = jstr(e, names[i]);
+        if (!s) { a = nullptr; break; } // OutOfMemoryError pending: no JNI call but caught's
         e->SetObjectArrayElement(a, (jsize)i, s);
         e->DeleteLocalRef(s);
     }
+    if (!a) { caught(e); *err = Err::NoMemory; return false; }
     *out = a;
     return true;
 }
 
 void* ctx_build(JNIEnv* e, const NetTls& tls, bool server, i32* err) {
     jobjectArray alpn = nullptr;
-    if (tls.alpn && !alpn_list(e, tls.alpn, &alpn)) {
+    if (tls.alpn && !alpn_list(e, tls.alpn, &alpn, err)) {
+        if (*err) return nullptr; // the Java heap's
         KV_WARN("net_tls", "NetTls::alpn \"%s\": a name past 255 bytes, or the list past 255", tls.alpn);
         *err = Err::Invalid;
         return nullptr;
@@ -537,10 +541,19 @@ void* ctx_build(JNIEnv* e, const NetTls& tls, bool server, i32* err) {
         *err = Err::NoTls;
         return nullptr;
     }
-    Ctx* c = new (mem_alloc(sizeof(Ctx))) Ctx{};
+    Ctx* c = mem_new<Ctx>();
+    if (!c) { *err = Err::NoMemory; return nullptr; }
     c->ssl = e->NewGlobalRef(ssl);
-    c->tm = tm ? e->NewGlobalRef(tm) : nullptr;
-    c->alpn = alpn ? (jobjectArray)e->NewGlobalRef(alpn) : nullptr;
+    c->tm = tm && c->ssl ? e->NewGlobalRef(tm) : nullptr;
+    c->alpn = alpn && c->ssl && (!tm || c->tm) ? (jobjectArray)e->NewGlobalRef(alpn) : nullptr;
+    if (!c->ssl || (tm && !c->tm) || (alpn && !c->alpn)) {
+        caught(e);
+        jobject refs[] = {c->ssl, c->tm, c->alpn};
+        for (jobject r : refs) if (r) e->DeleteGlobalRef(r);
+        mem_free(c);
+        *err = Err::NoMemory;
+        return nullptr;
+    }
     c->server = server;
     c->require_peer = tls.require_peer;
     c->pins = tls.pins;
@@ -637,8 +650,16 @@ void* begin_on(JNIEnv* e, Ctx& c, const char* name, const NetAddr& peer, bool se
     }
     e->CallVoidMethod(engine, g_j.eng_client_mode, (jboolean)!server);
     jobjectArray protos = e->NewObjectArray(2, g_j.String, nullptr);
-    e->SetObjectArrayElement(protos, 0, jstr(e, "TLSv1.2")); // 1.2 the floor; nothing lowers it
-    e->SetObjectArrayElement(protos, 1, jstr(e, "TLSv1.3"));
+    jstring v12 = protos ? jstr(e, "TLSv1.2") : nullptr; // 1.2 the floor; nothing lowers it
+    jstring v13 = v12 ? jstr(e, "TLSv1.3") : nullptr;
+    if (!v13) {
+        caught(e);
+        KV_WARN("net_tls", "TLS %s %s: no memory in the Java heap", server ? "from" : "to", name ? name : addr);
+        *err = Err::NoMemory;
+        return nullptr;
+    }
+    e->SetObjectArrayElement(protos, 0, v12);
+    e->SetObjectArrayElement(protos, 1, v13);
     e->CallVoidMethod(engine, g_j.eng_protocols, protos);
     jobject params = e->CallObjectMethod(engine, g_j.eng_params_get);
     if (params && !server) e->CallVoidMethod(params, g_j.par_ident, jstr(e, "HTTPS"));
@@ -656,7 +677,8 @@ void* begin_on(JNIEnv* e, Ctx& c, const char* name, const NetAddr& peer, bool se
     u32 in_cap = 2 * (u32)packet, out_cap = (u32)packet, app_cap = (u32)app;
     u8* mem = (u8*)mem_alloc(in_cap + out_cap + app_cap + kSrc);
     if (!mem) { *err = Err::NoMemory; return nullptr; }
-    Session* s = new (mem_alloc(sizeof(Session))) Session{};
+    Session* s = mem_new<Session>();
+    if (!s) { mem_free(mem); *err = Err::NoMemory; return nullptr; }
     s->ctx = &c;
     s->server = server;
     s->in = mem;
@@ -668,11 +690,20 @@ void* begin_on(JNIEnv* e, Ctx& c, const char* name, const NetAddr& peer, bool se
     s->src = s->app + app_cap;
     format(s->host, sizeof s->host, "%s", host);
     format(s->who, sizeof s->who, "%s", name ? name : addr);
-    s->engine = e->NewGlobalRef(engine);
-    s->bin = e->NewGlobalRef(e->NewDirectByteBuffer(s->in, in_cap));
-    s->bout = e->NewGlobalRef(e->NewDirectByteBuffer(s->out, out_cap));
-    s->bapp = e->NewGlobalRef(e->NewDirectByteBuffer(s->app, app_cap));
-    s->bsrc = e->NewGlobalRef(e->NewDirectByteBuffer(s->src, kSrc));
+    // Each only after the last was had: a refusal leaves an OutOfMemoryError pending, and
+    // nothing but caught may run with one.
+    auto global = [&](jobject o) -> jobject { return o ? e->NewGlobalRef(o) : nullptr; };
+    s->engine = global(engine);
+    s->bin = s->engine ? global(e->NewDirectByteBuffer(s->in, in_cap)) : nullptr;
+    s->bout = s->bin ? global(e->NewDirectByteBuffer(s->out, out_cap)) : nullptr;
+    s->bapp = s->bout ? global(e->NewDirectByteBuffer(s->app, app_cap)) : nullptr;
+    s->bsrc = s->bapp ? global(e->NewDirectByteBuffer(s->src, kSrc)) : nullptr;
+    if (!s->bsrc) {
+        caught(e);
+        KV_WARN("net_tls", "TLS %s %s: no memory in the Java heap for its buffers", server ? "from" : "to", s->who);
+        *err = Err::NoMemory;
+        return s; // with *err: begin() ends it
+    }
     // A listener begins once the client's hello is read (hello); a client now.
     if (server) return s;
     e->CallVoidMethod(engine, g_j.eng_begin);
@@ -762,6 +793,11 @@ bool pinned(JNIEnv* e, Session& s) {
     jobject chain = nullptr; // a List of the verified chain, or null for the sent one
     if (!s.server && s.ctx->tm) {
         jobjectArray x509 = e->NewObjectArray(n, g_j.X509, nullptr);
+        if (!x509) { // no pin matches what was never checked
+            caught(e);
+            KV_INFO("net_tls", "TLS to %s: no memory in the Java heap to check the pins", s.who);
+            return false;
+        }
         for (jsize i = 0; i < n; ++i) e->SetObjectArrayElement(x509, i, e->GetObjectArrayElement(sent, i));
         jobject ext = e->NewObject(g_j.Ext, g_j.ext_new, s.ctx->tm);
         chain = ext ? e->CallObjectMethod(ext, g_j.ext_check, x509, jstr(e, "GENERIC"), jstr(e, s.host)) : nullptr;
@@ -778,6 +814,7 @@ bool pinned(JNIEnv* e, Session& s) {
         if (caught(e) || !der) continue;
         jsize len = e->GetArrayLength(der);
         jbyte* b = e->GetByteArrayElements(der, nullptr);
+        if (!b) { caught(e); continue; } // a key not looked at matches no pin
         u8 hash[32];
         sha256(b, (usize)len, hash);
         e->ReleaseByteArrayElements(der, b, JNI_ABORT);
@@ -921,7 +958,9 @@ i32 hello(JNIEnv* e, Session& s, bool* ready) {
         }
         if (chosen) {
             jobject params = e->CallObjectMethod(s.engine, g_j.eng_params_get);
-            jobjectArray one = e->NewObjectArray(1, g_j.String, jstr(e, chosen));
+            jstring js = jstr(e, chosen);
+            jobjectArray one = js ? e->NewObjectArray(1, g_j.String, js) : nullptr;
+            if (!one) { caught(e); return refuse(s, 0x50, "no memory in the Java heap for the protocol"); } // internal_error
             if (params) {
                 e->CallVoidMethod(params, g_j.par_alpn, one);
                 e->CallVoidMethod(s.engine, g_j.eng_params_set, params);
@@ -1094,8 +1133,10 @@ void info(void* p, NetConnInfo* out) {
         if (!caught(e) && der) {
             jsize len = e->GetArrayLength(der);
             jbyte* b = e->GetByteArrayElements(der, nullptr);
-            sha256(b, (usize)len, out->peer_sha256);
-            e->ReleaseByteArrayElements(der, b, JNI_ABORT);
+            if (b) {
+                sha256(b, (usize)len, out->peer_sha256);
+                e->ReleaseByteArrayElements(der, b, JNI_ABORT);
+            }
         }
     }
     caught(e);

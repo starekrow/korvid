@@ -264,7 +264,8 @@ void* ctx_make(const NetTls& tls, bool server, i32* err) {
         *err = Err::Invalid;
         return nullptr;
     }
-    Ctx* c = new (mem_alloc(sizeof(Ctx))) Ctx{};
+    Ctx* c = mem_new<Ctx>();
+    if (!c) { *err = Err::NoMemory; return nullptr; }
     atomic_add_fetch(&g_contexts, 1u, MO_RELAXED);
     SecInvalidateHandle(&c->cred);
     c->server = server;
@@ -373,7 +374,8 @@ bool out_put(Session& s, const void* p, u32 n) {
 
 void* begin(void* ctx, const char* name, const NetAddr& peer, bool server, i32* err) {
     Ctx& c = *(Ctx*)ctx;
-    Session* s = new (mem_alloc(sizeof(Session))) Session{};
+    Session* s = mem_new<Session>();
+    if (!s) { *err = Err::NoMemory; return nullptr; }
     SecInvalidateHandle(&s->h);
     s->ctx = &c;
     s->server = server;

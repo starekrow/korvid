@@ -259,6 +259,7 @@ bool system_roots(SSL_CTX* ctx) {
 bool add_roots(X509_STORE* store, Span<const u8> pem, i32* err) {
     const Ossl& o = g_ossl;
     BIO* b = o.BIO_new_mem_buf(pem.data, (int)pem.len);
+    if (!b) { *err = Err::NoMemory; return false; } // not "no certificate": there was no reading it
     u32 n = 0;
     for (;;) {
         X509* x = o.PEM_read_bio_X509(b, nullptr, nullptr, nullptr);
@@ -352,16 +353,21 @@ void* ctx_make(const NetTls& tls, bool server, i32* err) {
         // A client's certificate must chain to `roots`, and there must be one. Its name is
         // not checked: who it is is its fingerprint, the owner's to judge (NetConnInfo).
         X509_STORE* store = o.X509_STORE_new();
-        o.SSL_CTX_set_cert_store(ctx, store);
-        ok = add_roots(store, tls.roots, err);
+        if (store) {
+            o.SSL_CTX_set_cert_store(ctx, store);
+            ok = add_roots(store, tls.roots, err);
+        } else { ok = false; *err = Err::NoMemory; }
         o.SSL_CTX_set_verify(ctx, kSslVerifyPeer | kSslVerifyFailIfNoPeerCert, nullptr);
     }
     if (ok && !server && !check_nothing) {
         if (tls.trust == NetTrust::Only) {
             X509_STORE* store = o.X509_STORE_new();
-            o.SSL_CTX_set_cert_store(ctx, store); // the context's now
-            ok = tls.roots.len ? add_roots(store, tls.roots, err) : false;
-            if (!tls.roots.len) { KV_WARN("net_tls", "NetTrust::Only with no roots trusts nothing"); *err = Err::Invalid; }
+            if (!store) { ok = false; *err = Err::NoMemory; }
+            else {
+                o.SSL_CTX_set_cert_store(ctx, store); // the context's now
+                ok = tls.roots.len ? add_roots(store, tls.roots, err) : false;
+                if (!tls.roots.len) { KV_WARN("net_tls", "NetTrust::Only with no roots trusts nothing"); *err = Err::Invalid; }
+            }
         } else {
             ok = system_roots(ctx);
             if (ok && tls.trust == NetTrust::SystemAnd)
@@ -376,7 +382,12 @@ void* ctx_make(const NetTls& tls, bool server, i32* err) {
         o.SSL_CTX_free(ctx);
         return nullptr;
     }
-    Ctx* c = new (mem_alloc(sizeof(Ctx))) Ctx{};
+    Ctx* c = mem_new<Ctx>();
+    if (!c) {
+        o.SSL_CTX_free(ctx);
+        *err = Err::NoMemory;
+        return nullptr;
+    }
     c->ctx = ctx;
     c->server = server;
     c->check_nothing = check_nothing;
@@ -423,7 +434,12 @@ void* begin(void* ctx, const char* name, const NetAddr& peer, bool server, i32* 
         return nullptr;
     }
     o.SSL_set_bio(ssl, rb, wb); // the SSL's now
-    Session* s = new (mem_alloc(sizeof(Session))) Session{};
+    Session* s = mem_new<Session>();
+    if (!s) {
+        o.SSL_free(ssl); // and its BIOs
+        *err = Err::NoMemory;
+        return nullptr;
+    }
     s->ctx = &c;
     s->ssl = ssl;
     s->rb = rb;

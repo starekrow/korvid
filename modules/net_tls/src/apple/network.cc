@@ -309,6 +309,8 @@ i32 check_leaf(SecTrustRef t, const char* name, bool client_cert) {
 // Each PEM certificate in `pem`, as SecCertificateRef. Null with *err when there is none.
 CFArrayRef roots_of(Span<const u8> pem, i32* err) {
     CFMutableArrayRef out = CFArrayCreateMutable(nullptr, 0, &kCFTypeArrayCallBacks);
+    if (!out) { *err = Err::NoMemory; return nullptr; }
+    bool short_of_memory = false;
     const char* t = (const char*)pem.data;
     const char* end = t + pem.len;
     static const char kBegin[] = "-----BEGIN CERTIFICATE-----";
@@ -327,23 +329,32 @@ CFArrayRef roots_of(Span<const u8> pem, i32* err) {
         // The base64 without its line breaks.
         usize n = (usize)(e - body);
         char* text = (char*)mem_alloc(n + 1);
+        if (!text) { short_of_memory = true; break; }
         usize k = 0;
         for (const char* q = body; q < e; ++q) if (*q != '\r' && *q != '\n' && *q != ' ' && *q != '\t') text[k++] = *q;
         u8* der = (u8*)mem_alloc(base64_decoded_max(k) + 1);
+        if (!der) { mem_free(text); short_of_memory = true; break; }
         usize der_len = 0;
         bool ok = base64_decode(text, k, der, &der_len);
         mem_free(text);
         SecCertificateRef c = nullptr;
         if (ok) {
             CFDataRef d = CFDataCreate(nullptr, der, (CFIndex)der_len);
-            c = SecCertificateCreateWithData(nullptr, d);
-            CFRelease(d);
+            c = d ? SecCertificateCreateWithData(nullptr, d) : nullptr;
+            if (d) CFRelease(d);
+            else short_of_memory = true;
         }
         mem_free(der);
         if (!c) { bad = true; break; }
         CFArrayAppendValue(out, c);
         CFRelease(c);
         p = e + sizeof kEnd - 1;
+    }
+    if (short_of_memory) {
+        KV_WARN("net_tls", "NetTls roots: no memory to read them");
+        CFRelease(out);
+        *err = Err::NoMemory;
+        return nullptr;
     }
     if (bad || !CFArrayGetCount(out)) {
         KV_WARN("net_tls", "NetTls roots: %s in %u bytes", bad ? "a PEM certificate that does not parse" : "no PEM certificate", pem.len);
@@ -498,7 +509,8 @@ void* ctx_make(const NetTls& tls, bool server, i32* err) {
         *err = Err::Invalid;
         return nullptr;
     }
-    Ctx* c = new (mem_alloc(sizeof(Ctx))) Ctx{};
+    Ctx* c = mem_new<Ctx>();
+    if (!c) { *err = Err::NoMemory; return nullptr; }
     c->refs = 1;
     c->server = server;
     c->check_nothing = check_nothing;
@@ -738,8 +750,10 @@ void receive(Session& s) {
     });
 }
 
+// Null when refused.
 Session* session_new(Ctx* c, bool server) {
-    Session* s = new (mem_alloc(sizeof(Session))) Session{};
+    Session* s = mem_new<Session>();
+    if (!s) return nullptr;
     s->refs = 1; // net's
     os_mutex_init(&s->lock);
     s->ctx = c;
@@ -747,6 +761,7 @@ Session* session_new(Ctx* c, bool server) {
     s->server = server;
     s->alive = true;
     s->rx = (u8*)mem_alloc(kRx);
+    if (!s->rx) { session_release(s); return nullptr; }
     return s;
 }
 
@@ -813,6 +828,7 @@ nw_parameters_t parameters(Ctx* c, Session* s, const char* sni, bool nodelay) {
 void* open(void* ctx, const char* name, const NetAddr& to, bool nodelay, NetTlsWake wake, i32* err) {
     Ctx* c = (Ctx*)ctx;
     Session* s = session_new(c, false);
+    if (!s) { *err = Err::NoMemory; return nullptr; }
     s->wake = wake;
     // The name is always checked: a host name against the certificate's names, sent as SNI;
     // an address against its IP entries, and no SNI (RFC 6066 has none for an address).
@@ -866,22 +882,24 @@ i32 step(void* p, NetTlsIo& io, u32* flags) {
         if (!s.shut_queued && io.pout_len && s.tx_inflight < kTxMost) {
             u32 n = io.pout_len < kTxMost - s.tx_inflight ? io.pout_len : kTxMost - s.tx_inflight;
             dispatch_data_t d = dispatch_data_create(io.pout, n, nullptr, DISPATCH_DATA_DESTRUCTOR_DEFAULT); // copied
-            s.tx_inflight += n;
-            session_retain(&s);
-            Session* sp = &s;
-            nw_connection_send(s.conn, d, NW_CONNECTION_DEFAULT_MESSAGE_CONTEXT, false, ^(nw_error_t e) {
-                os_mutex_lock(&sp->lock);
-                sp->tx_inflight -= n;
-                if (e && !sp->err) sp->err = error_of(e);
-                bool cancel = sp->cancel_when_sent && !sp->tx_inflight;
-                if (cancel) sp->cancel_when_sent = false;
-                poke(*sp);
-                os_mutex_unlock(&sp->lock);
-                if (cancel) nw_connection_cancel(sp->conn); // net's end came first: the close now its bytes are out
-                session_release(sp);
-            });
-            dispatch_release(d);
-            io.pout_used = n;
+            if (d) { // refused: nothing taken, and the holder's bytes go at a later step
+                s.tx_inflight += n;
+                session_retain(&s);
+                Session* sp = &s;
+                nw_connection_send(s.conn, d, NW_CONNECTION_DEFAULT_MESSAGE_CONTEXT, false, ^(nw_error_t e) {
+                    os_mutex_lock(&sp->lock);
+                    sp->tx_inflight -= n;
+                    if (e && !sp->err) sp->err = error_of(e);
+                    bool cancel = sp->cancel_when_sent && !sp->tx_inflight;
+                    if (cancel) sp->cancel_when_sent = false;
+                    poke(*sp);
+                    os_mutex_unlock(&sp->lock);
+                    if (cancel) nw_connection_cancel(sp->conn); // net's end came first: the close now its bytes are out
+                    session_release(sp);
+                });
+                dispatch_release(d);
+                io.pout_used = n;
+            }
         }
         // This end's close. Network.framework's TLS has no half-close: a final send completes,
         // and the peer sees nothing until the connection is cancelled, in either version. So
@@ -974,7 +992,8 @@ void listener_release(Listener* l) {
 
 void* listen(void* ctx, u16 port, NetScope scope, const NetAddr& at, u32 backlog, NetTlsWake wake, NetTlsBound* out, i32* err) {
     Ctx* c = (Ctx*)ctx;
-    Listener* l = new (mem_alloc(sizeof(Listener))) Listener{};
+    Listener* l = mem_new<Listener>();
+    if (!l) { *err = Err::NoMemory; return nullptr; }
     l->refs = 1;
     os_mutex_init(&l->lock);
     os_event_init(&l->bound);
@@ -1056,6 +1075,11 @@ void* accept(void* listener, NetTlsWake wake, NetAddr* peer) {
     os_mutex_unlock(&l->lock);
     if (!conn) return nullptr;
     Session* s = session_new(l->ctx, true);
+    if (!s) { // turned away: the peer sees its connection closed
+        nw_connection_cancel(conn);
+        nw_release(conn);
+        return nullptr;
+    }
     s->wake = wake;
     s->conn = conn; // the reference the listener's list held
     nw_endpoint_t ep = nw_connection_copy_endpoint(conn);
