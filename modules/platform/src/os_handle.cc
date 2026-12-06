@@ -188,8 +188,18 @@ i64 os_handle_value(Handle h, OsKind want) {
     return s && atomic_load(&s->kind, MO_RELAXED) == (u8)want ? slot_value(*s, h) : -1;
 }
 
+static void (*g_release_hook)(Handle, i64) = nullptr; // atomic: os_handle_set_release_hook's
+
+void os_handle_set_release_hook(void (*fn)(Handle h, i64 os)) { atomic_store(&g_release_hook, fn, MO_RELEASE); }
+
 i64 os_handle_release(Handle h) {
     if (h.is_null() || atomic_load(&g_ready, MO_ACQUIRE) != 2) return -1;
+    // Out of every epoll first, while the descriptor is still the one it was given.
+    if (OsSlot* d = slot_of(h); d && (atomic_load(&d->flags, MO_ACQUIRE) & kOsDispatched)) {
+        void (*hook)(Handle, i64) = atomic_load(&g_release_hook, MO_ACQUIRE);
+        i64 v = slot_value(*d, h);
+        if (hook && v >= 0) hook(h, v);
+    }
     Table& t = g_table;
     os_mutex_lock(&t.lock);
     OsSlot* s = slot_of(h); // again under the lock: two closers, one wins

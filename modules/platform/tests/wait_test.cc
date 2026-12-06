@@ -16,6 +16,7 @@
 #include "../src/platform_state.h"
 #include "../src/os_handle_table.h"
 #include "../src/wake_watch.h"
+#include "../src/dispatch.h"
 #if !defined(_WIN32)
 #include <unistd.h>
 #endif
@@ -39,6 +40,15 @@ void wake_later(void* arg) {
     w.sent = time_now();
     platform_wake(*w.e);
 }
+
+// A window's wait, as a test has one: an event the waiter's wake sets. Under it the watch
+// thread holds the handles, as under platform_hid's.
+struct FakeWindow {
+    kv::OsEvent ev;
+    static int wait(void* user, kv::f64 seconds) { kv::os_event_wait(&((FakeWindow*)user)->ev, seconds); return 0; }
+    static void wake(void* user) { kv::os_event_set(&((FakeWindow*)user)->ev); }
+    kv::PlatformWaiter waiter() { kv::PlatformWaiter w; w.wait = wait; w.wake = wake; w.user = this; return w; }
+};
 
 } // namespace
 
@@ -112,7 +122,7 @@ void test_wait(kv::TestCtx& c) {
         // lasts its time (it once fired again on what was read, and ended it).
         client.write_str("z");
         client.flush();
-        for (u32 i = 0; i < 400 && !wake_seen(e); ++i) time_sleep(0.005);
+        for (u32 i = 0; i < 400 && !wake_seen(e) && !wake_watch_readable(server.fd); ++i) time_sleep(0.005); // the watch thread's wake, or the dispatcher's socket ready
         KV_CHECK(c, platform_wait(e, 5.0) == PlatformWoken::Wake);
         time_sleep(0.05); // a second firing, were the socket watched again, lands here
         KV_CHECK(c, server.read(buf, sizeof buf) == 1);
@@ -347,6 +357,12 @@ void test_watch_reused_number(kv::TestCtx& c) {
     Engine e;
     KV_CHECK(c, engine_init(e, list));
     PlatformState* s = engine_module_state_as<PlatformState>(e, "platform");
+    // Under a window's waiter: the watch thread is what this tests (the dispatcher's own
+    // case is test_dispatch's, a handle closed while it is held).
+    FakeWindow win;
+    os_event_init(&win.ev);
+    PlatformWaiter fake = win.waiter();
+    platform_set_waiter(e, &fake);
     int p[2];
     KV_CHECK(c, pipe(p) == 0);
     const int number = p[0];
@@ -383,10 +399,185 @@ void test_watch_reused_number(kv::TestCtx& c) {
     KV_CHECK(c, wake_watch_passes(s->watch) - before <= 1);
 
     platform_unwatch(e, &owner);
+    platform_set_waiter(e, nullptr);
+    os_event_destroy(&win.ev);
     if (q[0] >= 0) close(q[0]);
     if (q[1] >= 0) close(q[1]);
     close(p[1]);
     for (u32 i = 0; i < spares; ++i) { close(spare[i][0]); close(spare[i][1]); }
+    engine_shutdown(e);
+#endif
+}
+
+#if !defined(_WIN32)
+namespace {
+struct PipeWriter { int fd; f64 after; f64 sent; };
+void write_later(void* arg) {
+    PipeWriter& w = *(PipeWriter*)arg;
+    kv::time_sleep(w.after);
+    w.sent = kv::time_now();
+    ssize_t r = write(w.fd, "w", 1);
+    (void)r;
+}
+} // namespace
+#endif
+
+// The dispatcher (Events slice 2, EV12 to EV14, EV17): with no window, every handle in one
+// epoll on the loop's own thread, no watch thread, and platform_wake by an eventfd.
+void test_dispatch(kv::TestCtx& c) {
+    using namespace kv;
+    c.begin("platform dispatcher");
+#if !KV_PLATFORM_DISPATCH
+    KV_INFO("test", "not here: this OS has no dispatcher yet (slice 8)");
+#else
+    const ModuleDesc* const list[] = {&platform_module};
+    Engine e;
+    KV_CHECK(c, engine_init(e, list));
+    PlatformState* s = engine_module_state_as<PlatformState>(e, "platform");
+    KV_CHECK(c, s && s->dispatch);
+    if (!s || !s->dispatch) { engine_shutdown(e); return; }
+    char buf[64];
+
+    // Two wakes before the wait: one return, and the next wait lasts its time (the second
+    // wake found the flag set and wrote nothing; the first's write, taken by the flag, ends
+    // one epoll early and the loop waits out the rest).
+    platform_wake(e);
+    platform_wake(e);
+    KV_CHECK(c, platform_wait(e, 1.0) == PlatformWoken::Wake);
+    f64 t0 = time_now();
+    KV_CHECK(c, platform_wait(e, 0.05) == PlatformWoken::Time);
+    KV_CHECK(c, time_now() - t0 >= 0.049);
+
+    // A pipe written while the wait is under way ends it, and no watch thread is started.
+    int p[2];
+    KV_CHECK(c, pipe(p) == 0);
+    Handle h = os_handle_make(OsKind::Pipe, p[0], "test pipe");
+    int owner = 0;
+    platform_watch_add(e, &owner, h);
+    KV_CHECK(c, dispatch_held(s->dispatch) == 1 && !s->watch);
+    PipeWriter pw{p[1], 0.05, 0.0};
+    OsThread th;
+    KV_CHECK(c, os_thread_start(&th, write_later, &pw, "test"));
+    t0 = time_now();
+    PlatformWoken why = platform_wait(e, 5.0);
+    f64 woke = time_now();
+    os_thread_join(&th);
+    KV_CHECK(c, why == PlatformWoken::Wake && woke >= pw.sent && woke - t0 < 2.0);
+    KV_INFO("test", "a pipe written mid-wait ended it %.3f ms after the write", (woke - pw.sent) * 1e3);
+    KV_CHECK(c, dispatch_stirred(s->dispatch).len == 1 && dispatch_stirred(s->dispatch)[0] == h);
+    // Unread, the next wait is ended too (level-triggered); read, it lasts its time.
+    KV_CHECK(c, platform_wait(e, 1.0) == PlatformWoken::Wake);
+    KV_CHECK(c, read(p[0], buf, sizeof buf) == 1);
+    KV_CHECK(c, platform_wait(e, 0.05) == PlatformWoken::Time);
+
+    // The waiter set and cleared with an owner registered: the watch thread holds it under
+    // the window, the dispatcher again after.
+    {
+        FakeWindow win;
+        os_event_init(&win.ev);
+        PlatformWaiter fake = win.waiter();
+        platform_set_waiter(e, &fake);
+        KV_CHECK(c, dispatch_held(s->dispatch) == 0 && s->watch);
+        KV_CHECK(c, write(p[1], "a", 1) == 1);
+        KV_CHECK(c, platform_wait(e, 5.0) == PlatformWoken::Wake); // the watch thread's platform_wake
+        KV_CHECK(c, read(p[0], buf, sizeof buf) == 1);
+        KV_CHECK(c, platform_wait(e, 0.05) == PlatformWoken::Time);
+        platform_wake(e);                                          // the window's wake, as before
+        KV_CHECK(c, platform_wait(e, 5.0) == PlatformWoken::Wake);
+        platform_set_waiter(e, nullptr);
+        KV_CHECK(c, dispatch_held(s->dispatch) == 1);
+        KV_CHECK(c, write(p[1], "b", 1) == 1);
+        KV_CHECK(c, platform_wait(e, 5.0) == PlatformWoken::Wake);
+        KV_CHECK(c, read(p[0], buf, sizeof buf) == 1);
+        KV_CHECK(c, platform_wait(e, 0.05) == PlatformWoken::Time);
+        os_event_destroy(&win.ev);
+    }
+
+    // Closed while held, with a copy of its descriptor still open (as a child's would be):
+    // the epoll would keep it, so it is taken out before the close returns. Its number
+    // given out again is held afresh.
+    {
+        int copy = dup(p[0]);
+        KV_CHECK(c, copy >= 0);
+        const int number = p[0];
+        close((int)os_handle_release(h));
+        KV_CHECK(c, dispatch_held(s->dispatch) == 0);
+        KV_CHECK(c, write(p[1], "c", 1) == 1); // readable through the copy: were it held, it would wake
+        KV_CHECK(c, platform_wait(e, 0.05) == PlatformWoken::Time);
+        int q[2];
+        KV_CHECK(c, pipe(q) == 0 && q[0] == number);
+        Handle h2 = os_handle_make(OsKind::Pipe, q[0], "test pipe again");
+        platform_watch_add(e, &owner, h2); // its owner's set, the closed one left out
+        KV_CHECK(c, dispatch_held(s->dispatch) == 1);
+        KV_CHECK(c, write(q[1], "d", 1) == 1);
+        KV_CHECK(c, platform_wait(e, 5.0) == PlatformWoken::Wake && dispatch_stirred(s->dispatch).len == 1 && dispatch_stirred(s->dispatch)[0] == h2);
+        platform_unwatch(e, &owner);
+        KV_CHECK(c, dispatch_held(s->dispatch) == 0);
+        close((int)os_handle_release(h2));
+        close(q[1]);
+        close(copy);
+        close(p[1]);
+    }
+
+    // 200 handles: no limit of 64. Two owners give one of them both: held once, let go with
+    // the last.
+    {
+        constexpr u32 kN = 200;
+        int ends[kN][2];
+        Handle hs[kN];
+        u32 made = 0;
+        for (; made < kN && pipe(ends[made]) == 0; ++made) hs[made] = os_handle_make(OsKind::Pipe, ends[made][0], "test pipe");
+        KV_CHECK(c, made == kN);
+        for (u32 i = 0; i < made; ++i) platform_watch_add(e, &owner, hs[i]);
+        int other = 0;
+        platform_watch_add(e, &other, hs[0]);
+        KV_CHECK(c, dispatch_held(s->dispatch) == made);
+        KV_CHECK(c, platform_idle_time(e, 1.0) > kPlatformSoon); // all held: nothing asks soon
+        KV_CHECK(c, write(ends[173][1], "e", 1) == 1);
+        KV_CHECK(c, platform_wait(e, 5.0) == PlatformWoken::Wake && dispatch_stirred(s->dispatch).len == 1 && dispatch_stirred(s->dispatch)[0] == hs[173]);
+        KV_CHECK(c, read(ends[173][0], buf, sizeof buf) == 1);
+        KV_CHECK(c, platform_wait(e, 0.05) == PlatformWoken::Time);
+        platform_unwatch(e, &owner);
+        KV_CHECK(c, dispatch_held(s->dispatch) == 1);
+        KV_CHECK(c, write(ends[0][1], "f", 1) == 1);
+        KV_CHECK(c, platform_wait(e, 5.0) == PlatformWoken::Wake);
+        platform_unwatch(e, &other);
+        KV_CHECK(c, dispatch_held(s->dispatch) == 0);
+        KV_CHECK(c, platform_wait(e, 0.05) == PlatformWoken::Time);
+        for (u32 i = 0; i < made; ++i) { close((int)os_handle_release(hs[i])); close(ends[i][1]); }
+    }
+
+    // Time to the microsecond: a wait under a millisecond is kept (the least of ten, so a
+    // busy machine's late wakes do not count). Then the fallback for a kernel before 5.11,
+    // forced: rounded up to a whole millisecond, never cut short.
+    {
+        f64 least = 1.0;
+        for (u32 i = 0; i < 10; ++i) {
+            t0 = time_now();
+            KV_CHECK(c, platform_wait(e, 0.0003) == PlatformWoken::Time);
+            f64 took = time_now() - t0;
+            KV_CHECK(c, took >= 0.0003);
+            if (took < least) least = took;
+        }
+        KV_INFO("test", "a wait of 0.3 ms took %.3f ms at the least", least * 1e3);
+        KV_CHECK(c, least < 0.0009);
+        dispatch_force_ms(true);
+        least = 1.0;
+        for (u32 i = 0; i < 5; ++i) {
+            t0 = time_now();
+            KV_CHECK(c, platform_wait(e, 0.0003) == PlatformWoken::Time);
+            f64 took = time_now() - t0;
+            if (took < least) least = took;
+        }
+        KV_INFO("test", "forced to milliseconds, a wait of 0.3 ms took %.3f ms at the least", least * 1e3);
+        KV_CHECK(c, least >= 0.00095);
+        Waker w{&e, 0.02, 0.0};
+        KV_CHECK(c, os_thread_start(&th, wake_later, &w, "test"));
+        KV_CHECK(c, platform_wait(e, 5.0) == PlatformWoken::Wake);
+        os_thread_join(&th);
+        dispatch_force_ms(false);
+    }
+
     engine_shutdown(e);
 #endif
 }

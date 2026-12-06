@@ -25,8 +25,14 @@ void   os_handle_count(Handle h, u64 in, u64 out);
 // What a handle says of itself to whoever watches it, in every build. Cleared when the
 // slot is made; a stale handle has none. Any thread.
 enum OsHandleFlag : u32 {
-    kOsQueued = 1u << 0, // a socket with output its owner queued and the kernel has yet to take
+    kOsQueued     = 1u << 0, // a socket with output its owner queued and the kernel has yet to take
+    kOsDispatched = 1u << 1, // in a dispatcher's epoll (dispatch.cc): os_handle_release calls the hook first
 };
+// What os_handle_release calls for a handle flagged kOsDispatched, before the slot is
+// given back and while `os` is still the descriptor the epoll was given: the dispatcher
+// takes it out there, since the epoll drops a closed descriptor only when every copy of it
+// is closed. One for the process; any thread.
+void   os_handle_set_release_hook(void (*fn)(Handle h, i64 os));
 void   os_handle_set_flag(Handle h, u32 flag, bool on);
 bool   os_handle_flag(Handle h, u32 flag);
 

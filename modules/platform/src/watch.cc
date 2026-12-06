@@ -74,23 +74,21 @@ namespace {
 
 PlatformState* members_of(Engine& e) { return engine_module_state_as<PlatformState>(e, "platform"); }
 
-// Gives the thread what `owner` is watched for now: what it stated and what stands, each
-// handle once. A standing handle of a kind this OS cannot watch (a pipe on Windows) is not
-// the thread's: platform_members_soon asks about it instead. False as platform_wake_set.
+// Gives the dispatcher (or the thread) what `owner` is watched for now: what it stated and
+// what stands, each handle once. A standing handle of a kind this OS cannot watch (a pipe
+// on Windows) is not held: platform_members_soon asks about it instead. False as
+// platform_wake_set.
 bool members_push(Engine& e, PlatformState& s, const void* owner) {
-    Handle list[64];
-    u32 n = 0;
-    bool all = true;
+    Array<Handle>& list = s.push_list;
+    list.clear();
     for (const PlatformState::WatchMember& m : s.members) {
         if (m.owner != owner || !os_handle_open(m.h)) continue;
         if (m.standing && !platform_watches_kind(e, os_handle_kind(m.h))) continue;
         bool have = false;
-        for (u32 i = 0; i < n; ++i) if (list[i] == m.h) have = true;
-        if (have) continue;
-        if (n == KV_COUNTOF(list)) { all = false; continue; }
-        list[n++] = m.h;
+        for (Handle h : list) if (h == m.h) { have = true; break; }
+        if (!have) list.push(m.h);
     }
-    return platform_wake_set(e, owner, list, n) && all;
+    return platform_wake_set(e, owner, list.data, list.len);
 }
 
 // Takes out `owner`'s members that `drop` says go; true if any did.
@@ -134,8 +132,8 @@ void platform_watch(Engine& e, const void* owner, const PlatformWatch& w) {
         for (u32 i = 0; i < w.count; ++i) s->members.push(PlatformState::WatchMember{owner, w.handles[i], false});
         taken = members_push(e, *s, owner);
     }
-    // The thread could not take them all (64 in every owner's sets together, or no thread
-    // at all): asked again soon, as a loop that polls would.
+    // They could not all be held (under a window, 64 in every owner's sets together, or no
+    // thread at all): asked again soon, as a loop that polls would.
     if (!taken) {
         f64 soon = time_now() + kPlatformSoon;
         if (due <= 0.0 || soon < due) due = soon;
@@ -166,6 +164,18 @@ void platform_watch_remove(Engine& e, const void* owner, const Process& p) {
     member_remove(e, owner, p.out_fd);
     member_remove(e, owner, p.err_fd);
     member_remove(e, owner, p.process);
+}
+
+void platform_members_move(Engine& e, PlatformState& s, bool from_watch) {
+    for (u32 i = 0; i < s.members.len; ++i) {
+        const void* owner = s.members.data[i].owner;
+        bool seen = false;
+        for (u32 j = 0; j < i && !seen; ++j) seen = s.members.data[j].owner == owner;
+        if (seen) continue;
+        if (from_watch) { if (s.watch) wake_watch_set(s.watch, owner, nullptr, 0); }
+        else dispatch_set(s.dispatch, owner, nullptr, 0);
+        if (!members_push(e, s, owner)) engine_want_wake_at(e, time_now() + kPlatformSoon);
+    }
 }
 
 void platform_members_tend(Engine& e) {

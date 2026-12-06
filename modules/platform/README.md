@@ -10,8 +10,8 @@ file calls, `Process::wait`, and the sockets' waiting twins: `write_now`, `accep
 frame loop in a game and by the `tool` module in a tool. The module's own threads are
 few and never call a caller's code but to wake it: the queue's task workers once
 `start_tasks` asks for them, the ring's workers where the OS has no ring of its own
-(Apple, Android), one thread watching what a waiting loop is woken by, and the settings
-store's writer.
+(Apple, Android), one thread watching what a waiting loop is woken by while a window waits
+(and always, where there is no dispatcher), and the settings store's writer.
 
 **One shape for all of it.** What the OS opened is a `Handle`, the engine's own, as an
 entity or a texture is: it knows what kind of thing it names, describes itself
@@ -245,9 +245,12 @@ I/O queue's own pump. One call per frame covers every platform module linked.
 `platform_wake(e)` is called, or the time is up, and says which (`PlatformWoken`). It takes
 nothing off any queue: the pump after it reads what came. The window's module sets the
 wait (`platform_set_waiter`: SDL's `SDL_WaitEventTimeout` with no event to fill, woken by a
-user event it pushes); with no window open it is a condition, timed. `platform_wake` may be
-called from any thread, not a signal handler, and a wake that arrives before the wait
-begins ends it at once. A frame loop with nothing to do waits here between passes
+user event it pushes). With no window it is the **dispatcher** on Linux and Android: one
+`epoll_pwait2` holding every handle every owner watches and an eventfd, on the loop's own
+thread, to the microsecond (a kernel before 5.11 has `epoll_wait`, the time rounded up to
+a whole millisecond); elsewhere a condition, timed. `platform_wake` may be called from any
+thread, not a signal handler; a wake that arrives before the wait begins ends it at once,
+and a second wake before the wait has returned costs nothing. A frame loop with nothing to do waits here between passes
 (`frameloop`); `platform_waits(e)` counts what ended them.
 
 **What wakes it.** One way to say it, whatever the thing is, handed over in one of two
@@ -271,25 +274,30 @@ w.at(next_retry);
 platform_watch(e, &me, w);        // platform_unwatch(e, &me) at shutdown
 ```
 
-An owner may have both. How each is heard is the platform's business. A socket or a
-listener goes to one thread of the platform's, started at the first handle and blocked in
-`poll` (`WSAPoll` on Windows), which calls `platform_wake` when one can be read and leaves
-it out till the next `platform_wait`, by when the pass it woke has read it: a socket
-nobody drains wakes each wait, not the thread for ever. An `FsWatcher` gives that thread
-inotify's descriptor, or has the OS call (`ReadDirectoryChangesW`, FSEvents), and a polled
-root gives the time of its next walk. A `Process`'s pipes go to the thread where a pipe can
-be polled (POSIX), and its exit wherever the OS gives a handle for it: a pidfd (Linux from
-5.3, Android) or a kqueue (Apple) on the thread, a one-shot wait in the thread pool on
-Windows. The exit is heard once. An `IoQueue`'s task workers wake the loop as each task
+An owner may have both. How each is heard is the platform's business. With no window on
+Linux and Android, every handle goes to the dispatcher's epoll, held once however many
+owners give it, level-triggered: a socket nobody drains ends each wait until it is read.
+Under a window (and on the other OSes) a socket or a listener goes to one thread of the
+platform's, started at the first handle and blocked in `poll` (`WSAPoll` on Windows), which
+calls `platform_wake` when one can be read and leaves it out till the next `platform_wait`,
+by when the pass it woke has read it: a socket nobody drains wakes each wait, not the
+thread for ever. Setting or clearing the window's waiter hands every owner's handles to
+the other side. An `FsWatcher` gives inotify's descriptor, or has the OS call
+(`ReadDirectoryChangesW`, FSEvents), and a polled root gives the time of its next walk. A
+`Process`'s pipes are watched where a pipe can be (POSIX), and its exit wherever the OS
+gives a handle for it: a pidfd (Linux from 5.3, Android) or a kqueue (Apple), a one-shot
+wait in the thread pool on Windows. The exit is heard once. An `IoQueue`'s task workers wake the loop as each task
 finishes. A socket with output still queued, a read on the ring, and whatever this OS
 cannot watch (a pipe on Windows, whose watch takes sockets only) are asked about again in
 `kPlatformSoon` (4 ms) instead: the owner's code is the same on every OS, and only how
 promptly it hears differs. The wait keeps to the time asked for on every OS (an
-`OsEvent`, a high-resolution timer on Windows), so soon is 250 times a second. 64 handles
-in all; past that, soon. A handle knows its kind (`os_handle_kind`), so the wrong one
+`OsEvent`, a high-resolution timer on Windows), so soon is 250 times a second. The
+dispatcher holds as many handles as the process has descriptors; the watch thread holds 64
+in all, and past that, soon. A handle knows its kind (`os_handle_kind`), so the wrong one
 cannot be watched by mistake: a file's is refused with an error line. A handle closed
-while it is watched is stale, and left out: its number is never polled for whatever has
-it next, and a standing member that closed is let go. Why it is shaped this way:
+while it is watched is stale, and left out: it leaves the dispatcher's epoll before its
+descriptor closes, its number is never polled for whatever has it next, and a standing
+member that closed is let go. Why it is shaped this way:
 [waiting](../../docs/design/waiting.md).
 
 **Alerts** (`alert.h`). An entity with an `Alertable` component names an OS handle, and is

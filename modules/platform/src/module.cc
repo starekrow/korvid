@@ -38,7 +38,13 @@ bool platform_startup(Engine&, ModuleInstance& self) {
     os_mutex_init(&s->wait_lock);
     s->alert_sources.alloc = &self.general;
     s->members.alloc = &self.general;
+    s->push_list.alloc = s->taken_list.alloc = &self.general;
+#if KV_PLATFORM_DISPATCH
+    s->dispatch = dispatch_create(&self.general);
+    if (!s->dispatch) return false;
+#else
     os_event_init(&s->wait_event);
+#endif
     if (!os_bundle_archive() && !os_base_path(s->base_path)) {
         KV_WARN("platform", "the executable's directory is unknown; assets resolve from the working directory");
         s->base_path.clear();
@@ -93,6 +99,10 @@ void platform_shutdown(Engine& e, ModuleInstance& self) {
     wake_watch_destroy(s->watch); // the thread stopped before what it wakes goes
     s->watch = nullptr;
     s->members.free(); // what owners left watched: the thread that watched it is gone
+    s->push_list.free();
+    s->taken_list.free();
+    dispatch_destroy(s->dispatch); // what it held, let go with the epoll
+    s->dispatch = nullptr;
     settings_close(s->settings); // what was set, written
     s->settings = nullptr;
     power_shutdown(s->power); // what the OS was holding awake, let go
@@ -104,7 +114,9 @@ void platform_shutdown(Engine& e, ModuleInstance& self) {
     s->cache_path.free();
     io_bundle_close();
     if (s->waiter.wait) KV_WARN("platform", "a waiter still set at shutdown");
+#if !KV_PLATFORM_DISPATCH
     os_event_destroy(&s->wait_event);
+#endif
     os_mutex_destroy(&s->wait_lock);
 }
 
@@ -185,19 +197,29 @@ PlatformWoken wait_body(PlatformState* s, f64 seconds) {
     // A wait that waits: what fired before the last wait returned has been read since.
     if (s->watch) wake_watch_rearm(s->watch, atomic_load(&s->wait_returns, MO_ACQUIRE));
     int ended = s->waiter.wait ? s->waiter.wait(s->waiter.user, seconds) : -1;
+    bool stirred = false;
     if (ended < 0) {
-        // No window to wait on: the event, till woken or the time is up. A set left from a
-        // wake already taken ends one wait early, and the loop waits out the rest.
+        // No window to wait on: the dispatcher (or the event), till woken, a handle stirs, or
+        // the time is up. A wake already taken leaves its write in the eventfd (or its set
+        // in the event): that ends one wait early, and the loop waits out the rest. With a
+        // window's waiter set (one that answered -1: closed) the handles are the watch
+        // thread's, and the epoll holds only the eventfd, which its wake writes.
         f64 until = time_now() + seconds;
         for (;;) {
             if (atomic_load(&s->woken, MO_ACQUIRE)) break;
             f64 left = until - time_now();
             if (left <= 0.0) break;
+#if KV_PLATFORM_DISPATCH
+            bool woke = false;
+            if (dispatch_wait(s->dispatch, left, &woke)) { stirred = true; break; }
+#else
             os_event_wait(&s->wait_event, left);
+#endif
         }
         ended = 0;
     }
-    if (atomic_exchange(&s->woken, 0u, MO_ACQ_REL)) { ++s->waits.woken; return PlatformWoken::Wake; }
+    // A handle that stirred is counted as a wake, as the watch thread's platform_wake is.
+    if (atomic_exchange(&s->woken, 0u, MO_ACQ_REL) || stirred) { ++s->waits.woken; return PlatformWoken::Wake; }
     if (ended > 0) { ++s->waits.window; return PlatformWoken::Window; }
     ++s->waits.timed;
     return PlatformWoken::Time;
@@ -237,11 +259,17 @@ f64 platform_idle_time(Engine& e, f64 most) {
 
 void platform_wake_state(PlatformState& st) {
     PlatformState* s = &st;
-    atomic_store(&s->woken, 1u, MO_RELEASE);
-    // The event stays set for a wait that has yet to begin, so nothing is missed between a
-    // waiter's check and its wait. The lock keeps the window's waiter from being cleared
-    // while it is called.
+    // A wake that finds one already set does nothing: the wait it is meant to end sees the
+    // flag before it sleeps, or has been ended already by the wake that set it.
+    if (atomic_exchange(&s->woken, 1u, MO_ACQ_REL)) return;
+    // The eventfd (or the event) stays written for a wait that has yet to begin, so nothing
+    // is missed between a waiter's check and its wait. The lock keeps the window's waiter
+    // from being cleared while it is called.
+#if KV_PLATFORM_DISPATCH
+    dispatch_wake(s->dispatch);
+#else
     os_event_set(&s->wait_event);
+#endif
     os_mutex_lock(&s->wait_lock);
     if (s->waiter.wake) s->waiter.wake(s->waiter.user);
     os_mutex_unlock(&s->wait_lock);
@@ -250,9 +278,14 @@ void platform_wake_state(PlatformState& st) {
 void platform_set_waiter(Engine& e, const PlatformWaiter* w) {
     PlatformState* s = state(e);
     if (!s) return;
+    bool was = s->waiter.wait != nullptr;
     os_mutex_lock(&s->wait_lock);
     s->waiter = w ? *w : PlatformWaiter{};
     os_mutex_unlock(&s->wait_lock);
+    // Who holds the handles changes with the waiter: the watch thread under a window, the
+    // dispatcher without. Every owner's list is handed to the other side.
+    bool now = s->waiter.wait != nullptr;
+    if (s->dispatch && was != now) platform_members_move(e, *s, was);
 }
 
 bool platform_watches_kind(Engine&, OsKind kind) { return wake_watch_supported() && wake_watch_takes(kind); }
@@ -260,11 +293,11 @@ bool platform_watches_kind(Engine&, OsKind kind) { return wake_watch_supported()
 bool platform_wake_set(Engine& e, const void* owner, const Handle* handles, u32 n) {
     PlatformState* s = state(e);
     if (!s || !wake_watch_supported()) return false;
-    // Only what this OS can watch goes to the thread. A handle of another kind is the
-    // caller's mistake (platform_watches_kind says beforehand): named, left out, and the
-    // answer false, so the owner asks to be woken by the clock as it would with no watch.
-    Handle taken[64];
-    u32 count = 0;
+    // Only what this OS can watch is held. A handle of another kind is the caller's
+    // mistake (platform_watches_kind says beforehand): named, left out, and the answer
+    // false, so the owner asks to be woken by the clock as it would with no watch.
+    Array<Handle>& taken = s->taken_list;
+    taken.clear();
     bool all = true;
     for (u32 i = 0; i < n; ++i) {
         if (!os_handle_open(handles[i])) continue;
@@ -274,15 +307,17 @@ bool platform_wake_set(Engine& e, const void* owner, const Handle* handles, u32 
             all = false;
             continue;
         }
-        if (count == KV_COUNTOF(taken)) { all = false; continue; }
-        taken[count++] = handles[i];
+        taken.push(handles[i]);
     }
+    // No window: the dispatcher, with no limit but the process's descriptors.
+    if (s->dispatch && !s->waiter.wait) return dispatch_set(s->dispatch, owner, taken.data, taken.len) && all;
+    // A window's (or no dispatcher here): the watch thread, 64 in every owner's sets together.
     if (!s->watch) {
-        if (!count) return all; // nothing to forget, and no thread for nothing
+        if (!taken.len) return all; // nothing to forget, and no thread for nothing
         s->watch = wake_watch_create(*s);
         if (!s->watch) return false;
     }
-    return wake_watch_set(s->watch, owner, taken, count) && all;
+    return wake_watch_set(s->watch, owner, taken.data, taken.len) && all;
 }
 
 PlatformWaits platform_waits(Engine& e) {

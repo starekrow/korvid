@@ -11,10 +11,11 @@ namespace kv {
 void platform_wake_state(PlatformState& s);
 
 // Under PlatformWatch (watch.cc): the handles `owner` wants the loop woken by, replacing
-// what it said before; none (n 0) forgets it. The platform watches every owner's from one
-// thread of its own, blocked in poll (WSAPoll on Windows), started when the first handle
-// is given, and calls platform_wake when one can be read. False where the sets pass 64
-// handles or the thread cannot be had. A handle of a kind this OS cannot watch
+// what it said before; none (n 0) forgets it. With no window's waiter set, the dispatcher
+// holds them (dispatch.h), with no limit. Under a window, or where there is no dispatcher,
+// the platform watches every owner's from one thread of its own, blocked in poll (WSAPoll on
+// Windows), started when the first handle is given, which calls platform_wake when one can
+// be read. False where the thread's sets pass 64 handles or the thread cannot be had. A handle of a kind this OS cannot watch
 // (platform_watches_kind) is an error, logged with its kind: left out, the rest watched,
 // and the answer false. PlatformWatch::add asks first, so it never gives one.
 bool platform_wake_set(Engine& e, const void* owner, const Handle* handles, u32 n);
@@ -25,6 +26,10 @@ bool platform_watches_kind(Engine& e, OsKind kind);
 // looked at again soon: a kind the thread cannot watch, or a socket with output queued.
 // platform_idle_time asks before each wait.
 bool platform_members_soon(Engine& e, PlatformState& s);
+// The waiter was set or cleared (platform_set_waiter): every owner's handles leave the side
+// that held them (the dispatcher when `from_watch` is false, the watch thread when true) and
+// go to the other. In practice once, at platform_hid's startup.
+void platform_members_move(Engine& e, PlatformState& s, bool from_watch);
 
 bool       wake_watch_supported();
 // Whether a handle of this kind can be watched here: wake_watch_set is given only those.

@@ -331,4 +331,53 @@ sleep stays. Idle falls to the heartbeat's 4 a second; a line costs the watch th
 hops, as the PRD expected. A cook is as quick as before (gallery's, from nothing: 0.15 s
 either way, two runs each).
 
-Milestone 2 is next.
+**Milestone 2, the dispatcher and its wake (EV12, EV13, EV17, EV14): built.**
+
+`dispatch.cc` (`dispatch.h`): an epoll and an eventfd in it, made at `platform` startup on
+Linux and Android. `platform_wake_set` with no waiter set gives the owner's list to
+`dispatch_set`, which holds each handle once with a count of its owners, level-triggered;
+a child's exit (a pidfd) is held one-shot, as the watch thread's `once`. A handle the epoll
+refuses for being always ready (EPERM: a regular file, `/dev/null` on stdin) is reported by
+every wait, as `poll` called it readable at every look. `platform_set_waiter` hands every
+owner's list to the other side when the waiter comes or goes (`platform_members_move`).
+`members_push` and `platform_wake_set` build their lists in arrays the state keeps; the
+watch thread keeps its 64.
+
+A closed handle leaves the epoll first: `os_handle_release` calls a hook for a handle
+flagged `kOsDispatched` (a second `OsHandleFlag`, set before the handle's value is read for
+the add), while its descriptor is still the one the epoll was given. The test closes a
+held pipe with a copy of its descriptor open, as a child's would be, and the wait after
+lasts its time with the pipe readable through the copy.
+
+`wait_body` with no window waits in `dispatch_wait`, looping as it did on the event, so a
+write left in the eventfd by a wake already taken ends one epoll early and the loop waits
+out the rest. A handle that stirred counts as `woken`. `platform_wake_state` does nothing
+when `woken` was set already, else writes the eventfd and calls the waiter's wake.
+`PlatformState` has no `OsEvent` on Linux and Android. `epoll_pwait2` is called by
+`syscall`; `ENOSYS` sets a flag and `epoll_wait` takes the time rounded up.
+
+`platform_tests`' new "platform dispatcher": two wakes and one return; a pipe written
+mid-wait (0.1 ms from the write to the return); the waiter set and cleared with an owner
+registered; a handle closed while held, its number given again; 200 pipes, one of them
+given by two owners; a wait of 0.3 ms (0.38 ms at the least of ten); the fallback forced
+(1.07 ms at the least, never under 1 ms). "A number given out again" runs under a
+window's waiter, since the watch thread is what it tests.
+
+`wake-numbers.sh --headless` after it (the table beside milestone 1's):
+
+| goldberg headless | after EV11 | after milestone 2 |
+|---|---:|---:|
+| threads | 51 | 50: no watch thread |
+| main's wakeups a second, idle | 4.3 | 4.3 |
+| round trip every 10 ms, p50 / p90 / p99 | 0.23 / 0.36 / 0.52 ms | 0.17 / 0.23 / 0.32 ms |
+| round trip back to back, p50 | 0.04 ms | 0.03 ms |
+| wakeups a line, all threads | 3.01: main 1.00, watch 2.01 | 1.00: main |
+| main's syscalls a line | 18.8 | 16.2: `accept4` 8.1, `read` 4.0, `recvfrom` 2.0, `epoll_pwait2` 1.0 |
+
+The `accept4`s are milestone 5's. `kormake test` on linux-debug, linux-dev and linux-ship;
+platform, cli, net and http under `--sanitize thread`; `kormake test platform
+androidemu-debug`; `tools/determinism-check.sh`: ok. `tools/render-gate.sh linux vulkan`:
+53 of 53 pictures within tolerance, sort checks and validation clean, the one failure the
+missing baseline, as in slice 1.
+
+Milestone 3 is next.

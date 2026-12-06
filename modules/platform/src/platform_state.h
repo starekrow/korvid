@@ -3,6 +3,7 @@
 #pragma once
 #include "korvid/platform/module.h"
 #include "korvid/core/path.h"
+#include "dispatch.h"
 
 namespace kv {
 
@@ -16,8 +17,9 @@ struct PlatformState {
     struct PowerState*    power = nullptr;       // power.h: the holds, once one is taken
     struct  Pump { PlatformPumpFn fn; void* user; } pumps[KV_PLATFORM_PUMP_MAX];
     u32     pump_count = 0;
-    // platform_wait's: the window's wait if one is set, else an event of its own (os_event_wait: to the
-    // time asked for, where a condition's wait on Windows rounds up to 15.6 ms).
+    // platform_wait's: the window's wait if one is set, else the dispatcher's (Linux and
+    // Android: dispatch.h), else an event of its own (os_event_wait: to the time asked for,
+    // where a condition's wait on Windows rounds up to 15.6 ms).
     PlatformWaiter waiter;
     PlatformWaits  waits;
     u32     woken = 0;      // atomic: platform_wake since the last wait took it
@@ -26,13 +28,22 @@ struct PlatformState {
     // has read (wake_watch_rearm).
     u64     wait_returns = 0;
     OsMutex wait_lock;
+#if !KV_PLATFORM_DISPATCH
     OsEvent wait_event;
-    struct WakeWatch* watch = nullptr; // platform_wake_set's thread and its sockets, once one is given
+#endif
+    // The epoll every owner's handles are in while no window's waiter is set, and whose
+    // eventfd platform_wake writes. Made at startup; null where the OS has none.
+    Dispatch* dispatch = nullptr;
+    // platform_wake_set's thread and its sockets, once one is given while a window's waiter
+    // is set (or always, where there is no dispatcher).
+    struct WakeWatch* watch = nullptr;
     // What each owner is watched for (watch.cc): what it stated last (platform_watch), and
     // what stands until it closes or the owner takes it back (platform_watch_add). The
     // thread is given the two together.
     struct WatchMember { const void* owner; Handle h; bool standing; };
     Array<WatchMember> members;
+    Array<Handle> push_list;   // members_push's, kept for the next
+    Array<Handle> taken_list;  // platform_wake_set's, kept for the next
     // Alerts (alert.h): the sources the last Input phase saw on entities, which the waker
     // states for a waiting loop; the waker is added when the first is seen.
     Array<Handle> alert_sources;
