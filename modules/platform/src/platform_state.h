@@ -54,6 +54,14 @@ struct PlatformState {
     Array<Handle> alert_sources;
     bool    alert_waker = false;
     bool    ring_watched = false; // the queue's ring is in the wait (platform_ring_watch)
+    // platform_stirred's: what the last wait's dispatcher reported, whether that is known
+    // (the dispatcher was the wait, no window's), and the passes then, so a pass that did not
+    // follow it answers true. `stirred_warned`: handles a dev build has warned of, once each.
+    Array<Handle> stirred;
+    Array<Handle> stirred_warned;
+    bool    stirred_known = false;
+    u64     passes = 0;          // platform_pump's calls
+    u64     stirred_passes = 0;  // `passes` when the last wait returned
 };
 
 } // namespace kv

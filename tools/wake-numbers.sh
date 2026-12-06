@@ -315,8 +315,8 @@ if command -v strace >/dev/null 2>&1; then
   echo "### Syscalls a line"
   echo
   echo "The spaced run again under \`strace -f -ttt\`, the calls made between the first line's"
-  echo "send and the last one's answer. A zero-time poll is a \`poll\` with a timeout of 0 or a"
-  echo "\`ppoll\` with a zero \`timespec\`: a look that does not wait."
+  echo "send and the last one's answer. A zero-time poll is a \`poll\` with a timeout of 0, or a"
+  echo "\`ppoll\` or \`epoll_pwait2\` with a zero \`timespec\`: a look that does not wait."
   echo
   awk -v t0="$t0" -v t1="$t1" -v pid="$main" -v per=$lines '
     FNR == NR { split($0, f, "\t"); name[f[1]] = f[1] == pid ? "main" : f[2]; next }
@@ -328,7 +328,7 @@ if command -v strace >/dev/null 2>&1; then
       tid = $1; who = tid in name ? name[tid] : "?"
       if (who != "main") sub(/[ :_-]?[0-9]+$/, "", who)
       c[who] += 1; k[who, call] += 1; calls[call] = 1
-      if (who == "main" && (($0 ~ /^[0-9]+ +[0-9.]+ poll\(/ && $0 ~ /, 0\)/) || ($0 ~ / ppoll\(/ && $0 ~ /tv_sec=0, tv_nsec=0}/))) zero++
+      if (who == "main" && (($0 ~ /^[0-9]+ +[0-9.]+ poll\(/ && $0 ~ /, 0\)/) || (($0 ~ / ppoll\(/ || $0 ~ / epoll_pwait2\(/) && $0 ~ /tv_sec=0, tv_nsec=0}/))) zero++
     }
     END {
       printf "| thread | syscalls a line | the most common |\n|---|---:|---|\n"

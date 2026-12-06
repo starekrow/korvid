@@ -90,6 +90,16 @@ void platform_members_tend(Engine& e);
 void platform_set_waiter(Engine& e, const PlatformWaiter* w);
 // What ended the waits so far: for a loop's last line, and a measurement.
 PlatformWaits platform_waits(Engine& e);
+// Whether `h` was reported ready by the wait that ended last: true when it was, and true
+// when the platform cannot tell (a window's wait, an OS with no dispatcher), so a caller
+// that skips work on false never misses any. On a pass that did not follow a wait
+// (continuous pacing, a tick that asked for more, an idle pass's wakers: not the first
+// platform_pump since it), the dispatcher is asked once, with no time, for that pass. True
+// for a handle the loop never waited on (a dev build warns, once a handle). False for a
+// handle that is not open. Loop's thread.
+//
+//     if (platform_stirred(e, listener.fds[0]) || platform_stirred(e, listener.fds[1])) accept...
+bool platform_stirred(Engine& e, Handle h);
 
 // ---- What a waiting loop is woken by ----------------------------------------------------
 // One way to say it, whatever the thing is and whatever the OS can do about it (KR26). Two

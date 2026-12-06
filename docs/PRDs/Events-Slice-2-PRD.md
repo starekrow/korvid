@@ -464,4 +464,44 @@ the timing check moved); `kormake test platform androidemu-debug`;
 `tools/determinism-check.sh`: ok. `tools/render-gate.sh linux vulkan`: as before, the one
 failure the missing baseline.
 
-Milestone 5 is next.
+**Milestone 5, which handle stirred (EV18): built, with one change from the PRD.**
+
+`platform_stirred(e, h)` (`module.h`). The dispatcher's wait copies what it reported into
+the state; `platform_pump` counts passes, so the pass after a wait reads that table. With
+a window's waiter, or no dispatcher, it answers true. For a handle the dispatcher does not
+hold it answers true, and a dev build warns once a handle. For a handle not open, false.
+The CLI accepts only when either family's listener socket stirred, and goldberg's
+`serve_programs` (now given the engine) the same.
+
+The change: on a pass that did not follow a wait the PRD has it answer true. Measured
+that way, goldberg headless still made 2.0 `accept4`s a line, 10.1 syscalls in all: its
+waker serves programs in the idle pass before each wait, which is not the pass after one.
+Instead, such a pass asks the dispatcher once, with no time (`epoll_pwait2` with a zero
+`timespec`), and answers from that: one syscall where the guess cost two, and exact. An
+eventfd write that look drains belongs to a wake whose flag the next wait still sees. This
+is EV20's look for a window, used here for the pass with no wait before it.
+
+`platform_tests`: the handle that stirred, one beside it that did not, one never waited on,
+a pass with no wait (the look), a timed-out wait and a wake from elsewhere (neither
+stirred).
+
+`wake-numbers.sh` counts a zero-time `epoll_pwait2` among the zero-time polls. With
+`--headless`:
+
+| goldberg headless | baseline | after milestone 2 | after milestone 5 |
+|---|---:|---:|---:|
+| main's wakeups a second, idle | 498.8 | 4.3 | 4.3 |
+| round trip every 10 ms, p50 / p90 / p99 | 1.15 / 2.06 / 2.36 ms | 0.17 / 0.23 / 0.32 ms | 0.18 / 0.31 / 0.41 ms |
+| round trip back to back, p50 | 2.11 ms | 0.03 ms | 0.015 ms |
+| wakeups a line, all threads | 5.09 | 1.00 | 1.00 |
+| main's syscalls a line | 34.3 | 16.2 | 9.1: `read` 4.0, `epoll_pwait2` 2.0, `recvfrom` 2.0, `sendto` 1.0 |
+
+The exit criteria for goldberg headless are met: idle under 10 wakeups a second, a line
+under 10 syscalls and under 3 wakeups. The `read`s are goldberg's inotify descriptor read
+each pass whether or not it stirred; `platform_stirred` could spare them, and is not asked
+to here.
+
+`kormake test` on linux-debug, linux-dev and linux-ship; platform, cli, net and http under
+`--sanitize thread`: ok.
+
+Milestone 6 is next.

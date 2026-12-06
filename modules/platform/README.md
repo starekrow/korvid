@@ -251,7 +251,9 @@ thread, to the microsecond (a kernel before 5.11 has `epoll_wait`, the time roun
 a whole millisecond); elsewhere a condition, timed. `platform_wake` may be called from any
 thread, not a signal handler; a wake that arrives before the wait begins ends it at once,
 and a second wake before the wait has returned costs nothing. A frame loop with nothing to do waits here between passes
-(`frameloop`); `platform_waits(e)` counts what ended them.
+(`frameloop`); `platform_waits(e)` counts what ended them, and `platform_stirred(e, h)`
+says whether a handle was among what the wait reported: the CLI accepts only when its
+listener was.
 
 **What wakes it.** One way to say it, whatever the thing is, handed over in one of two
 ways. A **standing watch**: each thing added once, watched until it closes, with no waker
@@ -625,6 +627,7 @@ Header `korvid/platform/module.h`:
 | `platform_wake(engine)` | function | ends the wait under way or the next; any thread |
 | `platform_set_waiter(engine, w)`, `PlatformWaiter` | function, record | the window's `wait(user, seconds)` (1 early, 0 the time, -1 cannot now) and `wake(user)`; null clears |
 | `platform_waits(engine)`, `PlatformWaits` | function, record | `waits`, and of them ended by the `window`, `woken`, `timed` |
+| `platform_stirred(engine, h)` | function | whether the last wait reported `h` ready, so a caller skips an `accept` or a read that would find nothing: exact with the dispatcher (a pass not after a wait asks it once, with no time); true where it cannot tell (a window's wait, another OS) and for a handle not waited on (a dev build warns) |
 | `platform_watch_add(engine, owner, thing)`, `platform_watch_remove(engine, owner, thing)` | functions | a standing watch: a listener, a socket, a datagram socket, a `Process` (pipes and exit) or a `Handle`, watched till it closes, no waker |
 | `platform_members_tend(engine)` | function | lets go of standing members that closed, as an idle wait does: once a pass for a loop that never idles (continuous pacing) |
 | `PlatformWatch`, `platform_watch(engine, owner, w)`, `platform_unwatch(engine, owner)` | record, functions | what an owner's waiting loop is woken by: `add` a listener, a socket, an `FsWatcher`, a `Process`, an `IoQueue` or a `Handle`, `at(when)`, `soon()`; each handle's `want` is `kPlatformRead`, `kPlatformWrite` or both (a socket with output queued asks for room to write on Linux and Android); replaces what the owner stated (its standing members stay); `platform_unwatch` forgets both; what this OS cannot watch is asked again in `kPlatformSoon` |

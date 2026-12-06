@@ -627,7 +627,38 @@ void test_dispatch(kv::TestCtx& c) {
     KV_CHECK(c, dispatch_stirred(s->dispatch).len == 1 && dispatch_stirred(s->dispatch)[0] == h);
     // Unread, the next wait is ended too (level-triggered); read, it lasts its time.
     KV_CHECK(c, platform_wait(e, 1.0) == PlatformWoken::Wake);
-    KV_CHECK(c, read(p[0], buf, sizeof buf) == 1);
+    // Which handle stirred (EV18), asked in the pass after the wait: the pipe did; a second
+    // pipe held beside it did not; one the loop never waited on cannot be told (true, and a
+    // dev build's warning); a pass that did not follow a wait cannot either.
+    {
+        int p2[2];
+        KV_CHECK(c, pipe(p2) == 0);
+        Handle quiet = os_handle_make(OsKind::Pipe, p2[0], "test pipe, quiet");
+        int p3[2];
+        KV_CHECK(c, pipe(p3) == 0);
+        Handle unwatched = os_handle_make(OsKind::Pipe, p3[0], "test pipe, not watched");
+        platform_watch_add(e, &owner, quiet);
+        KV_CHECK(c, platform_wait(e, 1.0) == PlatformWoken::Wake);
+        platform_pump(e);
+        KV_CHECK(c, platform_stirred(e, h) && !platform_stirred(e, quiet));
+        KV_CHECK(c, platform_stirred(e, unwatched));
+        KV_CHECK(c, !platform_stirred(e, Handle{}));
+        platform_pump(e); // a second pass with no wait between: the dispatcher is asked again, with no time
+        KV_CHECK(c, platform_stirred(e, h) && !platform_stirred(e, quiet));
+        KV_CHECK(c, read(p[0], buf, sizeof buf) == 1);
+        KV_CHECK(c, platform_wait(e, 0.05) == PlatformWoken::Time); // timed out: nothing stirred
+        platform_pump(e);
+        KV_CHECK(c, !platform_stirred(e, h) && !platform_stirred(e, quiet));
+        platform_wake(e);                                            // a wake from elsewhere: no handle stirred
+        KV_CHECK(c, platform_wait(e, 1.0) == PlatformWoken::Wake);
+        platform_pump(e);
+        KV_CHECK(c, !platform_stirred(e, h));
+        platform_watch_remove(e, &owner, quiet);
+        close((int)os_handle_release(quiet));
+        close((int)os_handle_release(unwatched));
+        close(p2[1]);
+        close(p3[1]);
+    }
     KV_CHECK(c, platform_wait(e, 0.05) == PlatformWoken::Time);
 
     // The waiter set and cleared with an owner registered: the watch thread holds it under

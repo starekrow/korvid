@@ -382,9 +382,11 @@ void tell_programs(GoldbergState& s, const char* verb, const char* output) {
 }
 
 // New connections taken, hellos read, what was told sent, the gone let go.
-void serve_programs(GoldbergState& s) {
+void serve_programs(Engine& e, GoldbergState& s) {
     if (!s.listener.is_open()) return;
-    for (Handle fd = s.listener.accept(); os_handle_open(fd); fd = s.listener.accept()) {
+    // Accepted only when the wait said the listener stirred (or cannot say).
+    bool stirred = platform_stirred(e, s.listener.fds[0]) || platform_stirred(e, s.listener.fds[1]);
+    for (Handle fd = stirred ? s.listener.accept() : Handle{}; os_handle_open(fd); fd = s.listener.accept()) {
         GoldbergState::Program* p = (GoldbergState::Program*)mem_alloc(sizeof(GoldbergState::Program));
         if (!p) { net_close(fd); print("goldberg: no memory for a program that connected: let go\n"); print_flush(); continue; }
         *p = GoldbergState::Program{};
@@ -1922,7 +1924,7 @@ void pump_body(TickContext& ctx, bool work) {
     ctx_ktable(ctx, "goldberg.berg", true);
     ctx_ktable(ctx, "goldberg.step", true);
 
-    serve_programs(s);
+    serve_programs(e, s);
     // 1. A command.
     if (s.command_words) {
         KV_ZONE("goldberg.command");
@@ -2120,7 +2122,7 @@ bool goldberg_wake(Engine& e, void* user) {
             if (root == ~0u) continue;
             if (take_fs_event(s, fs_kind(ev.kind), root, ev.path)) any = true;
         }
-    serve_programs(s);
+    serve_programs(e, s);
     drain_ui_child(s);
     if (s.pending.len || s.io.completions().len || (s.events && s.events->live())) any = true;
     f64 now = time_now();

@@ -29,6 +29,12 @@ machine far more than any one suite does.
     ([Net Slice 2](PRDs/Net-Slice-2-PRD.md), milestones 5 and 6).
   - The font fallback, which waits on a read, at linux-dev on Nov 24
     ([Engine Slice 12](PRDs/Engine-Slice-12-PRD.md)).
+  - The font fallback again (`font_test.cc:107`), at linux-ship on Dec 6, in a full run
+    (Events slice 2, milestone 5); three runs alone passed. Its wait is 2,000 frames of
+    `platform_pump` and `engine_frame` with no sleep between, so it lasts as long as 2,000
+    frames take, not a time: a read slower than that, on a loaded machine, misses it.
+    Nothing in the slice touches that loop. A wait by time (as `settle` has, a
+    millisecond between frames) would not race.
 
   A guess, not a finding: the reload and font tests wait about two seconds for an asset
   to settle, and a loaded machine could miss that.

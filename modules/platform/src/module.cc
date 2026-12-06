@@ -40,6 +40,7 @@ bool platform_startup(Engine&, ModuleInstance& self) {
     s->members.alloc = &self.general;
     s->push_list.alloc = s->taken_list.alloc = &self.general;
     s->push_wants.alloc = s->taken_wants.alloc = &self.general;
+    s->stirred.alloc = s->stirred_warned.alloc = &self.general;
 #if KV_PLATFORM_DISPATCH
     s->dispatch = dispatch_create(&self.general);
     if (!s->dispatch) return false;
@@ -104,6 +105,8 @@ void platform_shutdown(Engine& e, ModuleInstance& self) {
     s->taken_list.free();
     s->push_wants.free();
     s->taken_wants.free();
+    s->stirred.free();
+    s->stirred_warned.free();
     dispatch_destroy(s->dispatch); // what it held, let go with the epoll
     s->dispatch = nullptr;
     settings_close(s->settings); // what was set, written
@@ -169,6 +172,7 @@ void platform_configure_mounts(const PlatformMounts& mounts) { g_mounts = mounts
 void platform_pump(Engine& e) {
     PlatformState* s = state(e);
     if (!s) return;
+    ++s->passes; // a pass: platform_stirred's answer is the last wait's only in the first after it
     for (u32 i = 0; i < s->pump_count; ++i) s->pumps[i].fn(e, s->pumps[i].user);
     s->io.pump();
 }
@@ -194,6 +198,9 @@ void platform_pump_remove(Engine& e, PlatformPumpFn fn, void* user) {
 
 namespace {
 PlatformWoken wait_body(PlatformState* s, f64 seconds) {
+    // Which handles stirred is known when the dispatcher is the wait: no window's waiter.
+    s->stirred.clear();
+    s->stirred_known = s->dispatch && !s->waiter.wait;
     // A wake that came before the wait began ends it at once. What woke it has not been
     // read yet (the pass after this one reads it), so nothing is watched again here.
     if (atomic_exchange(&s->woken, 0u, MO_ACQ_REL)) { ++s->waits.woken; return PlatformWoken::Wake; }
@@ -214,7 +221,11 @@ PlatformWoken wait_body(PlatformState* s, f64 seconds) {
             if (left <= 0.0) break;
 #if KV_PLATFORM_DISPATCH
             bool woke = false;
-            if (dispatch_wait(s->dispatch, left, &woke)) { stirred = true; break; }
+            if (dispatch_wait(s->dispatch, left, &woke)) {
+                for (Handle h : dispatch_stirred(s->dispatch)) s->stirred.push(h);
+                stirred = true;
+                break;
+            }
 #else
             os_event_wait(&s->wait_event, left);
 #endif
@@ -236,6 +247,7 @@ PlatformWoken platform_wait(Engine& e, f64 seconds) {
     print_flush_lines(); // nothing printed sits in a buffer while the loop sleeps
     ++s->waits.waits;
     PlatformWoken why = wait_body(s, seconds);
+    s->stirred_passes = s->passes;
     atomic_add_fetch(&s->wait_returns, (u64)1, MO_RELEASE);
     return why;
 }
@@ -349,6 +361,39 @@ bool platform_wake_set(Engine& e, const void* owner, const Handle* handles, cons
         if (!s->watch) return false;
     }
     return wake_watch_set(s->watch, owner, taken.data, taken_wants.data, taken.len) && all;
+}
+
+bool platform_stirred(Engine& e, Handle h) {
+    if (!os_handle_open(h)) return false;
+    PlatformState* s = state(e);
+    if (!s || !s->dispatch || s->waiter.wait) return true; // a window's wait, or no dispatcher: cannot tell
+    if (s->passes != s->stirred_passes + 1) {
+        // Not the pass after a wait (a tick that asked for more, an idle pass's wakers before
+        // its wait): the dispatcher is looked at once, with no time, for this pass. One
+        // syscall in place of whatever the caller would have tried. An eventfd write it takes
+        // belongs to a wake whose flag the next wait still sees.
+        s->stirred.clear();
+        bool woke = false;
+        if (dispatch_wait(s->dispatch, 0.0, &woke))
+            for (Handle x : dispatch_stirred(s->dispatch)) s->stirred.push(x);
+        s->stirred_known = true;
+        s->stirred_passes = s->passes - 1;
+    }
+    if (!s->stirred_known) return true;
+    for (Handle x : s->stirred) if (x == h) return true;
+    if (!dispatch_want(s->dispatch, h)) {
+        // Never waited on: nothing would have said. True, so the caller looks.
+#if KV_DEV || KV_DEBUG
+        bool warned = false;
+        for (Handle x : s->stirred_warned) if (x == h) { warned = true; break; }
+        if (!warned) {
+            s->stirred_warned.push(h);
+            KV_WARN("platform", "platform_stirred asked of a %s the loop does not wait on: true, as it cannot tell", os_kind_name(os_handle_kind(h)));
+        }
+#endif
+        return true;
+    }
+    return false;
 }
 
 PlatformWaits platform_waits(Engine& e) {
