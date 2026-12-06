@@ -185,7 +185,7 @@ bool collect(void* user, const void* p, usize n) {
     if (at + n > 0xFFFFFFFFull) return false; // Array counts in 32 bits: a pack this size needs a streaming write
     // A refused reserve leaves the old, smaller buffer in place: copying anyway would run
     // past it. kpak_write turns the false into "the write failed".
-    if (!a.reserve((u32)(at + n))) {
+    if (!a.reserve((at + n))) {
         KV_ERROR("kpack", "out of memory holding the archive (%llu bytes)", (unsigned long long)(at + n));
         return false;
     }

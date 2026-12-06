@@ -42,11 +42,13 @@ struct Array {
     Allocator* allocator() const { return alloc ? alloc : mem_general(); }
 
     // Room for n without another allocation. False if the allocator refused (a heap at its
-    // hard limit): the array is as it was, its data and capacity untouched.
-    bool reserve(u32 n) {
+    // hard limit), or n is past the 32-bit count: the array is as it was, its data and
+    // capacity untouched. n is a usize, so a size is never cut to 32 bits on the way in.
+    bool reserve(usize n) {
         if (n <= cap) return true;
+        if (n > 0xFFFFFFFFu) return false;
         u32 c = cap ? cap : 8;
-        while (c < n) c = c > 0x7FFFFFFFu ? n : c * 2;
+        while (c < n) c = c > 0x7FFFFFFFu ? (u32)n : c * 2;
         Allocator* a = allocator();
         u32 align = alignof(T) > KV_MEM_DEFAULT_ALIGN ? alignof(T) : KV_MEM_DEFAULT_ALIGN;
         T* nd = (T*)a->alloc(a, (usize)c * sizeof(T), align);
@@ -96,12 +98,13 @@ struct Array {
         return data[--len];
     }
 
-    // Grows with copies of v until len == n. Never shrinks.
-    void resize_fill(u32 n, const T& v) {
+    // Grows with copies of v until len == n. Never shrinks. Out of memory, or past the
+    // 32-bit count, it stops, as push does.
+    void resize_fill(usize n, const T& v) {
         if (n <= len) return;
-        if (!reserve(n)) array_grow_failed(allocator(), (usize)n * sizeof(T));
+        if (!reserve(n)) array_grow_failed(allocator(), n * sizeof(T));
         for (u32 i = len; i < n; ++i) data[i] = v;
-        len = n;
+        len = (u32)n;
     }
 
     // Empties the array and keeps its memory, for refilling.

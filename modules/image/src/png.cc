@@ -65,7 +65,7 @@ bool png_decode(const void* data, usize size, Allocator* pixels, PngImage& out, 
 
     MemScope scope;
     Arena& scratch = *scope.arena;
-    u8* idat = arena_push_n<u8>(scratch, (u32)idat_total);
+    u8* idat = arena_push_n<u8>(scratch, idat_total);
     if (!idat) return fail(error, "out of scratch");
     usize off = 0;
     for (usize at = 8; at + 8 <= size;) {
@@ -77,7 +77,7 @@ bool png_decode(const void* data, usize size, Allocator* pixels, PngImage& out, 
 
     usize stride = packed ? ((usize)w * depth + 7) / 8 : (usize)w * channels;
     usize raw_len = (stride + 1) * h;
-    u8* raw = arena_push_n<u8>(scratch, (u32)raw_len);
+    u8* raw = arena_push_n<u8>(scratch, raw_len);
     if (!raw) return fail(error, "out of scratch");
     InflateOut z = inflate_zlib(idat, idat_total, raw, raw_len);
     if (z.result != InflateResult::Ok || z.produced != raw_len) return fail(error, "corrupt image data");
@@ -207,7 +207,7 @@ bool png_encode(const u8* pixels, u32 width, u32 height, u32 channels, Array<u8>
 
     MemScope scope;
     Arena& scratch = *scope.arena;
-    u8* raw = arena_push_n<u8>(scratch, (u32)raw_len);
+    u8* raw = arena_push_n<u8>(scratch, raw_len);
     u8* trial = arena_push_n<u8>(scratch, stride * 5);
     u8* zeros = arena_push_n<u8>(scratch, stride);
     void* state = arena_alloc(scratch, KV_DEFLATE_STATE_BYTES, 8);
@@ -240,7 +240,7 @@ bool png_encode(const u8* pixels, u32 width, u32 height, u32 channels, Array<u8>
     u8 ihdr[13] = {(u8)(width >> 24), (u8)(width >> 16), (u8)(width >> 8), (u8)width,
                    (u8)(height >> 24), (u8)(height >> 16), (u8)(height >> 8), (u8)height,
                    8, (u8)(channels == 4 ? 6 : 2), 0, 0, 0};
-    out.reserve(out.len + 8 + 25 + 12 + (u32)n + 12);
+    out.reserve(out.len + 8 + 25 + 12 + n + 12);
     u8* at = out.push_n(8);
     memcpy(at, sig, 8);
     put_chunk(out, "IHDR", ihdr, 13);

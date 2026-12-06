@@ -113,7 +113,7 @@ bool nav_bake(const Static3Writer& sw, const LokAgent& agent, const u32* nowalk,
     Bake b;
     b.solid = rcAllocHeightfield();
     if (!b.solid || !rcCreateHeightfield(&ctx, *b.solid, cfg.width, cfg.height, cfg.bmin, cfg.bmax, cfg.cs, cfg.ch)) return fail("Recast: no heightfield");
-    keep.areas.resize_fill((u32)ntris, 0);
+    keep.areas.resize_fill(ntris, 0);
     rcMarkWalkableTriangles(&ctx, cfg.walkableSlopeAngle, verts.data, nverts, tris.data, ntris, keep.areas.data);
     for (int i = 0; i < ntris; ++i)
         if (barred[(u32)i]) keep.areas[(u32)i] = RC_NULL_AREA; // "no walk": in the way, and no ground

@@ -730,7 +730,7 @@ namespace {
 // Into `into` whole and NUL-ended (KR43).
 void copy_whole(Array<char>& into, const char* v, usize n) {
     into.len = 0;
-    if (!into.reserve((u32)n + 1)) { into.push(0); return; } // past what the heap gives: empty, never cut
+    if (!into.reserve(n + 1)) { into.push(0); return; } // past what the heap gives: empty, never cut
     memcpy(into.data, v, n);
     into.data[n] = 0;
     into.len = (u32)n + 1;

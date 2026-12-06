@@ -58,9 +58,11 @@ T* arena_push(Arena& ar) {
     if (p) *p = T{};
     return p;
 }
-// n uninitialized Ts, or null.
+// n uninitialized Ts, or null (also when their bytes would not fit a usize). n is a usize,
+// never cut on the way in.
 template <class T>
-T* arena_push_n(Arena& ar, u32 n) {
+T* arena_push_n(Arena& ar, usize n) {
+    if (n > (usize)-1 / sizeof(T)) return nullptr;
     return (T*)arena_alloc(ar, sizeof(T) * n, alignof(T) > KV_MEM_DEFAULT_ALIGN ? alignof(T) : KV_MEM_DEFAULT_ALIGN);
 }
 

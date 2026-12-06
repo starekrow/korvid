@@ -156,7 +156,7 @@ usize take_snapshots(PhaseList& pl, u32 phase) {
         }
         for (KTableSnapshot::Rows& r : ks.columns) {
             usize bytes = (usize)t.rows() * r.column->stride;
-            r.bytes.resize_fill((u32)bytes, 0);
+            r.bytes.resize_fill(bytes, 0);
             if (bytes) memcpy(r.bytes.data, r.column->data, bytes);
             copied += bytes;
         }

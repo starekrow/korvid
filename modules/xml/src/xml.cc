@@ -90,7 +90,7 @@ struct Builder {
     }
     u32 str(const char* s, usize n) {
         u32 off = pool.n;
-        if (n > 0x40000000u || !pool.reserve((u32)n + 1)) { fail("out of memory"); return 0; }
+        if (n > 0x40000000u || !pool.reserve(n + 1)) { fail("out of memory"); return 0; }
         memcpy(pool.p + pool.n, s, n);
         pool.n += (u32)n;
         pool.p[pool.n++] = 0;
