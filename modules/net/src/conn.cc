@@ -187,6 +187,60 @@ i32 tls_start(NetConn& c, bool server) {
     return 0;
 }
 
+// ---- A backend that owns the connection (net slice 5, tls_backend.h) -----------------------
+
+// The session's wake, on the backend's thread: another step for this connection. Never after
+// the session's end, which conn_free calls before the connection is freed.
+void owned_wake(void* user) {
+    NetConn* c = (NetConn*)user;
+    atomic_store(&c->poked, 1u, MO_RELAXED);
+    net_give_work(*c->net, false);
+}
+
+// A client's session to `to`, its handshake started at its first step; the stream made now,
+// as a socket's is once its connect is up. 0, or the error.
+i32 owned_open(NetState& s, NetConn& c, const NetAddr& to) {
+    if (c.tls) { c.tls_b->end(c.tls); c.tls = nullptr; } // the address before it, which could not be reached
+    const char* name = nullptr;
+    if (c.tls_conf && c.tls_conf->server_name) name = c.tls_conf->server_name;
+    else if (c.ascii.len()) name = c.ascii.c_str(); // by name; an address sends none
+    i32 err = 0;
+    c.info.peer = to;
+    c.tls = c.tls_b->open(c.tls_ctx, name, to, c.nodelay, NetTlsWake{owned_wake, &c}, &err);
+    if (!c.tls) return err ? err : (i32)Err::NoTls;
+    if (name) format(c.info.server_name, sizeof c.info.server_name, "%s", name);
+    if (!c.stream) {
+        c.stream = io_stream_make(c.in_limit, c.out_limit, &kNetStreamOps, &s, &c);
+        if (!c.stream) return Err::NoMemory;
+        count(&s.stats.conns_open, 1);
+    }
+    c.info.connect_seconds = 0.0; // the backend's connect and its handshake are one: handshake_seconds holds both
+    c.state = NetConnState::Handshake;
+    serve_again(s, c); // its first step starts it
+    return 0;
+}
+
+// The next of the race's addresses, for a connection the backend owns: tried one at a time,
+// not raced. True when none is left and the connection is gone (its connect failed).
+bool owned_next(NetState& s, Array<NetDone>& out, NetConn& c, f64 t, i32 last_err) {
+    while (c.race.next < c.race.count) {
+        i32 err = owned_open(s, c, c.race.addrs[c.race.next++]);
+        if (!err) return false;
+        last_err = err;
+        if (err == Err::NoMemory || tls_error(err)) break;
+    }
+    KV_INFO("net", "connect to %s:%u: %s (after %.2f s)", c.info.host[0] ? c.info.host : AddrText(c.info.peer).text, c.port,
+            os_error_text(last_err), t - c.started);
+    post_c(out, c, IoStatus::Failed, last_err);
+    count(&s.stats.connects_failed, 1);
+    if (c.stream) {
+        socket_over(s, c);
+        io_stream_release(c.stream);
+        c.stream = nullptr;
+    }
+    return true;
+}
+
 // The socket, the filter and both rings, until nothing moves: the handshake, then records
 // each way, this end's close once the holder has said its end, and the socket's shut after
 // it. 0, or the error that ends the connection.
@@ -199,7 +253,7 @@ i32 tls_serve_on(NetState& s, NetConn& c, bool closing, bool* wake, bool* again)
     for (; round < 256; ++round) {
         bool moved = false;
         // The socket's bytes into `cin`. Not once the stream has ended, or is closing.
-        if (!c.sock_end && !c.in_end && !closing && c.cin_len < kNetTlsBuf) {
+        if (!c.owned && !c.sock_end && !c.in_end && !closing && c.cin_len < kNetTlsBuf) {
             i32 n = c.sock.read(c.cin + c.cin_len, kNetTlsBuf - c.cin_len);
             if (n > 0) { c.cin_len += (u32)n; count(&s.stats.bytes_in, (u64)n); moved = true; }
             else if (n < 0) {
@@ -212,8 +266,8 @@ i32 tls_serve_on(NetState& s, NetConn& c, bool closing, bool* wake, bool* again)
         NetTlsIo io;
         io.cin = c.cin;
         io.cin_len = c.cin_len;
-        io.cout = c.cout + c.cout_len;
-        io.cout_cap = kNetTlsBuf - c.cout_len;
+        io.cout = c.owned ? nullptr : c.cout + c.cout_len;
+        io.cout_cap = c.owned ? 0 : kNetTlsBuf - c.cout_len; // a backend that owns the connection sends its own
         if (!c.in_end && !closing) {
             io.pin_cap = io_stream_in_span(c.stream, &io.pin);
             if (!io.pin_cap && !io_stream_in_full(c.stream)) io.pin_cap = io_stream_in_span(c.stream, &io.pin);
@@ -262,7 +316,7 @@ i32 tls_serve_on(NetState& s, NetConn& c, bool closing, bool* wake, bool* again)
         if (err) return err;
         // This end's end on the socket, once TLS's close has gone (a close shuts nothing: it closes).
         if (c.tls_shut_sent && !c.cout_len && !c.shut_sent && !closing && (said & kIoStreamShut)) {
-            if (!c.sock.shut_write(0.0)) return c.sock.error ? c.sock.error : (i32)Err::Io;
+            if (!c.owned && !c.sock.shut_write(0.0)) return c.sock.error ? c.sock.error : (i32)Err::Io; // an owner shuts with its close
             c.shut_sent = true;
             moved = true;
         }
@@ -386,6 +440,7 @@ bool resolve_and_race(NetState& s, Array<NetDone>& out, NetConn& c, f64 t, const
             return true;
         }
         c.race.begin(found, t, &seams);
+        if (c.owned) return owned_next(s, out, c, t, Err::Io); // the backend connects: no race of net's
         c.state = NetConnState::Racing;
     }
     u32 won = 0;
@@ -532,6 +587,14 @@ bool handshake(NetState& s, Array<NetDone>& out, NetConn& c, f64 t) {
     bool again = false;
     i32 r = hs_step(s, c, t, &s.wake_loop, &again);
     if (again) serve_again(s, c);
+    // A backend's own connection that could not be made (refused, unreachable): the next
+    // address, while there is one and time for it.
+    if (r < 0 && c.owned && !c.hs_listener && !tls_error(c.hs_err) && c.hs_err != Err::TimedOut && c.race.next < c.race.count &&
+        t < c.deadline) {
+        KV_INFO("net", "connect to %s: %s; the next address", AddrText(c.info.peer).text, os_error_text(c.hs_err));
+        c.hs_err = 0;
+        return owned_next(s, out, c, t, Err::Io);
+    }
     return r && hs_finish(s, out, c, r);
 }
 
@@ -549,7 +612,9 @@ bool serve(NetState& s, Array<NetDone>& out, NetConn& c, f64 t, const NetSeams& 
             if (c.state == NetConnState::Connecting) return false;
         } else return true;
     }
-    if (c.state == NetConnState::Handshake) return hs_threaded(s) ? false : handshake(s, out, c, t); // the net thread's pass hands it over
+    // The net thread's pass hands a socket's to the handshake thread; a backend's own has no
+    // socket to wait on there, and stays (its steps wait on nothing).
+    if (c.state == NetConnState::Handshake) return hs_threaded(s) && !c.owned ? false : handshake(s, out, c, t);
     u32 said = io_stream_holder(c.stream);
     bool closing = (said & kIoStreamClosed) != 0;
     if (c.state == NetConnState::Over) {
@@ -778,6 +843,7 @@ void net_conn_begin(NetState& s, Array<NetDone>& out, Handle h, const NetConnect
             conn_free(c);
             return;
         }
+        c->owned = c->tls_b->owns;
     }
     if (cmd.to.family == NetFamily::None) {
         // A name: made ASCII, then looked up (the test's seam, or the platform's helper).
@@ -811,6 +877,15 @@ void net_conn_begin(NetState& s, Array<NetDone>& out, Handle h, const NetConnect
         post_c(out, *c, IoStatus::Failed, Err::Denied);
         count(&s.stats.connects_failed, 1);
         conn_free(c);
+        return;
+    }
+    if (c->owned) { // the backend's own connection to the one address
+        NetAddrs one;
+        one.at[0] = cmd.to;
+        one.count = 1;
+        c->race.begin(one, c->started, nullptr);
+        if (owned_next(s, out, *c, c->started, Err::Io)) { conn_free(c); return; }
+        s.conns.push(c);
         return;
     }
     if (!net_connect(cmd.to, &c->sock, &err)) {
@@ -923,7 +998,7 @@ void net_conns_serve(NetState& s, Array<NetDone>& out, f64 t, bool all, const Ne
             continue;
         }
         // Up as a socket, its handshake to run: into the handshake thread's hands.
-        if (c->state == NetConnState::Handshake && hs_threaded(s) && hs_give(s, c)) { unlist(s.conns, i); continue; }
+        if (c->state == NetConnState::Handshake && !c->owned && hs_threaded(s) && hs_give(s, c)) { unlist(s.conns, i); continue; }
         ++i;
     }
 }
@@ -940,6 +1015,7 @@ void net_conns_items(NetState& s) {
             continue;
         }
         if (c->state == NetConnState::Over) continue;
+        if (c->owned && c->state != NetConnState::Resolving) continue; // no socket of net's: its session wakes the thread
         NetWaitItem it;
         if (c->state == NetConnState::Connecting) { it.fd = c->sock.fd; it.want_read = false; it.want_write = true; }
         else if (c->state == NetConnState::Up || c->state == NetConnState::Handshake) {
@@ -996,6 +1072,36 @@ NetConn* net_conn_accepted(NetState& s, Handle fd, const NetAddr& peer, NetListe
     return c;
 }
 
+NetConn* net_conn_owned_accepted(NetState& s, NetListen* l) {
+    NetConn* c = new (mem_alloc(sizeof(NetConn))) NetConn{};
+    if (!c) return nullptr;
+    c->net = &s;
+    c->owner = l->owner;
+    c->started = time_now();
+    c->in_limit = l->in_limit;
+    c->out_limit = l->out_limit;
+    c->nodelay = true;
+    c->owned = true;
+    c->tls_ctx = l->tls_ctx;
+    c->tls_b = l->tls_b;
+    NetAddr peer;
+    c->tls = l->tls_b->accept(l->tls_listener, NetTlsWake{owned_wake, c}, &peer);
+    if (!c->tls) { conn_free(c); return nullptr; }
+    c->stream = io_stream_make(c->in_limit, c->out_limit, &kNetStreamOps, &s, c);
+    if (!c->stream) { conn_free(c); return nullptr; } // its session ended with it: turned away
+    c->info.peer = peer;
+    net_addr_format(c->info.peer, c->info.host, sizeof c->info.host);
+    c->deadline = c->started + l->handshake_seconds;
+    c->tls_server = true;
+    c->state = NetConnState::Handshake; // it arrives when that ends (handshake())
+    c->hs_listener = l;
+    atomic_add_fetch(&l->handshaking, 1u, MO_RELAXED);
+    count(&s.stats.conns_open, 1);
+    s.conns.push(c);
+    serve_again(s, *c); // its first step starts the handshake
+    return c;
+}
+
 void net_conns_drop_handshakes(NetState& s, NetListen* l) {
     for (NetConn* c : s.handshaking) { // the handshake thread's: freed when they come back, never an arrival
         if (c->hs_listener != l) continue;
@@ -1015,7 +1121,12 @@ void net_conns_drop_handshakes(NetState& s, NetListen* l) {
 }
 
 void net_conn_nodelay(NetState& s, NetConn* c, bool on) {
-    for (NetConn* k : s.conns) if (k == c && k->state == NetConnState::Up) { k->sock.set_nodelay(on); return; }
+    for (NetConn* k : s.conns) {
+        if (k != c || k->state != NetConnState::Up) continue;
+        if (k->owned) KV_INFO("net", "connection to %s: TCP_NODELAY is set at the connect with this TLS backend; not changed", AddrText(k->info.peer).text);
+        else k->sock.set_nodelay(on);
+        return;
+    }
 }
 
 void net_conns_stop(NetState& s) {

@@ -24,7 +24,7 @@ the [module catalog](README.md#modules) has everything.
 - **Find a host's addresses by name, with a timeout:** [platform](../modules/platform/README.md), `net_lookup_now`, `NetAddrs`
 - **Look up a host's addresses without the frame waiting:** [net](../modules/net/README.md#using-it), `net_lookup`, `net_lookup_result`
 - **Connect to a host by name without the frame waiting, and talk over it:** [net](../modules/net/README.md#using-it), `net_connect`, `IoQueue::read`, `IoQueue::write`
-- **Connect securely (TLS) without the frame waiting:** [net_tls](../modules/net_tls/README.md) (Linux and Windows), `NetTls`, `NetConnectRequest::tls`
+- **Connect securely (TLS) without the frame waiting:** [net_tls](../modules/net_tls/README.md) (Linux, Windows, macOS and iOS), `NetTls`, `NetConnectRequest::tls`
 - **Listen for secure (TLS) connections:** [net_tls](../modules/net_tls/README.md), `NetListenRequest::tls`, `NetIdentity`
 - **Fetch a URL, or post to one, without the frame waiting:** [http](../modules/http/README.md#using-it), `http_get`, `http_post`, `http_request`, `http_result`, `http_failure`
 - **Fetch a URL from a tool, waiting:** [http](../modules/http/README.md#using-it), `http_get_now`, `http_request_now`, `http_bytes_result`

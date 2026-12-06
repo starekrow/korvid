@@ -74,6 +74,8 @@ module "toolchain.apple" {
     vulkan = { },                      -- nothing builds against Vulkan on these platforms
     -- Metal and the layer it presents through: the SDK's frameworks, nothing to install.
     metal  = { frameworks = { "Metal", "QuartzCore", "Foundation" } },
+    -- TLS (net_tls, net slice 5): Network.framework's connections, Security's trust and identities.
+    network = { frameworks = { "Network", "Security" } },
   },
   bindings  = {
     render             = "renderer-metal",

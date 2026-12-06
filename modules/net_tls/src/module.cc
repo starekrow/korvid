@@ -4,7 +4,7 @@
 
 namespace kv {
 
-#if !defined(__linux__) && !defined(_WIN32)
+#if !defined(__linux__) && !defined(_WIN32) && !defined(__APPLE__)
 const NetTlsBackend* net_tls_os() { return nullptr; }
 void net_tls_library_names(const char*, const char*) {}
 #endif

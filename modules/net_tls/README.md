@@ -3,10 +3,11 @@
 TLS for [net](../net/README.md)'s connections: the OS's own, behind the queue's stream, so
 a holder reads and writes plaintext exactly as on a plain connection. OpenSSL 3 on Linux,
 found with `dlopen` at the first TLS connection and never linked; SChannel on Windows;
-`SSLEngine` over JNI on Android. Planned in [Net Slice 3](../../docs/PRDs/Net-Slice-3-PRD.md)
-and slice 5. **Built on Linux, Windows and Android**: the system's roots, a caller's own or
-both, pins, a client's and a listener's identity, a listener that requires one, ALPN, and
-every check named when it fails. On macOS and iOS a request with `tls` fails `Err::NoTls`.
+`SSLEngine` over JNI on Android; Network.framework on macOS and iOS. Planned in
+[Net Slice 3](../../docs/PRDs/Net-Slice-3-PRD.md) and slice 5. **Built on Linux, Windows,
+Android, macOS and iOS**: the system's roots, a caller's own or both, pins, a client's and
+a listener's identity, a listener that requires one, ALPN, and every check named when it
+fails.
 
 ## How it works
 
@@ -46,6 +47,18 @@ endpoint identification for the name. A listener reads the client's hello before
 engine does: for ALPN, and to refuse a server name that is not ASCII, which Conscrypt
 would pass to JNI unchecked (a debuggable app's CheckJNI aborts on it). What Android does
 otherwise is below.
+
+**macOS and iOS: Network.framework.** Not a filter: `nw_connection` cannot be given a
+socket, so this backend owns the connection (`src/apple/network.cc`, the `owns` half of
+`tls_backend.h`). net still looks the name up, filters it and races its addresses, but
+asks the backend for a connection to one address at a time, and an `nw_listener` for a
+TLS listener; Network.framework's callbacks, on a dispatch queue of the module's, only
+copy bytes and wake the net thread, which steps the session as it steps a filter, with
+plaintext alone. The peer is checked in the verify block by `SecTrust` (the SSL policy,
+the caller's roots as anchors for `Only`, no network fetch), so the same Tls names come
+back as elsewhere. A PKCS#12 identity is imported to memory only
+(`kSecImportToMemoryOnly`): nothing is written to a keychain. `NetIdentity::stored` is a
+keychain label. TLS 1.3; `KV_NET_TLS13=0` takes 1.2.
 
 `net` holds the seam: `NetTls` on a connect or a listen, a copy of it made at the request,
 the handshake as a state of the connection, and a filter between the socket and the
@@ -115,7 +128,7 @@ Header `korvid/net_tls/module.h`:
 | name | kind | what |
 |---|---|---|
 | `net_tls_module` | module | its startup installs this OS's backend (`net_tls_use`) |
-| `net_tls_os()` | function | this OS's backend: OpenSSL on Linux; null where there is none yet |
+| `net_tls_os()` | function | this OS's backend: OpenSSL on Linux, SChannel on Windows, SSLEngine on Android, Network.framework on macOS and iOS |
 | `net_tls_library_names(ssl, crypto)` | function | tests: the library names `dlopen` is asked for, before the first load |
 
 Everything a caller names (`NetTls`, `NetTrust`, `NetIdentity`) is in
@@ -155,6 +168,15 @@ Everything a caller names (`NetTls`, `NetTrust`, `NetIdentity`) is in
   Android's `KeyChain` is asked through an activity.
 - **A blocking `NetStream` with TLS makes its own context** at the connect and frees it at
   the close; the queue's connections share one per configuration.
+- **Apple's TLS has no half-close.** Network.framework sends a final message's close only
+  when the connection is cancelled, so on macOS and iOS `shut_write` is held: it is said
+  sent once what was written has gone, the backend logs once that the end goes with the
+  close, and the peer sees this end's close when the stream is closed. A protocol that
+  shuts and then waits for an answer (an echo's end, say) waits until its own close there.
+- **Apple refuses server certificates valid for more than 825 days** ("not standards
+  compliant"). Under the caller's own roots (`Only` or `Both`) the engine checks such a
+  certificate itself instead: the chain by the basic X.509 policy, then the name and the
+  server-auth use from the certificate. Under the system's roots Apple's rule stands.
 - **Revocation is not checked yet**, on any OS (Net Slice 3, Decided 3). A check beside
   the connection, the default once built, comes after HTTP
   ([Revocation, later](../../docs/PRDs/Net-Slice-3-PRD.md#revocation-later)).
@@ -163,7 +185,6 @@ Everything a caller names (`NetTls`, `NetTrust`, `NetIdentity`) is in
 
 - **The connection, the handshake's place in it, the copy of `NetTls`**: `net`.
 - **HTTP**: [http](../http/README.md), which names this module for `https`.
-- **TLS on macOS and iOS**: net slice 5.
 
 ## Seen in
 

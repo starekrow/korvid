@@ -155,6 +155,15 @@ u32 read_n(IoQueue& q, Handle s, u8* out, u32 n, f64 seconds = 5.0, bool* end = 
     return got;
 }
 
+// Network.framework's TLS has no half-close: a shut is held and goes with the close (the
+// backend logs it once), so on Apple the cases that shut one way and go on the other close
+// instead.
+#if defined(__APPLE__)
+constexpr bool kHalfClose = false;
+#else
+constexpr bool kHalfClose = true;
+#endif
+
 bool reads_end(IoQueue& q, Handle s, f64 seconds = 5.0) {
     u8 b;
     bool end = false;
@@ -256,9 +265,9 @@ void both_ends(Env& e) {
         mem_free(got_a);
         mem_free(got_b);
 
-        e.q.shut_write(a); // close_notify: b's end, and b still answers
-        KV_CHECK(c, reads_end(e.q, b));
 #if defined(__ANDROID__)
+        e.q.shut_write(a); // close_notify: b's end
+        KV_CHECK(c, reads_end(e.q, b));
         // Not on Android: Conscrypt's engine answers a peer's close with its own, so a close
         // ends both ways (docs/design/net.md, TLS). a reads that end in order; b's answer
         // has nobody to read it, Err::Pipe.
@@ -270,6 +279,10 @@ void both_ends(Env& e) {
         KV_CHECK(c, bi.error == Err::Pipe);
         e.q.close(b);
 #else
+        if (kHalfClose) {
+            e.q.shut_write(a); // close_notify: b's end, and b still answers
+            KV_CHECK(c, reads_end(e.q, b));
+        }
         KV_CHECK(c, e.q.write(b, "late", 4));
         u8 four[4];
         KV_CHECK(c, read_n(e.q, a, four, 4) == 4 && !memcmp(four, "late", 4));
@@ -646,13 +659,18 @@ void splice_both_ways(Env& e) {
         Handle h1 = e.q.splice(echo), h2 = e.q.splice(there), h3 = e.q.splice(back);
         KV_CHECK(c, !h1.is_null() && !h2.is_null() && !h3.is_null());
         KV_CHECK(c, round_trip(e, nullptr, done.made, 1 << 20));
-        e.q.shut_write(done.made); // carried through: TLS's close, the plain end, the echo's, TLS's back
-        KV_CHECK(c, reads_end(e.q, done.made));
+        if (kHalfClose) {
+            e.q.shut_write(done.made); // carried through: TLS's close, the plain end, the echo's, TLS's back
+            KV_CHECK(c, reads_end(e.q, done.made));
+        } else {
+            e.q.close(done.made); // TLS's close carried through all the same: the splices end
+            done.made = Handle{};
+        }
         IoCompletion x;
         KV_CHECK(c, wait_for(e.q, h2, &x) && x.status == IoStatus::Done && x.written == (1u << 20));
         KV_CHECK(c, wait_for(e.q, h3, &x) && x.status == IoStatus::Done && x.written == (1u << 20));
         Handle all[] = {done.made, arrived.made, bd.made, plain_arrived.made};
-        for (Handle h : all) e.q.close(h);
+        for (Handle h : all) if (!h.is_null()) e.q.close(h);
         pump_for(e.q, 0.02);
         while (next_for(e.q, &plain_owner, &x, 0.05)) {}
         net_close_listener(e.q, l);
@@ -690,11 +708,13 @@ void splice_both_ways(Env& e) {
         KV_CHECK(c, round_trip(e, &echo, dd.made, 1 << 20));
         NetConnInfo yi;
         KV_CHECK(c, net_conn_info(e.q, yd.made, &yi) && yi.tls_version == tls_want() && echo.taken == 1);
-        e.q.shut_write(dd.made);
-        until = time_now() + 5.0;
-        bool end = false;
-        while (!end && time_now() < until) { echo.tend(e); u8 b; end = e.q.read(dd.made, &b, 1) < 0; time_sleep(0.0002); }
-        KV_CHECK(c, end);
+        if (kHalfClose) { // the plain end carried to TLS's close, the echo's back (Apple's waits for a close)
+            e.q.shut_write(dd.made);
+            until = time_now() + 5.0;
+            bool end = false;
+            while (!end && time_now() < until) { echo.tend(e); u8 b; end = e.q.read(dd.made, &b, 1) < 0; time_sleep(0.0002); }
+            KV_CHECK(c, end);
+        }
         Handle all[] = {dd.made, xd.made, yd.made};
         for (Handle h : all) e.q.close(h);
         echo.tend(e);
@@ -800,10 +820,13 @@ void twin(Env& e) {
     }
     KV_CHECK(c, same && echo.taken == 1);
     KV_CHECK(c, s.shut_write(5.0)); // TLS's close, then the socket's: the echo's end comes back
-    bool ended = false;
-    f64 until = time_now() + 5.0;
-    while (!ended && time_now() < until) { echo.tend(e); u8 b; ended = s.read(&b, 1, 0.002) < 0; }
-    KV_CHECK(c, ended && s.ended() && s.error() == 0);
+    if (kHalfClose) {
+        bool ended = false;
+        f64 until = time_now() + 5.0;
+        while (!ended && time_now() < until) { echo.tend(e); u8 b; ended = s.read(&b, 1, 0.002) < 0; }
+        KV_CHECK(c, ended && s.ended());
+    }
+    KV_CHECK(c, s.error() == 0);
     s.close();
     KV_CHECK(c, !s.tls);
 
@@ -876,7 +899,7 @@ FaultCase through_relay(Env& e, Handle listener, u16 port, const void* owner, co
                 e.q.write(server, buf, n);
                 at += n;
             }
-            e.q.shut_write(server);
+            if (kHalfClose) e.q.shut_write(server);
         }
         if (!completed && e.q.take(h, &done)) {
             completed = true;
@@ -897,6 +920,7 @@ FaultCase through_relay(Env& e, Handle listener, u16 port, const void* owner, co
             for (i32 i = 0; i < k; ++i) wrong_server = wrong_server || buf[i] != pattern(server_got + (u32)i);
             wrong = wrong || wrong_server;
             if (k > 0) server_got += (u32)k;
+            if (!kHalfClose && server_got == kRecordsTotal) { e.q.close(server); server = Handle{}; } // its end goes with its close
         }
         if (connected && !client_end) {
             i32 k = e.q.read(done.made, buf, sizeof buf);
@@ -1054,6 +1078,8 @@ void refusals(Env& e) {
     KV_CHECK(c, connect_tls(e, "127.0.0.1", 9, stored).error == Err::Invalid);
     stored.identity.stored = "00112233445566778899aabbccddeeff00112233";
     KV_CHECK(c, connect_tls(e, "127.0.0.1", 9, stored).error == Err::NotFound);
+#elif defined(__APPLE__)
+    KV_CHECK(c, connect_tls(e, "127.0.0.1", 9, stored).error == Err::NotFound); // a keychain label no item has
 #else
     KV_CHECK(c, connect_tls(e, "127.0.0.1", 9, stored).error == Err::NotSupported); // Linux holds no identities; Android's are an activity's
 #endif
@@ -1111,14 +1137,16 @@ void test_tls(TestCtx& c) {
     KV_CHECK(c, !strcmp(net_tls_os()->name, "schannel"));
 #elif defined(__ANDROID__)
     KV_CHECK(c, !strcmp(net_tls_os()->name, "sslengine"));
+#elif defined(__APPLE__)
+    KV_CHECK(c, !strcmp(net_tls_os()->name, "network"));
 #else
     KV_CHECK(c, !strcmp(net_tls_os()->name, "openssl"));
 #endif
     net_tls_use(net_tls_os());
 
     // The library missing: NoTls at the completion, and a log line naming it. Then found.
-    // Linux's alone: SChannel and the SSLEngine are the OS's, and always there.
-#if !defined(_WIN32) && !defined(__ANDROID__)
+    // Linux's alone: SChannel, the SSLEngine and Network.framework are the OS's, and always there.
+#if !defined(_WIN32) && !defined(__ANDROID__) && !defined(__APPLE__)
     {
         net_tls_library_names("libssl-not-here.so.3", "libcrypto-not-here.so.3");
         IoQueue q;

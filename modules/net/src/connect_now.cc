@@ -7,6 +7,7 @@
 #include "korvid/core/log.h"
 #include "korvid/core/memory.h"
 #include "korvid/core/os_error.h"
+#include "korvid/core/os_thread.h"
 #include "korvid/core/time.h"
 #include <new>
 #include <string.h>
@@ -26,11 +27,28 @@ struct NetStreamTls {
     bool   sock_end, up, ended, shut_sent;
     i32    error;
     NetConnInfo info;
+    // A backend that owns the connection (net slice 5): no socket, the session the whole
+    // connection, and `ev` set at each of its wakes, which this thread waits on.
+    bool    owned;
+    bool    ev_made;
+    OsEvent ev;
 };
 
 namespace {
 
 f64 left_of(f64 deadline) { return deadline < 0.0 ? -1.0 : (deadline - time_now() > 0.0 ? deadline - time_now() : 0.0); }
+
+bool tls_err(i32 e) { return e >= Err::NoTls && e <= Err::TlsTruncated; }
+
+// An owned session's wake, on the backend's thread.
+void twin_wake(void* user) { os_event_set((OsEvent*)user); }
+
+// Until the owned session wakes this thread or the deadline comes. False once it has come.
+bool owned_wait(NetStreamTls& t, f64 deadline) {
+    if (deadline >= 0.0 && time_now() >= deadline) return false;
+    os_event_wait(&t.ev, deadline < 0.0 ? 1.0 : left_of(deadline)); // no deadline: looked at again each second
+    return true;
+}
 
 // One step of the filter: what it took of `cin` and of `pout`, what it gave to `pin` and to
 // `cout`, and the flags. The error that ends the stream, or 0.
@@ -39,7 +57,7 @@ i32 tls_step(NetStreamTls& t, u8* pin, u32 pin_cap, u32* got, const u8* pout, u3
     io.cin = t.cin;
     io.cin_len = t.cin_len;
     io.cout = t.cout + t.cout_len;
-    io.cout_cap = kNetTlsBuf - t.cout_len;
+    io.cout_cap = t.owned ? 0 : kNetTlsBuf - t.cout_len; // an owner sends its own
     io.pin = pin;
     io.pin_cap = pin_cap;
     io.pout = pout;
@@ -81,7 +99,8 @@ i32 tls_fill(NetStreamTls& t, NetSocket& sock, f64 deadline, i32* err) {
 
 void tls_free(NetStreamTls* t) {
     if (!t) return;
-    if (t->session) t->b->end(t->session);
+    if (t->session) t->b->end(t->session); // no wake after it: `ev` may go
+    if (t->ev_made) os_event_destroy(&t->ev);
     if (t->ctx && t->b->context_free) t->b->context_free(t->ctx);
     net_tls_config_free(t->cfg);
     t->~NetStreamTls();
@@ -92,7 +111,13 @@ void tls_free(NetStreamTls* t) {
 i32 tls_handshake(NetStream& s, f64 deadline) {
     NetStreamTls& t = *s.tls;
     f64 t0 = time_now();
-    for (;;) {
+    for (; t.owned;) { // the backend connects and shakes hands on its own threads; this one waits
+        i32 err = tls_step(t, nullptr, 0, nullptr, nullptr, 0, nullptr, false);
+        if (err) return err;
+        if (t.up) break;
+        if (!owned_wait(t, deadline)) return Err::TimedOut;
+    }
+    for (; !t.owned;) {
         i32 err = tls_step(t, nullptr, 0, nullptr, nullptr, 0, nullptr, false);
         if (i32 e = tls_flush(t, s.sock, deadline); e && !err) err = e;
         if (err) return err;
@@ -109,7 +134,12 @@ i32 tls_handshake(NetStream& s, f64 deadline) {
 
 } // namespace
 
-bool NetStream::is_open() const { return sock.is_open() && !(tls && tls->error); }
+bool NetStream::is_open() const {
+    if (tls && tls->owned) return !tls->error;
+    return sock.is_open() && !(tls && tls->error);
+}
+NetAddr NetStream::peer() const { return tls && tls->owned ? tls->info.peer : sock.peer; }
+NetAddr NetStream::local() const { return tls && tls->owned ? tls->info.local : sock.local; }
 bool NetStream::ended() const { return tls ? tls->ended : sock.ended; }
 i32  NetStream::error() const { return tls && tls->error ? tls->error : sock.error; }
 
@@ -118,6 +148,14 @@ i32 NetStream::read(void* buf, u32 cap, f64 seconds) {
     NetStreamTls& t = *tls;
     if (t.error || t.ended) return -1;
     f64 deadline = seconds < 0.0 ? -1.0 : time_now() + seconds;
+    for (; t.owned;) {
+        u32 got = 0;
+        i32 err = tls_step(t, (u8*)buf, cap, &got, nullptr, 0, nullptr, false);
+        if (got) { if (err) t.error = err; return (i32)got; }
+        if (err) { t.error = err; return -1; }
+        if (t.ended) return -1;
+        if (!owned_wait(t, deadline)) return 0;
+    }
     for (;;) {
         u32 got = 0;
         i32 err = tls_step(t, (u8*)buf, cap, &got, nullptr, 0, nullptr, false);
@@ -137,7 +175,14 @@ bool NetStream::write_now(const void* data, u32 size, f64 seconds) {
     if (t.error || t.shut_sent) return false;
     f64 deadline = seconds < 0.0 ? -1.0 : time_now() + seconds;
     u32 at = 0;
-    for (u32 round = 0; at < size || t.cout_len; ++round) {
+    while (t.owned && at < size) { // handed to the backend as it takes it
+        u32 used = 0;
+        i32 err = tls_step(t, nullptr, 0, nullptr, (const u8*)data + at, size - at, &used, false);
+        at += used;
+        if (err) { t.error = err; return false; }
+        if (!used && !owned_wait(t, deadline)) { t.error = Err::TimedOut; return false; }
+    }
+    for (u32 round = 0; !t.owned && (at < size || t.cout_len); ++round) {
         u32 used = 0;
         i32 err = tls_step(t, nullptr, 0, nullptr, (const u8*)data + at, size - at, &used, false);
         at += used;
@@ -153,6 +198,12 @@ bool NetStream::shut_write(f64 seconds) {
     NetStreamTls& t = *tls;
     if (t.error) return false;
     f64 deadline = seconds < 0.0 ? -1.0 : time_now() + seconds;
+    while (t.owned && !t.shut_sent) { // the close handed to the backend, which shuts the connection after it
+        i32 err = tls_step(t, nullptr, 0, nullptr, nullptr, 0, nullptr, true);
+        if (err) { t.error = err; return false; }
+        if (!t.shut_sent && !owned_wait(t, deadline)) return false;
+    }
+    if (t.owned) return true;
     for (u32 round = 0; !t.shut_sent && round < 8; ++round) {
         i32 err = tls_step(t, nullptr, 0, nullptr, nullptr, 0, nullptr, true);
         if (i32 e = tls_flush(t, sock, deadline); e && !err) err = e;
@@ -163,7 +214,9 @@ bool NetStream::shut_write(f64 seconds) {
 
 void NetStream::close() {
     if (tls) {
-        if (tls->up && !tls->shut_sent && !tls->error && sock.is_open()) {
+        if (tls->owned && tls->up && !tls->shut_sent && !tls->error)
+            tls_step(*tls, nullptr, 0, nullptr, nullptr, 0, nullptr, true); // the close queued; the backend's end lets it go
+        else if (tls->up && !tls->shut_sent && !tls->error && sock.is_open()) {
             tls_step(*tls, nullptr, 0, nullptr, nullptr, 0, nullptr, true);
             if (tls->cout_len) sock.write_now(tls->cout, tls->cout_len, 0.0); // what the kernel takes now
         }
@@ -176,9 +229,59 @@ void NetStream::close() {
 
 void NetStream::conn_info(NetConnInfo* out) const {
     *out = tls ? tls->info : NetConnInfo{};
+    if (tls && tls->owned) return; // the backend's info has the addresses
     out->peer = sock.peer;
     out->local = sock.local;
 }
+
+namespace {
+
+// With a backend that owns the connection (net slice 5): its own connection to each address
+// in the race's order, one at a time, until one is made; the handshake inside `deadline`.
+bool connect_owned(const char* host, u16 port, PathBuf& ascii, const NetAddrs& found, NetStream* out, f64 deadline, f64 t0, i32* err,
+                   const NetTls* tls, const NetTlsBackend* b) {
+    NetTlsConfig* cfg = net_tls_copy(tls, false);
+    if (!cfg) { if (err) *err = Err::NoMemory; return false; }
+    NetStreamTls* t = new (mem_alloc(sizeof(NetStreamTls))) NetStreamTls{};
+    t->b = b;
+    t->cfg = cfg;
+    t->owned = true;
+    os_event_init(&t->ev);
+    t->ev_made = true;
+    out->tls = t;
+    NetAddr literal;
+    bool by_address = net_addr_parse(host, &literal);
+    const char* name = cfg->tls.server_name ? cfg->tls.server_name : (by_address ? nullptr : ascii.c_str());
+    i32 e = 0;
+    if (!(t->ctx = b->context(cfg->tls, false, &e))) {
+        if (!e) e = Err::NoTls;
+    } else {
+        NetRace order; // the addresses in the race's order, which is all of it that is used
+        order.begin(found, time_now(), nullptr);
+        e = Err::Io;
+        for (u32 i = 0; i < order.count; ++i) {
+            if (t->session) { b->end(t->session); t->session = nullptr; }
+            t->up = t->ended = t->shut_sent = false;
+            t->error = 0;
+            if (!(t->session = b->open(t->ctx, name, order.addrs[i], true, NetTlsWake{twin_wake, &t->ev}, &e))) {
+                if (!e) e = Err::NoTls;
+                break;
+            }
+            if (name) format(t->info.server_name, sizeof t->info.server_name, "%s", name);
+            e = tls_handshake(*out, deadline);
+            if (!e || tls_err(e) || e == Err::TimedOut) break; // the next address only for a connection not made
+        }
+    }
+    if (e) {
+        KV_INFO("net", "connect to %s:%u: TLS: %s (after %.2f s)", host, port, os_error_text(e), time_now() - t0);
+        out->close();
+        if (err) *err = e;
+        return false;
+    }
+    return true;
+}
+
+} // namespace
 
 bool net_connect_now(const char* host, u16 port, NetStream* out, f64 seconds, i32* err, const NetTls* tls, u8 deny) {
     out->close();
@@ -200,6 +303,11 @@ bool net_connect_now(const char* host, u16 port, NetStream* out, f64 seconds, i3
         ascii.free();
         if (err) *err = Err::Denied;
         return false;
+    }
+    if (const NetTlsBackend* b = net_tls_backend(); b && b->owns && (tls || net_tls_every_connection())) {
+        bool ok = connect_owned(host, port, ascii, found, out, deadline, t0, err, tls, b);
+        ascii.free();
+        return ok;
     }
     NetRace race;
     race.begin(found, time_now(), nullptr);
