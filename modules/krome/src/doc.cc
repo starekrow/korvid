@@ -43,6 +43,14 @@ KromeDoc* krome_doc_loaded(KromeModule& s, Name path) {
 KromeDoc* krome_doc(KromeModule& s, Name path, bool script) {
     if (KromeDoc* d = krome_doc_loaded(s, path)) return d;
     KromeDoc* d = alloc_items<KromeDoc>(s.general, 1);
+    if (!d) { // read as a document that failed, which every caller handles
+        krome_error(s, name_str(path), 0, nullptr, 0, "no memory for the document");
+        s.refused_doc = KromeDoc{};
+        s.refused_doc.path = path;
+        s.refused_doc.script = script;
+        s.refused_doc.failed = true;
+        return &s.refused_doc;
+    }
     *d = KromeDoc{};
     d->path = path;
     d->script = script;
@@ -56,6 +64,7 @@ namespace {
 // they are not a .kimb.
 KromeDocVersion* read_version(KromeModule& s, KromeDoc& d, const void* data, usize size) {
     KromeDocVersion* v = alloc_items<KromeDocVersion>(s.general, 1);
+    if (!v) { krome_error(s, name_str(d.path), 0, nullptr, 0, "out of memory reading it"); return nullptr; }
     *v = KromeDocVersion{};
     // A document is at most a node (24 bytes) per byte of KBOR, and its strings no more
     // than its bytes: reserved, and committed as used.

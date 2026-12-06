@@ -25,6 +25,7 @@ void* blob_for(KromeModule& s, u32 screen, u32 overlay, u32 node, Name id, Name 
         if (!id.is_null() ? b.id == id : (b.id.is_null() && b.overlay == overlay && b.node == node)) return b.data;
     }
     void* data = alloc_in(s.general, size, 16);
+    if (!data) { KV_WARN("krome", "behaviour '%s': no memory for its state; not called", name_str(behave)); return nullptr; }
     memset(data, 0, size);
     s.blobs.alloc = s.general;
     s.blobs.push(KromeModule::Blob{screen, overlay, node, id, behave, data, size});
@@ -212,6 +213,7 @@ u32 krome_open_slot(KromeModule& s, const KromeTarget& t, const char* style) {
     if (!slot) return 0;
     KromeSlot copy = *slot; // opening may grow the screen's arrays
     u32 id = krome_open_overlay(s, *sc);
+    if (!id) return 0;
     KromeOverlay* o = krome_overlay(*sc, id);
     o->owner = t;
     o->anchor_node = t.node;
@@ -316,6 +318,7 @@ bool krome_behave(KromeModule& s, const KromeTarget& t, KromeCall call, const Kr
         w.hi = n.hi;
         w.step = n.step;
         w.state = blob_for(s, t.screen, t.overlay, t.node, n.id, n.behave, d->state_size);
+        if (d->state_size && !w.state) return false;
         w.focused = krome_is_focused(s, t.screen, t.overlay, t.node);
         w.screen_id = t.screen;
         w.overlay = t.overlay;

@@ -276,6 +276,7 @@ bool krome_edit_key(KromeModule& s, Key key, bool shift, bool ctrl, bool alt, bo
         if (!cmd) return false;
         if (!b.selected() || secret) return true; // a secret is never copied
         char* sel = (char*)alloc_in(s.general, b.sel_end() - b.sel_begin() + 1, 1);
+        if (!sel) { KV_WARN("krome", "no memory to copy the selection"); return true; } // nor cut: nothing is lost
         memcpy(sel, text + b.sel_begin(), b.sel_end() - b.sel_begin());
         sel[b.sel_end() - b.sel_begin()] = 0;
         platform_clipboard_set(*s.e, sel);

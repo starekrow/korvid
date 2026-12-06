@@ -329,7 +329,7 @@ void append_value(KromeModule& s, KromeScreen& sc, const char* key, Array<char>&
     char num[64];
     if (lua_type(L, -1) == LUA_TSTRING) v = lua_tolstring(L, -1, &len);
     else { v = value_text(L, -1, num, sizeof num); len = strlen(v); }
-    if (len) memcpy(out.push_n((u32)len), v, len);
+    if (len) memcpy(out.push_n(len), v, len);
     lua_pop(L, pushed);
 }
 } // namespace
@@ -363,6 +363,7 @@ namespace {
 // what it opens at unless the options say. Pushes its id.
 int open_overlay_at(lua_State* L, KromeModule* s, KromeScreen* sc, int tree, int opts, Name anchor) {
     u32 id = krome_open_overlay(*s, *sc);
+    if (!id) { lua_pushnil(L); return 1; } // no memory for it: said
     KromeOverlay* o = krome_overlay(*sc, id);
     o->anchor = anchor;
     if (opts && lua_istable(L, opts)) {
@@ -626,10 +627,16 @@ bool krome_lua_run(KromeModule& s, KromeScreen& sc, const char* source, usize le
         krome_error(s, chunk, 0, nullptr, 0, "its tree would not make a document");
         return fail();
     }
+    // The old tree's retirement, had before anything is let go: refused, the reload is not made.
+    KromeDocVersion* v = again && sc.arena.base ? alloc_items<KromeDocVersion>(s.general, 1) : nullptr;
+    if (again && sc.arena.base && !v) {
+        if (fresh.base) arena_destroy(fresh);
+        krome_error(s, chunk, 0, nullptr, 0, "no memory to retire the tree it replaces");
+        return fail();
+    }
     if (again) {
         drop_env(s, old_env, old_on);
-        if (sc.arena.base) {
-            KromeDocVersion* v = alloc_items<KromeDocVersion>(s.general, 1);
+        if (v) {
             *v = KromeDocVersion{};
             v->arena = sc.arena;
             v->file = sc.lua_file;

@@ -217,6 +217,7 @@ void krome_reload_strip(KromeModule& s) {
     KromeScreen* top = krome_top_screen(s);
     if (!top) return;
     u32 id = krome_open_overlay(s, *top);
+    if (!id) return;
     KromeOverlay* o = krome_overlay(*top, id);
     o->passive = true;
     o->side = KromeSide::Strip;

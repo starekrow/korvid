@@ -294,6 +294,7 @@ struct KromeModule {
     lua_State*          L = nullptr;
     Array<KromeScreen*> screens;
     Array<KromeDoc*>    docs;
+    KromeDoc            refused_doc;   // what krome_doc gives when the heap refuses one: failed, in no list
     // Files given from memory (krome_provide), by asset path: taken in place of a read.
     struct Provided { Name path; char* data; usize size; u32 generation; };
     Array<Provided>     provided;

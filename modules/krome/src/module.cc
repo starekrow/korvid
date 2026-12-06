@@ -702,10 +702,12 @@ void send(Engine& e, Name screen, const char* key, f64 number, u32 kind, const c
         KromeModule* s = n > KROME_SET_TEXT ? krome_state(e) : nullptr;
         if (s) {
             char* whole = (char*)alloc_in(s->general, n + 1, 1);
-            memcpy(whole, text, n + 1);
-            set.kind = 3;
-            set.number = (f64)s->set_texts.len;
-            s->set_texts.push(whole);
+            if (whole) {
+                memcpy(whole, text, n + 1);
+                set.kind = 3;
+                set.number = (f64)s->set_texts.len;
+                s->set_texts.push(whole);
+            } else KV_WARN("krome", "set '%s': no memory for its %llu bytes of text; it is cut to %u", key, (unsigned long long)n, (u32)KROME_SET_TEXT);
         }
         memcpy(set.text, text, n < KROME_SET_TEXT ? n : KROME_SET_TEXT);
     }

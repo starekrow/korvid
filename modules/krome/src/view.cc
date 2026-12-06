@@ -85,11 +85,18 @@ const char* krome_inline_font(KromeModule& s, const KimbFound& found, const char
         if (!str) return nullptr;
         usize n = strlen(str) + 1;
         char* c = (char*)alloc_in(s.general, n, 1);
-        memcpy(c, str, n);
+        if (c) memcpy(c, str, n);
         return c;
     };
+    KromeModule::InlineFont font{k, copy(image), copy(chars), copy(missing), cw, ch, adv};
+    if (!font.image || !font.chars || (missing && !font.missing)) {
+        auto drop = [&](char* str) { if (str) free_in(s.general, str, strlen(str) + 1); };
+        drop(font.image); drop(font.chars); drop(font.missing);
+        krome_error(s, found.file->file, 0, nullptr, 0, "font '%s': no memory for it", name);
+        return nullptr;
+    }
     s.inline_fonts.alloc = s.general;
-    s.inline_fonts.push(KromeModule::InlineFont{k, copy(image), copy(chars), copy(missing), cw, ch, adv});
+    s.inline_fonts.push(font);
     return name_str(k);
 }
 
@@ -1439,6 +1446,7 @@ void follow_tip(KromeModule& s, const KromeTarget& under, bool press) {
     char text[512];
     format(text, sizeof text, "%s", t->strings.data + t->nodes[tip.node].tooltip);
     u32 id = krome_open_overlay(s, *sc);
+    if (!id) return;
     KromeOverlay* o = krome_overlay(*sc, id);
     o->passive = true;
     o->side = KromeSide::Pointer;
@@ -1463,6 +1471,7 @@ KromeOverlay* krome_overlay_of(KromeScreen& sc, const KromeTree& t) {
 
 u32 krome_open_overlay(KromeModule& s, KromeScreen& sc) {
     KromeOverlay* o = alloc_items<KromeOverlay>(s.general, 1);
+    if (!o) { KV_WARN("krome", "'%s': no memory for an overlay; not opened", name_str(sc.name)); return 0; }
     *o = KromeOverlay{};
     o->id = sc.next_overlay++;
     o->tree.init(s.general);
@@ -2277,6 +2286,7 @@ u32 krome_mask_slot(KromeModule& s, Renderer* r, Name path, bool index) {
             // The indexes in red, as a value's mask has its numbers.
             MemScope scope;
             u8* px = (u8*)alloc_in(mem_scratch(), n * 4, 4);
+            if (!px) { renderer_texture_destroy(r, h); return 0; }
             for (usize i = 0; i < n; ++i) { px[i * 4] = m.index[i]; px[i * 4 + 1] = px[i * 4 + 2] = 0; px[i * 4 + 3] = 255; }
             renderer_texture_upload(r, h, m.w, m.h, px, n * 4);
         } else {
