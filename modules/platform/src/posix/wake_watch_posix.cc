@@ -140,7 +140,7 @@ bool wake_watch_writes() { return true; }
 #endif
 // poll takes whatever is a descriptor that becomes readable, a child's exit (a pidfd, a
 // kqueue) among them; a file on a disk always is, so never.
-bool wake_watch_takes(OsKind k) { return k == OsKind::Socket || k == OsKind::Pipe || k == OsKind::Notify || k == OsKind::Process; }
+bool wake_watch_takes(OsKind k) { return k == OsKind::Socket || k == OsKind::Pipe || k == OsKind::Notify || k == OsKind::Process || k == OsKind::Ring; }
 
 bool wake_watch_readable(Handle h) {
     if (!wake_watch_takes(os_handle_kind(h))) return false;

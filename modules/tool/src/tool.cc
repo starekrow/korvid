@@ -240,10 +240,10 @@ int tool_run(int argc, char** argv, Span<const ModuleDesc* const> modules, const
             // What asks:
             //   - the platform's queue with a completion to take, or a request queued that the
             //     pump has yet to hand over. A read on its way and nothing else is not a reason
-            //     to tick: nothing wakes the loop when it lands (the ring is in no wait until
-            //     Events slice 2), so the loop pumps for it every 0.1 ms, and ticks when the
-            //     pump has a completion. A task on the queue's workers does wake the loop as
-            //     it finishes, and asks nothing;
+            //     to tick: the idle wait holds the ring's descriptor while a read is out, its
+            //     completion ends the wait, and the pump after it has the completion (a ring
+            //     with no descriptor is asked about every kPlatformSoon). A task on the
+            //     queue's workers wakes the loop as it finishes, and asks nothing;
             //   - Work pending (docs/design/cycles.md);
             //   - a module: engine_want_ticks, each tick it wants the next;
             //   - a tool_task returning (its thread wakes the loop, and the pass reaps it);
@@ -265,14 +265,12 @@ int tool_run(int argc, char** argv, Span<const ModuleDesc* const> modules, const
                 platform_pump(e);
                 f64 now = time_now();
                 // Something to take, or queued and not yet handed over: a tick. A read on its
-                // way alone: round again to pump for it, no tick between (Events slice 1, EV6).
+                // way alone is not: the idle wait holds the ring's descriptor while one is out,
+                // and its completion ends the wait (Events slice 2, EV16; a ring with none is
+                // asked about soon).
                 bool io_take = io && (io->queued.len || io->completed_count());
                 bool tick = woke || max_ticks || e.ticks_wanted || io_take || engine_work_pending(e) || now - last_tick >= k_heartbeat;
                 if (engine_wake(e)) tick = true; // the wakers: what came, and what each waits on next
-                if (!tick && io && io->in_flight) {
-                    time_sleep(0.0001); // the ring's completion, heard by the next pump
-                    continue;
-                }
                 if (!tick) {
                     f64 wait = platform_idle_time(e, k_heartbeat - (now - last_tick));
                     if (wait > 0.0) platform_wait(e, wait);
@@ -286,8 +284,9 @@ int tool_run(int argc, char** argv, Span<const ModuleDesc* const> modules, const
                 if (profiling) prof_collect();
                 ++ticks;
                 if (max_ticks && ticks >= max_ticks) { KV_ERROR("tool", "not finished after %llu ticks", (unsigned long long)ticks); break; }
-                // A tick that only waits on the disk yields the core briefly.
-                if (io && (io->queued.len || io->in_flight) && io->completed_count() == 0 && !engine_work_pending(e)) time_sleep(0.0001);
+                // A tick with reads the full ring has yet to take, and nothing else, yields the
+                // core briefly: the next pass ticks again to hand them over.
+                if (io && io->queued.len && io->completed_count() == 0 && !engine_work_pending(e)) time_sleep(0.0001);
             }
             print_flush_lines();
             code = s->finished ? s->code : 2;

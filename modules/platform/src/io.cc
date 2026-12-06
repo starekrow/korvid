@@ -1796,6 +1796,7 @@ void IoQueue::drain(const void* owner) {
 }
 
 const char* IoQueue::backend_name() const { return io_ring_name(ring); }
+Handle IoQueue::wake_handle() const { return io_ring_wake_handle(ring); }
 
 namespace {
 

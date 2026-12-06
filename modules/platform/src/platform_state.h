@@ -53,6 +53,7 @@ struct PlatformState {
     // states for a waiting loop; the waker is added when the first is seen.
     Array<Handle> alert_sources;
     bool    alert_waker = false;
+    bool    ring_watched = false; // the queue's ring is in the wait (platform_ring_watch)
 };
 
 } // namespace kv

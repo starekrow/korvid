@@ -25,7 +25,7 @@ namespace {
 constexpr u32 kMaxSlots = 1u << 16;
 constexpr u32 kAlive    = 0x80000000u;
 constexpr u32 kNone     = 0xFFFFFFFFu;
-constexpr u32 kKinds    = 6;
+constexpr u32 kKinds    = 7;
 
 struct OsSlot {
     i64 os;         // the OS's value while alive: atomic (read without the lock)
@@ -54,8 +54,8 @@ struct Table {
 Table g_table;
 u32   g_ready = 0; // 0: not made, 1: its lock being made, 3: the table being made under its lock, 2: made. Atomic.
 
-const char* const k_kind_names[kKinds] = {"none", "file", "socket", "pipe", "notify", "process"};
-const char* const k_handle_names[kKinds] = {"", "os.file", "os.socket", "os.pipe", "os.notify", "os.process"};
+const char* const k_kind_names[kKinds] = {"none", "file", "socket", "pipe", "notify", "process", "ring"};
+const char* const k_handle_names[kKinds] = {"", "os.file", "os.socket", "os.pipe", "os.notify", "os.process", "os.ring"};
 
 OsSlot* slot_of(Handle h) {
     if (h.is_null() || atomic_load(&g_ready, MO_ACQUIRE) != 2) return nullptr;

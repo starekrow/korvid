@@ -35,6 +35,10 @@ void    io_ring_push_stat(IoRing* ring, const char* path, void* buf, u64 user);
 void    io_ring_stat_read(const void* buf, IoStat* out);
 u32     io_ring_in_flight(const IoRing* ring);
 u32     io_ring_entries(const IoRing* ring);
+// What a waiting loop is woken by when a completion lands: io_uring's own descriptor, an
+// OsKind::Ring handle, readable while completions wait in its CQ. The null handle where
+// the ring gives none (every other ring: their workers wake the loop, or nothing does).
+Handle  io_ring_wake_handle(const IoRing* ring);
 // "io_uring", "ioring", "dispatch", "threads", or "sync" for none: what the queue logs and reports.
 const char* io_ring_name(const IoRing* ring);
 

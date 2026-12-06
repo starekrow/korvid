@@ -244,15 +244,33 @@ void platform_wake(Engine& e) {
     if (PlatformState* s = state(e)) platform_wake_state(*s);
 }
 
+// The platform's own queue's ring, in the wait while reads are in flight on it (a stated
+// watch, its owner the queue). True when reads are in flight and nothing will say when
+// they land: a ring with no descriptor.
+static bool platform_ring_watch(Engine& e, PlatformState& s) {
+    Handle h = s.io.in_flight ? s.io.wake_handle() : Handle{};
+    bool want = os_handle_open(h) && platform_watches_kind(e, OsKind::Ring);
+    if (want != s.ring_watched) {
+        s.ring_watched = want;
+        PlatformWatch w(e);
+        if (want) w.add(h);
+        platform_watch(e, &s.io, w);
+    }
+    return s.io.in_flight && !want;
+}
+
 f64 platform_idle_time(Engine& e, f64 most) {
     f64 wait = most;
     f64 now = time_now();
     if (e.wake_due > 0.0 && e.wake_due - now < wait) wait = e.wake_due - now;
     bool ask = e.wakers_polled != 0;
     if (PlatformState* s = state(e)) {
-        // A request queued or on the ring moves only when the pump runs; a completion not
-        // yet taken is somebody's to take on the next pass. Tasks wake the loop themselves.
-        if (s->io.queued.len || s->io.in_flight || s->io.completed_count()) ask = true;
+        // A request queued moves only when the pump runs; a completion not yet taken is
+        // somebody's to take on the next pass. Tasks wake the loop themselves, and a read on
+        // a ring with a descriptor is heard by it, which is in the wait while one is out:
+        // only a ring with none is asked about soon.
+        if (s->io.queued.len || s->io.completed_count()) ask = true;
+        if (platform_ring_watch(e, *s)) ask = true;
         if (s->members.len && platform_members_interest(e, *s)) ask = true; // standing members that cannot be heard
 
     }

@@ -79,9 +79,16 @@ void PlatformWatch::add(const Process& p) {
 
 void PlatformWatch::add(IoQueue& q) {
     q.set_wake(wake_engine, engine);
-    // The workers call when a task finishes. A read queued or in flight says nothing till
-    // the pump collects it, and a queue with no workers runs its stats at the pump too.
-    if (q.queued.len || q.in_flight) soon();
+    // The workers call when a task finishes. A read in flight on a ring with a descriptor
+    // (io_uring) is heard by it: ready while a completion waits for the pump. A read queued
+    // (the ring was full when the pump handed reads over), or in flight on a ring with none,
+    // says nothing till the pump runs: soon.
+    if (q.queued.len) soon();
+    else if (q.in_flight) {
+        Handle h = q.wake_handle();
+        if (os_handle_open(h)) add(h);
+        else soon();
+    }
 }
 
 namespace {

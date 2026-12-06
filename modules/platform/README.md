@@ -290,8 +290,10 @@ wait in the thread pool on Windows. The exit is heard once. An `IoQueue`'s task 
 finishes. A socket with output still queued is watched for room to write on Linux and
 Android (`kPlatformWrite`), by the dispatcher and the watch thread alike; a standing one's
 interest follows its queue, looked at by `platform_idle_time`, so a loop asks that before
-each wait, as the frame loop and the tool's do. Elsewhere such a socket, a read on the
-ring, and whatever this OS cannot watch (a pipe on Windows, whose watch takes sockets
+each wait, as the frame loop and the tool's do. A read on io_uring is heard by the ring's
+own descriptor (`IoQueue::wake_handle`), in the wait while a read is out; the platform's
+own queue's is put there by `platform_idle_time`. Elsewhere such a socket, a read on
+another ring (or one the full ring has yet to take), and whatever this OS cannot watch (a pipe on Windows, whose watch takes sockets
 only) are asked about again in
 `kPlatformSoon` (4 ms) instead: the owner's code is the same on every OS, and only how
 promptly it hears differs. The wait keeps to the time asked for on every OS (an
@@ -501,7 +503,7 @@ Header `korvid/platform/io.h`:
 | `io_list_dir(dir, flags, fn, user, err)` | function | one directory's entries in name order; flags (`IoListFlags`) `IoListHidden`, `IoListSizes`; false with the errno |
 | `IoCompletion` | record | `request`, `status`, `bytes` (a read's `IoBytes`: `data`, `size`, a NUL after, `cap` when the block is bigger (an HTTP response's head after its body), `free()`), `written`, `user`, `error` (errno), `stat` (a `stat_file`'s answer), `made` (what the request brought into being: a stream, a listener) |
 | `IoQueue::read(stream, buf, cap)`, `write(stream, data, size)`, `room(stream)`, `unsent(stream)`, `shut_write(stream)`, `close(stream)`, `stream_info(stream, &info)`, `IoStreamInfo` | methods, record | a stream's holder: bytes, 0 or -1 (the end, or a failure); all or nothing (false: no room, counted, or over); this end's end; the handle stale at once. `IoStreamInfo`: `open`, `ended`, `shut`, `closed`, `error`, `bytes_in`, `bytes_out`, `in_limit`, `out_limit`, `in_queued`, `out_queued`, `in_high`, `out_high`, `refused` |
-| `IoQueue` | record | `init(storage, max, backend)`, `free()`, `read_file(req)`, `stat_file(req)`, `read_asset(req)`, `mount(dir_or_pack, at, flags)`, `unmount(at)`, `mount_dir(dir)`, `mount_pack(path, prefix)`, `mount_pack_at(path, offset, size)`, `mount_count()`, `mount_table(i)`, `locate(path, &size)`, `read_now(path, &bytes)`, `list_now(i, dir, fn, user)`, `mount_place_of(i)`, `mount_source(i)` (the tree as the CLI shows it: blocking, for a person's request), `capacity()`, `write_file(IoWriteRequest{path, data, size})`, `cancel(h)`, `pump()`, `pump_idle(bytes)`, `idle_bytes_for(seconds)`, `take(h, &c)`, `is_pending(h)`, `completions(owner)`, `completed_count()`, `reap(h)`, `pending()`, `pending(owner)`, `drain(owner)`, `budget`, `backend_name()`, `stat_on_tasks` (a test of the workers' stat); counters `pumps`, `pumps_capped`, `bytes_submitted`, `idle_bytes`, `stats_done`, `stats_failed` |
+| `IoQueue` | record | `init(storage, max, backend)`, `free()`, `read_file(req)`, `stat_file(req)`, `read_asset(req)`, `mount(dir_or_pack, at, flags)`, `unmount(at)`, `mount_dir(dir)`, `mount_pack(path, prefix)`, `mount_pack_at(path, offset, size)`, `mount_count()`, `mount_table(i)`, `locate(path, &size)`, `read_now(path, &bytes)`, `list_now(i, dir, fn, user)`, `mount_place_of(i)`, `mount_source(i)` (the tree as the CLI shows it: blocking, for a person's request), `capacity()`, `write_file(IoWriteRequest{path, data, size})`, `cancel(h)`, `pump()`, `pump_idle(bytes)`, `idle_bytes_for(seconds)`, `take(h, &c)`, `is_pending(h)`, `completions(owner)`, `completed_count()`, `reap(h)`, `pending()`, `pending(owner)`, `drain(owner)`, `budget`, `backend_name()`, `wake_handle()` (the ring's descriptor, an `OsKind::Ring` handle, for a loop's wait; null but on io_uring), `stat_on_tasks` (a test of the workers' stat); counters `pumps`, `pumps_capped`, `bytes_submitted`, `idle_bytes`, `stats_done`, `stats_failed` |
 | `IoQueue::splice(req)`, `IoSpliceRequest` (`from`, `to`, `shut_after`, `priority`, `user`, `owner`) | method, record | everything `from` receives written to `to` by their backend until `from` ends; then `to` shut; the completion's `written` the count. While it runs the holder's read of `from` says 0 and its write to `to` false. A stream lent is refused |
 | `IoQueue::pending()` | method | queued, in flight, on the workers, or a provider's |
 | `io_read_file(path, &bytes, alloc, &err)`, `io_write_file`, `io_copy_file`, `io_stat_file`, `io_read_each` | functions | the blocking twins of the queue's requests, for tools, startup and tests |
@@ -549,7 +551,7 @@ Header `korvid/platform/os_handle.h`:
 
 | name | kind | what |
 |---|---|---|
-| `OsKind` | enum | `None`, `File`, `Socket`, `Pipe`, `Notify`, `Process`: what sort of OS object a `Handle` names |
+| `OsKind` | enum | `None`, `File`, `Socket`, `Pipe`, `Notify`, `Process`, `Ring`: what sort of OS object a `Handle` names |
 | `os_handle_kind(h)`, `os_handle_open(h)` | functions | the kind, or `None` for a handle that is null, stale or not the OS's; whether it is still open |
 | `os_handle_info(h, &info)`, `OsHandleInfo` | function, record | dev and debug builds: what was opened (`what`), by which module (`by`), when, and `bytes_in`, `bytes_out` |
 | `os_handles_open()`, `os_handles_each(fn, user)` | functions | how many the process has open through the platform, and each in turn |
@@ -632,7 +634,7 @@ What the module registers with the engine:
 | name | kind | notes |
 |---|---|---|
 | `platform.io` | handle kind | an I/O request; `kv_handle_describe` prints its state and path |
-| `os.file`, `os.socket`, `os.pipe`, `os.notify`, `os.process` | handle kinds | what the OS has open, registered once for the process at the first one opened; `kv_handle_describe` prints what it is and, in dev and debug, who opened it and the bytes each way |
+| `os.file`, `os.socket`, `os.pipe`, `os.notify`, `os.process`, `os.ring` | handle kinds | what the OS has open, registered once for the process at the first one opened; `kv_handle_describe` prints what it is and, in dev and debug, who opened it and the bytes each way |
 | `platform.alerts` | system, phase Input, main thread | asks the OS about every `Alertable`'s source and emits `Alerted` |
 | `Alertable`, `Alerted` | component, event | `alert.h` |
 | `/dev` | CLI mount | `/dev/handles/<kind>/<slot>`: the open OS handles |

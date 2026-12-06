@@ -270,6 +270,11 @@ struct IoQueue {
     bool init(Allocator* storage, u32 max_in_flight, IoBackend backend = IoBackend::Auto);
     void free();
     const char* backend_name() const; // "io_uring", "ioring" (Windows), "dispatch" (Apple), "threads" (Android) or "sync"
+    // What a waiting loop is woken by when a read on the ring finishes: the ring's own
+    // descriptor (OsKind::Ring), readable while completions wait to be taken. The null
+    // handle under the sync backend and on every ring but io_uring. PlatformWatch::add(IoQueue&)
+    // adds it while reads are in flight.
+    Handle wake_handle() const;
 
     // Submits a read of a file, or of the part of it that `offset` and `length` say. Null
     // handle with a log line if there is no path, no memory for a long one, or the queue

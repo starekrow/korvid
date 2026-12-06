@@ -1,7 +1,7 @@
 // Korvid platform: what the OS opened, as handles. A file, a socket, a pipe, a watch's
 // descriptor or a child process is named by the same Handle as an entity or a texture
 // (core/handle.h): the platform issues them, one handle kind for each sort of OS object
-// ("os.file", "os.socket", "os.pipe", "os.notify", "os.process"), and keeps the OS's own
+// ("os.file", "os.socket", "os.pipe", "os.notify", "os.process", "os.ring"), and keeps the OS's own
 // value (a descriptor, a HANDLE, a SOCKET) in a table nothing outside the module reads.
 //
 // What a holder gets for that, with nothing to do for it:
@@ -26,6 +26,7 @@ enum class OsKind : u8 {
     Pipe,    // one end of a pipe: a child's output, the process's standard input
     Notify,  // a descriptor the OS makes readable when it has news (inotify's)
     Process, // a child process, or the group of what it started: waited on and ended, never read
+    Ring,    // an async ring's own descriptor (io_uring's): ready while completions wait, never read
 };
 const char* os_kind_name(OsKind k); // "file", "socket", ...; "none"
 

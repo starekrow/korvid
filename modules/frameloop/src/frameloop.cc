@@ -662,8 +662,8 @@ bool demand_frame(Engine& engine, FrameLoopState& s) {
     if (in && memcmp(&before, &in->raw, sizeof before) != 0) want = true;
     if (s.window && (s.window->width() != s.presented_w || s.window->height() != s.presented_h)) want = true;
     if (others_want(engine, s)) want = true; // another window's size, or lists set outside a frame
-    // A completion to take or a request to hand over; a read on its way alone is pumped for
-    // (the idle wait is a poll's length while one is out), not drawn for.
+    // A completion to take or a request to hand over; a read on its way alone is waited for
+    // (the idle wait holds the ring's descriptor while one is out), not drawn for.
     if (IoQueue* io = platform_io(engine))
         if (io->queued.len || io->tasks_pending || io->providers_pending || io->completed_count()) want = true;
     if (engine_holds(engine) & HoldLoading) want = true;
@@ -755,7 +755,10 @@ bool decoupled_pass(Engine& engine, FrameLoopState& s, bool& slept, bool tick_al
         return true;
     }
     IoQueue* io = platform_io(engine);
-    bool io_busy = io && (io->pending() || io->completed_count());
+    // A read on the ring alone is not busy: the idle wait holds the ring's descriptor (where
+    // it has one) and ends when the read lands.
+    bool io_busy = io && (io->queued.len || io->tasks_pending || io->providers_pending || io->completed_count() ||
+                          (io->in_flight && !os_handle_open(io->wake_handle())));
     // A watched socket's wake: a tick, so a system that reads it in the Input phase (the
     // CLI's) sees what came without waiting for the heartbeat.
     bool tick = tick_always || engine.ticks_wanted || io_busy || engine_work_pending(engine) || s.woke || now - s.demand_last >= k_demand_heartbeat;

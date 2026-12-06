@@ -116,7 +116,9 @@ PlatformWaits platform_waits(Engine& e);
 //   a Process's exit       that thread, as a pidfd (Linux, Android) or a kqueue (Apple); a
 //                          wait of the thread pool's on Windows. Heard once.
 //   an IoQueue             its task workers wake the loop as each finishes; reads in
-//                          flight are asked for again soon (the pump collects them)
+//                          flight on io_uring by the ring's descriptor (wake_handle);
+//                          on another ring, or queued for a full one, asked for again
+//                          soon (the pump collects them)
 //   a time                 engine_want_wake_at
 // What cannot be watched on an OS is asked again soon instead: the owner's code is the
 // same, and only how promptly it hears differs. With no window on Linux and Android every

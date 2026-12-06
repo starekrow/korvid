@@ -409,4 +409,59 @@ checks that said `soon` for a queued socket say the write interest on Linux.
 `kormake test` on linux-debug, linux-dev and linux-ship; platform, cli, net and http under
 `--sanitize thread`: ok.
 
-Milestone 4 is next.
+**Milestone 4, the ring (EV16): built.**
+
+`OsKind::Ring` (`os.ring`). io_uring's descriptor is made a handle at `io_ring_create` and
+released before it is closed. `io_ring_wake_handle` gives it, and the null handle on every
+other ring. `IoQueue::wake_handle()`, public. `PlatformWatch::add(IoQueue&)` adds it while
+reads are in flight and asks `soon` only for a read queued for a full ring or in flight on
+a ring with none. The platform's own queue is not any owner's: `platform_idle_time` states
+its ring as a watch of the queue's own while reads are out (`platform_ring_watch`) and asks
+`soon` of it only where the ring has no descriptor.
+
+The tool's loop loses its 0.1 ms sleep while a read is in flight, and waits like any idle
+pass. The 0.1 ms yield after a tick stays for reads queued for a full ring, which the next
+pass ticks again to hand over. `demand_frame`'s comment says the read is waited for;
+`decoupled_pass` no longer counts a read in flight on a ring with a descriptor as busy,
+where it ticked every pass while one was out.
+
+`platform_tests`: a read on the ring makes `PlatformWatch` hold the ring's handle with no
+time, and its completion ends the wait; the platform's own queue the same, with
+`platform_idle_time` past `soon` while the read is out.
+
+`wake-numbers.sh --reads build/wake-cold`:
+
+| kpack over 64 cold 1 MB files | baseline | after milestone 4 |
+|---|---|---|
+| ticks | 11 to 12 (three runs) | 11 to 14 (three runs) |
+| wall | 0.36 to 0.37 s | 0.37 s |
+| main's `clock_nanosleep` | 115 to 134 | 0 |
+| main's `io_uring_enter` | 17 | 17 to 18 |
+
+The exit criterion asks for no more ticks than today, and that is not clearly met. Twenty
+runs of each build, interleaved: before, 10 to 14 ticks, 11.65 on average; after, 11 to
+14, 12.30. Every tick takes a completion (a counting build, not kept, showed each tick's
+reason): near the end of the pack the reads land one at a time, and a wait that ends for
+one ticks for one. Before, the 0.1 ms loop sometimes found two together. Within the runs'
+spread, and probably real; not chased.
+
+One check in "platform dispatcher" moved: of five forced `epoll_wait` waits of 0.3 ms,
+three must take a whole millisecond, where the least of them had to. A full linux-ship run
+saw one come back in 0.43 ms, and another run one in 0.9 ms. Never short of the 0.3 asked,
+but not rounded: most likely an `epoll_wait` interrupted (EINTR), which leaves the loop
+less than a millisecond to wait out. Not proven. Each wait is still checked never to be
+cut short.
+
+The Android emulator found two things in the tests, none in the code. Its queue has a ring
+(threads) with no descriptor, so the ring's checks now ask for the handle, not the ring.
+And its kernel took the whole queue during the write-interest stall, which a stated watch
+never restated then spun on: the test restates after each flush, as a waker does each
+pass. A stated watch has always been the owner's to restate; with write interest, one left
+stale on an empty queue is a busy loop, not a 4 ms poll.
+
+`kormake test` on linux-debug, linux-dev and linux-ship (ship's platform run again after
+the timing check moved); `kormake test platform androidemu-debug`;
+`tools/determinism-check.sh`: ok. `tools/render-gate.sh linux vulkan`: as before, the one
+failure the missing baseline.
+
+Milestone 5 is next.

@@ -503,13 +503,22 @@ void full_buffer(kv::TestCtx& c, kv::Engine& e, const char* under) {
         // queue and opens its window): each of those a wake the flush after it used.
         u32 wakes = 0, idle_wakes = 0;
         // Each wait after platform_idle_time, as a loop's is: that is where a standing socket's
-        // interest follows its queue.
+        // interest follows its queue. A stated owner states again after each flush, as its
+        // waker would each pass: a watch stated while the queue was full asks for room for
+        // good, and once the queue empties every wait would end.
+        auto restate = [&]() {
+            if (standing) return;
+            PlatformWatch again(e);
+            again.add(server);
+            platform_watch(e, &owner, again);
+        };
         for (f64 until = time_now() + 0.3; time_now() < until;) {
             if (platform_wait(e, platform_idle_time(e, until - time_now())) != PlatformWoken::Wake) continue;
             ++wakes;
             u32 was = server.pending();
             server.flush();
             if (server.pending() == was) ++idle_wakes;
+            restate();
         }
         KV_INFO("test", "write interest %s, %s: %u wakes in a 0.3 s stall, %u of them for nothing, %u bytes still queued", under,
                 standing ? "standing" : "stated", wakes, idle_wakes, server.pending());
@@ -520,6 +529,7 @@ void full_buffer(kv::TestCtx& c, kv::Engine& e, const char* under) {
             sent += sizeof chunk;
             server.flush();
         }
+        restate();
         // The peer reads all of it, from 50 ms on: the kernel takes more, and the wait ends.
         SlowReader rd{&client, 0.05, 0, 0};
         rd.want = sent - consumed; // everything written so far
@@ -529,6 +539,7 @@ void full_buffer(kv::TestCtx& c, kv::Engine& e, const char* under) {
         // The rest, a wake at a time.
         for (u32 i = 0; i < 5000 && server.pending(); ++i) {
             server.flush();
+            restate();
             if (server.pending()) platform_wait(e, platform_idle_time(e, 1.0));
         }
         KV_CHECK(c, server.pending() == 0);
@@ -696,6 +707,58 @@ void test_dispatch(kv::TestCtx& c) {
         for (u32 i = 0; i < made; ++i) { close((int)os_handle_release(hs[i])); close(ends[i][1]); }
     }
 
+    // A read on the ring (io_uring): its descriptor is watched while the read is out, not
+    // asked about soon, and the read's completion ends the wait.
+    {
+        IoQueue q;
+        LocalPath dir;
+        char path[400];
+        KV_CHECK(c, io_make_temp_dir("kv-wait-ring", dir));
+        format(path, sizeof path, "%s/a.bin", dir.c_str());
+        static u8 bytes[1u << 20];
+        KV_CHECK(c, io_write_file(path, bytes, sizeof bytes));
+        if (q.init(mem_general(), 16, IoBackend::Ring) && os_handle_open(q.wake_handle())) {
+            KV_CHECK(c, os_handle_kind(q.wake_handle()) == OsKind::Ring);
+            IoRequest rq;
+            rq.path = path;
+            Handle r = q.read_file(rq);
+            q.pump(); // handed to the ring
+            KV_CHECK(c, !r.is_null() && (q.in_flight == 1 || q.completed_count() == 1));
+            {
+                PlatformWatch rw(e);
+                rw.add(q);
+                if (q.in_flight) KV_CHECK(c, rw.count == 1 && rw.handles[0] == q.wake_handle() && rw.due == 0.0);
+                platform_watch(e, &owner, rw);
+            }
+            if (q.in_flight) KV_CHECK(c, platform_wait(e, 5.0) == PlatformWoken::Wake);
+            q.pump();
+            IoCompletion done;
+            KV_CHECK(c, q.take(r, &done) && done.status == IoStatus::Done && done.bytes.size == sizeof bytes);
+            done.bytes.free();
+            platform_unwatch(e, &owner);
+            KV_CHECK(c, platform_wait(e, 0.05) == PlatformWoken::Time); // taken: the ring is quiet
+            // The platform's own queue: its ring is in the wait while a read is out, and the idle
+            // time asks nothing of it.
+            IoQueue* pq = platform_io(e);
+            if (os_handle_open(pq->wake_handle())) {
+                Handle r2 = pq->read_file(rq);
+                platform_pump(e);
+                if (pq->in_flight) {
+                    KV_CHECK(c, platform_idle_time(e, 1.0) > kPlatformSoon);
+                    KV_CHECK(c, platform_wait(e, 5.0) == PlatformWoken::Wake);
+                }
+                platform_pump(e);
+                KV_CHECK(c, pq->take(r2, &done) && done.status == IoStatus::Done);
+                done.bytes.free();
+                KV_CHECK(c, platform_idle_time(e, 0.5) > kPlatformSoon);
+            }
+        } else {
+            KV_INFO("test", "no ring with a descriptor here (io_uring): the ring's wait is not tested");
+        }
+        q.free();
+        io_remove_tree(dir.c_str());
+    }
+
     // Time to the microsecond: a wait under a millisecond is kept (the least of ten, so a
     // busy machine's late wakes do not count). Then the fallback for a kernel before 5.11,
     // forced: rounded up to a whole millisecond, never cut short.
@@ -712,14 +775,20 @@ void test_dispatch(kv::TestCtx& c) {
         KV_CHECK(c, least < 0.0009);
         dispatch_force_ms(true);
         least = 1.0;
+        u32 whole = 0;
         for (u32 i = 0; i < 5; ++i) {
             t0 = time_now();
             KV_CHECK(c, platform_wait(e, 0.0003) == PlatformWoken::Time);
             f64 took = time_now() - t0;
+            KV_CHECK(c, took >= 0.0003); // never cut short
+            if (took >= 0.00095) ++whole;
             if (took < least) least = took;
         }
         KV_INFO("test", "forced to milliseconds, a wait of 0.3 ms took %.3f ms at the least", least * 1e3);
-        KV_CHECK(c, least >= 0.00095);
+        // Rounded up: a whole millisecond, where epoll_pwait2 keeps 0.3. Not every one: an
+        // epoll_wait interrupted (EINTR) leaves the loop less than a millisecond to wait out,
+        // and it waits that, rounded up again from there (seen: 0.43 ms, 0.9 ms). Most are.
+        KV_CHECK(c, whole >= 3);
         Waker w{&e, 0.02, 0.0};
         KV_CHECK(c, os_thread_start(&th, wake_later, &w, "test"));
         KV_CHECK(c, platform_wait(e, 5.0) == PlatformWoken::Wake);

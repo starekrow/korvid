@@ -27,6 +27,7 @@ namespace kv {
 
 struct IoRing {
     int   fd       = -1;
+    Handle wake;          // fd as an OsKind::Ring handle, for a loop's wait (io_ring_wake_handle)
     u32   entries  = 0;
     u32   pushed   = 0; // since the last enter
     u32   in_flight = 0;
@@ -97,6 +98,7 @@ IoRing* io_ring_create(u32 entries) {
     r->sqes = (io_uring_sqe*)mmap(nullptr, r->sqes_len, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, fd, IORING_OFF_SQES);
     if (r->sqes == MAP_FAILED) { r->sqes = nullptr; io_ring_destroy(r); return nullptr; }
 
+    r->wake     = os_handle_make(OsKind::Ring, fd, "io_uring");
     r->sq_head  = (u32*)(r->sq_ptr + p.sq_off.head);
     r->sq_tail  = (u32*)(r->sq_ptr + p.sq_off.tail);
     r->sq_mask  = (u32*)(r->sq_ptr + p.sq_off.ring_mask);
@@ -115,6 +117,7 @@ void io_ring_destroy(IoRing* r) {
     if (r->sqes) munmap(r->sqes, r->sqes_len);
     if (r->cq_ptr && !r->single_mmap) munmap(r->cq_ptr, r->cq_len);
     if (r->sq_ptr) munmap(r->sq_ptr, r->sq_len);
+    if (os_handle_open(r->wake)) os_handle_release(r->wake); // out of any wait first; the descriptor is closed below
     if (r->fd >= 0) close(r->fd);
     free_items(mem_general(), r);
 }
@@ -214,6 +217,7 @@ bool io_ring_pop(IoRing* r, u64* user, i32* res) {
 u32 io_ring_in_flight(const IoRing* r) { return r->in_flight; }
 u32 io_ring_entries(const IoRing* r) { return r->entries; }
 const char* io_ring_name(const IoRing* r) { return r ? "io_uring" : "sync"; }
+Handle io_ring_wake_handle(const IoRing* r) { return r ? r->wake : Handle{}; }
 
 } // namespace kv
 
@@ -245,6 +249,9 @@ bool  io_ring_can_stat(const IoRing*) { return false; }
 usize io_ring_stat_size() { return 0; }
 void  io_ring_push_stat(IoRing*, const char*, void*, u64) {}
 void  io_ring_stat_read(const void*, IoStat* out) { *out = IoStat{}; }
+// Nor a descriptor to wait on: their workers wake the loop (Android's threads, Apple's
+// dispatch), or the loop asks again soon (Windows' ring, Events slice 8).
+Handle io_ring_wake_handle(const IoRing*) { return Handle{}; }
 
 } // namespace kv
 
