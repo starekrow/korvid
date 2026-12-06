@@ -330,6 +330,16 @@ void test_io_now(kv::TestCtx& c) {
         KV_CHECK(c, !none.open(missing) && none.error != 0 && none.read_at(buf, 1, 0) < 0);
         none.close();
     }
+    // Appended to: written at its end, nothing truncated; a file that is not there is not made.
+    KV_CHECK(c, w.open_append(path) && w.write("ab", 2) && w.close());
+    KV_CHECK(c, io_read_file(path, &got) && got.size == 12 && memcmp(got.data, "0123456789ab", 12) == 0);
+    got.free();
+    {
+        IoFileWriter none;
+        KV_CHECK(c, !none.open_append(missing) && none.error == ENOENT);
+        none.close();
+        KV_CHECK(c, !io_is_file(missing));
+    }
     format(missing, sizeof missing, "%s/no/such/dir/x", dir.c_str());
     IoFileWriter bad;
     KV_CHECK(c, !bad.open(missing) && !bad.write("x", 1) && !bad.close() && bad.error != 0);

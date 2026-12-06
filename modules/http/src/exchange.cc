@@ -345,3 +345,154 @@ bool http_chain_follow(HttpChain& c, const HttpParse& p, const HttpUrl& cur, con
 }
 
 } // namespace kv
+
+// ---- resume (H13) ---------------------------------------------------------------------------
+
+namespace kv {
+
+namespace {
+
+constexpr const char* kResumeMagic = "korvid part 1";
+
+// A decimal number, all of [s, e): no sign, no space, at most 19 digits (no overflow).
+bool resume_number(const char* s, const char* e, u64* out) {
+    if (s == e || e - s > 19) return false;
+    u64 v = 0;
+    for (const char* c = s; c < e; ++c) {
+        if (*c < '0' || *c > '9') return false;
+        v = v * 10 + (u64)(*c - '0');
+    }
+    *out = v;
+    return true;
+}
+
+// A value a header may carry back: visible ASCII and inner spaces, nothing else.
+bool resume_value_ok(const char* s, usize n) {
+    if (!n || n >= kHttpValidatorMax || s[0] == ' ' || s[n - 1] == ' ') return false;
+    for (usize i = 0; i < n; ++i) if ((u8)s[i] < 0x20 || (u8)s[i] > 0x7e) return false;
+    return true;
+}
+
+const char* find_in(const HttpParse& p, const char* name) {
+    for (u32 i = 0; i < p.nhdrs; ++i) if (http_ieq(p.hdrs[i].name, name)) return p.hdrs[i].value;
+    return nullptr;
+}
+
+u32 count_in(const HttpParse& p, const char* name) {
+    u32 n = 0;
+    for (u32 i = 0; i < p.nhdrs; ++i) if (http_ieq(p.hdrs[i].name, name)) ++n;
+    return n;
+}
+
+// "bytes N-M/T" or "bytes N-M/*" (*first, *last, *total; total 0 for *), or with `star`
+// "bytes */T". Exactly that: one space, no others.
+bool content_range(const char* v, bool star, u64* first, u64* last, u64* total) {
+    if (!v || strncmp(v, "bytes ", 6) != 0) return false;
+    const char* s = v + 6;
+    const char* slash = strchr(s, '/');
+    if (!slash) return false;
+    const char* end = slash + 1 + strlen(slash + 1);
+    if (star) {
+        if (slash != s + 1 || *s != '*') return false;
+        return resume_number(slash + 1, end, total);
+    }
+    const char* dash = strchr(s, '-');
+    if (!dash || dash > slash) return false;
+    if (!resume_number(s, dash, first) || !resume_number(dash + 1, slash, last) || *last < *first) return false;
+    if (slash[1] == '*' && !slash[2]) { *total = 0; return true; }
+    return resume_number(slash + 1, end, total) && *last < *total;
+}
+
+} // namespace
+
+bool http_resume_read(const u8* data, usize n, const char* url, HttpResume* out) {
+    *out = HttpResume{};
+    if (!data || n > 16 * 1024 || !url) return false;
+    // Four lines, each ended by a line feed: the magic, then url, validator, total.
+    const char* lines[4];
+    usize lens[4];
+    usize at = 0;
+    for (u32 i = 0; i < 4; ++i) {
+        const u8* nl = (const u8*)memchr(data + at, '\n', n - at);
+        if (!nl) return false;
+        lines[i] = (const char*)data + at;
+        lens[i] = (usize)(nl - (data + at));
+        for (usize k = 0; k < lens[i]; ++k) if (!lines[i][k]) return false; // no NUL inside
+        at = (usize)(nl - data) + 1;
+    }
+    if (at != n) return false;
+    usize ml = strlen(kResumeMagic);
+    if (lens[0] != ml || memcmp(lines[0], kResumeMagic, ml) != 0) return false;
+    auto field = [&](u32 i, const char* key, const char** v, usize* vn) {
+        usize kl = strlen(key);
+        if (lens[i] < kl + 1 || memcmp(lines[i], key, kl) != 0 || lines[i][kl] != ' ') return false;
+        *v = lines[i] + kl + 1;
+        *vn = lens[i] - kl - 1;
+        return true;
+    };
+    const char* v;
+    usize vn;
+    if (!field(1, "url", &v, &vn) || vn != strlen(url) || memcmp(v, url, vn) != 0) return false;
+    if (!field(2, "validator", &v, &vn) || !resume_value_ok(v, vn)) return false;
+    memcpy(out->validator, v, vn);
+    out->validator[vn] = 0;
+    if (!field(3, "total", &v, &vn) || !resume_number(v, v + vn, &out->total)) { *out = HttpResume{}; return false; }
+    return true;
+}
+
+void http_resume_write(PathBuf& out, const char* url, const char* validator, u64 total) {
+    out.setf("%s\nurl %s\nvalidator %s\ntotal %llu\n", kResumeMagic, url, validator, (unsigned long long)total);
+}
+
+bool http_resume_validator(const HttpParse& p, char* out, u32 cap) {
+    *out = 0;
+    // One of each, or none: two are the server's muddle, not a validator.
+    const char* tag = count_in(p, "ETag") == 1 ? find_in(p, "ETag") : nullptr;
+    const char* v = tag && tag[0] == '"' ? tag : nullptr; // a strong one: "W/" is weak
+    if (!v && count_in(p, "Last-Modified") == 1) v = find_in(p, "Last-Modified");
+    if (!v || !resume_value_ok(v, strlen(v)) || strlen(v) >= cap) return false;
+    format(out, cap, "%s", v);
+    return true;
+}
+
+u64 http_resume_total(const HttpParse& p) {
+    if (p.resp.code == 206) {
+        u64 a = 0, b = 0, t = 0;
+        return count_in(p, "Content-Range") == 1 && content_range(find_in(p, "Content-Range"), false, &a, &b, &t) ? t : 0;
+    }
+    return p.resp.framing == HttpFraming::Length && !p.coding ? p.remaining : 0;
+}
+
+HttpResumeAct http_resume_act(const HttpParse& p, const HttpResume& r, const char** why) {
+    u16 code = p.resp.code;
+    *why = "";
+    if (code == 206) {
+        if (!r.have) { *why = "a 206 to a request that asked for no range"; return HttpResumeAct::Bad; }
+        const char* ct = find_in(p, "Content-Type");
+        if (ct && http_ieqn(ct, "multipart/byteranges", 20)) { *why = "a 206 of several ranges, to a request that asked for one"; return HttpResumeAct::Bad; }
+        u64 first = 0, last = 0, total = 0;
+        if (count_in(p, "Content-Range") != 1 || !content_range(find_in(p, "Content-Range"), false, &first, &last, &total)) {
+            *why = "a 206 without one Content-Range that reads";
+            return HttpResumeAct::Bad;
+        }
+        if (first != r.have) { *why = "a 206 from another place than the one asked"; return HttpResumeAct::Bad; }
+        if (r.total && total && total != r.total) { *why = "a 206 of a whole of another length than the part's"; return HttpResumeAct::Bad; }
+        if (total && last + 1 != total) { *why = "a 206 that stops short of the end asked for"; return HttpResumeAct::Bad; }
+        if (p.resp.framing == HttpFraming::Length && !p.coding && p.remaining != last - first + 1) {
+            *why = "a 206 whose length is not its range's";
+            return HttpResumeAct::Bad;
+        }
+        return HttpResumeAct::Append;
+    }
+    if (code == 416 && r.have) {
+        u64 a = 0, b = 0, total = 0;
+        if (count_in(p, "Content-Range") == 1 && content_range(find_in(p, "Content-Range"), true, &a, &b, &total) && total == r.have &&
+            (!r.total || r.total == total))
+            return HttpResumeAct::Whole;
+        return HttpResumeAct::Again;
+    }
+    if (code >= 200 && code < 300) return HttpResumeAct::Fresh;
+    return HttpResumeAct::Leave;
+}
+
+} // namespace kv

@@ -1178,3 +1178,68 @@ H15's `http_get_now`): built on Linux, Dec 5.**
   `asset`'s glyph check failed once and passes alone, and `goldberg`'s watch test failed
   once, for the port reason of milestone 3, then crashed once (signal 11) and passed the
   four times after. Neither links `http`, and `platform` only gained functions.
+
+**Milestone 5, resume and upgrade (H13, H19), and Decided 15: built on Linux, Dec 5.**
+
+- **The lent stream** (Decided 15). `platform` gains `io_stream_lend` and
+  `io_stream_lend_end`, with `kIoLendRead` and `kIoLendWrite`. A lent way says 0 or false
+  to the handle (`read`, `write`, `room`; `shut_write` does nothing), and a lend or a
+  splice of a stream lent or spliced is refused. The handle's `close` sets the holder's
+  flag and calls the borrower's wake, and the lend's own reference keeps the stream until
+  `io_stream_lend_end`. The wake is called from `platform`'s backend calls themselves
+  (`fill`, `in_commit`, `out_consume`, `end`, the two fails), so every backend has it with
+  no change; those stores became sequentially consistent, a store and a load each way
+  against the lend's. The holder's own counters (`read_end`, `read_failed`, `refused`,
+  `out.high`) are atomic now, since `stream_info` reads them on the handle's thread while
+  the borrower writes them.
+- In `http` a `conn` body is read with `io_stream_hold_peek` and `_take` straight onto the
+  connection, and a `conn` sink is written from the machine's scratch, no more than the
+  stream's room. `http_move_conns`, the completions held for a sink's last bytes and the
+  queue between the guest and the pump are gone. `HttpSink::conn(stream, shut_after)`
+  shuts the stream after the body unless asked not to; a sink stream already shut is
+  refused at the call, and so is one stream as both body and sink.
+- **Resume** (H13). The record is four lines (`korvid part 1`, `url`, `validator`,
+  `total`), read strictly: a line out of place, a byte outside visible ASCII in the
+  validator, a number past 19 digits, another URL, and there is nothing to resume. A part
+  bigger than the record's total is not resumed either. The table's rows are
+  `http_resume_act`, one function the guest and the twin share. The guest asks the file
+  thread for the record before the first hop (a phase, `XProbe`); a 416 that is not the
+  whole has the part forgotten there, then the request goes again without a range, on the
+  same connection if it was kept. A cut keeps the part when the 2xx gave a validator and
+  the failure is not `Malformed`, `TooBig` or `HashMismatch`: the connection's end, a time
+  limit, a cancel, a full disk. The part is synced (with `sync`) before its record is
+  written, through a rename, so a record never speaks for bytes that are not on the disk.
+- **Two calls of the owner's** in resume. A 416 that lands the part as the whole completes
+  with code 416, so `HttpResponse::ok()` is now also true when `resumed` is: a caller that
+  checks `ok()` sees the file landed. And a `File` sink's `body_bytes` is the file's size,
+  a resumed one's whole, not the bytes of the last answer.
+- **Upgrade** (H19). `HttpRequest::upgrade`; a 101 that names it, or a `CONNECT`'s 2xx,
+  hands the connection over: `net_guest_hand_over` makes it an ordinary connection and
+  gives its stream, which the provider's pump adopts as the completion's `made` for the
+  request's owner (`platform`'s new `io_stream_unhold` drops the guest's reference). What
+  came after the head stays in the stream. The twins refuse both, `Err::NotSupported`.
+- `platform` gains `IoFileWriter::open_append` (`O_APPEND` on POSIX; on Windows the
+  writes are at the end already) for the part resumed.
+- **Tests**: the lend in `platform`'s stream test (the ways, the wake from the backend's
+  calls and the close, a second lend and a splice refused, the reference after the
+  close); in `http`'s sinks test a stream kept open after with `shut_after` false, and a
+  lent body that the owner reads 0 from, cannot lend again or splice, and closes to
+  cancel. `tests/resume_test.cc`: the record's every wrong shape; the table against heads
+  fed through the machine; then on the thread, Inline and through the twin a cut kept and
+  resumed with its hash, a cut with only a weak `ETag`, `resume` off, a 200 to the range,
+  a 206 from the wrong place, a 416 for a whole part, a record for another URL, a part
+  past its total; on the queue a 416 for a part that is not the whole, and a cancel that
+  keeps the part by the time the completion comes. An upgrade with bytes after the 101,
+  one not taken, a `CONNECT` tunnel, and the twin's refusal.
+- **Not tested**: a full disk keeping the part (`Err::NoSpace`), as at milestone 4. A lent
+  stream of a backend other than `net`'s through `http`: `platform`'s test calls the wake
+  from a backend of its own, but no request has used one. The Windows append, which does
+  not build here.
+- **Verified**: every suite on linux-debug, linux-dev and linux-ship; `http`, `net`,
+  `net_tls`, `inflate`, `platform` and `core` under `address,undefined` and `thread`;
+  `--no-unity` on all three, with `http`, `net` and `platform` run there. Ship found one
+  bug the sanitizers could not: a head refused in the guest's pick (a 206 from the wrong
+  place) ended the exchange inside the read loop, which then took from the freed
+  connection's record (the pool's own allocator, out of ASan's sight); the loop now
+  stops there. At dev, `cli_tests` crashed once (signal 11) in the run before that fix
+  and passed 92 times after, alone and twelve at a time; it uses no lent stream.

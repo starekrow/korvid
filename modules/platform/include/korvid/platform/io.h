@@ -430,7 +430,8 @@ struct IoQueue {
     void   close(Handle stream);
     bool   stream_info(Handle stream, IoStreamInfo* out) const;
     // A splice's request; null with a log line when either is not a live stream, they are
-    // not one backend's or it does not splice, or either is in a splice already.
+    // not one backend's or it does not splice, or either is in a splice already or lent
+    // (io_stream_lend, io_provider.h).
     Handle splice(const IoSpliceRequest& req);
 };
 
@@ -547,6 +548,7 @@ struct IoFileWriter {
     Handle file;
     i32    error = 0;
     bool open(const char* path);
+    bool open_append(const char* path);               // a file that is there, written at its end: nothing truncated or made
     bool write(const void* data, usize size);
     bool print(const char* fmt, ...) KV_PRINTF(2, 3); // formatted, up to 4 KiB a call
     bool sync();                                       // what was written, on the disk (fsync; F_FULLFSYNC on Apple)

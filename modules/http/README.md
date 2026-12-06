@@ -4,9 +4,10 @@ An HTTP/1.1 client for the engine: a request on the I/O queue that the frame nev
 for, answered on the owner's list as a file's read is, and a blocking twin for tools. It
 is being built in the milestones of [Net Slice 4](../../docs/PRDs/Net-Slice-4-PRD.md),
 and the design is [net.md](../../docs/design/net.md)'s. **Built so far: milestones 1 to
-4.** The pool of connections, redirects with their guards, every body and sink, a download
-that lands whole with its hash, `Expect: 100-continue`, and the blocking twins. Resume,
-upgrade and proxies come in the milestones after.
+5.** The pool of connections, redirects with their guards, every body and sink, a download
+that lands whole with its hash and resumes after a cut, `Expect: 100-continue`, an upgrade
+or a `CONNECT` that hands the connection over, and the blocking twins. Proxies come in the
+milestone after.
 
 ## How it works
 
@@ -66,8 +67,8 @@ http's own, started at the first download: the net thread hands it 64 KiB blocks
 all, and when none is free it stops reading the socket. A response that is not 2xx never
 touches the file: its body comes back in `bytes`, up to `error_body`. `chunks` is a
 bounded queue the owner drains with `http_read`, as a stream's read; the net thread stops
-reading when it is full. `conn` is another of the owner's streams, written at its pace by
-the queue's pump. `discard` counts and, when asked, hashes. Every sink but `memory` has
+reading when it is full. `conn` is another of the owner's streams, lent to the request
+(below) and written at its pace on the net thread. `discard` counts and, when asked, hashes. Every sink but `memory` has
 no `max_bytes` unless said; the head rides in `bytes` all the same, which then holds no
 body.
 
@@ -75,11 +76,41 @@ body.
 `file` is read on the file thread, its size at open the `Content-Length`, and a file that
 changes size under the send fails the request. `pieces` is what the owner gives with
 `http_send` as room allows, ended by `http_send_end`: chunked, or a `Content-Length` when
-its size is said. `conn` is another of the owner's streams, read to its end by the pump
-and sent chunked. A body in pieces or from a stream cannot be sent twice, so a reused
+its size is said. `conn` is another of the owner's streams, lent to the request, read to
+its end on the net thread and sent chunked. A body in pieces or from a stream cannot be sent twice, so a reused
 connection's failure is the request's and a 307 or 308 is refused. A body past 1 MB asks
 `Expect: 100-continue` and waits a second for the 100 (`HttpRequest::expect`); a final
 answer instead costs no upload, and the body stops when one comes early.
+
+**A stream lent.** A `conn` body or sink is one of the owner's streams, and from the call
+to the completion it is the request's, as a splice's streams are: the net thread holds it
+and moves its bytes with no copy through the main thread, and the owner's `read` (a body's)
+or `write` (a sink's) says 0 or false meanwhile; `stream_info` still answers. A stream lent
+already, or in a splice, refuses the request at the call. The owner's `close` cancels the
+request. At the completion the stream is the owner's again: a body's read to its end, a
+sink's shut after the body unless `HttpSink::conn(stream, false)`. A stream of any backend
+may be lent: while it is, its backend wakes the net thread as well as the queue
+([platform](../platform/README.md)'s `io_stream_lend`).
+
+**A cut download resumes.** With `HttpSink::file(path, resume = true)`, the default, a
+download that is cut (the connection's end, a time limit, a cancel, a full disk) keeps
+`<path>.part` and writes `<path>.part.kv` beside it: the URL, the validator the server gave
+(a strong `ETag`, else `Last-Modified`) and the whole's length. The next request for the
+same URL and path sends `Range: bytes=N-` and `If-Range`. A 206 from `N` is appended (the
+part's first `N` bytes hashed first, so the hash is the whole file's); a 200 starts the
+part over; a 206 from anywhere else, or of another length, is `Malformed` and the part is
+removed; a 416 that says the whole is `N` bytes lands the part as it is; any other 416
+removes the part and asks once more without a range. No validator, or only a weak `ETag`,
+saves nothing. The record is read as a stranger's: anything out of place, and there is
+nothing to resume. The completion's `resumed` says the part was used, and `body_bytes` is
+the file's size.
+
+**An upgrade or a tunnel** hands the connection over. With `HttpRequest::upgrade`
+(`"websocket"`) the request sends `Connection: Upgrade` and `Upgrade:`; a 101 that names
+it completes `Done` with the connection as the completion's `made`, an ordinary stream of
+the owner's from then on, with whatever the server sent after its head already in it. A
+`CONNECT` the caller makes completes the same way on a 2xx. Any other answer is an
+ordinary one. The twins refuse both: they have no stream to give.
 
 **A hash** (`HttpRequest::sha256`) is of the body as delivered, decoded. A request with
 one, a `Range` header or a `file` sink asks for no coding, so the same file hashes the
@@ -162,7 +193,34 @@ Handle h = http_request(*io, r);
 
 ```cpp
 state.patch = http_download(*io, url, path, &state, expected_sha256);   // an OS path: `<path>.part` beside it
-...                                               // its completion: Done and 2xx means it is there
+...                                               // its completion: Done and ok() means it is there
+```
+
+A cut (the network gone, a cancel, a full disk) keeps the part when the server gave a
+validator; asking again for the same URL and path picks up where it stopped, and
+`HttpResponse::resumed` says it did.
+
+**Relay a stream**, or take one as the answer's destination: the stream is the request's
+until the completion.
+
+```cpp
+HttpRequest r;
+r.url = url;
+r.sink = HttpSink::conn(client_stream);          // written on the net thread, shut after the body
+Handle h = http_request(*io, r);                 // io->write(client_stream, ...) says false until it completes
+```
+
+**Open a WebSocket's connection** (the framing is the caller's):
+
+```cpp
+HttpRequest r;
+r.url = "https://game.example/live";
+r.upgrade = "websocket";
+r.headers = ws_headers;                          // Sec-WebSocket-Key and Sec-WebSocket-Version
+r.owner = &state;
+state.ws = http_request(*io, r);
+...                                               // its completion:
+if (c.status == IoStatus::Done && !c.made.is_null()) state.conn = c.made;   // a 101: the connection is a stream of yours
 ```
 
 **Stream an answer, or send one in pieces:**
@@ -224,13 +282,13 @@ Header `korvid/http/http.h`:
 | `HttpUrl`, `HttpScheme` | record, enum | scheme, host (ASCII, lower case), port, encoded `target`, `userinfo`; `free()` when done |
 | `http_get(q, url, owner, user)`, `http_post(q, url, body, content_type, owner, user)`, `http_request(q, req)` | functions | a request's handle; null with a log line for one that cannot be made |
 | `http_download(q, url, path, owner, sha256, user)` | function | a GET into a `File` sink, checked against `sha256` if given |
-| `HttpRequest` | record | `method`, `url`, `headers`, `body`, `sink`, `times`, `redirects` (5), `sha256`, `expect`, `reuse`, `resend`, `flags`, `version`, `tls`, `target`, `connect_host`, `connect_port`, `connect_to`, `caps`, `alloc`, `priority`, `user`, `owner` |
+| `HttpRequest` | record | `method`, `url`, `headers`, `body`, `sink`, `times`, `redirects` (5), `sha256`, `expect`, `reuse`, `resend`, `flags`, `version`, `tls`, `target`, `connect_host`, `connect_port`, `connect_to`, `upgrade`, `caps`, `alloc`, `priority`, `user`, `owner` |
 | `HttpExpect` | enum | `Auto` (a body of a stated size past 1 MB), `Never`, `Always`: `Expect: 100-continue` |
 | `HttpReuse` | enum | `Pool` (an idle connection with the same key, or a new one), `Fresh` (a new one, pooled after), `Close` (`Connection: close`, never pooled) |
 | `HttpResend` | enum | `Safe` (GET, HEAD, PUT, DELETE, OPTIONS, TRACE), `Never`, `Always`: sent once more when a reused connection ends before a byte of answer |
 | `http_pool_close(q, host)` | function | closes the pool's idle connections, every one or a host's |
-| `HttpBody`, `kHttpSizeUnknown` | record, constant | `memory(span)` (copied), `lent(span)` (kept by the caller until the completion), `file(path)`, `conn(stream)`, `pieces(size)` |
-| `HttpSink` | record | `memory(max_bytes = 16 MB)`, `file(path, resume, sync)`, `chunks(limit = 256 KiB)`, `conn(stream)`, `discard()`; `max_bytes` on each |
+| `HttpBody`, `kHttpSizeUnknown` | record, constant | `memory(span)` (copied), `lent(span)` (kept by the caller until the completion), `file(path)`, `conn(stream)` (lent to the request), `pieces(size)` |
+| `HttpSink` | record | `memory(max_bytes = 16 MB)`, `file(path, resume = true, sync = true)`, `chunks(limit = 256 KiB)`, `conn(stream, shut_after = true)` (lent to the request), `discard()`; `max_bytes` on each |
 | `http_head(q, h, &r)`, `http_progress(q, h, &p)`, `HttpProgress` | functions, record | before the completion: the final head once it is in; the stage, the body's bytes sent and received, the length if said |
 | `http_read(q, h, buf, cap)` | function | a `Chunks` sink's bytes, as a stream's read, until the completion is reaped |
 | `http_send(q, h, data, size)`, `http_send_room(q, h)`, `http_send_end(q, h)` | functions | a `Pieces` body's bytes, as a stream's write; its end |
@@ -239,7 +297,7 @@ Header `korvid/http/http.h`:
 | `HttpFailure`, `http_failure(c, &f)` | record, function | a `Failed` completion's `stage`, `code`, `error`, `why`, `url` |
 | `http_get_now(url, &out, seconds, alloc, &err)` | function | the blocking twin: the same machine on a `NetStream`, redirects followed, the whole call in `seconds` |
 | `http_download_now(url, path, seconds, sha256, &err)`, `http_each_now(url, fn, user, seconds, &err)` | functions | a download landed whole on the caller's thread (false for an answer not 2xx); the body to `fn` in pieces |
-| `http_request_now(req, &res, &err)`, `HttpResult` | function, record | any request but a `Pieces` or `Conn` body or a `Chunks` or `Conn` sink; `bytes` and the `response` pointing into them, `free()` |
+| `http_request_now(req, &res, &err)`, `HttpResult` | function, record | any request but a `Pieces` or `Conn` body, a `Chunks` or `Conn` sink, an `upgrade` or a `CONNECT`; `bytes` and the `response` pointing into them, `free()` |
 | `http_attach(q, storage, config)`, `http_detach(q)`, `HttpConfig` | functions, record | http on a tool's queue, after net; `caps`, `user_agent` (`korvid`), `requests`, `per_host` (6), `pool` (24), `idle` (90 s) |
 | `http_module` | module | the engine module: attaches to the platform's queue |
 | `http_url_parse(url, out, why)` | function | an http or https URL; refuses numeric hosts that are not dotted decimal, zones, control bytes, backslashes |
@@ -250,7 +308,7 @@ Header `korvid/http/http.h`:
 | `kHttpHostMax` | constant | the longest host an `HttpUrl` holds |
 | `HttpCaps` | record | every size the far end would otherwise choose: head, headers, interim, trailer, chunk line, URL, ratio, error body, drain |
 | `HttpHeader` | record | `name`, `value`, `secret` |
-| `HttpResponse`, `HttpTook` | records | the code, the headers and trailers, the final URL and the redirects followed, the framing, body and wire bytes, `reused`, the timings |
+| `HttpResponse`, `HttpTook` | records | the code, the headers and trailers, the final URL and the redirects followed, the framing, body and wire bytes, `reused`, `resumed`, the timings; `ok()`: 2xx, or a part resumed |
 | `http_find(r, name)`, `http_find_all(r, name, out, cap)` | functions | a header by name, in any case |
 | `HttpVersion`, `HttpFraming`, `HttpStage` | enums | what the server said; how the body was delimited; where a request failed |
 | `http_stage_name(s)` | function | `"head"`, `"body"`, ... |
@@ -282,11 +340,13 @@ Errors, in `core`'s `Err`: `HttpTruncated` (a body cut short), `HttpRedirect`, `
   once, so one download does not hold every other connection up.
 - **A sink that is behind is not a stalled server.** While a `Chunks` queue is full or
   the file thread has no block free, the body's `stall` time does not run.
-- **A download's failure completes after its part is gone**, so a request for the same
-  path made at once never loses its own part to the old one's cleanup.
-- **`conn` sinks and bodies are copied at the queue's pump**, on the main thread, as the
-  owner would copy them: the owner does not read or write that stream while the request is
-  out.
+- **A download's failure completes after its part is gone** (or kept, with its record, to
+  resume), so a request for the same path made at once never loses its own part to the
+  old one's cleanup.
+- **A resumed download's 416 is `ok()`.** When the part was the whole already the answer
+  is a 416, and `resumed` with it says the file landed: `ok()` is true for either.
+- **A `conn` stream that is lent cannot be lent again or spliced**, and its owner's reads
+  or writes that way say nothing until the completion.
 - **Each time limit is the stage's**: a request that dies waiting for its first byte fails
   at `Head` with `TimedOut`, one whose body stops at `Body`.
 

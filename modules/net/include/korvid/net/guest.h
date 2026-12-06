@@ -39,6 +39,7 @@ void net_guest_wake(IoQueue& q);
 // A connection the guest holds. `req.owner`, `user` and `priority` are not read: the
 // guest's, not a request's.
 struct NetGuestConn;
+struct IoStream;
 // Null with a log line for no host or no port, or no memory for its TLS settings. A
 // failure after the call is the connection's state.
 NetGuestConn* net_guest_connect(IoQueue& q, u32 guest, const NetConnectRequest& req);
@@ -60,5 +61,10 @@ i32  net_guest_error(const NetGuestConn* c);                       // why the st
 void net_guest_close(NetGuestConn* c);
 // As net_conn_info, once up.
 bool net_guest_info(const NetGuestConn* c, NetConnInfo* out);
+// The connection let go of as an ordinary connection, up and open (a 101, a CONNECT's 2xx):
+// its stream, with the guest's holder reference, for the main thread to adopt
+// (io_stream_adopt, then io_stream_unhold). Null when it is not up. The pointer is gone
+// either way; what it has not read stays in the stream for the next holder.
+IoStream* net_guest_hand_over(NetGuestConn* c);
 
 } // namespace kv

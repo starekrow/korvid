@@ -29,6 +29,9 @@ the [module catalog](README.md#modules) has everything.
 - **Fetch a URL, or post to one, without the frame waiting:** [http](../modules/http/README.md#using-it), `http_get`, `http_post`, `http_request`, `http_result`, `http_failure`
 - **Fetch a URL from a tool, waiting:** [http](../modules/http/README.md#using-it), `http_get_now`, `http_request_now`, `http_bytes_result`
 - **Download a file so it lands whole, checked against its hash:** [http](../modules/http/README.md#using-it), `http_download`, `HttpSink::file`, `HttpRequest::sha256`, `http_download_now`
+- **Resume a download that was cut:** [http](../modules/http/README.md#how-it-works), `HttpSink::file`, `HttpResponse::resumed`, `http_download`
+- **Open a WebSocket's connection, or a tunnel through `CONNECT`:** [http](../modules/http/README.md#how-it-works), `HttpRequest::upgrade`, `IoCompletion::made`
+- **Hand one of your streams to another thread for a while, as a splice does:** [platform](../modules/platform/README.md#quick-reference), `io_stream_lend`, `io_stream_lend_end`
 - **Stream a response as it comes, or upload in pieces:** [http](../modules/http/README.md#using-it), `HttpSink::chunks`, `http_read`, `HttpBody::pieces`, `http_send`, `http_head`, `http_progress`
 - **Upload a file, or a stream's bytes, over HTTP:** [http](../modules/http/README.md#how-it-works), `HttpBody::file`, `HttpBody::conn`, `HttpRequest::expect`
 - **Reuse connections to a host, or close them when the network changes:** [http](../modules/http/README.md#how-it-works), `HttpRequest::reuse`, `HttpConfig::per_host`, `http_pool_close`

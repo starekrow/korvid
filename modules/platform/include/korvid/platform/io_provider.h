@@ -156,7 +156,27 @@ u32  io_stream_hold_room(IoStream* s);
 u32  io_stream_hold_unsent(const IoStream* s);
 void io_stream_hold_shut(IoStream* s);
 void io_stream_hold_close(IoStream* s);
+// The reference io_stream_hold took, given back with no close: the stream goes on with its
+// other holder, a handle io_stream_adopt made for it (a guest's connection handed over).
+void io_stream_unhold(IoStream* s);
 i32  io_stream_hold_error(const IoStream* s); // the failure's, once it has failed; 0 otherwise
+
+// A lend (net slice 4, Decided 15): a stream the queue's holder has, held for a while by
+// another thread by the calls above (an HTTP request's body or sink, on the net thread).
+// The ways lent are the borrower's: the handle's read says 0 (kIoLendRead), its write
+// false, room 0 and shut_write nothing (kIoLendWrite). stream_info still answers; close
+// still closes, and the borrower sees kIoStreamClosed and is woken. A stream lent already,
+// or in a splice the same way, is refused (null), as a splice of a lent stream is.
+// The lend has a reference of its own until io_stream_lend_end, the borrower's, which gives
+// the ways back. While the stream is lent, `wake` is called from the backend's thread
+// whenever it fills `in`, takes from `out`, ends or fails (platform's calls make it, beside
+// whatever the backend wakes itself), and at the handle's close: it and
+// `wake_user` must stay callable as long as the queue lives (a backend's call can be under
+// way as the lend ends), and should be cheap.
+constexpr u32 kIoLendRead  = 1;
+constexpr u32 kIoLendWrite = 2;
+IoStream* io_stream_lend(IoQueue& q, Handle stream, u32 ways, void (*wake)(void*), void* wake_user);
+void      io_stream_lend_end(IoStream* s);
 
 // The main thread, from a provider's pump: the handle for a stream the backend made, the
 // holder's from now on (its completion's `made`). The owner's: drain closes it.

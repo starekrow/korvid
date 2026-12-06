@@ -563,13 +563,97 @@ void bodies(Env& e) {
         if (!ok) report(e, "the answer into a stream", got);
         KV_CHECK(c, ok);
         got.c.bytes.free();
-        e.q.shut_write(conn.made);
+        IoStreamInfo info;
+        KV_CHECK(c, e.q.stream_info(conn.made, &info) && info.shut && !e.q.write(conn.made, "x", 1)); // shut after, by default
         f64 end = time_now() + 5.0;
         while (time_now() < end && !atomic_load(&dst.done, MO_ACQUIRE)) { e.q.pump(); time_sleep(0.0005); }
         bool sunk = dst.finish(2.0);
         if (!sunk) KV_ERROR("test", "%s: the sink's stream: %s", e.name, dst.why);
         KV_CHECK(c, sunk);
         e.q.close(conn.made);
+    }
+    // Lent (Decided 15): with shut_after false, the stream is the owner's to write again at
+    // the completion, after the body.
+    {
+        const u32 n = 70000;
+        NetPeerStep sink_steps[] = {peer_sink(n + 4)};
+        NetPeer dst;
+        KV_CHECK(c, dst.start(sink_steps, 1));
+        NetConnectRequest cr;
+        cr.host = "127.0.0.1";
+        cr.port = dst.port();
+        cr.owner = &e;
+        IoCompletion conn;
+        KV_CHECK(c, wait_for(e.q, net_connect(e.q, cr), &conn) && conn.status == IoStatus::Done);
+        NetPeerStep steps[] = {peer_expect_head("GET / HTTP/1.1"), peer_send(big_head(n)), peer_source(n), peer_close()};
+        HttpRequest r;
+        r.sink = HttpSink::conn(conn.made, false);
+        Ran got = run_one(e, r, steps, 4, 20.0);
+        bool ok = got.c.status == IoStatus::Done && got.peer_ok;
+        if (!ok) report(e, "a stream kept open after", got);
+        KV_CHECK(c, ok);
+        got.c.bytes.free();
+        u8 tail[4];
+        for (u32 i = 0; i < 4; ++i) tail[i] = net_peer_pattern(n + i);
+        KV_CHECK(c, e.q.write(conn.made, tail, 4)); // the owner's again
+        e.q.shut_write(conn.made);
+        f64 end = time_now() + 5.0;
+        while (time_now() < end && !atomic_load(&dst.done, MO_ACQUIRE)) { e.q.pump(); time_sleep(0.0005); }
+        bool sunk = dst.finish(2.0);
+        if (!sunk) KV_ERROR("test", "%s: kept open: %s", e.name, dst.why);
+        KV_CHECK(c, sunk);
+        e.q.close(conn.made);
+    }
+    // Lent: the owner's read says 0 while the request has it; a second request with it and a
+    // splice are refused; the owner's close cancels the request.
+    {
+        NetPeerStep src_steps[] = {peer_send("abc"), peer_wait(5.0), peer_close()};
+        NetPeer src;
+        KV_CHECK(c, src.start(src_steps, 3));
+        NetConnectRequest cr;
+        cr.host = "127.0.0.1";
+        cr.port = src.port();
+        cr.owner = &e;
+        IoCompletion conn;
+        KV_CHECK(c, wait_for(e.q, net_connect(e.q, cr), &conn) && conn.status == IoStatus::Done);
+        NetPeerStep steps[] = {peer_expect_head("POST / HTTP/1.1\nTransfer-Encoding: chunked"), peer_expect("3\r\nabc\r\n"), peer_expect_end()};
+        NetPeer p;
+        KV_CHECK(c, p.start(steps, 3));
+        char url[64];
+        format(url, sizeof url, "http://127.0.0.1:%u/", (unsigned)p.port());
+        HttpRequest r;
+        r.url = url;
+        r.method = "POST";
+        r.body = HttpBody::conn(conn.made);
+        r.owner = &e;
+        Handle h = http_request(e.q, r);
+        KV_CHECK(c, !h.is_null());
+        KV_CHECK(c, http_request(e.q, r).is_null()); // lent already
+        IoSpliceRequest sp;
+        sp.from = conn.made;
+        sp.to = conn.made;
+        KV_CHECK(c, e.q.splice(sp).is_null());
+        u8 buf[8];
+        f64 end = time_now() + 3.0;
+        bool sent = false;
+        while (time_now() < end && !sent) {
+            e.q.pump();
+            KV_CHECK(c, e.q.read(conn.made, buf, sizeof buf) == 0);
+            HttpProgress pr;
+            sent = http_progress(e.q, h, &pr) && pr.sent >= 3;
+            time_sleep(0.0005);
+        }
+        KV_CHECK(c, sent);
+        e.q.close(conn.made);
+        IoCompletion done;
+        KV_CHECK(c, wait_for(e.q, h, &done) && done.status == IoStatus::Cancelled);
+        done.bytes.free();
+        end = time_now() + 3.0;
+        while (time_now() < end && !atomic_load(&p.done, MO_ACQUIRE)) { e.q.pump(); time_sleep(0.0005); }
+        bool peer_ok = p.finish(2.0);
+        if (!peer_ok) KV_ERROR("test", "%s: a lent body closed: %s", e.name, p.why);
+        KV_CHECK(c, peer_ok);
+        src.finish(1.0);
     }
     e.q.drain(&e);
 }
@@ -619,6 +703,102 @@ void expect(Env& e) {
     }
 }
 
+// ---- upgrade and CONNECT (H19) ----------------------------------------------------------------
+
+// What the stream has, to `want` bytes, within a few seconds.
+bool read_all(IoQueue& q, Handle s, char* buf, u32 want) {
+    u32 got = 0;
+    f64 end = time_now() + 5.0;
+    while (got < want && time_now() < end) {
+        q.pump();
+        i32 n = q.read(s, buf + got, want - got);
+        if (n < 0) return false;
+        got += (u32)n;
+        if (!n) time_sleep(0.0005);
+    }
+    return got == want;
+}
+
+void upgrade(Env& e) {
+    TestCtx& c = e.c;
+    // A 101 naming the protocol: the connection as `made`, what came after the head in it.
+    {
+        NetPeerStep steps[] = {peer_expect_head("GET /ws HTTP/1.1\nConnection: Upgrade\nUpgrade: websocket"),
+                               peer_send("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\nhello"),
+                               peer_expect("ping"), peer_send("pong"), peer_close()};
+        NetPeer p;
+        KV_CHECK(c, p.start(steps, 5));
+        char url[64];
+        format(url, sizeof url, "http://127.0.0.1:%u/ws", (unsigned)p.port());
+        HttpRequest r;
+        r.url = url;
+        r.upgrade = "websocket";
+        r.owner = &e;
+        Handle h = http_request(e.q, r);
+        IoCompletion done;
+        KV_CHECK(c, wait_for(e.q, h, &done) && done.status == IoStatus::Done && !done.made.is_null());
+        HttpResponse resp;
+        KV_CHECK(c, http_result(done, &resp) && resp.code == 101 && !resp.ok());
+        char buf[8] = {};
+        KV_CHECK(c, read_all(e.q, done.made, buf, 5) && !memcmp(buf, "hello", 5));
+        KV_CHECK(c, e.q.write(done.made, "ping", 4));
+        KV_CHECK(c, read_all(e.q, done.made, buf, 4) && !memcmp(buf, "pong", 4));
+        NetConnInfo info;
+        KV_CHECK(c, net_conn_info(e.q, done.made, &info) && info.peer.port == p.port());
+        e.q.close(done.made);
+        done.bytes.free();
+        bool ok = p.finish(2.0);
+        if (!ok) KV_ERROR("test", "%s: upgrade: %s", e.name, p.why);
+        KV_CHECK(c, ok);
+    }
+    // The upgrade not taken: an ordinary answer, and no connection given.
+    {
+        NetPeerStep steps[] = {peer_expect_head("GET / HTTP/1.1\nUpgrade: websocket"), peer_send("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nno"), peer_close()};
+        HttpRequest r;
+        r.upgrade = "websocket";
+        Ran got = run_one(e, r, steps, 3);
+        HttpResponse resp;
+        bool ok = got.c.status == IoStatus::Done && got.c.made.is_null() && http_result(got.c, &resp) && resp.code == 200 && got.c.bytes.size == 2;
+        if (!ok) report(e, "an upgrade not taken", got);
+        KV_CHECK(c, ok);
+        got.c.bytes.free();
+    }
+    // A CONNECT's 2xx: the tunnel as `made`.
+    {
+        NetPeerStep steps[] = {peer_expect_head("CONNECT game.test:443 HTTP/1.1\nHost: game.test:443"), peer_send("HTTP/1.1 200 Connection established\r\n\r\n"),
+                               peer_expect("through"), peer_send("back"), peer_close()};
+        NetPeer p;
+        KV_CHECK(c, p.start(steps, 5));
+        HttpRequest r;
+        r.method = "CONNECT";
+        r.url = "http://game.test:443/";
+        r.target = "game.test:443";
+        r.connect_host = "127.0.0.1";
+        r.connect_port = p.port();
+        r.owner = &e;
+        Handle h = http_request(e.q, r);
+        IoCompletion done;
+        KV_CHECK(c, wait_for(e.q, h, &done) && done.status == IoStatus::Done && !done.made.is_null());
+        char buf[8] = {};
+        KV_CHECK(c, e.q.write(done.made, "through", 7) && read_all(e.q, done.made, buf, 4) && !memcmp(buf, "back", 4));
+        e.q.close(done.made);
+        done.bytes.free();
+        bool ok = p.finish(2.0);
+        if (!ok) KV_ERROR("test", "%s: CONNECT: %s", e.name, p.why);
+        KV_CHECK(c, ok);
+    }
+    // The twin has no stream to give.
+    {
+        HttpRequest r;
+        r.url = "http://127.0.0.1:1/";
+        r.upgrade = "websocket";
+        HttpResult res;
+        i32 err = 0;
+        KV_CHECK(c, !http_request_now(r, &res, &err) && err == Err::NotSupported);
+    }
+    e.q.drain(&e);
+}
+
 void run(TestCtx& c, NetBackend backend, const char* name) {
     c.begin(name);
     Env e{c, IoQueue{}, name, LocalPath{}};
@@ -628,6 +808,7 @@ void run(TestCtx& c, NetBackend backend, const char* name) {
     files(e);
     bodies(e);
     expect(e);
+    upgrade(e);
     http_detach(e.q);
     net_detach(e.q);
     e.q.free();

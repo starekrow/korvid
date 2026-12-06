@@ -140,14 +140,16 @@ struct HttpResponse {
     const char*            url = "";                 // the final one, after redirects
     u8                     redirects = 0;
     HttpFraming            framing = HttpFraming::None;
-    u64                    body_bytes = 0;           // as delivered (decoded)
+    u64                    body_bytes = 0;           // as delivered (decoded); a File sink's: the file's size, a resumed one's whole
     u64                    wire_bytes = 0;           // as sent (coded); chunk framing not counted
     u8                     sha256[32] = {};          // of the body as delivered: always for a File sink, else when asked
+    // resumed: a File sink's part from a cut was completed (a 206), or was the whole already
+    // (a 416 that says so): landed either way, and ok() says so.
     bool                   reused = false, resumed = false, decoded = false;
     HttpTook               took;
     NetAddr                peer;
     u16                    tls_version = 0;
-    bool ok() const { return code >= 200 && code < 300; }
+    bool ok() const { return (code >= 200 && code < 300) || resumed; }
 };
 
 // ---- a request ------------------------------------------------------------------------------
@@ -176,14 +178,15 @@ struct HttpBody {
     Kind           kind = None;
     Span<const u8> data;                    // Memory, Lent
     const char*    path = nullptr;          // File: read on http's file thread; copied
-    Handle         stream;                  // Conn: one of the owner's streams, read to its end
+    Handle         stream;                  // Conn: one of the owner's streams, read to its end; lent to the request
     u64            size = kHttpSizeUnknown; // Pieces: the bytes the owner will send, if it knows
     static HttpBody memory(Span<const u8> d) { HttpBody b; b.kind = Memory; b.data = d; return b; } // copied at the call
     static HttpBody lent(Span<const u8> d) { HttpBody b; b.kind = Lent; b.data = d; return b; }     // the caller keeps it until the completion
     // Its size at open is the Content-Length; a file that changes size under the send fails the request.
     static HttpBody file(const char* path) { HttpBody b; b.kind = File; b.path = path; return b; }
-    // Read at the queue's pump, the owner's thread, as the owner would: the owner does not
-    // read it while the request is out.
+    // Lent to the request from the call to the completion, as a splice's source is
+    // (Decided 15): read on the net thread, and the owner's read says 0 meanwhile. A stream
+    // lent already, or in a splice, refuses the request. Closing it cancels the request.
     static HttpBody conn(Handle stream) { HttpBody b; b.kind = Conn; b.stream = stream; return b; }
     // What the owner gives with http_send, ended by http_send_end.
     static HttpBody pieces(u64 size = kHttpSizeUnknown) { HttpBody b; b.kind = Pieces; b.size = size; return b; }
@@ -197,10 +200,11 @@ struct HttpSink {
     Kind        kind      = Memory;
     u64         max_bytes = 16u << 20;
     const char* path   = nullptr;     // File: the file landed; copied
-    bool        resume = true;        // File: a cut keeps what came, for the next request (milestone 5; until then the part is removed)
+    bool        resume = true;        // File: a cut keeps what came, for the next request for the same URL and path
     bool        sync   = true;        // File: fsync before the rename
     u32         limit  = 256 * 1024;  // Chunks: the queue http_read drains
-    Handle      stream;               // Conn: one of the owner's streams, written at its pace
+    Handle      stream;               // Conn: one of the owner's streams, written at its pace; lent to the request
+    bool        shut_after = true;    // Conn: the stream's shut_write once the body is whole
     // Into `alloc`: the completion's bytes, NUL-ended as a file's.
     static HttpSink memory(u64 max_bytes = 16u << 20) { HttpSink k; k.max_bytes = max_bytes; return k; }
     // Written beside the path (`<path>.part`) on http's file thread, hashed as it is written,
@@ -214,10 +218,15 @@ struct HttpSink {
     // A bounded queue the owner drains with http_read, as a stream's read. What is still in
     // it when the request completes may be read until the completion is reaped.
     static HttpSink chunks(u32 limit = 256 * 1024) { HttpSink k; k.kind = Chunks; k.max_bytes = 0; k.limit = limit; return k; }
-    // Another of the owner's streams' outbound queue, at its pace, written at the queue's pump
-    // as the owner would: the request completes once the last byte is in that queue. The
-    // owner does not write it while the request is out.
-    static HttpSink conn(Handle stream) { HttpSink k; k.kind = Conn; k.max_bytes = 0; k.stream = stream; return k; }
+    // Another of the owner's streams' outbound queue, at its pace, lent to the request from
+    // the call to the completion as a splice's destination is (Decided 15): written on the
+    // net thread, and the owner's write says false meanwhile. The request completes once
+    // the last byte is in that queue, and shuts it then unless `shut_after` is false; a
+    // failure leaves it open. A stream lent already, or in a splice, refuses the request.
+    // Closing it cancels the request.
+    static HttpSink conn(Handle stream, bool shut_after = true) {
+        HttpSink k; k.kind = Conn; k.max_bytes = 0; k.stream = stream; k.shut_after = shut_after; return k;
+    }
     // Nowhere: counted, and hashed when a sha256 is given.
     static HttpSink discard() { HttpSink k; k.kind = Discard; k.max_bytes = 0; return k; }
 };
@@ -257,6 +266,12 @@ struct HttpRequest {
     const char*            connect_host = nullptr; // connect here instead of the URL's host; Host, SNI and
     u16                    connect_port = 0;       //   the certificate's name stay the URL's
     NetAddr                connect_to;           // or to exactly this address
+    // A protocol to switch to ("websocket"; a token): Connection: Upgrade and Upgrade: this
+    // are sent, and a 101 that names it completes Done with the connection as the
+    // completion's `made`, an ordinary stream of the owner's from then on with whatever
+    // the server sent after its head already in it. A CONNECT's 2xx completes the same
+    // way. Any other answer is an ordinary one. Not for the blocking twins.
+    const char*            upgrade = nullptr;
     const HttpCaps*        caps = nullptr;       // null: the configuration's
     Allocator*             alloc = nullptr;      // the completion's bytes; null: general
     IoPriority             priority = IoPriority::Normal;

@@ -35,6 +35,18 @@ bool net_guest_info(const NetGuestConn* c, NetConnInfo* out) {
     return true;
 }
 
+IoStream* net_guest_hand_over(NetGuestConn* c) {
+    if (!c) return nullptr;
+    if (c->state != 1) { net_guest_close(c); return nullptr; }
+    IoStream* s = c->stream;
+    if (c->conn) c->conn->gc = nullptr; // an ordinary connection from now on
+    c->stream = nullptr;
+    c->conn = nullptr;
+    c->~NetGuestConn();
+    mem_free(c);
+    return s;
+}
+
 void net_guest_close(NetGuestConn* c) {
     if (!c) return;
     net_guest_conn_drop(*c->net, c);

@@ -55,6 +55,16 @@ Handle os_file_open(const char* path, bool write, i32* err) {
     return file_of(h, path);
 }
 
+// os_file_write's offset is the end already (overlapped_wait's ~0): an existing file opened
+// without truncating it is written at its end.
+Handle os_file_open_append(const char* path, i32* err) {
+    WidePath wp;
+    if (!wp.set(path, err)) return Handle{};
+    HANDLE h = CreateFileW(wp.w, GENERIC_WRITE, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED, nullptr);
+    if (h == INVALID_HANDLE_VALUE) { *err = fail_errno(); return Handle{}; }
+    return file_of(h, path);
+}
+
 // The slot first, so every copy of the handle is stale before the OS can give the value
 // to something else; closing one already closed does nothing.
 void os_file_close(Handle f) {

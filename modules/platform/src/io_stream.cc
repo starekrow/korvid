@@ -235,6 +235,8 @@ constexpr u32 kFailLate = 8; // failed in order: read gives what is queued, then
 // A splice's (`spliced`).
 constexpr u32 kSplicedFrom = 1;
 constexpr u32 kSplicedTo   = 2;
+// A lend's (`lent`), past the ways (kIoLendRead, kIoLendWrite): it is out.
+constexpr u32 kLentOut = 4;
 // What a side waits for (`want`).
 constexpr u32 kWantOut  = 1; // the backend: bytes in `out`
 constexpr u32 kWantRoom = 2; // the backend: room in `in`
@@ -316,11 +318,18 @@ struct IoStream {
     IoBuf* out_old;      // atomic: what the holder swapped out, for the backend to free
     u64    out_seen;     // the backend's: `out`'s tail when it last looked, to see it is written
     u32    grow_asked;   // atomic: the holder was refused for want of room: what it needed held, to offer
-    // The holder's alone.
     u32    spliced;  // kSplicedFrom, kSplicedTo (atomic): the holder's read or write is the backend's
+    // A lend (io_stream_lend): the ways lent (atomic), and the borrower's wake, which a
+    // backend calls in place of its queue's while it is set (atomic; set and cleared by the
+    // handle's thread, called from the backend's).
+    u32    lent;
+    void (*wake)(void*);
+    void*  wake_user;
+    // The holder's, whichever thread holds it: atomic, for stream_info on the handle's thread
+    // while a borrower holds it.
     u64    refused;
-    bool   read_end;
-    bool   read_failed; // read has said -1 for the failure
+    u32    read_end;
+    u32    read_failed; // read has said -1 for the failure
 };
 
 struct IoStreamSlot {
@@ -400,7 +409,16 @@ IoStream* stream_at(const IoQueue& q, Handle h) {
 }
 
 bool over(const IoStream* s, u32 backend, u32 holder) {
-    return (backend & kFailed) || ((backend & kFailLate) && s->read_failed) || (s->read_end && (holder & kIoStreamShut));
+    return (backend & kFailed) || ((backend & kFailLate) && atomic_load(&s->read_failed, MO_RELAXED)) ||
+           (atomic_load(&s->read_end, MO_RELAXED) && (holder & kIoStreamShut));
+}
+
+// The backend's: a lent stream's borrower told something changed (bytes, room, an end).
+// The wake may be one a lend has just cleared, or the next one's with the last one's user:
+// io_stream_lend says both must stay callable for as long as the queue lives.
+void wake_borrower(IoStream* s) {
+    void (*fn)(void*) = atomic_load(&s->wake, MO_ACQUIRE);
+    if (fn) fn(atomic_load(&s->wake_user, MO_ACQUIRE));
 }
 
 } // namespace
@@ -471,8 +489,9 @@ u32 io_stream_fill(IoStream* s, const void* data, u32 size, bool* was_empty) {
     if (was_empty) *was_empty = used == 0 && n > 0;
     if (!n) return 0;
     ring_put(atomic_load(&s->in.buf, MO_RELAXED), s->in.tail, (const u8*)data, n);
-    atomic_store(&s->in.tail, s->in.tail + n, MO_RELEASE);
+    atomic_store(&s->in.tail, s->in.tail + n, MO_SEQ_CST);
     if (used + n > atomic_load(&s->in.high, MO_RELAXED)) atomic_store(&s->in.high, used + n, MO_RELAXED);
+    wake_borrower(s);
     return n;
 }
 
@@ -493,8 +512,9 @@ void io_stream_in_commit(IoStream* s, u32 n, bool* was_empty) {
     u32 used = (u32)(s->in.tail - head);
     if (was_empty) *was_empty = used == 0 && n > 0;
     if (!n) return;
-    atomic_store(&s->in.tail, s->in.tail + n, MO_RELEASE);
+    atomic_store(&s->in.tail, s->in.tail + n, MO_SEQ_CST);
     if (used + n > atomic_load(&s->in.high, MO_RELAXED)) atomic_store(&s->in.high, used + n, MO_RELAXED);
+    wake_borrower(s);
 }
 
 bool io_stream_in_full(IoStream* s) {
@@ -526,22 +546,25 @@ u32 io_stream_out_peek(const IoStream* s, const u8** data) {
 }
 
 void io_stream_out_consume(IoStream* s, u32 n) {
-    atomic_store(&s->out.head, s->out.head + n, MO_RELEASE);
+    atomic_store(&s->out.head, s->out.head + n, MO_SEQ_CST);
+    if (n) wake_borrower(s);
 }
 
-void io_stream_end(IoStream* s) { bits_or(&s->backend, kEnded, MO_RELEASE); }
+void io_stream_end(IoStream* s) { bits_or(&s->backend, kEnded, MO_SEQ_CST); wake_borrower(s); }
 
 void io_stream_fail(IoStream* s, i32 err) {
     u32 b = atomic_load(&s->backend, MO_ACQUIRE);
     if (b & kFailed) return;
     if (!(b & kFailLate)) atomic_store(&s->error, err ? err : (i32)Err::Io, MO_RELAXED);
-    bits_or(&s->backend, kFailed, MO_RELEASE);
+    bits_or(&s->backend, kFailed, MO_SEQ_CST);
+    wake_borrower(s);
 }
 
 void io_stream_fail_in_order(IoStream* s, i32 err) {
     if (atomic_load(&s->backend, MO_ACQUIRE) & (kFailed | kFailLate)) return;
     atomic_store(&s->error, err ? err : (i32)Err::Io, MO_RELAXED);
-    bits_or(&s->backend, kFailLate, MO_RELEASE);
+    bits_or(&s->backend, kFailLate, MO_SEQ_CST);
+    wake_borrower(s);
 }
 
 u32 io_stream_holder(const IoStream* s) { return atomic_load(&s->holder, MO_ACQUIRE); }
@@ -595,9 +618,10 @@ bool io_stream_unread(const IoQueue& q, Handle h) {
     IoStream* s = stream_at(q, h);
     if (!s) return false;
     u32 b = atomic_load(&s->backend, MO_ACQUIRE);
-    if ((b & (kFailed | kFailLate)) && !s->read_failed) return true;
+    if (atomic_load(&s->lent, MO_ACQUIRE) & kIoLendRead) return false; // the borrower's to read
+    if ((b & (kFailed | kFailLate)) && !atomic_load(&s->read_failed, MO_RELAXED)) return true;
     if (atomic_load(&s->in.tail, MO_ACQUIRE) != atomic_load(&s->in.head, MO_RELAXED)) return true;
-    return (b & kEnded) && !s->read_end;
+    return (b & kEnded) && !atomic_load(&s->read_end, MO_RELAXED);
 }
 
 void io_streams_close(IoQueue& q, const void* owner, bool all) {
@@ -650,13 +674,13 @@ bool out_adopt(IoStream* s, u64 head, u32 need) {
 i32 io_stream_hold_read(IoStream* s, void* buf, u32 cap) {
     if (atomic_load(&s->spliced, MO_ACQUIRE) & kSplicedFrom) return 0; // the splice reads it
     u32 b = atomic_load(&s->backend, MO_ACQUIRE);
-    if (b & kFailed) { s->read_failed = true; return -1; }
+    if (b & kFailed) { atomic_store(&s->read_failed, 1u, MO_RELAXED); return -1; }
     u64 tail = atomic_load(&s->in.tail, MO_ACQUIRE);
     u64 head = s->in.head;
     u32 avail = (u32)(tail - head);
     if (avail == 0) {
-        if (b & kFailLate) { s->read_failed = true; return -1; }
-        if (b & kEnded) { s->read_end = true; return -1; }
+        if (b & kFailLate) { atomic_store(&s->read_failed, 1u, MO_RELAXED); return -1; }
+        if (b & kEnded) { atomic_store(&s->read_end, 1u, MO_RELAXED); return -1; }
         return 0;
     }
     if (!cap) return 0;
@@ -707,13 +731,13 @@ bool io_stream_hold_write(IoStream* s, const void* data, u32 size) {
     u64 tail = s->out.tail;
     u32 used = (u32)(tail - head);
     if (size > atomic_load(&s->out.cap, MO_RELAXED) - used && !out_adopt(s, head, used + size)) {
-        ++s->refused;
+        atomic_store(&s->refused, atomic_load(&s->refused, MO_RELAXED) + 1, MO_RELAXED);
         if (used + size <= s->out.limit) { atomic_store(&s->grow_asked, used + size, MO_RELEASE); poke(s); } // offer enough next time
         return false;
     }
     ring_put(atomic_load(&s->out.buf, MO_RELAXED), tail, (const u8*)data, size);
     atomic_store(&s->out.tail, tail + size, MO_SEQ_CST);
-    if (used + size > s->out.high) s->out.high = used + size;
+    if (used + size > atomic_load(&s->out.high, MO_RELAXED)) atomic_store(&s->out.high, used + size, MO_RELAXED);
     if (atomic_load(&s->want, MO_SEQ_CST) & kWantOut) {
         bits_and(&s->want, ~kWantOut, MO_SEQ_CST);
         poke(s);
@@ -757,23 +781,29 @@ void io_stream_hold_close(IoStream* s) {
     stream_unref(s);
 }
 
+void io_stream_unhold(IoStream* s) { stream_unref(s); }
+
 i32 io_stream_hold_error(const IoStream* s) {
     return (atomic_load(&s->backend, MO_ACQUIRE) & (kFailed | kFailLate)) ? atomic_load(&s->error, MO_RELAXED) : 0;
 }
 
+// A lent way is the borrower's: the handle's read says 0, its write false (io.h).
+bool lent_way(const IoStream* s, u32 way) { return (atomic_load(&s->lent, MO_ACQUIRE) & way) != 0; }
+
 i32 IoQueue::read(Handle stream, void* buf, u32 cap) {
     IoStream* s = stream_at(*this, stream);
+    if (s && lent_way(s, kIoLendRead)) return 0;
     return s ? io_stream_hold_read(s, buf, cap) : -1;
 }
 
 bool IoQueue::write(Handle stream, const void* data, u32 size) {
     IoStream* s = stream_at(*this, stream);
-    return s && io_stream_hold_write(s, data, size);
+    return s && !lent_way(s, kIoLendWrite) && io_stream_hold_write(s, data, size);
 }
 
 u32 IoQueue::room(Handle stream) const {
     IoStream* s = stream_at(*this, stream);
-    return s ? io_stream_hold_room(s) : 0;
+    return s && !lent_way(s, kIoLendWrite) ? io_stream_hold_room(s) : 0;
 }
 
 u32 IoQueue::unsent(Handle stream) const {
@@ -782,7 +812,8 @@ u32 IoQueue::unsent(Handle stream) const {
 }
 
 void IoQueue::shut_write(Handle stream) {
-    if (IoStream* s = stream_at(*this, stream)) io_stream_hold_shut(s);
+    IoStream* s = stream_at(*this, stream);
+    if (s && !lent_way(s, kIoLendWrite)) io_stream_hold_shut(s); // a lent write's end is the borrower's
 }
 
 void IoQueue::close(Handle stream) {
@@ -791,7 +822,31 @@ void IoQueue::close(Handle stream) {
     if (!slot) return;
     IoStream* s = slot->s;
     streams->destroy(stream);
+    bool lent = atomic_load(&s->lent, MO_ACQUIRE) & kLentOut;
+    if (lent) io_stream_hold(s); // the borrower's wake, after the close: the lend's reference keeps it, this one the call
     io_stream_hold_close(s);
+    if (lent) { wake_borrower(s); stream_unref(s); }
+}
+
+IoStream* io_stream_lend(IoQueue& q, Handle stream, u32 ways, void (*wake)(void*), void* wake_user) {
+    IoStream* s = stream_at(q, stream);
+    ways &= kIoLendRead | kIoLendWrite;
+    if (!s || !ways) return nullptr;
+    if ((ways & kIoLendRead) && (atomic_load(&s->spliced, MO_ACQUIRE) & kSplicedFrom)) return nullptr;
+    if ((ways & kIoLendWrite) && (atomic_load(&s->spliced, MO_ACQUIRE) & kSplicedTo)) return nullptr;
+    u32 none = 0;
+    if (!atomic_compare_exchange(&s->lent, &none, ways | kLentOut, false, MO_SEQ_CST, MO_RELAXED)) return nullptr;
+    atomic_add_fetch(&s->refs, 1u, MO_ACQ_REL);
+    atomic_store(&s->wake_user, wake_user, MO_RELEASE);
+    atomic_store(&s->wake, wake, MO_SEQ_CST);
+    return s;
+}
+
+void io_stream_lend_end(IoStream* s) {
+    if (!s) return;
+    atomic_store(&s->wake, (void (*)(void*))nullptr, MO_SEQ_CST);
+    atomic_store(&s->lent, 0u, MO_SEQ_CST);
+    stream_unref(s);
 }
 
 Handle IoQueue::splice(const IoSpliceRequest& req) {
@@ -804,6 +859,10 @@ Handle IoQueue::splice(const IoSpliceRequest& req) {
     }
     if ((atomic_load(&from->spliced, MO_ACQUIRE) & kSplicedFrom) || (atomic_load(&to->spliced, MO_ACQUIRE) & kSplicedTo)) {
         KV_ERROR("io", "splice: a stream in a splice already");
+        return Handle{};
+    }
+    if (atomic_load(&from->lent, MO_ACQUIRE) || atomic_load(&to->lent, MO_ACQUIRE)) {
+        KV_ERROR("io", "splice: a stream lent (an HTTP request's body or sink)");
         return Handle{};
     }
     bits_or(&from->spliced, kSplicedFrom, MO_SEQ_CST);
@@ -868,7 +927,7 @@ bool IoQueue::stream_info(Handle stream, IoStreamInfo* out) const {
     if (!s) return false;
     u32 b = atomic_load(&s->backend, MO_ACQUIRE);
     u32 h = atomic_load(&s->holder, MO_RELAXED);
-    out->ended = s->read_end;
+    out->ended = atomic_load(&s->read_end, MO_RELAXED) != 0;
     out->shut = (h & kIoStreamShut) != 0;
     out->closed = over(s, b, h);
     out->open = !out->closed;
@@ -882,8 +941,8 @@ bool IoQueue::stream_info(Handle stream, IoStreamInfo* out) const {
     out->in_queued = (u32)(atomic_load(&s->in.tail, MO_ACQUIRE) - out->bytes_in);
     out->out_queued = (u32)(atomic_load(&s->out.tail, MO_ACQUIRE) - out->bytes_out);
     out->in_high = atomic_load(&s->in.high, MO_RELAXED);
-    out->out_high = s->out.high;
-    out->refused = s->refused;
+    out->out_high = atomic_load(&s->out.high, MO_RELAXED);
+    out->refused = atomic_load(&s->refused, MO_RELAXED);
     return true;
 }
 

@@ -140,7 +140,9 @@ pointer: `net_guest_read`, `net_guest_peek` and `net_guest_take`, `net_guest_wri
 connect's end is the guest's to see (`net_guest_state`), not a completion. HTTP is the
 guest ([http](../http/README.md)); at most four. The thread holds a lock while guests run, so
 `net_guest_remove` returns only once no pass of that guest is under way, and net's detach
-calls each guest's `stop` before it frees the connections they hold.
+calls each guest's `stop` before it frees the connections they hold. A guest's connection
+can be handed over (`net_guest_hand_over`): from then on it is an ordinary connection, its
+stream a handle of the owner's, as `net_connect`'s would be.
 
 **Inline.** `NetBackend::Inline` has no thread: each pump does one pass of the thread's
 work without waiting. For a test that wants an order; every test of the module runs both
@@ -262,6 +264,7 @@ Header `korvid/net/guest.h`, for a module whose work runs on the net thread (htt
 | `net_guest_state(c, &err)`, `net_guest_info(c, &info)` | functions | 0 connecting, 1 up, -1 failed; its `NetConnInfo` once up |
 | `net_guest_read`, `net_guest_peek(c, &data)`, `net_guest_take(c, n)`, `net_guest_write`, `net_guest_room`, `net_guest_unsent`, `net_guest_shut`, `net_guest_error` | functions | the stream's holder's calls, by pointer, on the thread; a peek's run is good until the pass returns |
 | `net_guest_close(c)` | function | what is queued sent, then closed; a connect under way dropped |
+| `net_guest_hand_over(c)` | function | the connection let go of as an ordinary one (a 101, a `CONNECT`'s 2xx): its stream, for the main thread to adopt (`io_stream_adopt`, then `io_stream_unhold`); what is unread stays in it |
 
 The scripted peer the tests talk to is a module of its own, [net_peer](../net_peer/README.md),
 so no program links it.

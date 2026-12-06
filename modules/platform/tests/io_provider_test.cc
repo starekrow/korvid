@@ -517,6 +517,56 @@ void test_io_stream(TestCtx& c) {
         q.close(s);
         q.free();
     }
+    // A lend (net slice 4, Decided 15): the ways lent are the borrower's, by pointer; the
+    // handle's read says 0 and its write false; the backend's moves wake the borrower; a
+    // second lend and a splice are refused; the handle's close reaches the borrower, whose
+    // reference keeps the stream; the lend's end gives the ways back.
+    {
+        IoQueue q;
+        KV_CHECK(c, q.init(mem_general(), 8, IoBackend::Sync));
+        Backend b;
+        IoStreamOps ops;
+        b.ops = ops;
+        IoStream* raw = io_stream_make(64, 100, &b.ops, &b, nullptr);
+        Handle s = io_stream_adopt(q, raw, nullptr);
+        static u32 wakes;
+        wakes = 0;
+        auto wake = [](void* user) { atomic_add_fetch((u32*)user, 1u, MO_RELAXED); };
+        IoStream* l = io_stream_lend(q, s, kIoLendRead | kIoLendWrite, wake, &wakes);
+        KV_CHECK(c, l == raw);
+        KV_CHECK(c, io_stream_lend(q, s, kIoLendRead, wake, &wakes) == nullptr); // once
+        IoSpliceRequest sp;
+        sp.from = s;
+        sp.to = s;
+        KV_CHECK(c, q.splice(sp).is_null());
+        KV_CHECK(c, io_stream_fill(raw, "hello", 5) == 5 && atomic_load(&wakes, MO_RELAXED) == 1);
+        u8 got[8];
+        KV_CHECK(c, q.read(s, got, sizeof got) == 0 && !q.write(s, "x", 1) && q.room(s) == 0);
+        q.shut_write(s); // the borrower's to say
+        KV_CHECK(c, !(io_stream_holder(raw) & kIoStreamShut));
+        KV_CHECK(c, io_stream_hold_read(l, got, sizeof got) == 5 && !memcmp(got, "hello", 5));
+        KV_CHECK(c, io_stream_hold_write(l, "abc", 3));
+        const u8* d = nullptr;
+        KV_CHECK(c, io_stream_out_peek(raw, &d) == 3);
+        io_stream_out_consume(raw, 3);
+        KV_CHECK(c, atomic_load(&wakes, MO_RELAXED) == 2);
+        IoStreamInfo info;
+        KV_CHECK(c, q.stream_info(s, &info) && info.bytes_in == 5 && info.bytes_out == 3); // still answers
+        io_stream_lend_end(l);
+        KV_CHECK(c, io_stream_fill(raw, "!", 1) == 1 && atomic_load(&wakes, MO_RELAXED) == 2); // no wake once given back
+        KV_CHECK(c, q.read(s, got, sizeof got) == 1 && q.write(s, "y", 1));
+        // Lent one way: the other is the handle's still.
+        l = io_stream_lend(q, s, kIoLendWrite, wake, &wakes);
+        KV_CHECK(c, l == raw && !q.write(s, "z", 1));
+        KV_CHECK(c, io_stream_fill(raw, "?", 1) == 1 && q.read(s, got, sizeof got) == 1 && got[0] == '?');
+        // The handle's close: the borrower woken, its reference keeping the stream.
+        q.close(s);
+        KV_CHECK(c, (io_stream_holder(l) & kIoStreamClosed) && atomic_load(&wakes, MO_RELAXED) == 4);
+        KV_CHECK(c, !q.stream_info(s, &info));
+        io_stream_release(raw);
+        io_stream_lend_end(l); // the last reference: freed here
+        q.free();
+    }
 }
 
 void test_net_wait_many(TestCtx& c) {

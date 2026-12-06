@@ -253,22 +253,64 @@ bool http_chain_follow(HttpChain& c, const HttpParse& p, const HttpUrl& cur, con
 // Whether the request's method may be sent twice (HttpResend::Safe).
 bool http_safe_method(const char* method);
 
+// ---- resume (H13, exchange.cc) ------------------------------------------------------------------
+
+// What a cut download left beside its part (`<path>.part.kv`): the URL, the validator the
+// server gave (a strong ETag, else Last-Modified, as sent) and the whole's length (0: not
+// said); with the part's own size, `have`. The record is the engine's own and is read as a
+// stranger's all the same: a line out of place, a validator that could not be a header's
+// value, a number that overflows, another URL, and there is nothing to resume.
+constexpr u32 kHttpValidatorMax = 192;
+struct HttpResume {
+    u64  have  = 0;
+    u64  total = 0;
+    char validator[kHttpValidatorMax] = {};
+};
+bool http_resume_read(const u8* data, usize n, const char* url, HttpResume* out);
+void http_resume_write(PathBuf& out, const char* url, const char* validator, u64 total);
+// From a 2xx's head: its validator (false: none worth saving, so a cut saves nothing) and
+// the whole's length (0: not said).
+bool http_resume_validator(const HttpParse& p, char* out, u32 cap);
+u64  http_resume_total(const HttpParse& p);
+// What a response to a request that asked for `Range: bytes=have-` (`r.have` > 0) means for
+// the part (the table in the PRD's Downloads), or for one that asked for none (`r.have` 0:
+// Fresh, but a 206 is Bad).
+enum class HttpResumeAct : u8 {
+    Fresh,  // a 2xx with the whole: the part started over
+    Append, // a 206 from `have`: appended, the part's first bytes hashed first
+    Whole,  // a 416 and the part is the whole: hashed and landed as it is
+    Again,  // a 416 otherwise: the part forgotten, the request made again without a range, once
+    Bad,    // a 206 that is not the range asked: Err::Malformed, the part forgotten
+    Leave,  // not 2xx: neither the file nor the part touched
+};
+HttpResumeAct http_resume_act(const HttpParse& p, const HttpResume& r, const char** why);
+
 // ---- a file landed whole (files.cc) ------------------------------------------------------------
 
 // `<path>.part` written and hashed, then synced and renamed over `path`. The file thread's,
 // and the twin's on its own thread.
 struct HttpLand {
-    LocalPath    path, part;
+    LocalPath    path, part, record;
     IoFileWriter w;
     Sha256       sha;
     u64          size = 0;
     bool         open_ = false;
-    bool open(const char* path, i32* err);
+    // The part made new (its record removed), or with `from`, the part that is there opened
+    // at its end: it must be `from` bytes, which are hashed first (Err::Malformed if not).
+    bool open(const char* path, i32* err, u64 from = 0);
     bool write(const void* data, usize n, i32* err);
     // Synced (with `sync`), closed, hashed into `hash`, checked against `expect` (32 bytes, or
-    // null), renamed. False with *err, *stage (Sink or Hash) and *why; the part is then removed.
+    // null), renamed, the record removed. False with *err, *stage (Sink or Hash) and *why; the
+    // part is then removed.
     bool finish(bool sync, const u8* expect, u8 hash[32], i32* err, HttpStage* stage, const char** why);
-    void abort(); // closed, the part removed
+    void abort(); // closed, the part and its record removed
+    // A cut that may be resumed: the part synced (with `sync`) and closed, and its record
+    // written beside it. Nothing written yet: aborted instead. True if kept.
+    bool keep(const char* url, const char* validator, u64 total, bool sync);
+    // What a cut left for `path` and `url` (http_resume_read), the part's size in `have`;
+    // false: nothing to resume.
+    static bool probe(const char* path, const char* url, HttpResume* out);
+    static void forget(const char* path); // the part and its record removed
 };
 
 // The file thread (Decided 2): a File sink's writes, hash, fsync and rename, and a file
@@ -281,8 +323,16 @@ constexpr u32 kHttpBlock  = 64 * 1024;
 constexpr u32 kHttpBlocks = 16;
 HttpFiles* http_files_make(IoQueue* q);
 void       http_files_free(HttpFiles* f);  // jobs left are aborted, the thread joined
-// A File sink: the part opened at once. A file body: opened, its size read, then read ahead.
-HttpJob*   http_job_sink(HttpFiles* f, const char* path, bool sync, const u8* expect);
+// A File sink: the part opened at once, new, or with `from` the part there opened at its end
+// (HttpLand::open). With `url` and a `validator`, a cut may keep it to resume
+// (http_job_keep, and a full disk). A file body: opened, its size read, then read ahead.
+HttpJob*   http_job_sink(HttpFiles* f, const char* path, bool sync, const u8* expect, u64 from = 0, const char* url = nullptr,
+                         const char* validator = nullptr, u64 total = 0);
+// What a cut left for `path` (HttpLand::probe): Done, its finding in http_job_resume.
+HttpJob*   http_job_probe(HttpFiles* f, const char* path, const char* url);
+HttpResume http_job_resume(HttpJob* j);
+// The part and its record removed (HttpLand::forget), whatever else is asked: then Done.
+HttpJob*   http_job_forget(HttpFiles* f, const char* path);
 HttpJob*   http_job_body(HttpFiles* f, const char* path);
 u8*        http_job_block(HttpFiles* f);                 // a free block, or null
 void       http_job_unblock(HttpFiles* f, u8* block);    // a block back, unused or sent
@@ -291,8 +341,9 @@ void       http_job_finish(HttpJob* j);                  // a sink's: the last b
 u32        http_job_next(HttpJob* j, u8** block);        // a body's: the next block read, or 0
 void       http_job_rewind(HttpJob* j);                  // a body's: from its start again
 void       http_job_abort(HttpJob* j);                   // a sink's: the part removed, then Failed (Cancelled)
+void       http_job_keep(HttpJob* j);                    // a sink's: a cut, kept to resume if it may be (else as abort)
 enum class HttpJobState : u8 { Pending, Open, Done, Failed };
-// Where it is; Open: *size (a body's at open); Done: a sink landed (*hash), a body read to its
+// Where it is; Open: *size (a body's at open); Done: a sink landed (*hash, *size the file's), a body read to its
 // size and checked not to have grown; Failed: *err, *stage, *why.
 HttpJobState http_job_state(HttpJob* j, u64* size, u8 hash[32], i32* err, HttpStage* stage, const char** why);
 void       http_job_drop(HttpJob* j); // the net thread lets go: a sink not finished is aborted, its part removed

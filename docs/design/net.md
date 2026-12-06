@@ -438,7 +438,8 @@ The blocking twins are `http_get_now`, `http_download_now` (to a file) and `http
 
 **A status is an answer, not a failure.** A 404 completes `Done` with `code` 404;
 `Failed` means no answer was had (no route, a bad certificate, a broken body) and
-`error` says why. `ok()` is "Done and 2xx". With a `File` sink a response that is not
+`error` says why. `ok()` is "Done and 2xx", or a resumed download landed (a 416 that
+says the part was the whole). With a `File` sink a response that is not
 2xx never touches the file: its body goes to memory, capped small, so the server's
 explanation can be logged.
 
@@ -469,6 +470,10 @@ split at every boundary:
   server sends the whole thing or the file changed.
 - **Sending**: a body of known size has a `Content-Length`, one read from a connection is
   chunked; `Expect: 100-continue` for bodies past 1 MB so a refusal costs no upload.
+- **A connection as a body or a sink** is lent to the request until its completion, as a
+  splice's streams are: the net thread holds it and moves its bytes itself, and the
+  owner's read or write that way says nothing meanwhile; its backend wakes the net thread
+  too ([Net Slice 4](../PRDs/Net-Slice-4-PRD.md#decided), Decided 15).
 - **Proxies**: `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY`, the OS's setting on Windows
   and Apple, or one given in code; `CONNECT` for https. Automatic configuration scripts
   are not run.

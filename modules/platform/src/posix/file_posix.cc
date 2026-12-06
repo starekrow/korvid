@@ -24,6 +24,12 @@ Handle os_file_open(const char* path, bool write, i32* err) {
     return os_handle_make(OsKind::File, fd, path);
 }
 
+Handle os_file_open_append(const char* path, i32* err) {
+    int fd = open(path, O_WRONLY | O_APPEND | O_CLOEXEC);
+    if (fd < 0) { *err = errno; return Handle{}; }
+    return os_handle_make(OsKind::File, fd, path);
+}
+
 // The slot first, so every copy of the handle is stale before the OS can give the
 // descriptor to something else; closing one already closed does nothing.
 void os_file_close(Handle f) {

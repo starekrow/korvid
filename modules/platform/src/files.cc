@@ -65,6 +65,15 @@ bool IoFileWriter::open(const char* path) {
     return os_handle_open(file);
 }
 
+bool IoFileWriter::open_append(const char* path) {
+    BlockingCall blocking("IoFileWriter::open_append", path);
+    error = 0;
+    LocalPath tree;
+    if (io_tree_of(path, tree)) { error = EROFS; file = Handle{}; return false; }
+    file = os_file_open_append(path, &error);
+    return os_handle_open(file);
+}
+
 bool IoFileWriter::write(const void* data, usize size) {
     if (!os_handle_open(file) || error) { if (!error) error = EBADF; return false; }
     const u8* p = (const u8*)data;

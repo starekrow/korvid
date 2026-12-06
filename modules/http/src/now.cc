@@ -37,6 +37,15 @@ struct Now {
     IoFileReader       file;                 // a File body's
     bool               file_open = false;
     HttpLand           land;                 // a File sink's
+    // Resume (H13): what a cut left, and what a cut of this one keeps.
+    HttpResume         saved;
+    bool               no_range = false;     // a 416 said: once more without one
+    bool               again = false, whole = false, resumed = false;
+    u64                from = 0;             // the part's bytes there already, for this answer
+    char               validator[kHttpValidatorMax] = {};
+    u64                total = 0;
+    char               range[48] = {};
+    const char*        bad = nullptr;        // a 206 that is not the range asked
     u8*                room = nullptr;
     u8                 mode = 0;             // 0 memory, 1 file, 2 discard, 3 each, 4 error
     u32                keep = 0;
@@ -70,6 +79,9 @@ void now_clean(Now& n) {
 }
 
 bool now_fail(Now& n, HttpStage stage, i32 code, const char* why, i32* err) {
+    // A cut with a validator to resume by keeps the part and its record (H13).
+    if (n.validator[0] && code != Err::Malformed && code != Err::TooBig && code != Err::HashMismatch)
+        n.land.keep(n.req.url, n.validator, n.total, n.req.sink.sync);
     char hops[32] = "";
     if (n.ch.hops) format(hops, sizeof hops, " after %u redirect%s", n.ch.hops, n.ch.hops == 1 ? "" : "s");
     KV_INFO("http", "%s %s: %s: %s (%s)%s after %.2f s", n.ch.method, n.shown.c_str(), http_stage_name(stage), why, os_error_name(code), hops,
@@ -83,14 +95,34 @@ bool now_fail(Now& n, HttpStage stage, i32 code, const char* why, i32* err) {
 void now_pick(Now& n) {
     const HttpRequest& r = n.req;
     bool ok2 = n.x.parse.resp.code >= 200 && n.x.parse.resp.code < 300;
+    n.from = 0;
+    n.validator[0] = 0;
     if (n.each.fn) n.mode = 3;
-    else if (r.sink.kind == HttpSink::File) n.mode = ok2 ? 1 : 4;
+    else if (r.sink.kind == HttpSink::File) {
+        // What the answer means for the part (resume's table, H13), as ex_pick has it.
+        HttpResume asked = n.no_range ? HttpResume{} : n.saved;
+        const char* why = "";
+        HttpResumeAct act = http_resume_act(n.x.parse, asked, &why);
+        n.mode = ok2 ? 1 : 4;
+        if (act == HttpResumeAct::Bad) { n.bad = why; n.mode = 2; }
+        else if (act == HttpResumeAct::Again) { n.again = true; n.mode = 2; }
+        else if (act != HttpResumeAct::Leave) {
+            n.from = act == HttpResumeAct::Fresh ? 0 : asked.have;
+            if (r.sink.resume) {
+                if (n.from) { format(n.validator, sizeof n.validator, "%s", asked.validator); n.total = asked.total ? asked.total : http_resume_total(n.x.parse); }
+                else if (http_resume_validator(n.x.parse, n.validator, sizeof n.validator)) n.total = http_resume_total(n.x.parse);
+            }
+            n.resumed = n.from != 0;
+            if (act == HttpResumeAct::Whole) { n.whole = true; n.mode = 2; }
+            else n.mode = 1;
+        }
+    }
     else if (r.sink.kind == HttpSink::Discard) n.mode = 2;
     else n.mode = 0;
     if (n.mode == 4) n.keep = (r.flags & kHttpNoErrorBody) ? 0 : n.caps.error_body;
-    if (n.mode == 1 && r.sink.max_bytes) http_parse_set_max(n.x.parse, r.sink.max_bytes);
+    if (n.mode == 1 && r.sink.max_bytes) http_parse_set_max(n.x.parse, r.sink.max_bytes > n.from ? r.sink.max_bytes - n.from : 1);
     n.x.ext = n.mode != 0;
-    n.hashing = r.sha256 && ok2 && n.mode != 1 && n.mode != 4;
+    n.hashing = r.sha256 && ok2 && n.mode != 1 && n.mode != 4 && r.sink.kind != HttpSink::File;
     if (n.hashing) { n.sha.init(); n.hashed = 0; }
 }
 
@@ -132,7 +164,13 @@ i32 now_feed(Now& n, const u8* d, u32 len, HttpEnd end, i32* e, const char** why
         len -= c;
         if (got == 2) {
             now_pick(n);
-            if (n.mode == 1 && !n.land.open(n.req.sink.path, e)) { *why = "the file could not be made"; return -2; }
+            if (n.bad) { *e = Err::Malformed; *why = n.bad; return -2; }
+            if ((n.mode == 1 || n.whole) && !n.land.open(n.req.sink.path, e, n.from)) {
+                if (n.from && *e == Err::Malformed) { HttpLand::forget(n.req.sink.path); *why = "the part is not the size its record said"; }
+                else *why = "the file could not be made";
+                n.validator[0] = 0;
+                return -2;
+            }
             continue;
         }
         if (got == 3) {
@@ -196,6 +234,7 @@ bool now_run(const HttpRequest& req, NowEach each, HttpResult* out, i32* err) {
     n.shown.set(req.url ? req.url : "");
     if (req.body.kind == HttpBody::Pieces || req.body.kind == HttpBody::Conn) return now_fail(n, HttpStage::Url, Err::NotSupported, "a body from pieces or a stream: the twin has no queue", err);
     if (req.sink.kind == HttpSink::Chunks || req.sink.kind == HttpSink::Conn) return now_fail(n, HttpStage::Url, Err::NotSupported, "a Chunks or Conn sink: the twin has no queue", err);
+    if (req.upgrade || http_ieq(n.ch.method, "CONNECT")) return now_fail(n, HttpStage::Url, Err::NotSupported, "an upgrade or a CONNECT: the twin has no stream to give", err);
     if (req.sink.kind == HttpSink::File && (!req.sink.path || !*req.sink.path)) return now_fail(n, HttpStage::Url, Err::Invalid, "a file sink with no path", err);
     u8 body_kind = req.body.kind;
     if ((body_kind == HttpBody::Memory || body_kind == HttpBody::Lent) && !req.body.data.len) body_kind = HttpBody::None;
@@ -203,6 +242,7 @@ bool now_run(const HttpRequest& req, NowEach each, HttpResult* out, i32* err) {
     for (u32 i = 0; i < req.headers.len; ++i) n.ch.hdrs.push(req.headers[i]);
     bool ranged = false;
     for (const HttpHeader& h : req.headers) ranged = ranged || http_ieq(h.name, "Range");
+    if (req.sink.kind == HttpSink::File && req.sink.resume && !ranged) HttpLand::probe(req.sink.path, req.url, &n.saved);
     u64 file_size = 0;
     if (body_kind == HttpBody::File) {
         if (!req.body.path || !n.file.open(req.body.path)) return now_fail(n, HttpStage::Send, req.body.path ? n.file.error : (i32)Err::Invalid, "the body's file could not be opened", err);
@@ -220,11 +260,20 @@ bool now_run(const HttpRequest& req, NowEach each, HttpResult* out, i32* err) {
         bool direct = http_chain_direct(n.ch, n.url);
         u8 bkind = n.ch.body ? body_kind : (u8)HttpBody::None;
         u64 bsize = bkind == HttpBody::File ? file_size : bkind == HttpBody::None ? 0 : req.body.data.len;
+        // A part to resume: the rest asked for, if it is still what the part is of (If-Range).
+        Array<HttpHeader> hdrs;
+        for (const HttpHeader& hh : n.ch.hdrs) hdrs.push(hh);
+        bool our_range = n.saved.have && !n.no_range;
+        if (our_range) {
+            format(n.range, sizeof n.range, "bytes=%llu-", (unsigned long long)n.saved.have);
+            hdrs.push(HttpHeader{"Range", n.range, false});
+            hdrs.push(HttpHeader{"If-Range", n.saved.validator, false});
+        }
         HttpHeadSpec h;
         h.method = n.ch.method;
         h.url = &n.url;
         h.target = n.ch.hops ? nullptr : req.target;
-        h.headers = Span<const HttpHeader>(n.ch.hdrs.data, n.ch.hdrs.len);
+        h.headers = Span<const HttpHeader>(hdrs.data, hdrs.len);
         h.flags = req.flags;
         h.version = req.version;
         h.close = true; // a connection a hop
@@ -235,7 +284,9 @@ bool now_run(const HttpRequest& req, NowEach each, HttpResult* out, i32* err) {
         h.expect = expect;
         h.accept_encoding = !(req.flags & (kHttpNoDecode | kHttpBare)) && !req.sha256 && !ranged && req.sink.kind != HttpSink::File;
         n.head.clear();
-        if (!http_write_head(h, n.head, &why)) return now_fail(n, n.ch.hops ? HttpStage::Redirect : HttpStage::Url, n.ch.hops ? (i32)Err::HttpRedirect : (i32)Err::Invalid, why, err);
+        bool head_ok = http_write_head(h, n.head, &why);
+        hdrs.free();
+        if (!head_ok) return now_fail(n, n.ch.hops ? HttpStage::Redirect : HttpStage::Url, n.ch.hops ? (i32)Err::HttpRedirect : (i32)Err::Invalid, why, err);
         // The connect.
         char to[kNetAddrText] = "";
         const char* host = n.url.host;
@@ -269,7 +320,7 @@ bool now_run(const HttpRequest& req, NowEach each, HttpResult* out, i32* err) {
         ps.head_method = http_ieq(n.ch.method, "HEAD");
         ps.connect_method = http_ieq(n.ch.method, "CONNECT");
         ps.decode = !(req.flags & kHttpNoDecode);
-        ps.coded_refused = ranged;
+        ps.coded_refused = ranged || our_range;
         ps.end_settled = (req.flags & kHttpLenientEnd) != 0 || req.sha256;
         ps.lenient_lines = (req.flags & kHttpLenientLines) != 0;
         ps.caps = &n.caps;
@@ -321,7 +372,10 @@ bool now_run(const HttpRequest& req, NowEach each, HttpResult* out, i32* err) {
             }
         }
         (void)cut;
-        if (got == -2) return now_fail(n, HttpStage::Sink, e, why, err);
+        if (got == -2) {
+            if (n.bad && n.saved.have) HttpLand::forget(req.sink.path);
+            return now_fail(n, n.bad ? HttpStage::Head : HttpStage::Sink, e, why, err);
+        }
         if (got == -1) return now_fail(n, n.x.stage, n.x.err, n.x.why, err);
         // got 1: whole; -3: `each` stopped, which is not a failure.
         if (got == 1 && n.x.draining) {
@@ -334,10 +388,21 @@ bool now_run(const HttpRequest& req, NowEach each, HttpResult* out, i32* err) {
             if (!n.ch.body) body_kind = HttpBody::None;
             continue;
         }
-        if (n.mode == 1 && got == 1) {
+        if (got == 1 && n.again) {
+            // A 416 for a part that is not the whole: forgotten, then once more without a range.
+            n.again = false;
+            n.no_range = true;
+            n.saved = HttpResume{};
+            HttpLand::forget(req.sink.path);
+            continue;
+        }
+        if ((n.mode == 1 || n.whole) && got == 1) {
             HttpStage st = HttpStage::None;
+            n.validator[0] = 0; // landed, or failed for good: nothing to keep
             if (!n.land.finish(req.sink.sync, req.sha256, n.hash, &e, &st, &why)) return now_fail(n, st, e, why, err);
             n.has_hash = true;
+            n.x.delivered = n.land.size; // the file's size, a resumed one's whole
+            n.x.parse.resp.resumed = n.resumed;
         } else if (n.mode == 1) {
             n.land.abort();
         }

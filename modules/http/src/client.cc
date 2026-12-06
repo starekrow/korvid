@@ -6,7 +6,8 @@
 // completes it on the owner's list. A File sink's writes and a file body's reads are the
 // file thread's (files.cc). A Chunks sink and a body in pieces are a stream's two queues
 // between the owner and the guest, with no lock: the owner reads and writes them by the
-// request's handle.
+// request's handle. A Conn sink's or body's stream is the owner's, lent to the request
+// (Decided 15): the guest holds it on the net thread, by pointer, until the completion.
 #include "http_internal.h"
 #include "korvid/core/array.h"
 #include "korvid/core/atomic.h"
@@ -31,7 +32,6 @@ constexpr f64 kRateWindow  = 30.0;        // min_rate's
 constexpr u32 kKeyMax      = 640;         // a pool key's text
 constexpr u32 kScratch     = 16 * 1024;   // a Discard sink's room, and an error body's
 constexpr u32 kPiecesLimit = 256 * 1024;  // a body in pieces: the owner's queue
-constexpr u32 kConnLimit   = 256 * 1024;  // a Conn sink's queue between the guest and the pump
 
 struct HttpState;
 
@@ -42,20 +42,15 @@ struct HttpState;
 struct HttpShared {
     Handle    h;
     u32       refs = 2;              // atomic
-    IoStream* chunks = nullptr;      // a Chunks or Conn sink's: the guest fills it, the main thread reads it
-    IoStream* pieces = nullptr;      // a Pieces or Conn body's: the main thread fills it, the guest sends it
-    // The main thread's.
-    Handle    sink_conn, body_conn;  // the owner's streams, for a Conn sink or body
-    bool      body_ended = false;    // the body's stream read to its end, and the pieces shut
-    bool      sink_drained = false;  // the chunks read to their end into the sink's stream
+    IoStream* chunks = nullptr;      // a Chunks sink's: the guest fills it, the main thread reads it
+    IoStream* pieces = nullptr;      // a Pieces body's: the main thread fills it, the guest sends it
+    const void* owner = nullptr;     // the request's: a connection handed over is adopted as its
     // The guest's to write, any thread's to read.
     u32       stage = 0;
     u64       sent = 0, received = 0, length = 0;
     u32       length_known = 0;
     u32       head_ready = 0;        // release: `head` is set
     IoBytes   head;
-    u32       body_failed = 0;       // the main thread: a Conn body's stream failed (its error)
-    u32       sink_failed = 0;       // the main thread: a Conn sink's stream failed (its error)
 };
 
 void share_unref(HttpShared* sh) {
@@ -129,6 +124,9 @@ struct HttpCopy {
     HttpCaps       caps;
     Allocator*     alloc;
     IoPriority     priority;
+    const char*    upgrade;
+    IoStream*      lent_body;      // a Conn body's stream, lent: the guest reads it
+    IoStream*      lent_sink;      // a Conn sink's, lent: the guest writes it
 };
 
 u64 tls_hash_of(const NetTls& t) {
@@ -175,6 +173,7 @@ void req_pack(Packer& p, const HttpRequest& r, const HttpCaps& caps, HttpCopy** 
     }
     const char* target = p.str(r.target);
     const char* chost = p.str(r.connect_host);
+    const char* upgrade = p.str(r.upgrade);
     if (!c) return;
     *c = HttpCopy{};
     c->method = method;
@@ -207,6 +206,7 @@ void req_pack(Packer& p, const HttpRequest& r, const HttpCaps& caps, HttpCopy** 
     c->caps = r.caps ? *r.caps : caps;
     c->alloc = r.alloc ? r.alloc : mem_general();
     c->priority = r.priority;
+    c->upgrade = upgrade;
     *out = c;
 }
 
@@ -231,11 +231,12 @@ struct HttpConn {
 
 // XStart: the hop's URL, head and key to make. XOpen: a file body opening on the file
 // thread, for its size. XWait: for a connection. XConnect: its own connection's connect.
-// XExchange: sending and reading. XFinish: a File sink landing on the file thread.
-enum : u8 { XStart, XOpen, XWait, XConnect, XExchange, XFinish };
+// XExchange: sending and reading. XFinish: a File sink landing on the file thread. XProbe:
+// the file thread looking for what a cut left to resume, or forgetting it, before XStart.
+enum : u8 { XStart, XOpen, XWait, XConnect, XExchange, XFinish, XProbe };
 
 // Where the body goes this hop: memory (the machine's own), or the exchange's room.
-enum : u8 { SMemory, SFile, SStream, SDiscard, SError };
+enum : u8 { SMemory, SFile, SStream, SConn, SDiscard, SError };
 
 struct HttpEx {
     HttpCopy*     rq;
@@ -282,6 +283,17 @@ struct HttpEx {
     u8            hash[32] = {};
     bool          has_hash = false;
     bool          blocked = false; // the sink had no room: the socket is not read
+    // Resume (H13): what a cut left, the range asked for it, and what a cut of this one keeps.
+    HttpJob*      pjob = nullptr;  // XProbe's: a probe, or a forget
+    bool          probed = false;
+    bool          no_range = false; // a 416 said: once more without one
+    bool          again = false;    // this response is that 416, read past
+    bool          whole = false;    // a 416 and the part is the whole: landed as it is
+    bool          resumed = false;
+    HttpResume    saved;
+    char          range[48] = {};
+    Array<HttpHeader> hop_hdrs;     // the caller's and the range's, for the head
+    IoStream*     made = nullptr;   // the connection, handed over: the completion's
     bool          parked = false;  // ended, its completion held until the file thread has removed the part
     HttpDone*     park = nullptr;
     bool          got_byte = false;
@@ -293,11 +305,18 @@ struct HttpEx {
 };
 
 struct HttpDone {
-    Handle   h;
-    IoStatus status;
-    i32      err;
-    IoBytes  bytes;
+    Handle    h;
+    IoStatus  status;
+    i32       err;
+    IoBytes   bytes;
+    IoStream* made;     // a connection handed over (a 101, a CONNECT's 2xx), with the guest's holder reference
 };
+
+// A connection handed over and never adopted: closed, as its holder.
+void done_drop(HttpDone& d) {
+    if (d.bytes.data) d.bytes.free();
+    if (d.made) { io_stream_hold_close(d.made); d.made = nullptr; }
+}
 
 struct HttpPoolClose {
     char host[kHttpHostMax];
@@ -335,7 +354,6 @@ struct HttpState {
     u64        seq = 0;
     // The main thread's.
     Array<HttpDone>    collected;
-    Array<HttpDone>    held;      // Done, a Conn sink's bytes still on their way into its stream
     Array<HttpShared*> shares;    // every request's until its completion is reaped
     u32        out = 0;           // requests begun and not completed
 };
@@ -355,11 +373,23 @@ HttpShared* share_of(HttpState& s, Handle h) {
 
 template <class T> void http_swap(Array<T>& a, Array<T>& b) { Array<T> t = a; a = b; b = t; }
 
+// The owner's streams given back (Decided 15): before the completion is posted, so the
+// owner's next read or write is its own.
+void give_back(HttpCopy* c) {
+    if (c->lent_body) { io_stream_lend_end(c->lent_body); c->lent_body = nullptr; }
+    if (c->lent_sink) { io_stream_lend_end(c->lent_sink); c->lent_sink = nullptr; }
+}
+
 void free_copy(HttpCopy* c) {
     if (!c) return;
+    give_back(c);
     share_drop_guest(c->sh);
     mem_free(c);
 }
+
+// A lent stream's backend moved bytes or room, or the owner closed it: a pass. The queue
+// lives as long as any stream of it (io_stream_lend).
+void lend_wake(void* q) { net_guest_wake(*(IoQueue*)q); }
 
 void share_poke(void* user, IoStream*) { net_guest_wake(*((HttpState*)user)->q); }
 
@@ -443,6 +473,9 @@ void ex_sink_free(HttpState& s, HttpEx& x) {
 
 void ex_free(HttpState& s, HttpEx* x) {
     if (x->park) { if (x->park->bytes.data) x->park->bytes.free(); mem_free(x->park); }
+    if (x->pjob) http_job_drop(x->pjob);
+    if (x->made) io_stream_hold_close(x->made);
+    x->hop_hdrs.free();
     if (x->conn) pool_drop(s, x->conn);
     ex_sink_free(s, *x);
     if (x->bblk) http_job_unblock(s.files, x->bblk);
@@ -469,16 +502,31 @@ void ex_finish(HttpState& s, HttpEx& x, IoStatus status, i32 err, IoBytes bytes)
     d.status = status;
     d.err = err;
     d.bytes = bytes;
+    d.made = status == IoStatus::Done ? x.made : nullptr;
+    if (d.made) x.made = nullptr;
     if (status != IoStatus::Done && x.sjob && !job_over(x.sjob)) {
-        // A download that ends without its file: the completion waits for the part's removal.
+        // A download that ends without its file: the completion waits for the part's removal,
+        // or (a cut, with a validator to resume by) for it and its record to be kept.
         if (x.conn) pool_drop(s, x.conn);
-        http_job_abort(x.sjob);
+        if (err == Err::Malformed || err == Err::TooBig || err == Err::HashMismatch) http_job_abort(x.sjob);
+        else {
+            // What the machine wrote into the block it was filling goes first: a cut keeps
+            // every byte that came.
+            if (x.sblk && x.x.ext_dst == x.sblk && x.x.ext_len) {
+                http_job_put(x.sjob, x.sblk, x.x.ext_len);
+                x.sblk = nullptr;
+                x.x.ext_dst = nullptr;
+                x.x.ext_cap = x.x.ext_len = 0;
+            }
+            http_job_keep(x.sjob);
+        }
         x.park = (HttpDone*)mem_alloc(sizeof(HttpDone));
         *x.park = d;
         x.parked = true;
     } else {
         s.finished.push(d);
     }
+    give_back(x.rq);
     // The owner's side of the streams sees the end: a failure as one.
     if (x.sh && status != IoStatus::Done) {
         if (x.sh->chunks) io_stream_fail(x.sh->chunks, err);
@@ -566,14 +614,24 @@ bool ex_hop_head(HttpState& s, HttpEx& x, f64 t) {
     default: x.bsize = 0; break;
     }
     bool ranged = has_header(x, "Range");
+    // A part to resume: the rest asked for, if it is still what the part is of (If-Range).
+    x.hop_hdrs.clear();
+    for (const HttpHeader& hh : x.ch.hdrs) x.hop_hdrs.push(hh);
+    if (x.saved.have && !x.no_range) {
+        format(x.range, sizeof x.range, "bytes=%llu-", (unsigned long long)x.saved.have);
+        x.hop_hdrs.push(HttpHeader{"Range", x.range, false});
+        x.hop_hdrs.push(HttpHeader{"If-Range", x.saved.validator, false});
+        ranged = true;
+    }
     HttpHeadSpec h;
     h.method = x.ch.method;
     h.url = &x.url;
     h.target = x.ch.hops ? nullptr : r.target;
-    h.headers = Span<const HttpHeader>(x.ch.hdrs.data, x.ch.hdrs.len);
+    h.headers = Span<const HttpHeader>(x.hop_hdrs.data, x.hop_hdrs.len);
     h.flags = r.flags;
     h.version = r.version;
     h.close = r.reuse == HttpReuse::Close;
+    h.upgrade = r.upgrade;
     h.body = x.bkind == HttpBody::None ? HttpBodyKind::None : x.bsize == kHttpSizeUnknown ? HttpBodyKind::Chunked : HttpBodyKind::Length;
     h.body_size = x.bsize;
     x.expect = x.bkind != HttpBody::None && r.version == HttpVersion::V11 &&
@@ -587,6 +645,7 @@ bool ex_hop_head(HttpState& s, HttpEx& x, f64 t) {
     x.ps = HttpParseSpec{};
     x.ps.head_method = http_ieq(x.ch.method, "HEAD");
     x.ps.connect_method = http_ieq(x.ch.method, "CONNECT");
+    x.ps.upgrade = r.upgrade;
     x.ps.decode = !(r.flags & kHttpNoDecode);
     x.ps.coded_refused = ranged;
     x.ps.end_settled = (r.flags & kHttpLenientEnd) != 0 || r.has_sha;
@@ -736,8 +795,8 @@ bool ex_pick(HttpState& s, HttpEx& x, f64 t) {
     switch (r.sink.kind) {
     case HttpSink::Memory: x.smode = SMemory; break;
     case HttpSink::File: x.smode = ok2 ? SFile : SError; break;
-    case HttpSink::Chunks:
-    case HttpSink::Conn: x.smode = SStream; break;
+    case HttpSink::Chunks: x.smode = SStream; break;
+    case HttpSink::Conn: x.smode = SConn; break;
     case HttpSink::Discard: x.smode = SDiscard; break;
     }
     if (x.smode == SError) {
@@ -745,13 +804,40 @@ bool ex_pick(HttpState& s, HttpEx& x, f64 t) {
         x.keep = (r.flags & kHttpNoErrorBody) ? 0 : r.caps.error_body;
         if (r.sink.max_bytes) http_parse_set_max(x.x.parse, 0); // the error body's keep is its own cap
     }
-    if (x.smode == SFile) {
-        if (r.sink.max_bytes) http_parse_set_max(x.x.parse, r.sink.max_bytes);
-        x.sjob = http_job_sink(s.files, r.sink.path, r.sink.sync, r.has_sha ? r.sha : nullptr);
-        if (!x.sjob) return ex_fail(s, x, HttpStage::Sink, Err::NoMemory, "the file thread could not be started", t);
+    if (r.sink.kind == HttpSink::File) {
+        // What the answer means for the part (resume's table, H13).
+        HttpResume asked = x.no_range ? HttpResume{} : x.saved;
+        const char* why = "";
+        HttpResumeAct act = http_resume_act(p, asked, &why);
+        if (act == HttpResumeAct::Bad) {
+            if (asked.have) x.sjob = http_job_forget(s.files, r.sink.path); // the completion waits for it
+            return ex_fail(s, x, HttpStage::Head, Err::Malformed, why, t);
+        }
+        if (act == HttpResumeAct::Again) { // read past, then once more without a range
+            x.again = true;
+            x.smode = SDiscard;
+        } else if (act != HttpResumeAct::Leave) {
+            u64 from = act == HttpResumeAct::Fresh ? 0 : asked.have;
+            char validator[kHttpValidatorMax] = "";
+            u64 total = 0;
+            if (r.sink.resume) {
+                if (from) { format(validator, sizeof validator, "%s", asked.validator); total = asked.total ? asked.total : http_resume_total(p); }
+                else if (http_resume_validator(p, validator, sizeof validator)) total = http_resume_total(p);
+            }
+            if (act == HttpResumeAct::Whole) {
+                x.whole = true;
+                x.smode = SDiscard; // the 416's own body is not the file's
+            } else {
+                x.smode = SFile;
+                if (r.sink.max_bytes) http_parse_set_max(x.x.parse, r.sink.max_bytes > from ? r.sink.max_bytes - from : 1);
+            }
+            x.resumed = from != 0;
+            x.sjob = http_job_sink(s.files, r.sink.path, r.sink.sync, r.has_sha ? r.sha : nullptr, from, r.url, validator, total);
+            if (!x.sjob) return ex_fail(s, x, HttpStage::Sink, Err::NoMemory, "the file thread could not be started", t);
+        }
     }
     x.x.ext = x.smode != SMemory;
-    x.hashing = r.has_sha && ok2 && x.smode != SFile && x.smode != SError;
+    x.hashing = r.has_sha && ok2 && x.smode != SFile && x.smode != SError && r.sink.kind != HttpSink::File;
     if (x.hashing) { x.sha.init(); x.hashed = 0; }
     return true;
 }
@@ -769,6 +855,13 @@ void ex_harvest(HttpEx& x, bool last) {
     switch (x.smode) {
     case SStream:
         io_stream_in_commit(x.sh->chunks, n);
+        t.ext_dst = nullptr;
+        t.ext_cap = t.ext_len = 0;
+        break;
+    case SConn:
+        // Never refused: no more than the room it had (ex_room). A stream that failed
+        // meanwhile refuses it, and the exchange's step sees the failure.
+        if (n) io_stream_hold_write(x.rq->lent_sink, t.ext_dst, n);
         t.ext_dst = nullptr;
         t.ext_cap = t.ext_len = 0;
         break;
@@ -817,6 +910,18 @@ bool ex_room(HttpState& s, HttpEx& x) {
         t.ext_cap = kHttpBlock;
         t.ext_len = 0;
         return true;
+    case SConn: {
+        // The scratch, no bigger than the stream's room: its backend's sending makes more,
+        // and wakes the guest (io_stream_lend).
+        u32 room = io_stream_hold_room(x.rq->lent_sink);
+        if (!room) return false;
+        if (!x.scratch) x.scratch = (u8*)mem_alloc(kScratch);
+        if (!x.scratch) return false;
+        t.ext_dst = x.scratch;
+        t.ext_cap = room < kScratch ? room : kScratch;
+        t.ext_len = 0;
+        return true;
+    }
     case SDiscard:
     case SError:
         if (!x.scratch) x.scratch = (u8*)mem_alloc(kScratch);
@@ -899,12 +1004,33 @@ i32 ex_send_body(HttpState& s, HttpEx& x, f64 t, u32 room) {
         if (x.bblk_at == x.bblk_len) { http_job_unblock(s.files, x.bblk); x.bblk = nullptr; }
         return 1;
     }
-    case HttpBody::Pieces:
     case HttpBody::Conn: {
+        // The owner's stream, lent: read as its holder would, a chunk a run.
+        IoStream* ls = x.rq->lent_body;
+        const u8* d = nullptr;
+        u32 n = io_stream_hold_peek(ls, &d);
+        if (!n) {
+            u8 none;
+            if (io_stream_hold_read(ls, &none, 0) >= 0) return 0; // more to come: its backend wakes the guest
+            if (i32 e = io_stream_hold_error(ls)) return ex_fail(s, x, HttpStage::Send, e, "the body's stream failed", t) ? 0 : -1;
+            if (room < 5 || !net_guest_write(gc, "0\r\n\r\n", 5)) return 0;
+            x.bdone = true;
+            return 1;
+        }
+        if (room < 32) return 0;
+        u32 k = room - 26 < n ? room - 26 : n;
+        char line[24];
+        u32 ln = http_chunk_line(k, line);
+        if (!net_guest_write(gc, line, ln)) return 0;
+        net_guest_write(gc, d, k); // within the room asked: never refused
+        net_guest_write(gc, "\r\n", 2);
+        io_stream_hold_take(ls, k);
+        x.bsent += k;
+        return 1;
+    }
+    case HttpBody::Pieces: {
         IoStream* ps = x.sh->pieces;
         io_stream_tend(ps);
-        u32 failed = atomic_load(&x.sh->body_failed, MO_ACQUIRE);
-        if (failed) return ex_fail(s, x, HttpStage::Send, (i32)failed, "the body's stream failed", t) ? 0 : -1;
         bool shut = (io_stream_holder(ps) & (kIoStreamShut | kIoStreamClosed)) != 0; // before the peek: what came before it is all there
         const u8* d = nullptr;
         u32 n = io_stream_out_peek(ps, &d);
@@ -1000,11 +1126,18 @@ bool ex_complete(HttpState& s, HttpEx& x, f64 t) {
     x.x.parse.resp.reused = x.reused;
     x.x.parse.resp.redirects = (u8)x.ch.hops;
     if (x.has_hash) memcpy(x.x.parse.resp.sha256, x.hash, 32);
+    if (x.sjob && (x.smode == SFile || x.whole)) {
+        u64 landed = 0;
+        http_job_state(x.sjob, &landed, nullptr, nullptr, nullptr, nullptr);
+        x.x.delivered = landed; // a File sink's body_bytes: the file's size, a resumed one's whole
+        x.x.parse.resp.resumed = x.resumed;
+    }
     IoBytes b = http_xfer_result(x.x, full.c_str(), &x.info, tk);
     if (!b.data) return ex_fail(s, x, HttpStage::Sink, Err::NoMemory, "no memory for the response", t);
     KV_TRACE("http", "%s %s: %u, %llu bytes in %.3f s%s", x.ch.method, x.shown.c_str(), (unsigned)x.x.parse.resp.code,
              (unsigned long long)x.x.delivered, t - x.began, x.reused ? " (reused)" : "");
     if (x.sh && x.sh->chunks) io_stream_end(x.sh->chunks);
+    if (x.rq->lent_sink && x.rq->sink.shut_after) io_stream_hold_shut(x.rq->lent_sink);
     ex_finish(s, x, IoStatus::Done, 0, b);
     return false;
 }
@@ -1012,6 +1145,23 @@ bool ex_complete(HttpState& s, HttpEx& x, f64 t) {
 // The machine says the response is whole. False when it ended.
 bool ex_whole(HttpState& s, HttpEx& x, f64 t) {
     HttpCopy& r = *x.rq;
+    if (x.x.parse.upgraded || x.x.parse.tunnel) {
+        // A 101 to the upgrade asked, or a CONNECT's 2xx (H19): the connection is the
+        // owner's from now on, an ordinary one, what came after the head still in it.
+        HttpConn* c = x.conn;
+        x.conn = nullptr;
+        c->ex = nullptr;
+        for (u32 i = 0; i < s.conns.len; ++i) {
+            if (s.conns[i] != c) continue;
+            s.conns[i] = s.conns.last();
+            s.conns.pop();
+            break;
+        }
+        x.made = net_guest_hand_over(c->gc);
+        mem_free(c);
+        if (!x.made) return ex_fail(s, x, HttpStage::Head, Err::Reset, "the connection ended as it was handed over", t);
+        return ex_complete(s, x, t);
+    }
     NetGuestConn* gc = x.conn->gc;
     bool reusable = x.sent_all && !x.cut && r.reuse != HttpReuse::Close && http_parse_reusable(x.x.parse);
     if (reusable) {
@@ -1020,7 +1170,20 @@ bool ex_whole(HttpState& s, HttpEx& x, f64 t) {
     }
     if (x.x.draining) return ex_follow(s, x, t, reusable);
     ex_release(s, x, reusable, t);
-    if (x.smode == SFile) {
+    if (x.again) {
+        // A 416 for a part that is not the whole: forgotten, then the request once more
+        // without a range.
+        KV_TRACE("http", "%s %s: 416 for the part's %llu bytes: started over", x.ch.method, x.shown.c_str(), (unsigned long long)x.saved.have);
+        x.again = false;
+        x.no_range = true;
+        x.saved = HttpResume{};
+        ex_sink_free(s, x);
+        x.pjob = http_job_forget(s.files, r.sink.path);
+        if (!x.pjob) return ex_fail(s, x, HttpStage::Sink, Err::NoMemory, "the file thread could not be started", t);
+        x.phase = XProbe;
+        return true;
+    }
+    if (x.smode == SFile || x.whole) {
         if (x.sblk) { http_job_unblock(s.files, x.sblk); x.sblk = nullptr; x.x.ext_dst = nullptr; }
         http_job_finish(x.sjob);
         x.phase = XFinish;
@@ -1040,6 +1203,33 @@ bool ex_whole(HttpState& s, HttpEx& x, f64 t) {
 bool ex_step(HttpState& s, HttpEx& x, f64 t) {
     HttpCopy& r = *x.rq;
     const HttpTimes& tm = r.times;
+    // The owner closed a stream it lent: cancelled, as a splice is.
+    if ((r.lent_body && (io_stream_holder(r.lent_body) & kIoStreamClosed)) || (r.lent_sink && (io_stream_holder(r.lent_sink) & kIoStreamClosed))) {
+        KV_TRACE("http", "%s %s: cancelled, its %s's stream closed", x.ch.method, x.shown.c_str(), r.lent_body ? "body" : "sink");
+        ex_finish(s, x, IoStatus::Cancelled, Err::Cancelled, IoBytes{});
+        return false;
+    }
+    if (x.phase == XStart && !x.probed) {
+        // A download that may resume: what a cut left looked for first, on the file thread.
+        x.probed = true;
+        if (r.sink.kind == HttpSink::File && r.sink.resume && !has_header(x, "Range")) {
+            x.pjob = http_job_probe(s.files, r.sink.path, r.url);
+            if (!x.pjob) return ex_fail(s, x, HttpStage::Sink, Err::NoMemory, "the file thread could not be started", t);
+            x.phase = XProbe;
+        }
+    }
+    if (x.phase == XProbe) {
+        if (http_job_state(x.pjob, nullptr, nullptr, nullptr, nullptr, nullptr) != HttpJobState::Done) {
+            if (tm.total > 0.0 && t - x.began >= tm.total) return ex_fail(s, x, HttpStage::Sink, Err::TimedOut, "past the request's total time", t);
+            x.due = tm.total > 0.0 ? x.began + tm.total : -1.0;
+            return true; // the file thread wakes the guest
+        }
+        if (!x.no_range) x.saved = http_job_resume(x.pjob);
+        if (x.saved.have) KV_TRACE("http", "%s: resuming from %llu bytes", r.url, (unsigned long long)x.saved.have);
+        http_job_drop(x.pjob);
+        x.pjob = nullptr;
+        x.phase = XStart;
+    }
     if (x.phase == XStart && !ex_hop_start(s, x, t)) return false;
     if (x.phase == XOpen) {
         i32 err = 0;
@@ -1107,7 +1297,10 @@ bool ex_step(HttpState& s, HttpEx& x, f64 t) {
         const char* why = "";
         if (http_job_state(x.sjob, nullptr, nullptr, &err, &st, &why) == HttpJobState::Failed) return ex_fail(s, x, st, err, why, t);
     }
-    if (u32 e = x.sh ? atomic_load(&x.sh->sink_failed, MO_ACQUIRE) : 0) return ex_fail(s, x, HttpStage::Sink, (i32)e, "the sink's stream failed", t);
+    if (IoStream* ls = x.rq->lent_sink) {
+        if (i32 e = io_stream_hold_error(ls)) return ex_fail(s, x, HttpStage::Sink, e, "the sink's stream failed", t);
+        if (io_stream_holder(ls) & kIoStreamShut) return ex_fail(s, x, HttpStage::Sink, Err::Pipe, "the sink's stream was shut", t);
+    }
     // Send what fits.
     u32 wrote = 0;
     if (!ex_send(s, x, t, &wrote)) return false;
@@ -1125,11 +1318,11 @@ bool ex_step(HttpState& s, HttpEx& x, f64 t) {
         bool had_head = x.x.head_seen;
         u32 cons = 0;
         got = ex_feed(s, x, d, n, HttpEnd::No, &cons, t);
+        if (got == -2) return false; // ended in the head's pick: the exchange and its connection are gone
         net_guest_take(gc, cons);
         took += cons;
         if (cons) x.progress_at = t;
         if (!had_head && x.x.head_seen) { x.head_at_t = t; x.rate_from = t; x.rate_bytes = 0; }
-        if (got == -2) return false;
         if (got == 3) { got = 0; break; }
         if (got) break;
         if (x.x.draining && x.x.dropped + x.x.len > r.caps.drain_bytes) { drained_over = true; break; }
@@ -1315,94 +1508,38 @@ void http_guest_stop(void* user) {
 
 // ---- the provider: the main thread's ---------------------------------------------------------
 
-// A Conn body's stream into the pieces, and the chunks into a Conn sink's stream, as the
-// owner would read and write them: at the owner's pace, no more than fits.
-void http_move_conns(HttpState& s, IoQueue& q) {
-    u8 buf[16 * 1024];
-    for (HttpShared* sh : s.shares) {
-        if (sh->pieces && !sh->body_conn.is_null() && !sh->body_ended) {
-            for (;;) {
-                u32 room = io_stream_hold_room(sh->pieces);
-                if (!room) break;
-                i32 n = q.read(sh->body_conn, buf, room < sizeof buf ? room : (u32)sizeof buf);
-                if (n > 0) { io_stream_hold_write(sh->pieces, buf, (u32)n); continue; }
-                if (n < 0) {
-                    IoStreamInfo info;
-                    q.stream_info(sh->body_conn, &info);
-                    if (info.error) atomic_store(&sh->body_failed, (u32)info.error, MO_RELEASE);
-                    sh->body_ended = true;
-                    io_stream_hold_shut(sh->pieces);
-                    net_guest_wake(q);
-                }
-                break;
-            }
-        }
-        if (sh->chunks && !sh->sink_conn.is_null() && !sh->sink_drained) {
-            for (;;) {
-                u32 room = q.room(sh->sink_conn);
-                if (!room) {
-                    IoStreamInfo info;
-                    if (!q.stream_info(sh->sink_conn, &info) || !info.open || info.closed || info.shut) {
-                        atomic_store(&sh->sink_failed, (u32)(info.error ? info.error : (i32)Err::Io), MO_RELEASE);
-                        sh->sink_drained = true;
-                        net_guest_wake(q);
-                    }
-                    break;
-                }
-                i32 n = io_stream_hold_read(sh->chunks, buf, room < sizeof buf ? room : (u32)sizeof buf);
-                if (n > 0) { q.write(sh->sink_conn, buf, (u32)n); continue; }
-                if (n < 0) sh->sink_drained = true;
-                break;
-            }
-        }
-    }
-}
-
 void http_provider_pump(void* user, IoQueue& q) {
     HttpState& s = *(HttpState*)user;
-    if (s.shares.len) http_move_conns(s, q);
-    bool any = atomic_load(&s.outbox_count, MO_ACQUIRE) != 0;
-    if (!any && !s.held.len) return;
-    if (any) {
-        os_mutex_lock(&s.lock);
-        http_swap(s.collected, s.outbox);
-        atomic_store(&s.outbox_count, 0u, MO_RELAXED);
-        os_mutex_unlock(&s.lock);
-    }
-    for (const HttpDone& d : s.held) s.collected.push(d);
-    s.held.clear();
+    if (!atomic_load(&s.outbox_count, MO_ACQUIRE)) return;
+    os_mutex_lock(&s.lock);
+    http_swap(s.collected, s.outbox);
+    atomic_store(&s.outbox_count, 0u, MO_RELAXED);
+    os_mutex_unlock(&s.lock);
     for (HttpDone& d : s.collected) {
-        HttpShared* sh = share_of(s, d.h);
-        if (sh && d.status == IoStatus::Done && !sh->sink_conn.is_null()) {
-            if (!sh->sink_drained) { s.held.push(d); continue; } // its last bytes still on their way
-            if (u32 e = atomic_load(&sh->sink_failed, MO_ACQUIRE)) {
-                d.bytes.free();
-                d.status = IoStatus::Failed;
-                d.err = (i32)e;
-                d.bytes = http_failure_bytes(nullptr, HttpStage::Sink, 0, (i32)e, "the sink's stream failed", "");
-            }
-        }
         IoCompletion c{};
         c.request = d.h;
         c.status = d.status;
         c.error = d.err;
         c.bytes = d.bytes;
+        if (d.made) {
+            // The connection handed over: the owner's stream, as net_connect's would be.
+            HttpShared* sh = share_of(s, d.h);
+            c.made = io_stream_adopt(q, d.made, sh ? sh->owner : nullptr);
+            if (c.made.is_null()) io_stream_hold_close(d.made);
+            else io_stream_unhold(d.made);
+            d.made = nullptr;
+        }
         if (io_provider_complete(q, c)) { if (s.out) --s.out; }
-        else if (c.bytes.data) c.bytes.free();
+        else {
+            if (c.bytes.data) c.bytes.free();
+            if (!c.made.is_null()) q.close(c.made);
+        }
     }
     s.collected.clear();
 }
 
 bool http_provider_cancel(void* user, Handle request) {
     HttpState& s = *(HttpState*)user;
-    for (u32 i = 0; i < s.held.len; ++i) { // done, but held for a Conn sink: cancelled as it stands
-        if (s.held[i].h != request) continue;
-        s.held[i].bytes.free();
-        s.held[i].status = IoStatus::Cancelled;
-        s.held[i].err = Err::Cancelled;
-        if (HttpShared* sh = share_of(s, request)) sh->sink_drained = true;
-        return true;
-    }
     os_mutex_lock(&s.lock);
     s.cancels.push(request);
     os_mutex_unlock(&s.lock);
@@ -1440,9 +1577,8 @@ void http_provider_stop(void* user) {
     http_let_go(*s);
     http_files_free(s->files);
     for (HttpCopy* c : s->inbox) free_copy(c);
-    for (HttpDone& d : s->outbox) if (d.bytes.data) d.bytes.free();
-    for (HttpDone& d : s->finished) if (d.bytes.data) d.bytes.free();
-    for (HttpDone& d : s->held) if (d.bytes.data) d.bytes.free();
+    for (HttpDone& d : s->outbox) done_drop(d);
+    for (HttpDone& d : s->finished) done_drop(d);
     for (HttpShared* sh : s->shares) share_drop_main(sh);
     s->live.free();
     s->waiting.free();
@@ -1456,7 +1592,6 @@ void http_provider_stop(void* user) {
     s->cancels_taken.free();
     s->finished.free();
     s->collected.free();
-    s->held.free();
     s->shares.free();
     os_mutex_destroy(&s->lock);
     for (HttpAttached& a : g_https) if (a.s == s) a = HttpAttached{};
@@ -1499,9 +1634,11 @@ bool req_check(const HttpRequest& r, const HttpState& s, IoQueue& q) {
     if (chunked && r.version == HttpVersion::V10) return refuse("a chunked body to an HTTP/1.0 peer: say its size");
     IoStreamInfo info;
     if (r.body.kind == HttpBody::Conn && !q.stream_info(r.body.stream, &info)) return refuse("a Conn body that is not a stream");
+    if (r.body.kind == HttpBody::Conn && r.sink.kind == HttpSink::Conn && r.body.stream == r.sink.stream) return refuse("one stream as both the body and the sink");
     if (r.sink.kind == HttpSink::File && (!r.sink.path || !*r.sink.path)) return refuse("a file sink with no path");
     if (r.sink.kind == HttpSink::Chunks && !r.sink.limit) return refuse("a Chunks sink with no room");
     if (r.sink.kind == HttpSink::Conn && !q.stream_info(r.sink.stream, &info)) return refuse("a Conn sink that is not a stream");
+    if (r.sink.kind == HttpSink::Conn && (info.shut || info.closed)) return refuse("a Conn sink whose stream is shut or over");
     return true;
 }
 
@@ -1523,7 +1660,7 @@ bool http_attach(IoQueue& q, Allocator* storage, const HttpConfig& config) {
     s->pool = config.pool ? config.pool : 24;
     s->idle = config.idle;
     s->ops.poke = share_poke;
-    s->inbox.alloc = s->outbox.alloc = s->taken.alloc = s->finished.alloc = s->collected.alloc = s->held.alloc = storage;
+    s->inbox.alloc = s->outbox.alloc = s->taken.alloc = s->finished.alloc = s->collected.alloc = storage;
     s->cancels.alloc = s->cancels_taken.alloc = storage;
     s->live.alloc = s->waiting.alloc = storage;
     s->conns.alloc = storage;
@@ -1589,20 +1726,18 @@ Handle http_request(IoQueue& q, const HttpRequest& req) {
     HttpCopy* c = nullptr;
     req_pack(fill, req, s->caps, &c);
     c->size = measure.at;
-    // What both threads hold: the streams a Chunks or Conn sink and a Pieces or Conn body go through.
+    // What both threads hold: the streams a Chunks sink and a Pieces body go through.
     HttpShared* sh = new (mem_alloc(sizeof(HttpShared))) HttpShared{};
     bool streams_ok = true;
-    if (req.sink.kind == HttpSink::Chunks || req.sink.kind == HttpSink::Conn) {
-        sh->chunks = io_stream_make(req.sink.kind == HttpSink::Chunks ? req.sink.limit : kConnLimit, 16, &s->ops, s, nullptr);
+    if (req.sink.kind == HttpSink::Chunks) {
+        sh->chunks = io_stream_make(req.sink.limit, 16, &s->ops, s, nullptr);
         if (sh->chunks) io_stream_hold(sh->chunks);
         else streams_ok = false;
-        if (req.sink.kind == HttpSink::Conn) sh->sink_conn = req.sink.stream;
     }
-    if (req.body.kind == HttpBody::Pieces || req.body.kind == HttpBody::Conn) {
+    if (req.body.kind == HttpBody::Pieces) {
         sh->pieces = io_stream_make(16, kPiecesLimit, &s->ops, s, nullptr);
         if (sh->pieces) io_stream_hold(sh->pieces);
         else streams_ok = false;
-        if (req.body.kind == HttpBody::Conn) sh->body_conn = req.body.stream;
     }
     if (!streams_ok) {
         KV_ERROR("http", "%s: no memory for the request's streams", req.url);
@@ -1612,6 +1747,16 @@ Handle http_request(IoQueue& q, const HttpRequest& req) {
         return Handle{};
     }
     c->sh = sh;
+    // The owner's streams, lent until the completion (Decided 15).
+    if (req.body.kind == HttpBody::Conn) c->lent_body = io_stream_lend(q, req.body.stream, kIoLendRead, lend_wake, &q);
+    if (req.sink.kind == HttpSink::Conn) c->lent_sink = io_stream_lend(q, req.sink.stream, kIoLendWrite, lend_wake, &q);
+    if ((req.body.kind == HttpBody::Conn && !c->lent_body) || (req.sink.kind == HttpSink::Conn && !c->lent_sink)) {
+        KV_ERROR("http", "%s %s refused: its %s's stream is lent already or in a splice", c->method, req.url,
+                 req.body.kind == HttpBody::Conn && !c->lent_body ? "body" : "sink");
+        share_drop_main(sh);
+        free_copy(c);
+        return Handle{};
+    }
     char what[300];
     format(what, sizeof what, "%s %s", c->method, req.url);
     Handle h = io_provider_begin(q, s->provider, what, req.priority, req.user, req.owner);
@@ -1622,6 +1767,7 @@ Handle http_request(IoQueue& q, const HttpRequest& req) {
     }
     c->h = h;
     sh->h = h;
+    sh->owner = req.owner;
     s->shares.push(sh);
     ++s->out;
     os_mutex_lock(&s->lock);
@@ -1685,28 +1831,28 @@ bool http_progress(IoQueue& q, Handle request, HttpProgress* out) {
 i32 http_read(IoQueue& q, Handle request, void* buf, u32 cap) {
     HttpState* s = http_state_of(q);
     HttpShared* sh = s ? share_of(*s, request) : nullptr;
-    if (!sh || !sh->chunks || !sh->sink_conn.is_null()) return -1;
+    if (!sh || !sh->chunks) return -1;
     return io_stream_hold_read(sh->chunks, buf, cap);
 }
 
 bool http_send(IoQueue& q, Handle request, const void* data, u32 size) {
     HttpState* s = http_state_of(q);
     HttpShared* sh = s ? share_of(*s, request) : nullptr;
-    if (!sh || !sh->pieces || !sh->body_conn.is_null()) return false;
+    if (!sh || !sh->pieces) return false;
     return io_stream_hold_write(sh->pieces, data, size);
 }
 
 u32 http_send_room(IoQueue& q, Handle request) {
     HttpState* s = http_state_of(q);
     HttpShared* sh = s ? share_of(*s, request) : nullptr;
-    if (!sh || !sh->pieces || !sh->body_conn.is_null()) return 0;
+    if (!sh || !sh->pieces) return 0;
     return io_stream_hold_room(sh->pieces);
 }
 
 void http_send_end(IoQueue& q, Handle request) {
     HttpState* s = http_state_of(q);
     HttpShared* sh = s ? share_of(*s, request) : nullptr;
-    if (!sh || !sh->pieces || !sh->body_conn.is_null()) return;
+    if (!sh || !sh->pieces) return;
     io_stream_hold_shut(sh->pieces);
 }
 

@@ -12,6 +12,9 @@ namespace kv {
 // Opens for reading, or for writing (created, or truncated if it exists). -1 with *err set
 // on failure. The file is not inherited by child processes.
 Handle os_file_open(const char* path, bool write, i32* err);
+// Opens a file that is there for writing at its end, every write: nothing truncated, nothing
+// made. -1 with *err set on failure (ENOENT when it is not there).
+Handle os_file_open_append(const char* path, i32* err);
 void   os_file_close(Handle f);
 bool   os_file_size(Handle f, u64* size, i32* err);
 // Up to n bytes at offset `at`, without moving any file position: the count, 0 at the end,
