@@ -98,7 +98,8 @@ A billboard's own shader. Sorting billboards within a layer the 2D way: they sor
 
 ## Seen in
 
-`examples/gallery` (`billboard3`).
+`examples/gallery` (`billboard3`), `examples/warren` (grass tufts facing `Axis`, and the minimap's
+icons on a view mask bit of their own).
 
 ## See also
 

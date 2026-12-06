@@ -473,9 +473,10 @@ Each leaves the tree building and every example running. The first six are done 
    need, and with it soft particles and particles lit by their emitter's point lights.
 6. **The example and the close, on Linux** (TE15 to TE17, TE20). warren's effects, the
    firebolt, the glass and foliage, `--two` and the minimap; the recording and the check
-   with `--no-fx`; the notes, the docs, the roadmap. (Under way: its first part, the blob
-   shadows, `--no-fx`, `--two` and the minimap, Dec 5; its second, the fire and the firebolt with
-   Effekseer's samples standing in, Dec 5; its third, the glass and the foliage, Dec 5.)
+   with `--no-fx`; the notes, the docs, the roadmap. (Done Dec 5, in four parts: the blob
+   shadows, `--no-fx`, `--two` and the minimap; the fire and the firebolt with Effekseer's
+   samples standing in; the glass and the foliage; the close. warren's own effects, made in
+   Effekseer, are open.)
 7. **D3D12 and Windows** (TE18). From the same Slang source; the gallery against Vulkan's
    references; the cooks' bytes; the replay's hash.
 8. **Metal and macOS** (TE19). With or after slices 2 to 4's Metal milestones, on its
@@ -868,3 +869,31 @@ Turned while it was built (milestone 6, its third part: the glass and the foliag
   `Opaque` sprite material facing `Axis`, lit, out of the minimap: the cutout path and alpha to
   coverage in one place, as the draft asked.
 - **The deep only, for the foliage and the lanterns** (the draft's); the crypt has the case.
+
+At the close on Linux (milestone 6, its fourth part, Dec 5; the numbers are in
+`docs/design/render3-notes.md`, "warren's effects"):
+
+- **The exit criteria**: met on Linux, on Vulkan and the CPU renderer, but one. warren's torches
+  glow and do not burn, and its sparks are a sample's: no effect was made in Effekseer for warren,
+  since the editor is read here and never run. Effekseer's samples go from an `.efkefc` under an
+  asset root to the screen with no step but the cook, which is the criterion's path; the effects
+  themselves are a hand step left open (below). D3D12 and Metal are milestones 7 and 8.
+- **warren's sort modes cost the same**: Each, Group and Auto within 0.1 ms of each other on
+  Vulkan's 5.7 ms frame in the hall (about 580 particles), and 221 to 224 ms on the CPU renderer.
+  All of warren's effects together, particles and decals, are about 0.27 ms of the GPU's frame.
+  A few hundred particles do not ask for the override; it stays for games of thousands.
+- **A view of warren costs its triangles**: `--two` (two halves and the minimap) is 2.2 ms more
+  on Vulkan, about 1.1 ms a view, where orbit's few triangles made a view's cost mostly fixed;
+  on the CPU renderer 535 ms against 221, each view transforming the skinned crowd again.
+- **warren gains `--particle-sort each|group`** for the numbers, as orbit has it: `particle3`'s
+  override, from the game's flag, as decided in milestone 4.
+- **The docs**: warren in particle3's, decal3's and billboard3's "Seen in"; the task index's 3D
+  section gains Effekseer's effects and turning effects off or sorting them one way, and takes in
+  the 3D tasks earlier slices left under "Not built yet"; the roadmap's particles, billboards and
+  the Effekseer question corrected, and its "Found in slice 5".
+
+- [ ] warren's own `torch.efkefc` (flame and smoke) and `impact.efkefc` (sparks and smoke), made
+      in Effekseer's editor by hand, replacing the samples in `assets/fx` and the `fitted`
+      copies in `game.cc` (effects made for warren want neither the scaling nor the looping).
+- [ ] Why a replay twice stalled loading the crypt with effects on (milestone 6's second part):
+      not seen since in any run of the check; nothing found holding it.

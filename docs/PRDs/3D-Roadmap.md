@@ -223,13 +223,15 @@ A sprite row placed in world space: a position, a size in world units, and a fac
 either toward the camera (spherical) or around an up axis (cylindrical, for trees and
 characters in a Diablo-like). It keeps everything a sprite has: materials, sheets, `anim`
 clips, tint. It is depth-tested, lit or unlit by its material, and fogged. This is how a
-2D game's art moves into 3D, and what particles are drawn with.
+2D game's art moves into 3D. (Particles are not billboard rows, slice 5 found: they are
+`particle3`'s lists a frame, drawn as quads in the same blended list.)
 
 ### Particles
 
 Emitters with a rate or a burst, a shape (point, sphere, cone, box), and particles with a
 lifetime, velocity, gravity, drag, and size, color and rotation over life, drawn as
-billboards (or stretched along their velocity). Particles are depth-tested and, as an
+billboards (or stretched along their velocity; slice 5's converter added ribbons, rings and
+particles turned in 3D). Particles are depth-tested and, as an
 option, soft: faded where they meet the opaque depth. They sort with the other blended
 things.
 
@@ -237,8 +239,9 @@ Particles are cosmetic: simulated from a seed, not hashed, never read by the sim
 particle that hurts someone is a game entity.
 
 **Effects are authored in Effekseer.** The slice converts the subset of its format the
-engine draws (`.efkefc` through goldberg) and says what it leaves out; if the subset turns
-out too small to be useful, a tuner in Krome is the fallback.
+engine draws (`.efkefc` through goldberg) and says what it leaves out. Slice 5 found the
+subset enough (36 of the editor's 38 samples cook and play), so no tuner in Krome; one over
+`.eok`'s fields may come in viewer3.
 
 ### Decals
 
@@ -451,7 +454,8 @@ surprises, the next slice starts on Linux when one closes there, and the ports c
    in the sim when asked.
    *Done when* a Mixamo character, through Blender, walks and runs with a crossfade and
    carries a sword in its hand, the same on every backend.
-5. **Effects** ([3D-Slice-5-PRD.md](3D-Slice-5-PRD.md); its milestones 1 to 3 (several views, blending, billboards) and milestone 4's particle runtime done on Linux Dec 4). Blended sorting, billboards, particles, decals and blob shadows, several
+5. **Effects** ([3D-Slice-5-PRD.md](3D-Slice-5-PRD.md); closed on Linux Dec 5, with Effekseer's
+   samples standing in for warren's own effects; D3D12 and Windows, Metal and macOS to come). Blended sorting, billboards, particles, decals and blob shadows, several
    views a frame.
    *Done when* a scene with smoke, sparks, glass, foliage, scorch marks and a split screen
    with a minimap draws without visible sorting errors in the documented cases.
@@ -606,9 +610,40 @@ Windows"; `docs/design/renderer-d3d12.md`, "3D"):
 - **A port left for the end collects other slices' debts**: Windows had not built since
   engine slice 14, and the catch-up's first failures were theirs, not 3D's.
 
+## Found in slice 5
+
+Dec 5, 2026, at slice 5's close on Linux (`3D-Slice-5-PRD.md`; `docs/design/render3-notes.md`,
+"3D slice 5"):
+
+- **Everything blended is one list a view**, meshes, billboards and particles alike, keyed in a
+  fixed slot each and sorted on the GPU by a bitonic sort, drawn by one pipeline: no order known
+  to the CPU, no pipeline change inside it. The sort is most of its cost at its 65,536 items
+  (about 2 ms on the laptop's Radeon); a first stage in shared memory is the next step if a game
+  needs it.
+- **A billboard is a render3 instance of a quad** made from a sprite material, and particles are
+  lists a frame, not rows: neither needed a table or a pass of its own.
+- **Effekseer's runtime chunk is the format to read**, not its editor's: every value written, its
+  layout spelled out by its MIT loader. The subset reaches further than planned (ribbons, rings,
+  nesting), and a tuner in Krome is not needed. Effekseer blends in gamma and the engine in linear
+  light, and it stays so: effects are tuned for the engine with viewer3 beside the editor.
+- **Reading the depth splits the world pass**, only in a frame that needs it (soft particles,
+  decals); about 0.1 ms. Decals' normals come from the depth's nearer neighbours, not its
+  derivatives, which leave a rim at silhouettes.
+- **A view costs its triangles in a real scene**: about 1.1 ms each for warren's halves and
+  minimap, against orbit's mostly fixed 0.4 ms. Views share the cull's tables and run one after
+  another.
+- **New fields are new components** where a hash is at stake (`SortBias3`, `NoDecals3`), and new
+  recorded names go at the end of their lists, so earlier recordings and hashes stand.
+- **Effects need an artist's hand step** the slice could not take: warren's flames are
+  Effekseer's samples until someone makes them in the editor.
+
 ## Open
 
 - [x] How a backend keeps its 3D code out of a 2D build (TD1): one hook per backend, set
       when `render3` is linked, and each backend's 3D half in sources compiled alone
       (`docs/design/render3-seam.md`). Slice 1, milestone 1.
-- [ ] The Effekseer subset: which of its nodes, curves and renderers the engine draws.
+- [x] The Effekseer subset: which of its nodes, curves and renderers the engine draws. The
+      `BIN_` chunk's sprites, ribbons, tracks and rings, nested to any depth, with their
+      curves and flipbooks; not models, force fields, the material editor's materials,
+      distortion, sounds or collisions, each said by node at the cook. Slice 5, milestone 4
+      (`3D-Slice-5-PRD.md`).

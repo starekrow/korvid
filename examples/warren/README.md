@@ -35,8 +35,9 @@ character, each with its own clip times.
     build/linux-dev/bin/warren --bench 100 --unskinned  # the walkers' meshes drawn as cooked: the cost of skinning, by difference
     build/linux-dev/bin/warren --two        # split screen: a second hero on a pad, or I J K L, U and O
     build/linux-dev/bin/warren --no-fx      # no decals (the blob shadows) and no particles
+    build/linux-dev/bin/warren --particle-sort group  # every emitter sorted as one item (each: particle by particle)
 
-**Effects** (3D slice 5, its milestone 6, under way). The hero, the second hero and every
+**Effects** (3D slice 5, its milestone 6). The hero, the second hero and every
 walker stand on a blob shadow (`decal3`'s `BlobShadow3`, on a row of its own at the feet),
 which their meshes do not take (`NoDecals3`). Each torch burns (`particle3`: an `Effect3` on a
 row at each of the level's lights). **The firebolt**: Q, or a pad's West button, throws a bolt
@@ -46,6 +47,8 @@ not over its view), and the hero turns to it. A bolt is sim, in the hash: a row 
 and the lift. Where it lands, sparks (a one-shot) and a scorch mark (a spawned decal across the
 surface, for half a minute); in flight it glows (an effect on a row under it). None of that is
 read by the sim. `--no-fx` turns decals and particles off; the hash does not notice.
+`--particle-sort each|group` sorts every emitter one way, for the cost of each
+(`docs/design/render3-notes.md`, "warren's effects").
 
 **Glass and foliage** (`assets/props`). Lanterns of glass hang round the deep's torches, and a
 glass case stands on the crypt's altar with a candle in it, its flame blended too: a small

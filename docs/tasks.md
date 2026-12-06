@@ -86,6 +86,24 @@ the [module catalog](README.md#modules) has everything.
 - **Smooth the world's edges:** [render3](../modules/render3/README.md#how-it-works), `View3::samples`, `Camera3::samples`
 - **Look at a model live as it is saved:** [viewer3](../tools/viewer3/README.md)
 - **See normals, roughness, the lights chosen, mip levels:** [render3](../modules/render3/README.md#how-it-works), `Debug3View`; [camera3](../modules/camera3/README.md), F7
+- **Bring an effect made in Effekseer into a game:** [goldberg](../tools/goldberg/README.md#converters), the `efk` converter, `.efkefc` cooked to `.eok`; [particle3](../modules/particle3/README.md), `particle3_effect_load`; [viewer3](../tools/viewer3/README.md) to play it as it is saved
+- **Turn effects off, or sort every emitter one way (a quality setting):** [particle3](../modules/particle3/README.md), `particle3_enable`, `particle3_sort_override`; [decal3](../modules/decal3/README.md), `decal3_enable`; warren's `--no-fx` and `--particle-sort`
+- **Move a body in 3D and have walls stop it:** [collision3](../modules/collision3/README.md#how-it-works), `Move3`, `MoveResult3`
+- **Walk a character up stairs and ramps:** [collision3](../modules/collision3/README.md#using-it), `Character3`, `character3_of`
+- **Make a lift or a moving platform:** [collision3](../modules/collision3/README.md#using-it), `Collider3Carrier`
+- **Lay out a 3D level in Tiled from pieces made in Blender:** [warren](../examples/warren/README.md#from-blender-and-tiled-to-the-game); [goldberg](../tools/goldberg/README.md#converters), the type `level3.map`; [viewer3](../tools/viewer3/README.md), `--tileset`
+- **Save a whole level from Blender as one scene:** [goldberg](../tools/goldberg/README.md#converters), the type `level3.scene`, a node's `class`
+- **Load a 3D level and build it:** [level3](../modules/level3/README.md#using-it), `level3_load`, `level3_spawn`, `level3_entities`
+- **See a saved map in the running game:** [level3](../modules/level3/README.md#how-it-works), `goldberg watch`, `LevelBuild::entry == "reload"`
+- **Find a way round the walls in 3D:** [nav3](../modules/nav3/README.md#using-it), `nav3_load`, `nav3_path`, `nav3_follow`
+- **Walk to where the player clicked:** [nav3](../modules/nav3/README.md#using-it); [camera3](../modules/camera3/README.md), `camera3.pointer`; [collision3](../modules/collision3/README.md), `collision3_ray`; an action bound to `mouse left`
+- **Play a sound at a place in the world, or on an entity:** [audio3](../modules/audio3/README.md#using-it), `audio3_play`, the `audio3.listener` resource
+- **Play a model's clips, crossfade them, and read where a joint is:** [anim3](../modules/anim3/README.md), `Animator3`, `anim3_play`, `Pose3`
+- **Hang a sword in a character's hand:** [anim3](../modules/anim3/README.md), `Socket3`, `socket3_of`
+- **Bring a Mixamo character and its clips into a game:** `tools/mixamo-import.py` (run in Blender), then [goldberg](../tools/goldberg/README.md#converters)'s `.blend` or a committed `.glb`; warren's `assets/hero/make_hero.sh`
+- **Look at a model's clips and its skeleton:** [viewer3](../tools/viewer3/README.md), N, C, B, Space and the arrows; the panel's Skeleton
+- **Find the row of a model's node by name:** [model3](../modules/model3/README.md), `model3_spawn`'s `nodes`, `model3_node`
+- **Draw a skinned character, posed by its clips:** [anim3](../modules/anim3/README.md#how-it-works), an `Animator3` on the row `Skin3` names; [model3](../modules/model3/README.md), `model3_spawn`; [warren](../examples/warren/README.md) for a character with a sword, idling, walking, running and swinging
 - **See all of it in one program:** [orbit](../examples/orbit/README.md)
 
 ## Movement and collision
@@ -127,20 +145,4 @@ the [module catalog](README.md#modules) has everything.
 
 ## Not built yet
 
-- **Move a body in 3D and have walls stop it:** [collision3](../modules/collision3/README.md#how-it-works), `Move3`, `MoveResult3`
-- **Walk a character up stairs and ramps:** [collision3](../modules/collision3/README.md#using-it), `Character3`, `character3_of`
-- **Make a lift or a moving platform:** [collision3](../modules/collision3/README.md#using-it), `Collider3Carrier`
-- **Lay out a 3D level in Tiled from pieces made in Blender:** [warren](../examples/warren/README.md#from-blender-and-tiled-to-the-game); [goldberg](../tools/goldberg/README.md#converters), the type `level3.map`; [viewer3](../tools/viewer3/README.md), `--tileset`
-- **Save a whole level from Blender as one scene:** [goldberg](../tools/goldberg/README.md#converters), the type `level3.scene`, a node's `class`
-- **Load a 3D level and build it:** [level3](../modules/level3/README.md#using-it), `level3_load`, `level3_spawn`, `level3_entities`
-- **See a saved map in the running game:** [level3](../modules/level3/README.md#how-it-works), `goldberg watch`, `LevelBuild::entry == "reload"`
-- **Find a way round the walls in 3D:** [nav3](../modules/nav3/README.md#using-it), `nav3_load`, `nav3_path`, `nav3_follow`
-- **Walk to where the player clicked:** [nav3](../modules/nav3/README.md#using-it); [camera3](../modules/camera3/README.md), `camera3.pointer`; [collision3](../modules/collision3/README.md), `collision3_ray`; an action bound to `mouse left`
-- **Play a sound at a place in the world, or on an entity:** [audio3](../modules/audio3/README.md#using-it), `audio3_play`, the `audio3.listener` resource
-- **Play a model's clips, crossfade them, and read where a joint is:** [anim3](../modules/anim3/README.md), `Animator3`, `anim3_play`, `Pose3`
-- **Hang a sword in a character's hand:** [anim3](../modules/anim3/README.md), `Socket3`, `socket3_of`
-- **Bring a Mixamo character and its clips into a game:** `tools/mixamo-import.py` (run in Blender), then [goldberg](../tools/goldberg/README.md#converters)'s `.blend` or a committed `.glb`; warren's `assets/hero/make_hero.sh`
-- **Look at a model's clips and its skeleton:** [viewer3](../tools/viewer3/README.md), N, C, B, Space and the arrows; the panel's Skeleton
-- **Find the row of a model's node by name:** [model3](../modules/model3/README.md), `model3_spawn`'s `nodes`, `model3_node`
-- **Draw a skinned character, posed by its clips:** [anim3](../modules/anim3/README.md#how-it-works), an `Animator3` on the row `Skin3` names; [model3](../modules/model3/README.md), `model3_spawn`; [warren](../examples/warren/README.md) for a character with a sword, idling, walking, running and swinging
-- **Particles, shadows:** planned in [the 3D roadmap](PRDs/3D-Roadmap.md); physics and more animation types are on the roadmap in [the project README](../README.md)
+- **Shadow maps:** planned in [the 3D roadmap](PRDs/3D-Roadmap.md) (blob shadows stand in: [decal3](../modules/decal3/README.md), `BlobShadow3`); physics and more animation types are on the roadmap in [the project README](../README.md)

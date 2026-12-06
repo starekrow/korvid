@@ -176,7 +176,8 @@ that collide with the world, mesh particles, force fields, GPU simulation.
 ## Seen in
 
 `examples/gallery` (`particles3`), `examples/orbit` (`--particles N`), `tools/viewer3` (an
-`.efkefc` or `.eok`, played live).
+`.efkefc` or `.eok`, played live), `examples/warren` (torches, the firebolt and its sparks, cooked
+from `.efkefc`s; `--no-fx`, `--particle-sort`).
 
 ## See also
 

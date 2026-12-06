@@ -421,3 +421,45 @@ three quarters of it). `gpu frame`, the median of a run's one-second means:
   resolved, 0.14 ms in "The depth read") and its own layer.
 - **The stencil's own cost is not measured apart**: orbit with no decals (4.18 ms above) draws
   into D32F and S8 and writes the stencil in its opaque pass.
+
+### warren's effects (milestone 6)
+
+Dec 5, 2026 (TE15). warren's recording (`round.kvr`: `--demo --bench 20`, the hero and 20
+skinned walkers) replayed for its first 1,200 ticks, the hall, `--no-vsync --prof-report`, a
+2560 x 1440 window at four samples; the median of each run's one-second means, three runs each,
+interleaved. The machine was shared with another program's tests (load average 4 to 7): read the
+shape. Effekseer's samples stand in for warren's effects, so the particles are few: about 580 alive
+in the hall on average (its five torches and the bolts' sparks), 550 in the deep with peaks of
+1,400 where bolts land, 350 in the crypt.
+
+| Vulkan, `gpu frame` | run 1 | run 2 | run 3 |
+| --- | --- | --- | --- |
+| `--particle-sort each` | 5.63 ms | 5.75 ms | 5.74 ms |
+| `--particle-sort group` | 5.60 ms | 5.65 ms | 5.71 ms |
+| Auto (each emitter its own) | 5.67 ms | 5.69 ms | 5.65 ms |
+| `--no-fx` (no particles, no decals) | 5.30 ms | 5.26 ms | 5.32 ms |
+
+- **At warren's few hundred particles the sort's mode is lost in the noise**: Each, Group and
+  Auto are within 0.1 ms of each other and overlap from run to run, as orbit's 1,000 particles
+  predicted (0.07 ms, "Particles" above). Auto stays the default; the override is for a game
+  whose effects are thousands of alpha particles.
+- **All of warren's effects cost about 0.27 ms** of the GPU's frame: 21 blob shadows and the
+  scorches (the depth read's split and their small boxes), the particles and their sort.
+- **The CPU renderer** (`--renderer cpu`, one run each): `cpu.render3` 221 ms Each, 223 ms Group,
+  224 ms Auto, against 221 ms for one view of the same demo: the effects do not move it.
+
+Each extra view, the same laptop: `--demo --bench 20` for 1,200 ticks, alone (one view) and with
+`--two` (two halves and the minimap over them, three views, and a second hero), three runs each:
+
+| | one view | `--two` (three views) | the difference |
+| --- | --- | --- | --- |
+| Vulkan, `gpu frame` | 5.61 to 5.72 ms | 7.85 to 7.96 ms | 2.2 ms |
+| CPU renderer, `cpu.render3` | 221 ms | 535 ms | 314 ms |
+
+- **A view of warren costs its triangles**, where orbit's cost was mostly fixed ("Several views"
+  above): each half sees most of the hall and its 21 skinned bodies, and the minimap the whole
+  level from above, so the second and third views add about 1.1 ms each on Vulkan where orbit's
+  added 0.4 ms between them at four samples.
+- **The CPU renderer's views share the pixels, not the vertices**: each view transforms and bins
+  what it sees, the skinned crowd three times, so its frame more than doubles.
+- Not measured: D3D12 and Metal, which draw the first view alone until their milestones.

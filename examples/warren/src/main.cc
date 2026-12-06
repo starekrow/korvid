@@ -2,7 +2,7 @@
 
 namespace {
 const char* const k_flags[]    = {"--demo", "--unskinned", "--two", "--no-fx"};
-const char* const k_options[]  = {"--bench"};
+const char* const k_options[]  = {"--bench", "--particle-sort"};
 // What a recording keeps: the walk, the click and the swing, and where the click pointed, as
 // a ray in the world (camera3's pointer), so a replay casts what the player pointed at; and
 // since 3D slice 5 the firebolt's throws, the second hero's walk and swing, and which view the pointer was over
@@ -15,7 +15,7 @@ constinit const kv::FrameLoopConfig k_config = {
     .width            = 1280,
     .height           = 720,
     .flags            = kv::Span<const char* const>(k_flags, KV_COUNTOF(k_flags)),
-    .options          = kv::Span<const char* const>(k_options, 1),
+    .options          = kv::Span<const char* const>(k_options, KV_COUNTOF(k_options)),
     .recorded_actions = kv::Span<const char* const>(k_recorded, KV_COUNTOF(k_recorded)),
     .recorded_values  = kv::Span<const char* const>(k_values, KV_COUNTOF(k_values)),
 };

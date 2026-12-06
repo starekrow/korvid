@@ -103,7 +103,8 @@ material shader (TD16a). Shadows from the lights (shadow maps).
 
 ## Seen in
 
-`examples/gallery` (`decals3`), `examples/orbit` (`--decals N`, for the cost).
+`examples/gallery` (`decals3`), `examples/orbit` (`--decals N`, for the cost), `examples/warren`
+(blob shadows under every body, the firebolt's scorch marks by `decal3_spawn`, `--no-fx`).
 
 ## See also
 

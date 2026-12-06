@@ -1110,6 +1110,9 @@ bool warren_startup(Engine& engine, ModuleInstance& self) {
     decal3_enable(engine, !g->no_fx);
     particle3_enable(engine, !g->no_fx);
     g->landed.alloc = &self.general;
+    // Every emitter sorted one way (each, group) for the notes' numbers; auto is each its own.
+    if (const char* n = frameloop_option(engine, "--particle-sort"))
+        particle3_sort_override(engine, !strcmp(n, "each") ? ParticleSort3::Each : !strcmp(n, "group") ? ParticleSort3::Group : ParticleSort3::Auto);
     // The effects (3D slice 5): Effekseer's samples stand in for now (assets/fx/SAMPLES.md).
     g->fx_torch_src = particle3_effect_load(engine, "warren/fx/torch.eok");
     g->fx_bolt_src = particle3_effect_load(engine, "warren/fx/bolt.eok");
