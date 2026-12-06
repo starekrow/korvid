@@ -315,6 +315,7 @@ struct IoStream {
     IoBuf* in_old;       // the backend's: swapped out, waiting for the holder's read to leave it
     u32    in_old_gen;
     IoBuf* out_offer;    // atomic: the backend's offer of a bigger `out`
+    u32    out_offer_cap; // atomic: that offer's cap, for io_stream_hold_room: the backend may take the offer back and free it while the holder looks
     IoBuf* out_old;      // atomic: what the holder swapped out, for the backend to free
     u64    out_seen;     // the backend's: `out`'s tail when it last looked, to see it is written
     u32    grow_asked;   // atomic: the holder was refused for want of room: what it needed held, to offer
@@ -461,13 +462,19 @@ void io_stream_tend(IoStream* s) {
     // the last one), or short of what was asked, is taken back: it would stand in the way.
     IoBuf* offer = atomic_load(&s->out_offer, MO_ACQUIRE);
     if (offer && (offer->cap <= cap || offer->cap < need)) {
-        if (IoBuf* back = atomic_exchange(&s->out_offer, (IoBuf*)nullptr, MO_ACQ_REL)) buf_free(back);
+        if (IoBuf* back = atomic_exchange(&s->out_offer, (IoBuf*)nullptr, MO_ACQ_REL)) {
+            atomic_store(&s->out_offer_cap, 0u, MO_RELEASE);
+            buf_free(back);
+        }
         offer = nullptr;
     }
     if (cap >= r.limit || offer || (!asked && !written)) return;
     u32 grown = cap * 2 > r.limit ? r.limit : cap * 2;
     while (grown < need && grown < r.limit) grown = grown * 2 > r.limit ? r.limit : grown * 2; // refused: enough for what was asked
-    if (IoBuf* b = buf_new(grown)) atomic_store(&s->out_offer, b, MO_RELEASE);
+    if (IoBuf* b = buf_new(grown)) {
+        atomic_store(&s->out_offer_cap, b->cap, MO_RELEASE); // before the offer: a holder that sees it sees its cap
+        atomic_store(&s->out_offer, b, MO_RELEASE);
+    }
 }
 
 void* io_stream_user(const IoStream* s) { return s->user; }
@@ -754,9 +761,13 @@ u32 io_stream_hold_room(IoStream* s) {
     // never ask), and the next call says more.
     u32 used = (u32)(atomic_load(&s->out.tail, MO_RELAXED) - atomic_load(&s->out.head, MO_ACQUIRE));
     u32 cap = atomic_load(&s->out.cap, MO_RELAXED);
-    IoBuf* offer = atomic_load(&s->out_old, MO_ACQUIRE) ? nullptr : atomic_load(&s->out_offer, MO_ACQUIRE);
-    u32 can = offer && offer->cap > cap ? offer->cap : cap;
-    if (can < s->out.limit && (!offer || offer->cap < s->out.limit) && !atomic_load(&s->grow_asked, MO_ACQUIRE)) {
+    // The offer's cap from beside it, never from the buffer, which the backend may free now
+    // (io_stream_tend takes back an offer too small). A cap a moment stale is no worse than
+    // the offer gone a moment after this returns.
+    bool offered = !atomic_load(&s->out_old, MO_ACQUIRE) && atomic_load(&s->out_offer, MO_ACQUIRE);
+    u32 offer_cap = offered ? atomic_load(&s->out_offer_cap, MO_ACQUIRE) : 0;
+    u32 can = offer_cap > cap ? offer_cap : cap;
+    if (can < s->out.limit && offer_cap < s->out.limit && !atomic_load(&s->grow_asked, MO_ACQUIRE)) {
         atomic_store(&s->grow_asked, s->out.limit, MO_RELEASE);
         poke(s);
     }
