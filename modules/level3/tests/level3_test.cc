@@ -11,8 +11,10 @@
 #include "korvid/collision3/module.h"
 #include "korvid/core/engine.h"
 #include "korvid/core/format.h"
+#include "korvid/core/log.h"
 #include "korvid/core/path.h"
 #include "korvid/core/test.h"
+#include "korvid/core/time.h"
 #include "korvid/debug3/module.h"
 #include "korvid/level/module.h"
 #include "korvid/light3/light3.h"
@@ -164,8 +166,16 @@ void test_level3(kv::TestCtx& c) {
     cfg.load = level3_load;
     KV_CHECK(c, level_catalog(e, cfg));
     auto frames = [&](u32 n) { for (u32 i = 0; i < n; ++i) { platform_pump(e); engine_frame(e, 1.0 / 60.0); engine_frame_cycle(e, 1.0 / 60.0); } };
-    // Until the handler has built `n` levels in all and the last is live, and a sim tick has run in it.
-    auto until_built = [&](u32 n) { for (u32 i = 0; i < 900 && (g.builds < n || level_state(e) != LevelState::Active); ++i) frames(1); frames(3); };
+    // Until the handler has built `n` levels in all and the last is live, and a sim tick has run in
+    // it. Up to 10 s, not a count of frames: the level's file is read on the I/O queue, and 900
+    // frames were too few for that on a loaded machine (every suite at once in the Android
+    // emulator). The frames yield a moment each, so the queue's workers get the CPU.
+    auto until_built = [&](u32 n) {
+        for (f64 until = time_now() + 10.0; (g.builds < n || level_state(e) != LevelState::Active) && time_now() < until;) { frames(1); time_sleep(0.001); }
+        if (g.builds < n || level_state(e) != LevelState::Active)
+            KV_ERROR("test", "level3: %u of %u levels built in 10 s, the level %s", g.builds, n, level_state(e) == LevelState::Active ? "active" : "not active");
+        frames(3);
+    };
     LevelTransition cut;
     cut.fade_out = cut.fade_in = 0.0f;
     KTable* pieces = engine_ktable(e, "level3.piece");
@@ -204,7 +214,8 @@ void test_level3(kv::TestCtx& c) {
     until_built(2);
     KV_CHECK(c, g.builds == 2 && g.root != old_root && pieces->live() == 5 && lights->live() == 1 && collision3_static_count(e) == 1);
     KV_CHECK(c, !g.down.hit); // the attic's floor is at y = 10: the probe looks down from 5 and finds nothing, the cellar's floor gone
-    KV_CHECK(c, pieces->get<Transform3>(pieces->handle_at(0))->position.y == 10.0f);
+    const Transform3* first = pieces->live() ? pieces->get<Transform3>(pieces->handle_at(0)) : nullptr;
+    KV_CHECK(c, first && first->position.y == 10.0f); // no row when the build never came: a failure, not a crash
 
     // ---- its file read again: the level again, and the build says so --------------------------------
     bytes.clear();

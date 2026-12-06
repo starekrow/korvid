@@ -52,13 +52,6 @@ machine far more than any one suite does.
   load finishes on the I/O queue, so a fixed number of frames is a wall-clock bound in
   disguise on a loaded machine.
   Seen again at androidemu-dev, Dec 6, in a full run in the emulator; three runs alone passed.
-- **`level3_tests`' first level**, androidemu-dev, Dec 6, in a full run in the emulator. The
-  cellar was not built and active within `until_built`'s 900 frames (`level3_test.cc:179`),
-  the checks after it failed with it, and the suite then died of SIGSEGV (exit 139) instead
-  of reporting. Three runs alone passed. The same guess as krome's above: the level's load
-  finishes on the I/O queue, and a frame count is a wall-clock bound on a loaded machine.
-  The crash is the test's own, reading what was never built: a check that fails should
-  still let the suite report.
 - **`goldberg_tests`' `berg cli` test**, linux-ship, Nov 24. Passed on rerun
   ([Engine Slice 12](PRDs/Engine-Slice-12-PRD.md)). Its port was random then, and a
   random port could collide with a socket in TIME-WAIT, so this may have been that.
