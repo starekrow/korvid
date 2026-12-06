@@ -256,12 +256,18 @@ const ScheduledSystem* ctx_running();
 bool    ctx_append(TickContext& ctx, u32 resource_id, const void* record, u32 size);
 
 // Per-chunk buffers for a parallel_for, in the caller's scratch: made before, merged after.
+// One block holds a writer and a command buffer a chunk, and parallel_reduce's results
+// (result_size bytes a chunk). Scratch refused, it comes from the general allocator and
+// ctx_parallel_end gives it back; refused there too, the program stops (logged), as an
+// Array's push does: the loop cannot run without them.
 struct ParallelBuffers {
     EventWriter*   writers;
     CommandBuffer* commands;
+    void*          results; // null when result_size is 0
     u32            chunks;
+    bool           general; // the block is on the general allocator
 };
-ParallelBuffers ctx_parallel_begin(TickContext& ctx, u32 chunks);
+ParallelBuffers ctx_parallel_begin(TickContext& ctx, u32 chunks, usize result_size = 0, u32 result_align = 1);
 const char*     ctx_unit_name(TickContext& ctx); // the running unit's name, for the profiler
 void            ctx_parallel_end(TickContext& ctx, ParallelBuffers& pb);
 
@@ -651,8 +657,8 @@ T parallel_reduce(TickContext& ctx, u32 count, u32 grain, T init, F fn, R combin
     u32 chunks = jobs_chunks(count, grain);
     if (chunks == 0) return init;
     MemScope scope;
-    ParallelBuffers pb = ctx_parallel_begin(ctx, chunks);
-    T* results = alloc_items<T>(mem_scratch(), chunks);
+    ParallelBuffers pb = ctx_parallel_begin(ctx, chunks, sizeof(T), alignof(T));
+    T* results = (T*)pb.results;
     struct Closure { TickContext* ctx; ParallelBuffers* pb; F* fn; T* results; } cl{&ctx, &pb, &fn, results};
     jobs_run(count, grain, [](u32 chunk, u32 begin, u32 end, void* user) {
         Closure& c = *(Closure*)user;

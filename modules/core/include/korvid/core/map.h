@@ -128,7 +128,7 @@ private:
         keys.push(k);
         values.push(v);
         if (!index) {
-            if (keys.len > KV_MAP_SMALL) rebuild_index(32);
+            if (keys.len > KV_MAP_SMALL) rebuild_index(32); // a refused index leaves it scanning
         } else {
             if ((u64)keys.len * 4 > (u64)index_cap * 3) rebuild_index(index_cap * 2);
             else index_insert(h, d);
@@ -165,12 +165,16 @@ private:
             if (index[s] == from + 1) { index[s] = to + 1; return; }
     }
 
+    // A refused index leaves the map in small mode: a scan of the hashes finds every
+    // entry at any size, only slower, and the next insert asks again. The old index is
+    // given back either way, since keeping it past three quarters full would let it fill.
     void rebuild_index(u32 cap) {
         while (cap < keys.len * 2) cap *= 2; // never above half full after a rebuild
         Allocator* a = allocator();
         if (index) a->free(a, index, sizeof(u32) * index_cap);
         index     = (u32*)a->alloc(a, sizeof(u32) * cap, KV_MEM_DEFAULT_ALIGN);
-        index_cap = cap;
+        index_cap = index ? cap : 0;
+        if (!index) return;
         memset(index, 0, sizeof(u32) * cap);
         for (u32 d = 0; d < keys.len; ++d) index_insert(hashes.data[d], d);
     }

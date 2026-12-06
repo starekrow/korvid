@@ -17,6 +17,7 @@
 // Arenas and pools are in arena.h and pool.h; docs/design/allocators.md has the design.
 #pragma once
 #include "korvid/core/types.h"
+#include <new>
 
 namespace kv {
 
@@ -82,6 +83,15 @@ void*      mem_alloc(usize size);
 void*      mem_alloc_aligned(usize size, u32 align);
 void*      mem_realloc(void* p, usize size);
 void       mem_free(void* p);
+// One T, value-initialized, in a mem_alloc block; null when the allocator refuses. The
+// block is checked before the T is made: placement new on null is undefined (CWG 1748),
+// so `T* p = new (mem_alloc(sizeof(T))) T{}; if (!p)` may construct through null and lose
+// the check. Undo with p->~T() and mem_free(p).
+template <class T>
+T* mem_new() {
+    void* p = mem_alloc(sizeof(T));
+    return p ? new (p) T{} : nullptr;
+}
 // The general allocator as an Allocator*, untagged: what a container with no alloc uses.
 Allocator* mem_general();
 // A view of the general allocator with a fixed tag, for containers a module owns:

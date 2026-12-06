@@ -133,7 +133,10 @@ static constinit thread_local bool  t_scratch_ready = false;
 
 Arena* mem_scratch_arena() {
     if (!t_scratch_ready) {
-        if (!arena_create(t_scratch, kScratchReserve, "scratch", MemTag{})) return nullptr;
+        // No address space for it: an arena of no bytes stands in, so a caller's alloc
+        // is refused (null, logged) as any full arena's is, never a call through null.
+        if (!arena_create(t_scratch, kScratchReserve, "scratch", MemTag{}))
+            arena_from_buffer(t_scratch, nullptr, 0, "scratch (not reserved)", MemTag{});
         t_scratch.a.mode = MemMode::ThreadLocal;
         t_scratch_ready  = true;
     }

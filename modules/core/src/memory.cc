@@ -5,6 +5,7 @@
 #include "korvid/core/os_memory.h"
 #include "korvid/core/profile.h"
 #include "korvid/core/thread.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #if defined(__linux__)
@@ -406,6 +407,10 @@ Notify* my_notify() {
     Cache& c = t_cache;
     if (!c.notify) {
         Notify* n = (Notify*)calloc(1, sizeof(Notify));
+        if (!n) { // the C heap itself is out: nothing here can go on
+            fputs("[ERROR] mem: no memory for a thread's free notices; stopping\n", stderr); // not KV_ERROR: logging may allocate
+            abort();
+        }
         lock_pages();
         n->all = g_notifies;
         g_notifies = n;

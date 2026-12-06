@@ -88,6 +88,32 @@ void test_map(kv::TestCtx& c) {
     KV_CHECK(c, *by_pair.find(Key2{1, 2}) == 12 && *by_pair.find(Key2{2, 1}) == 21 && !by_pair.find(Key2{1, 1}));
     by_pair.free();
 
+    // An index the allocator refuses leaves the map scanning, every entry still found; the
+    // next insert asks again. The dense arrays have their room first, so only the index
+    // is refused.
+    struct Refusing { Allocator a; bool refuse; };
+    static Refusing refusing;
+    refusing.refuse = false;
+    refusing.a.alloc = [](Allocator* a, usize size, u32 align) -> void* {
+        return ((Refusing*)a)->refuse ? nullptr : mem_general()->alloc(mem_general(), size, align);
+    };
+    refusing.a.free = [](Allocator*, void* block, usize size) { mem_general()->free(mem_general(), block, size); };
+    Map<u32, u32> starved;
+    starved.alloc = &refusing.a;
+    starved.reserve(256);
+    refusing.refuse = true;
+    for (u32 i = 0; i < 200; ++i) starved.set(i * 3, i);
+    u32 found = 0;
+    for (u32 i = 0; i < 200; ++i) found += starved.find(i * 3) && *starved.find(i * 3) == i;
+    KV_CHECK(c, starved.index == nullptr && starved.index_cap == 0 && found == 200 && !starved.find(1));
+    KV_CHECK(c, starved.remove(30) && !starved.find(30) && starved.len() == 199);
+    refusing.refuse = false;
+    starved.set(1000, 7);
+    found = 0;
+    for (u32 i = 0; i < 200; ++i) found += i == 10 || (starved.find(i * 3) && *starved.find(i * 3) == i);
+    KV_CHECK(c, starved.index != nullptr && found == 200 && *starved.find(1000) == 7 && !starved.find(30));
+    starved.free();
+
     // The hash is fixed: these values are part of the contract (cooked data relies on them).
     KV_CHECK(c, hash_bytes("", 0) == hash_bytes("", 0) && hash_str("korvid") != hash_str("korvie"));
     KV_CHECK(c, hash_bytes("abcdefghij", 10) != hash_bytes("abcdefghik", 10));

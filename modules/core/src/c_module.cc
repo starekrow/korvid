@@ -81,18 +81,23 @@ T* cm_push_n(Arena& ar, u32 n) {
     return p;
 }
 
+// Set when a copy below was refused, so kv_module_build fails the module rather than
+// hand the engine a null name where one was given.
+thread_local bool t_cm_refused = false;
+
 const char* cm_dup(Arena& ar, const char* s) {
     if (!s) return nullptr;
     usize n = strlen(s) + 1;
     char* p = (char*)arena_alloc(ar, n, 1);
     if (p) memcpy(p, s, n);
+    else   t_cm_refused = true;
     return p;
 }
 
 Span<const FieldDesc> cm_dup_fields(Arena& ar, const kv_field_desc* fields, u32 count) {
     if (!fields || !count) return {};
     FieldDesc* out = arena_push_n<FieldDesc>(ar, count);
-    if (!out) return {};
+    if (!out) { t_cm_refused = true; return {}; }
     memcpy((void*)out, fields, sizeof(FieldDesc) * count);
     for (u32 i = 0; i < count; ++i) out[i].name = cm_dup(ar, fields[i].name);
     return Span<const FieldDesc>(out, count);
@@ -131,6 +136,7 @@ KV_API const kv_module* kv_module_build(const kv_module_desc* given) {
               (events || !d.event_count) && (ktables || !d.ktable_count) && (resources || !d.resource_count) &&
               (systems || !d.system_count) && (handlers || !d.handler_count) && (csystems || !d.system_count) && (chandlers || !d.handler_count);
     if (!ok) { KV_ERROR("abi", "kv_module_build: no memory for module '%s'", given->name); arena_destroy(ar); return nullptr; }
+    t_cm_refused = false;
 
     for (u32 i = 0; i < d.component_count; ++i) {
         const kv_component_desc& c = d.components[i];
@@ -139,6 +145,7 @@ KV_API const kv_module* kv_module_build(const kv_module_desc* given) {
     for (u32 i = 0; i < d.event_count; ++i) {
         const kv_event_desc& ev = d.events[i];
         void* defaults = ev.size ? arena_alloc(ar, ev.size, ev.align ? ev.align : 1) : nullptr;
+        if (ev.size && !defaults) t_cm_refused = true;
         if (defaults) { if (ev.defaults) memcpy(defaults, ev.defaults, ev.size); else memset(defaults, 0, ev.size); }
         events[i] = EventTypeDesc{cm_dup(ar, ev.name), ev.size, ev.align, &ids[d.component_count + i], cm_dup_fields(ar, ev.fields, ev.field_count), (u8)ev.flags, defaults};
     }
@@ -197,6 +204,7 @@ KV_API const kv_module* kv_module_build(const kv_module_desc* given) {
     }
 
     m->desc.name       = cm_dup(ar, d.name);
+    if (t_cm_refused) { KV_ERROR("abi", "kv_module_build: no memory for module '%s'", given->name); arena_destroy(ar); return nullptr; }
     m->desc.events     = Span<const EventTypeDesc>(events, d.event_count);
     m->desc.components = Span<const ComponentDesc>(components, d.component_count);
     m->desc.ktables    = Span<const KTableDesc>(ktables, d.ktable_count);

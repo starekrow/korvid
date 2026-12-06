@@ -54,9 +54,13 @@ u32 engine_add_event_type(Engine& e, const char* module, const EventTypeDesc& d)
         if (!found) { KV_ERROR("engine", "event type '%s': no module '%s'", d.name, module); return 0; }
     }
     e.events.check_outside();
-    Engine::RuntimeEventType* r = new (mem_alloc(sizeof(Engine::RuntimeEventType))) Engine::RuntimeEventType{};
+    Name interned = name_intern(d.name); // the engine's copy, for the run
+    if (interned.is_null()) { KV_ERROR("engine", "event type '%s': no room for its name", d.name); return 0; }
+    void* mem = mem_alloc(sizeof(Engine::RuntimeEventType));
+    if (!mem) { KV_ERROR("engine", "event type '%s': out of memory", d.name); return 0; }
+    Engine::RuntimeEventType* r = new (mem) Engine::RuntimeEventType{};
     r->desc       = d;
-    r->desc.name  = name_str(name_intern(d.name)); // the engine's copy, for the run
+    r->desc.name  = name_str(interned);
     r->desc.id    = &r->id;
     r->desc.flags = 0; // never next-tick, never held
     r->id         = e.event_types.len;
@@ -160,7 +164,11 @@ u32 engine_add_ktable(Engine& e, const char* module, const RuntimeKTableDesc& d)
         for (u32 i = 0; i < e.modules.len; ++i) if (!strcmp(e.modules[i].desc->name, module)) { owner = i; found = true; }
         if (!found) { KV_ERROR("engine", "ktable '%s': no module '%s'", name, module); return 0; }
     }
-    Engine::RuntimeKTable* r = new (mem_alloc(sizeof(Engine::RuntimeKTable))) Engine::RuntimeKTable{};
+    Name interned = name_intern(name);
+    if (interned.is_null()) { KV_ERROR("engine", "ktable '%s': no room for its name", name); return 0; }
+    void* mem = mem_alloc(sizeof(Engine::RuntimeKTable));
+    if (!mem) { KV_ERROR("engine", "ktable '%s': out of memory", name); return 0; }
+    Engine::RuntimeKTable* r = new (mem) Engine::RuntimeKTable{};
     for (u32 i = 0; i < d.components.len; ++i) {
         ComponentDesc c = d.components[i];
         c.flags |= CompCosmetic;
@@ -179,7 +187,7 @@ u32 engine_add_ktable(Engine& e, const char* module, const RuntimeKTableDesc& d)
         r->comps[i] = c;
         r->ptrs[i]  = &r->comps[i];
     }
-    r->desc.name     = name_str(name_intern(name));
+    r->desc.name     = name_str(interned);
     r->desc.capacity = d.capacity;
     r->desc.cosmetic = true;
     e.events.check_outside();

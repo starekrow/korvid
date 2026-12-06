@@ -6,6 +6,7 @@
 #include "korvid/core/module.h"
 #include "korvid/core/profile.h"
 #include "korvid/core/time.h"
+#include <stdlib.h>
 #include <string.h>
 
 namespace kv {
@@ -856,12 +857,31 @@ u32 ctx_schedule(TickContext& ctx, u32 type_id, u32 size, const void* event, u64
 
 const char* ctx_unit_name(TickContext& ctx) { return ctx.system ? ctx.system->name() : "parallel_for"; }
 
-ParallelBuffers ctx_parallel_begin(TickContext& ctx, u32 chunks) {
-    if (ctx.system) ++ctx.system->in_parallel;
+ParallelBuffers ctx_parallel_begin(TickContext& ctx, u32 chunks, usize result_size, u32 result_align) {
+    auto up = [](usize v, usize a) { return (v + a - 1) & ~(a - 1); };
+    usize commands_at = up(sizeof(EventWriter) * chunks, alignof(CommandBuffer));
+    usize results_at  = up(commands_at + sizeof(CommandBuffer) * chunks, result_align);
+    usize bytes       = results_at + result_size * chunks;
+    u32   align       = KV_MEM_DEFAULT_ALIGN;
+    if (alignof(EventWriter) > align) align = alignof(EventWriter);
+    if (alignof(CommandBuffer) > align) align = alignof(CommandBuffer);
+    if (result_align > align) align = result_align;
     ParallelBuffers pb;
-    pb.chunks   = chunks;
-    pb.writers  = alloc_items<EventWriter>(mem_scratch(), chunks);
-    pb.commands = alloc_items<CommandBuffer>(mem_scratch(), chunks);
+    pb.chunks  = chunks;
+    pb.general = false;
+    u8* block  = (u8*)alloc_in(mem_scratch(), bytes, align);
+    if (!block) {
+        block = (u8*)mem_alloc_aligned(bytes, align);
+        pb.general = true;
+    }
+    if (!block) {
+        KV_ERROR("engine", "%s: no memory for %u chunks' buffers (%llu bytes); stopping", ctx_unit_name(ctx), chunks, (unsigned long long)bytes);
+        abort();
+    }
+    if (ctx.system) ++ctx.system->in_parallel;
+    pb.writers  = (EventWriter*)block;
+    pb.commands = (CommandBuffer*)(block + commands_at);
+    pb.results  = result_size ? block + results_at : nullptr;
     const char* emitter = ctx.writer ? ctx.writer->emitter : "";
     for (u32 i = 0; i < chunks; ++i) {
         pb.writers[i]  = EventWriter{};  // inner arrays on the general allocator: chunks run on any thread
@@ -887,6 +907,7 @@ void ctx_parallel_end(TickContext& ctx, ParallelBuffers& pb) {
         }
         cc.bytes.free();
     }
+    if (pb.general) mem_free(pb.writers);
 }
 
 } // namespace kv

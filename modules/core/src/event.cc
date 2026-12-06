@@ -4,6 +4,7 @@
 #include "korvid/core/arena.h"
 #include "korvid/core/phase.h"
 #include "korvid/core/thread.h"
+#include <stdlib.h>
 #include <string.h>
 
 namespace kv {
@@ -226,6 +227,10 @@ const void* EventBus::batch(u32 type_id, u64 from, u64 to, u32* count) {
 #endif
             if (!out) { // the first dead one: copy what came before it, and go on copying
                 out = (u8*)alloc_in(mem_scratch(), (usize)n * elem);
+                if (!out) { // dropping the live ones too would change the sim without a word
+                    KV_ERROR("events", "no scratch for a batch of %u %s (%llu bytes); stopping", n, desc->name, (unsigned long long)n * elem);
+                    abort();
+                }
                 memcpy(out, first, (usize)i * elem);
                 kept = i;
             }

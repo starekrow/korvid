@@ -240,7 +240,13 @@ bool register_ktables(Engine& e, Span<const ModuleDesc* const> modules, const En
             decls[at] = d;
         }
     }
-    e.ktables.reserve(decls.len + KV_RUNTIME_KTABLES_MAX); // never moves: engine_add_ktable's room too
+    // Never moves: engine_add_ktable's room too. Without the room, a push below would move
+    // the ktables already made, whose handle kinds hold their addresses.
+    if (!e.ktables.reserve(decls.len + KV_RUNTIME_KTABLES_MAX)) {
+        KV_ERROR("engine", "no memory for %u ktables", decls.len + KV_RUNTIME_KTABLES_MAX);
+        decls.free();
+        return false;
+    }
     bool ok = true;
     for (const KTableDecl& decl : decls) {
         u32 i = decl.index;
