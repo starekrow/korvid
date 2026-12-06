@@ -48,13 +48,16 @@ root "windows" {
 
 -- macOS is slice 7 (docs/PRDs/Engine-Slice-7-PRD.md), brought up the same way: "render" is
 -- renderer-metal there, and the root holds every module the windows root does, and
--- sockit2m.
+-- sockit2m. Metal has 3D slice 5, so billboard3, decal3 and particle3 too.
 root "macos" {
   modules   = { "lua", "core", "math", "inflate", "image", "pack", "xml", "platform", "cli", "tool", "kpack", "kvimagetool", "kbor", "kimb", "kim", "kimc", "save",
                 "bulletml", "platform_hid", "platform_audio", "render", "asset", "asset_render", "sprite", "scene", "sprite_text", "anim",
                 "collision", "tilemap", "level", "audio", "sprite_ui", "touchpad", "frameloop", "renderer-metal", "renderer-cpu", "renderer-cpu-raster",
                 "sockit2m", "window", "testbed", "stones", "cpukiller",
-                "rocks", "arcanum", "arcfire", "gallery", "script", "truetype", "dejavu", "typeset", "krome", "goldberg", "kromedemo", "kromescreens", "patherizer" },
+                "rocks", "arcanum", "arcfire", "gallery", "script", "truetype", "dejavu", "typeset", "krome", "goldberg", "kromedemo", "kromescreens", "patherizer",
+                "scene3", "render3", "mesh3", "camera3", "debug3", "light3", "mok", "model3", "anim3", "lok", "collision3", "level3",
+                "billboard3", "decal3", "particle3", "samples3",
+                "recast", "detour", "navbake", "nav3", "audio3", "orbit", "warren", "viewer3" },
   tests     = true,
   platforms = { "macos" },
 }
