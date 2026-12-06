@@ -137,6 +137,10 @@ Placement3 anim3_model_space(const Model3& m, const Placement3* locals, u32 node
 void anim3_model_spaces(const Model3& m, const Placement3* locals, Placement3* out) {
     MemScope scope;
     u8* done = arena_push_n<u8>(*scope.arena, m.nodes.len);
+    if (!done) { // no memory to share the work: node by node, the same bits
+        for (u32 i = 0; i < m.nodes.len; ++i) out[i] = anim3_model_space(m, locals, i);
+        return;
+    }
     for (u32 i = 0; i < m.nodes.len; ++i) done[i] = 0;
     u32 chain[256];
     for (u32 i = 0; i < m.nodes.len; ++i) {
@@ -161,10 +165,12 @@ u32 anim3_palette(const Model3& m, const Placement3* locals, u32 node, affine3* 
     const Model3Skin& sk = m.skins[m.nodes[node].skin];
     MemScope scope;
     Placement3* placed = arena_push_n<Placement3>(*scope.arena, m.nodes.len);
-    anim3_model_spaces(m, locals, placed);
+    if (placed) anim3_model_spaces(m, locals, placed);
     for (u32 j = 0; j < sk.joint_count; ++j) {
         u32 jn = m.skin_joints[sk.first_joint + j];
-        out[j] = affine3_trs(placed[jn]) * m.inverse_binds[sk.first_joint + j];
+        // No memory for every node's: each joint's own chain, the same bits.
+        Placement3 at = placed ? placed[jn] : anim3_model_space(m, locals, jn);
+        out[j] = affine3_trs(at) * m.inverse_binds[sk.first_joint + j];
     }
     return sk.joint_count;
 }

@@ -43,6 +43,7 @@ void world_of(const Model3& m, const Placement3& at, Array<Placement3>& world) {
     world.resize_fill(m.nodes.len, Placement3{});
     MemScope scope;
     u8* done = arena_push_n<u8>(*scope.arena, m.nodes.len + 1);
+    if (!done) return; // no memory to order them: every node is left at the origin
     memset(done, 0, m.nodes.len + 1);
     for (u32 left = m.nodes.len, pass = 0; left && pass <= m.nodes.len; ++pass)
         for (u32 i = 0; i < m.nodes.len; ++i) {
@@ -98,6 +99,7 @@ bool model3_build(Renderer* r, const u8* bytes, usize size, Model3ReadFn read, v
     u32 max_tex = (u32)v.materials.len * 5;
     u32* tex_path = arena_push_n<u32>(*scope.arena, max_tex + 1);
     Handle* tex_handle = arena_push_n<Handle>(*scope.arena, max_tex + 1);
+    if (!tex_path || !tex_handle) { if (why) *why = "no memory for its texture table"; return false; }
     u32 ntex = 0;
     auto texture = [&](u32 path) -> Handle {
         if (path == kMokNone) return Handle{};
@@ -311,10 +313,11 @@ Handle model3_spawn(KTable& table, const Model3& m, const Placement3& at, Handle
     Array<Placement3> world;
     world.alloc = mem_general();
     world_of(m, at, world);
-    Handle root = table.spawn(Transform3{at}, local3_at(point3{}), Parent{}, Mesh3{});
-    if (root.is_null()) { world.free(); return root; }
     MemScope scope;
     Handle* row = arena_push_n<Handle>(*scope.arena, m.nodes.len + 1);
+    if (!row) { KV_WARN("model3", "no memory to spawn a model of %u nodes", m.nodes.len); world.free(); return Handle{}; }
+    Handle root = table.spawn(Transform3{at}, local3_at(point3{}), Parent{}, Mesh3{});
+    if (root.is_null()) { world.free(); return root; }
     for (u32 i = 0; i < m.nodes.len; ++i) row[i] = Handle{};
     // Parents before children, as world_of orders them.
     for (u32 left = m.nodes.len, pass = 0; left && pass <= m.nodes.len; ++pass)

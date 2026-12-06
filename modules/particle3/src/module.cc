@@ -350,6 +350,7 @@ Handle particle3_effect_load(Engine& e, const char* path) {
     EffectRec rec;
     rec.path_size = strlen(path) + 1;
     rec.path = (char*)alloc_in(s->alloc, rec.path_size, 1);
+    if (!rec.path) { KV_ERROR("particle3", "effect '%s': no memory for its path", path); return Handle{}; }
     memcpy(rec.path, path, rec.path_size);
     rec.texture_blobs.alloc = s->alloc;
     Handle h = s->effects.create(rec);

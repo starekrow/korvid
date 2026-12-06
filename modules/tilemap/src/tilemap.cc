@@ -140,6 +140,7 @@ void make_tile_clips(Engine& e, TilemapAsset& m) {
             if (!tile.frames.count || !ts.columns) continue;
             MemScope scope;
             AnimKey* keys = alloc_items<AnimKey>(mem_scratch(), tile.frames.count);
+            if (!keys) { KV_WARN("tilemap", "'%s': no memory for tile %u's animation; it stays still", m.path.c_str(), ts.first_gid + tile.local); continue; }
             f32 at = 0.0f;
             for (u32 f = 0; f < tile.frames.count; ++f) {
                 const MapFrame& fr = m.frames[tile.frames.first + f];

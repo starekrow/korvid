@@ -115,6 +115,7 @@ void anim3_pose(TickContext& ctx) {
             }
             Placement3* locals = arena_push_n<Placement3>(*scope.arena, m->nodes.len);
             Placement3* scratch = arena_push_n<Placement3>(*scope.arena, m->nodes.len);
+            if (!locals || !scratch) continue; // no memory this tick: the pose stays as it was
             anim3_locals(*m, as[i], locals, scratch, clips, bind);
             Pose3& p = ps[i];
             for (u32 s = 0; s < p.count; ++s) {
@@ -201,11 +202,13 @@ void anim3_draw(TickContext& ctx) {
             u32 n = m->nodes.len;
             Placement3* locals = arena_push_n<Placement3>(*scope.arena, n);
             Placement3* scratch = arena_push_n<Placement3>(*scope.arena, n);
+            if (!locals || !scratch) continue; // no memory this frame: the palettes stay as they were
             anim3_locals(*m, a, locals, scratch, clips, bind);
             for (u32 node = 0; node < n; ++node) {
                 u32 sk = m->nodes[node].skin;
                 if (sk >= m->skins.len || !m->nodes[node].primitive_count) continue;
                 affine3* joints = arena_push_n<affine3>(*scope.arena, m->skins[sk].joint_count);
+                if (!joints) continue; // as above
                 u32 count = anim3_palette(*m, locals, node, joints);
                 renderer3_palette_set(r, k.handle_at(i), node, Span<const affine3>(joints, count));
             }
