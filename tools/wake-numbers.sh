@@ -7,7 +7,7 @@
 # p99), spaced and back to back; and, if strace is here, each thread's syscalls a line by
 # name, with main's zero-time polls counted apart. Markdown on stdout.
 #
-#   tools/wake-numbers.sh [build/<platform>-<config>] [program] [--port N] [--pads] > numbers.md
+#   tools/wake-numbers.sh [build/<platform>-<config>] [program] [--port N] [--headless] [--pads | --reads DIR] > numbers.md
 #
 # --pads measures the window's wait in place of the rest: the program idle on the display it
 # has and on X11 (SDL_VIDEO_DRIVER=x11, by XWayland under Wayland), each with no gamepad and
@@ -18,7 +18,13 @@
 # The build is linux-dev unless named; the program is ticker (--hidden --pacing demand), built
 # if it is not. With no display (neither WAYLAND_DISPLAY nor DISPLAY) ticker cannot open its
 # window, and the same is run against goldberg headless, watching ticker's roots: the wait
-# with no window. The client is sockit2m --to (examples/sockit2m/src/remote.cc).
+# with no window. --headless does that whether or not there is a display, so the no-window
+# numbers can be taken on a desktop. The client is sockit2m --to (examples/sockit2m/src/remote.cc).
+#
+# --reads DIR measures a tool reading cold files through the ring in place of the rest: kpack
+# packs DIR (made, 64 files of 1 MB, if it is not there; put it under build/, not on a tmpfs),
+# each file evicted from the page cache first (dd iflag=nocache count=0). It prints the ticks,
+# the wall time, and, if strace is here, main's clock_nanosleep and io_uring_enter, three runs.
 #
 # Linux only: /proc is what it reads. Takes about 40 seconds, more under strace.
 set -e
@@ -29,13 +35,17 @@ build=build/linux-dev
 prog=ticker
 port=47311
 pads=
+reads=
+force_headless=
 video=   # SDL_VIDEO_DRIVER for the program, when set
 while [ $# -gt 0 ]; do
   case $1 in
     build/*) build=$1 ;;
     --port) port=$2; shift ;;
     --pads) pads=1 ;;
-    -*) echo "usage: tools/wake-numbers.sh [build/<platform>-<config>] [program] [--port N] [--pads]" >&2; exit 2 ;;
+    --headless) force_headless=1 ;;
+    --reads) reads=$2; shift ;;
+    -*) echo "usage: tools/wake-numbers.sh [build/<platform>-<config>] [program] [--port N] [--headless] [--pads | --reads DIR]" >&2; exit 2 ;;
     *) prog=$1 ;;
   esac
   shift
@@ -44,7 +54,13 @@ config=${build##*-}
 kormake=tools/kormake/bin/linux/kormake
 
 headless=
-if [ -z "${WAYLAND_DISPLAY:-}" ] && [ -z "${DISPLAY:-}" ]; then
+if [ -n "$reads" ]; then
+  prog=kpack
+elif [ -n "$force_headless" ]; then
+  echo "wake-numbers: --headless, so goldberg headless (watching $prog's roots) in place of $prog" >&2
+  headless=$prog
+  prog=goldberg
+elif [ -z "${WAYLAND_DISPLAY:-}" ] && [ -z "${DISPLAY:-}" ]; then
   echo "wake-numbers: no display, so goldberg headless (watching $prog's roots) in place of $prog" >&2
   headless=$prog
   prog=goldberg
@@ -133,12 +149,57 @@ case $(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null) in
 echo "## Wake numbers"
 echo
 echo "- Machine: $(sed -n 's/^model name[^:]*: //p' /proc/cpuinfo | head -1) ($(nproc) threads)"
-echo "- OS: $(uname -sr), $( [ -n "$headless" ] && echo "no display" || { [ -n "${WAYLAND_DISPLAY:-}" ] && echo "Wayland" || echo "X11"; } )"
+if [ -n "$reads" ]; then display="no window"
+elif [ -n "$headless" ]; then display=$( [ -n "$force_headless" ] && echo "no window (--headless)" || echo "no display" )
+elif [ -n "${WAYLAND_DISPLAY:-}" ]; then display=Wayland
+else display=X11; fi
+if [ -n "$reads" ]; then what="kpack pack, over $reads"
+elif [ -n "$headless" ]; then what="goldberg headless, watching $headless's roots"
+else what="$prog --hidden --pacing demand"; fi
+echo "- OS: $(uname -sr), $display"
 echo "- Power: $power"
-echo "- Program: $( [ -n "$headless" ] && echo "goldberg headless, watching $headless's roots" || echo "$prog --hidden --pacing demand")"
+echo "- Program: $what"
 echo "- Build: ${build#build/}, at $(git rev-parse --short HEAD 2>/dev/null || echo unknown)$(git diff --quiet 2>/dev/null || echo ', with uncommitted changes')"
 echo "- Date: $(date +%Y-%m-%d)"
 echo
+
+# --reads: kpack over cold files, three runs.
+if [ -n "$reads" ]; then
+  if [ ! -d "$reads" ]; then
+    mkdir -p "$reads"
+    i=1; while [ $i -le 64 ]; do head -c 1048576 /dev/urandom >"$reads/f$i"; i=$((i + 1)); done
+  fi
+  case $(stat -f -c %T "$reads" 2>/dev/null) in tmpfs|ramfs) echo "wake-numbers: $reads is on a $(stat -f -c %T "$reads"): nothing to evict, so nothing is cold" >&2; exit 2 ;; esac
+  files=$(find "$reads" -type f | wc -l | tr -d ' ')
+  bytes=$(du -sb "$reads" | cut -f1)
+  evict() { find "$reads" -type f -exec dd if={} iflag=nocache count=0 status=none \; ; }
+  echo "### Cold reads"
+  echo
+  echo "\`kpack --prof-report pack\` over $files files, $((bytes / 1048576)) MB, each evicted from the page"
+  echo "cache before the run. Main's calls are counted under \`strace -f\`, in a run of their own."
+  echo
+  echo "| run | ticks | wall, s | main's clock_nanosleep | main's io_uring_enter |"
+  echo "|---|---:|---:|---:|---:|"
+  r=1
+  while [ $r -le 3 ]; do
+    evict
+    t0=$(date +%s.%N)
+    "$build/bin/kpack" --prof-report pack "$tmp/out.kpak" "$reads" >"$tmp/pack.out" 2>&1 || { cat "$tmp/pack.out" >&2; exit 1; }
+    t1=$(date +%s.%N)
+    ticks=$(sed -n 's/.*profile over \([0-9]*\) ticks.*/\1/p' "$tmp/pack.out")
+    sleeps=; enters=
+    if command -v strace >/dev/null 2>&1; then
+      evict
+      strace -f -o "$tmp/trace" "$build/bin/kpack" pack "$tmp/out.kpak" "$reads" >/dev/null 2>&1 || true
+      main=$(awk 'NR == 1 { print $1 }' "$tmp/trace")
+      sleeps=$(awk -v m="$main" '$1 == m && $2 ~ /^clock_nanosleep\(/' "$tmp/trace" | wc -l | tr -d ' ')
+      enters=$(awk -v m="$main" '$1 == m && $2 ~ /^io_uring_enter\(/' "$tmp/trace" | wc -l | tr -d ' ')
+    fi
+    echo "| $r | $ticks | $(awk -v a="$t0" -v b="$t1" 'BEGIN { printf "%.3f", b - a }') | ${sleeps:-—} | ${enters:-—} |"
+    r=$((r + 1))
+  done
+  exit 0
+fi
 
 # --pads: the window's wait, idle, on each display server, with no gamepad and with one.
 if [ -n "$pads" ]; then

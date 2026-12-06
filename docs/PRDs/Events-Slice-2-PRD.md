@@ -1,6 +1,6 @@
 # Events Slice 2 — The dispatcher, with no window
 
-Dec 6, 2026 · reviewed Dec 6 (see Decided) · not built
+Dec 6, 2026 · reviewed Dec 6 (see Decided) · being built (see Status)
 
 ## Goal and exit criteria
 
@@ -298,4 +298,37 @@ Dec 6, 2026, by the owner, at review. Each question took the recommendation.
 
 ## Status
 
-Not started.
+**Milestone 1, the measurement and goldberg (EV19, EV11): built.**
+
+EV19. `wake-numbers.sh --headless` runs goldberg headless whether or not there is a display;
+`--reads DIR` packs DIR with kpack, each file evicted first, three runs (DIR is made, 64
+files of 1 MB, if it is not there; a tmpfs is refused, since nothing on it is cold). The
+baseline, at 0b83a1c8 (no code changed since fb0a2521), linux-dev, Ryzen 7 7840U, Wayland
+desktop, governor powersave:
+
+| goldberg headless | baseline | after EV11 |
+|---|---:|---:|
+| threads | 51 | 51 |
+| main's wakeups a second, idle | 498.8 | 4.3 |
+| round trip every 10 ms, p50 / p90 / p99 | 1.15 / 2.06 / 2.36 ms | 0.23 / 0.36 / 0.52 ms |
+| round trip back to back, p50 | 2.11 ms | 0.04 ms |
+| wakeups a line, all threads | 5.09: main 5.08 | 3.01: main 1.00, watch 2.01 |
+| main's syscalls a line | 34.3: `accept4` 16.1, `read` 8.1, `recvfrom` 5.0, `clock_nanosleep` 4.0 | 18.8: `accept4` 8.0, `read` 4.0, `futex` 2.7, `recvfrom` 2.0 |
+| the watch thread's syscalls a line | 0.0 | 5.7: `read` 2.0, `poll` 2.0, `futex` 1.7 |
+
+| kpack over 64 cold 1 MB files (`--reads build/wake-cold`) | baseline |
+|---|---|
+| ticks | 11 to 12 |
+| wall | 0.36 to 0.37 s |
+| main's `clock_nanosleep` | 115 to 134 |
+| main's `io_uring_enter` | 17 |
+
+EV11. Headless, goldberg adds `goldberg_wake` as the window does, and removes it at
+shutdown. `pump` no longer calls `engine_want_ticks` each tick: `pump_body` asks for the
+next tick for the same reasons the window's Work says `ctx.more()` (a tick not idle, events
+live, events pending), and a tick that found nothing returns with no sleep. The share's
+sleep stays. Idle falls to the heartbeat's 4 a second; a line costs the watch thread's two
+hops, as the PRD expected. A cook is as quick as before (gallery's, from nothing: 0.15 s
+either way, two runs each).
+
+Milestone 2 is next.

@@ -1909,8 +1909,9 @@ void push_event(lua_State* L, GoldbergState& s, const GbEvent& ev) {
 }
 
 // One pass of the session. `work`: in the window's Work cycle, where the frame loop paces and
-// nothing here sleeps; it says ctx.more() while it found something to do, and the waker
-// (goldberg_wake) brings the cycle back when the sources have more.
+// nothing here sleeps; it says ctx.more() while it found something to do. Headless, in the
+// tool's tick, it asks for the next tick (engine_want_ticks) for the same reasons. Either way
+// the waker (goldberg_wake) brings the session back when the sources have more.
 void pump_body(TickContext& ctx, bool work) {
     Engine& e = *ctx.engine;
     GoldbergState& s = ctx.state_as<GoldbergState>();
@@ -2009,12 +2010,14 @@ void pump_body(TickContext& ctx, bool work) {
     s.quiet = quiet;
     lua_pushboolean(L, quiet);
     { KV_ZONE("goldberg.lua tick"); call_app(s, e, "tick", 1, 0); }
+    bool more = !idle || s.events->live() || s.pending.len;
     if (work) {
-        if (!idle || s.events->live() || s.pending.len) ctx.more();
+        if (more) ctx.more();
         return;
     }
-    if (s.active && idle) time_sleep(0.002); // nothing to do this tick: do not spin
-    else if (s.active && s.share < 1.0) {
+    if (more) engine_want_ticks(e);
+    // A tick that found nothing returns: the tool's loop waits for what goldberg_watch states.
+    if (s.active && !idle && s.share < 1.0) {
         // Headless, nothing paces the ticks: a session with less than all of each sleeps
         // in proportion to what this one used, so that its share is what it takes of the
         // main thread, whatever the tick spent it on (events are budgeted; what Lua does
@@ -2102,8 +2105,9 @@ void goldberg_watch(Engine& e, GoldbergState& s) {
     platform_watch(e, &s, w);
 }
 
-// The window's waker, asked at each pass of the idle frame loop: the watcher's news taken,
-// programs served, and true (with the Work cycle asked for) when anything came, a run
+// The session's waker, asked at each idle pass of the frame loop or the tool's loop: the
+// watcher's news taken, programs served, and true (with the Work cycle asked for, or, headless,
+// a tick) when anything came, a run
 // finished, or, while the session is not quiet, every 50 ms (a file settling, a step held).
 bool goldberg_wake(Engine& e, void* user) {
     GoldbergState& s = *(GoldbergState*)user;
@@ -2149,13 +2153,14 @@ bool goldberg_startup(Engine& e, ModuleInstance& self) {
     if (!paths_init(*s, self.general.tag)) { KV_ERROR("goldberg", "the paths table did not start"); return false; }
     find_lua_dir(*s);
     self.set_state(s);
+    // What wakes the loop for the session (the window's or the tool's) is said by
+    // goldberg_watch, each time the waker is asked.
+    s->watched = true;
+    engine_add_watched_waker(e, goldberg_wake, s);
     if (g_window_mode) {
         // The window: its screen, then the session the command line asked for, in Work.
         s->window = true;
         s->screen = krome_open(e, "goldberg/ui/window.kimb", "window");
-        // What wakes the window is said by goldberg_watch, each time the waker is asked.
-        s->watched = true;
-        engine_add_watched_waker(e, goldberg_wake, s);
         e.work_pending = true; // the request runs in the first Work cycle, once the module is up
     }
     return true;
@@ -2164,9 +2169,9 @@ bool goldberg_startup(Engine& e, ModuleInstance& self) {
 void goldberg_shutdown(Engine& e, ModuleInstance& self) {
     GoldbergState* s = self.state_as<GoldbergState>();
     if (!s) return;
+    engine_remove_waker(e, goldberg_wake, s);
+    if (s->watched) platform_unwatch(e, s);
     if (s->window) {
-        engine_remove_waker(e, goldberg_wake, s);
-        if (s->watched) platform_unwatch(e, s);
         s->watcher.set_wake(nullptr, nullptr); // no call from the OS's thread once the engine goes
         stop_own_ui(*s);
         // Ended some other way than by its close (the CLI's quit, a signal): the state saved.
@@ -2222,11 +2227,11 @@ constinit const CliCommandDesc k_commands[] = {
     {.name = "berg-set", .help = "berg-set FILE PATH... VALUE: set a rule file's value (JSON) in place, its comments and order kept", .fn = cmd_berg_set},
     {.name = "goldberg replay", .help = "goldberg replay LOG [--dump FILE]: feed a recorded event log to a fresh session, with no file system under it", .fn = cmd_replay},
 };
-// Headless, the session paces itself (its share, and a short sleep when a tick found nothing):
-// it asks for every tick, where its window is woken by what it watches (goldberg_wake).
+// Headless, the session's tick: it asks for the next while it has more, and paces itself to
+// its share; when it has nothing, the tool's loop waits on what it watches (goldberg_wake),
+// as the window's does.
 void pump(TickContext& ctx) {
     if (ctx.state_as<GoldbergState>().window) return;
-    engine_want_ticks(*ctx.engine);
     pump_body(ctx, false);
 }
 

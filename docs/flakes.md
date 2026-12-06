@@ -40,6 +40,8 @@ machine far more than any one suite does.
   loopback's timing, not the pool's order. A check on the order they start in (or one slot
   freed at a time) would not race. Not changed here ([Net Slice 4](PRDs/Net-Slice-4-PRD.md),
   the macOS catch-up).
+  Seen again at linux-ship, Dec 6, in a full run (Events slice 2's milestone 1, which
+  changes nothing http runs): done at 0.155 s, all four together. It passed run alone.
 - **`krome_tests`' `sparse` check, `worst < 8.3`**, linux-dev, Dec 5, in a full run.
   The check is a wall-clock bound: the longest of 181 frames while dragging through
   50,000 rows must fit a 120 Hz refresh. A loaded machine can miss that. Checked in
