@@ -57,8 +57,10 @@ The path, in order, from the trace:
 3. SDL's Wayland wake writes 12 bytes to the compositor on the display's socket.
 4. The compositor answers. A second thread that reads the display's socket takes the
    answer and wakes main with a futex.
-5. Main pumps SDL twice (once to decide, once in the frame body), about six zero-time
-   polls each. The CLI calls `accept4` on both listeners, both `EAGAIN`, then reads the line.
+5. Main pumps SDL three times, about six zero-time polls each: once to decide, then
+   twice inside `SDL_WaitEventTimeout` before the loop sleeps again (the window hidden, so
+   the frame body never runs; Events slice 1 traced it). The CLI calls `accept4` on both
+   listeners, both `EAGAIN`, then reads the line.
 6. The tick wakes a job worker. The next wait rearms the socket by a byte down the watch
    thread's pipe, which wakes it to build its poll set again.
 
@@ -276,7 +278,9 @@ Each is a change that stands alone and is measured with `ticker` and the CLI lin
 2. **The dispatcher, with no window** (tools, tests, goldberg headless): epoll under
    `platform_wait`, the eventfd, write interest, the ring's descriptor. The watch thread
    stays for programs with a window.
-3. **The window in it** (way 1 above), or the record of why not.
+3. **The window in it** (way 1 above), or the record of why not. With it, one pump a pass
+   (Events slice 1's EV5, moved here): the frame body's second pump under a shown window,
+   and SDL's own two inside its wait.
 4. **The ring off the main thread**: `IOSQE_ASYNC`, the open and size as ring operations.
 5. **The net thread on the dispatcher**; the handshake thread's sockets with it.
 6. **One socket stack**: the CLI, asset_live, goldberg on streams; D-Bus and power on a

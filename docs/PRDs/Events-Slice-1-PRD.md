@@ -1,6 +1,6 @@
 # Events Slice 1 — What needs no dispatcher
 
-Dec 6, 2026 · reviewed Dec 6 (see Decided) · milestones 1 to 4 built, 5 but for EV5
+Dec 6, 2026 · reviewed Dec 6 (see Decided) · built, EV5 moved to slice 3 (see Decided 6)
 
 ## Goal and exit criteria
 
@@ -25,8 +25,8 @@ It is done when:
   it is, and a profile's tracks carry the same names (EV2).
 - `http_provider_stop` and net_tls's loader contain no `time_sleep`, and their tests pass
   as before, under `--sanitize thread` too (EV3, EV4).
-- A pass of the frame loop that draws pumps once: main's zero-time polls a CLI line fall
-  by about half in EV1's table (EV5).
+- ~~A pass of the frame loop that draws pumps once: main's zero-time polls a CLI line fall
+  by about half in EV1's table (EV5).~~ Moved to slice 3 (Decided 6).
 - A tool reading a file through the queue runs no tick between the submit and the
   completion: `ticks` in its last line is what it is for the same work with `--io sync`,
   give or take the heartbeat's (EV6).
@@ -130,7 +130,10 @@ exchange decides who makes it, as `os_handle.cc`'s `ensure` does for its table, 
 `time_sleep(0.0001)` at line 112 goes the same way). The fast path is unchanged: one atomic
 load when the library is loaded.
 
-### One pump a pass (EV5)
+### One pump a pass (EV5): moved to slice 3
+
+Not built here (Decided 6): the pumps it counts are SDL's own, in its wait. As written at
+review:
 
 `demand_frame` and `decoupled_pass` have pumped by the time they say "draw". The frame's
 body is told so (`s.pumped`), and skips its own `platform_pump` for that pass. Under
@@ -194,6 +197,9 @@ without a time and is not touched.
 
 ## Out of scope
 
+- **One pump a pass (EV5).** Moved to slice 3 after it was measured (Decided 6): in the
+  hidden window `wake-numbers.sh` runs, the two extra pumps a line are inside
+  `SDL_WaitEventTimeout`, not the frame's body.
 - **The dispatcher, and everything that needs one.** epoll under `platform_wait`, write
   interest, the ring's descriptor in the wait, the 64 handles: slice 2.
 - **The CLI accepting only when its listener stirred.** The record put it here. It needs
@@ -222,7 +228,7 @@ without a time and is not touched.
 | EV3 | `http_provider_stop` waits on an event; after its timeout it frees nothing the net thread holds | P0 |
 | EV8 | The test; the fix if the test shows the spin; the record corrected either way | P0 |
 | W1 | Every game's demo hashes and render-gate's pictures as they were; `kormake test` as it was | P0 |
-| EV5 | One pump a pass that draws, under demand and decoupled pacing | P1 |
+| EV5 | ~~One pump a pass that draws, under demand and decoupled pacing~~: slice 3 (Decided 6) | — |
 | EV6 | No tick for a read in flight, in the tool's loop and `demand_frame` | P1 |
 | EV7 | `engine_wake` and `platform_members_tend` once a pass under continuous pacing | P1 |
 | EV4 | net_tls's loader and `os_handle.cc`'s `ensure` wait on a mutex | P1 |
@@ -240,7 +246,7 @@ without a time and is not touched.
    there is one to make. The record is edited here.
 4. **The spins** (EV3, EV4). http's and net_tls's tests, and platform's, under
    `--sanitize thread`.
-5. **The loops** (EV5, EV6, EV7, EV10). `wake-numbers.sh` after each, and the tool's
+5. **The loops** (EV6, EV7, EV10; EV5 moved to slice 3). `wake-numbers.sh` after each, and the tool's
    tick count for EV6 from `sockit2m`'s file scenario under the tool loop.
 
 **Verification.** `kormake test` on linux-debug, linux-dev and linux-ship after every
@@ -263,6 +269,11 @@ Dec 6, 2026, by the owner, at review.
 4. **The client for EV1 is a scenario of `sockit2m`'s**, for now.
 5. **Three things the record listed for this slice move**, as Out of scope says: the CLI's
    accept and the event's set to slice 2, Android's and iOS's wake to the ports' catch-up.
+6. **EV5 moves to slice 3.** Dec 6, after milestone 5's trace: in the hidden window the
+   frame's body never pumps, and the two pumps a line beyond `decoupled_pass`'s are SDL's,
+   inside `SDL_WaitEventTimeout`. Skipping the body's pump would change nothing in EV1's
+   table. Slice 3, which takes the window's wait out of SDL, owns both: the body's second
+   pump under a shown window, and SDL's in its wait.
 
 ## Status
 
@@ -353,7 +364,7 @@ it is one atomic load, as before. `os_handle.cc`'s `ensure` is the same, its mak
 the table's own lock while it makes the table. No `time_sleep` is left in http's or
 net_tls's sources. core, platform, net, net_tls and http pass under `--sanitize thread`.
 
-**Milestone 5, the loops: EV6, EV7 and EV10 built; EV5 held for the owner.**
+**Milestone 5, the loops: EV6, EV7 and EV10 built; EV5 moved to slice 3 (Decided 6).**
 
 EV6. The tool loop ticks for a completion to take or a request the pump has yet to hand
 over; a read in flight with nothing else asking goes round again to pump, 0.1 ms apart, and
@@ -382,8 +393,7 @@ SDL's own `SDL_WaitEventTimeout` pumping before it sleeps. Skipping the body's p
 `demand_frame` or `decoupled_pass` has pumped is still right for a shown window under
 demand pacing, but it moves nothing in EV1's table, so the exit criterion ("zero-time polls
 a line fall by about half") cannot be met by it. What would meet it is SDL's wait, slice
-3's. The owner to say: build the body's skip anyway and measure it with a shown window,
-or move EV5 to slice 3.
+3's. The owner moved EV5 there (Decided 6).
 
 `wake-numbers.sh` after milestone 5: p50 0.48 ms, p99 0.90 ms; wakeups a line 6.0 (main
 1.7, watch 2.0, Wayland reader 1.3, job 1.0); main's syscalls 28.8 a line, 15.9 zero-time
