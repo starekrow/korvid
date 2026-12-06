@@ -213,6 +213,7 @@ static char* read_file(const char* path) {
     long n = ftell(f);
     fseek(f, 0, SEEK_SET);
     char* buf = (char*)malloc((size_t)(n > 0 ? n : 0) + 1);
+    if (!buf) { fclose(f); say("no memory to read %s", path); return NULL; }
     size_t got = n > 0 ? fread(buf, 1, (size_t)n, f) : 0;
     buf[got] = 0;
     fclose(f);
@@ -1027,6 +1028,7 @@ int main(int argc, char** argv) {
     if (row->script[0]) {
         /* A script command: kvscript run SCRIPT ARGS, as `kormake exec` runs it. */
         char** sargv = (char**)calloc((size_t)nargs + 3, sizeof(char*));
+        if (!sargv) { say("no memory to run %s", row->exe); return 126; }
         sargv[0] = row->exe;
         sargv[1] = (char*)"run";
         sargv[2] = row->script;

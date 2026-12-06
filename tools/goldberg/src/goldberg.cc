@@ -386,6 +386,7 @@ void serve_programs(GoldbergState& s) {
     if (!s.listener.is_open()) return;
     for (Handle fd = s.listener.accept(); os_handle_open(fd); fd = s.listener.accept()) {
         GoldbergState::Program* p = (GoldbergState::Program*)mem_alloc(sizeof(GoldbergState::Program));
+        if (!p) { net_close(fd); print("goldberg: no memory for a program that connected: let go\n"); print_flush(); continue; }
         *p = GoldbergState::Program{};
         p->sock.adopt(fd);
         s.programs.alloc = s.general;
@@ -543,8 +544,8 @@ void copy_done(GoldbergState& s, CopyReq& r) {
     else {
         u32 n = (u32)strlen(r.error);
         char* text = (char*)mem_alloc(n + 1);
-        memcpy(text, r.error, n + 1);
-        push_pending(s, EvCookFailed, r.root, r.output.c_str(), 0, 0, nullptr, text, n);
+        if (text) memcpy(text, r.error, n + 1);
+        push_pending(s, EvCookFailed, r.root, r.output.c_str(), 0, 0, nullptr, text, text ? n : 0); // no memory for why: failed all the same
     }
 }
 
@@ -656,10 +657,12 @@ void push_exit(GoldbergState& s, const Proc& pr, i64 code, const char* text, u32
     char* copy = nullptr;
     if (len) {
         copy = (char*)mem_alloc(len + 1);
-        memcpy(copy, text, len);
-        copy[len] = 0;
+        if (copy) {
+            memcpy(copy, text, len);
+            copy[len] = 0;
+        }
     }
-    push_pending(s, EvStepExit, pr.root, pr.path.c_str(), 0, code, nullptr, copy, len);
+    push_pending(s, EvStepExit, pr.root, pr.path.c_str(), 0, code, nullptr, copy, copy ? len : 0); // no memory for its output: the exit without it
 }
 
 // What a run needs from the main thread before its task goes: a scanning run's hold, and
@@ -843,6 +846,7 @@ const KimbFile* kim_find_use(void* user, const char* use) {
     KimbFile& f = c.files[c.count];
     format(c.names[c.count], sizeof c.names[0], "%s", use);
     char* keep = (char*)arena_alloc(*c.arena, file.len() + 1, 1);
+    if (!keep) { b.free(); c.outside = true; return nullptr; } // no room to read it: not checked, as one outside
     memcpy(keep, file.c_str(), file.len() + 1);
     JsonDoc doc;
     KimErrors quiet; // a prelude's own mistakes are its own step's to report
@@ -1360,6 +1364,7 @@ int host_hash(lua_State* L) {
     check_root(L, 1, &at);
     const char* path = luaL_checkstring(L, 2);
     HashReq* r = (HashReq*)mem_alloc(sizeof(HashReq));
+    if (!r) { push_pending(s, EvHashFailed, at, path); return 0; } // no memory to ask: as one the queue refused
     *r = HashReq{};
     r->root = at;
     r->path.set(path);
@@ -1388,6 +1393,7 @@ int host_copy(lua_State* L) {
     const char* output = luaL_checkstring(L, 3);
     if (s.out_dir.empty()) return luaL_error(L, "copy: there is no output tree");
     CopyReq* r = (CopyReq*)mem_alloc(sizeof(CopyReq));
+    if (!r) { push_pending(s, EvCookFailed, at, output); return 0; } // no memory to ask: failed, with no words to say why
     *r = CopyReq{};
     r->root = at;
     r->source.set(source);
@@ -1441,6 +1447,7 @@ int host_run(lua_State* L) {
     GoldbergState& s = *state_of(L);
     luaL_checktype(L, 1, LUA_TTABLE);
     Proc* pr = (Proc*)mem_alloc(sizeof(Proc));
+    if (!pr) return luaL_error(L, "run: no memory for it");
     *pr = Proc{};
     auto fail = [&](const char* why) { proc_free(pr); return luaL_error(L, "run: %s", why); };
     lua_getfield(L, 1, "root");      lua_Integer root = lua_tointeger(L, -1);

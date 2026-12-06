@@ -13,6 +13,7 @@ static DWORD g_error;
 static char  g_error_text[512];
 
 static int fail(void) { g_error = GetLastError(); return -1; }
+static int no_memory(void) { g_error = ERROR_NOT_ENOUGH_MEMORY; return -1; }
 
 const char* kos_error(void) {
     wchar_t w[512];
@@ -25,11 +26,12 @@ const char* kos_error(void) {
 }
 
 /* UTF-8 to a fresh UTF-16 string, freed by the caller; NULL (with the error set) if the
- * input is not valid UTF-8. */
+ * input is not valid UTF-8, or there is no memory for it. */
 static wchar_t* widen(const char* s) {
     int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s, -1, NULL, 0);
     if (n <= 0) { fail(); return NULL; }
     wchar_t* w = (wchar_t*)malloc((size_t)n * sizeof(wchar_t));
+    if (!w) { no_memory(); return NULL; }
     MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s, -1, w, n);
     return w;
 }
@@ -50,9 +52,11 @@ int wmain(int argc, wchar_t** wargv) {
     g_console_cp = GetConsoleOutputCP();
     if (g_console_cp && g_console_cp != CP_UTF8) { SetConsoleOutputCP(CP_UTF8); atexit(restore_console); }
     char** argv = (char**)calloc((size_t)argc + 1, sizeof(char*));
+    if (!argv) { fputs("kormake: no memory for the command line\n", stderr); return 1; }
     for (int i = 0; i < argc; ++i) {
         int n = WideCharToMultiByte(CP_UTF8, 0, wargv[i], -1, NULL, 0, NULL, NULL);
         argv[i] = (char*)malloc((size_t)n);
+        if (!argv[i]) { fputs("kormake: no memory for the command line\n", stderr); return 1; }
         WideCharToMultiByte(CP_UTF8, 0, wargv[i], -1, argv[i], n, NULL, NULL);
     }
     return kormake_main(argc, argv);
@@ -100,10 +104,12 @@ int kos_stat(const char* path, KosStat* out) {
     return 0;
 }
 
-/* dir + "\\" + name as a fresh wide string. */
+/* dir + "\\" + name as a fresh wide string; NULL (with the error set) when there is no
+ * memory for it. */
 static wchar_t* wjoin(const wchar_t* dir, const wchar_t* name) {
     size_t a = wcslen(dir), b = wcslen(name);
     wchar_t* w = (wchar_t*)malloc((a + b + 2) * sizeof(wchar_t));
+    if (!w) { no_memory(); return NULL; }
     memcpy(w, dir, a * sizeof(wchar_t));
     size_t at = a;
     if (a == 0 || (dir[a - 1] != L'\\' && dir[a - 1] != L'/')) w[at++] = L'\\';
@@ -116,6 +122,7 @@ int kos_listdir(const char* path, void (*fn)(void* user, const char* name), void
     if (!w) return -1;
     wchar_t* pattern = wjoin(w, L"*");
     free(w);
+    if (!pattern) return -1;
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileExW(pattern, FindExInfoBasic, &fd, FindExSearchNameMatch, NULL, FIND_FIRST_EX_LARGE_FETCH);
     free(pattern);
@@ -148,6 +155,7 @@ static int rmtree_w(const wchar_t* path) {
     if (!(a & FILE_ATTRIBUTE_DIRECTORY)) return DeleteFileW(path) ? 0 : fail();
     if (!(a & FILE_ATTRIBUTE_REPARSE_POINT)) {
         wchar_t* pattern = wjoin(path, L"*");
+        if (!pattern) return -1;
         WIN32_FIND_DATAW fd;
         HANDLE h = FindFirstFileExW(pattern, FindExInfoBasic, &fd, FindExSearchNameMatch, NULL, FIND_FIRST_EX_LARGE_FETCH);
         free(pattern);
@@ -155,6 +163,7 @@ static int rmtree_w(const wchar_t* path) {
             do {
                 if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0) continue;
                 wchar_t* child = wjoin(path, fd.cFileName);
+                if (!child) continue; /* left: the directory's removal fails below */
                 rmtree_w(child);
                 free(child);
             } while (FindNextFileW(h, &fd));
@@ -223,7 +232,7 @@ void kos_unlock(long long lock) {
 int kos_setenv(const char* name, const char* value) {
     wchar_t* wn = widen(name);
     wchar_t* wv = value ? widen(value) : NULL;
-    BOOL ok = wn && SetEnvironmentVariableW(wn, wv);
+    BOOL ok = wn && (wv || !value) && SetEnvironmentVariableW(wn, wv); /* a value not widened is not a removal */
     if (!ok) fail();
     free(wn);
     free(wv);
@@ -259,6 +268,7 @@ int kos_cwd(char* buf, size_t n) {
     DWORD len = GetCurrentDirectoryW(0, NULL);
     if (len == 0) return fail();
     wchar_t* w = (wchar_t*)malloc(len * sizeof(wchar_t));
+    if (!w) return no_memory();
     int rc = GetCurrentDirectoryW(len, w) ? narrow_path(w, buf, n) : fail();
     free(w);
     return rc;
@@ -303,7 +313,8 @@ int kos_getenv(const char* name, char* buf, size_t n) {
     int found = 0;
     if (len > 0) {
         wchar_t* v = (wchar_t*)malloc(len * sizeof(wchar_t));
-        if (GetEnvironmentVariableW(wn, v, len) < len)
+        if (!v) no_memory(); /* not found, as far as the caller can tell */
+        else if (GetEnvironmentVariableW(wn, v, len) < len)
             found = WideCharToMultiByte(CP_UTF8, 0, v, -1, buf, (int)n, NULL, NULL) != 0;
         free(v);
     }
@@ -324,6 +335,7 @@ int kos_exec(const char* cmd) {
     if (cl == 0 || cl >= MAX_PATH) wcscpy(comspec, L"C:\\Windows\\System32\\cmd.exe");
     size_t len = wcslen(wc) + 32;
     wchar_t* line = (wchar_t*)malloc(len * sizeof(wchar_t));
+    if (!line) { free(wc); return no_memory(); }
     swprintf(line, len, L"cmd.exe /d /s /c \"%ls\"", wc);
     free(wc);
     STARTUPINFOW si;

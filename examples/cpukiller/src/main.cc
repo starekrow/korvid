@@ -358,6 +358,7 @@ void churn_same(u32 chunk, u32 begin, u32 end, void* user) {
             r = hash_mix(r);
             usize size = 16 + (r % c.size_span);
             u8* p = (u8*)bench_alloc(c.crt, size);
+            if (!p) continue; // refused: one fewer to time
             if (c.fill) memset(p, (int)r, size); else p[0] = (u8)r;
             if (kept < 64) keep[kept++] = p;
             else { bench_free(c.crt, keep[r % 64]); keep[r % 64] = p; }
@@ -383,7 +384,7 @@ void scratch_churn(u32, u32 begin, u32 end, void*) {
     for (u32 i = begin; i < end; ++i) {
         MemScope scope;
         u8* total = nullptr;
-        for (u32 k = 0; k < 256; ++k) { u8* p = (u8*)alloc_in(mem_scratch(), 64 + (k % 7) * 16); p[0] = (u8)k; total = p; }
+        for (u32 k = 0; k < 256; ++k) { u8* p = (u8*)alloc_in(mem_scratch(), 64 + (k % 7) * 16); if (!p) break; p[0] = (u8)k; total = p; } // refused: the scope is full
         KV_UNUSED(total);
     }
 }
@@ -424,6 +425,7 @@ Tri churn_case(u32 per_chunk, u32 size_span, bool fill, u32 rounds, bool* settle
 Tri remote_case(u32 per, u32 rounds, bool* settled) {
     u32 chunks = mem_chunks();
     void** slots = alloc_items<void*>(mem_general(), chunks * per);
+    if (!slots) { KV_ERROR("cpukiller", "no memory for the remote-free slots"); *settled = false; return Tri{}; }
     pool_ready();
     Tri t = measure(rounds, 1, true, false, [&](u32 way) {
         Remote r{slots, per, chunks, way == kRef};

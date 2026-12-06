@@ -101,7 +101,7 @@ static int kfs_write(lua_State* L) {
         if (same) {
             fseek(f, 0, SEEK_SET);
             char* buf = (char*)malloc(len ? len : 1);
-            same = fread(buf, 1, len, f) == len && memcmp(buf, text, len) == 0;
+            same = buf && fread(buf, 1, len, f) == len && memcmp(buf, text, len) == 0; /* no memory to compare: written */
             free(buf);
         }
         fclose(f);

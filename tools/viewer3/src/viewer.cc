@@ -674,6 +674,12 @@ void draw_skeleton(TickContext& ctx, const Model3& m, const Animator3& a, f32 si
     Placement3* locals = arena_push_n<Placement3>(*scope.arena, m.nodes.len);
     Placement3* scratch = arena_push_n<Placement3>(*scope.arena, m.nodes.len);
     bool* joint = arena_push_n<bool>(*scope.arena, m.nodes.len);
+    if (!locals || !scratch || !joint) { // no memory to pose it: no skeleton this tick, said once
+        static bool said = false;
+        if (!said) KV_WARN("viewer3", "no memory to pose the skeleton: not drawn while it lasts");
+        said = true;
+        return;
+    }
     for (u32 i = 0; i < m.nodes.len; ++i) joint[i] = false;
     for (u32 j : m.skin_joints) if (j < m.nodes.len) joint[j] = true;
     anim3_locals(m, a, locals, scratch);

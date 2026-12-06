@@ -380,7 +380,7 @@ bool cook_primitive(GltfCook& c, const cgltf_primitive& p, u32 mesh_index, u32 p
     if (n % 3) { sayf(*c.o, "mesh %u primitive %u: %u indices, not whole triangles", mesh_index, prim_index, (u32)n); c.failed = true; return false; }
     Array<Corner> corners;
     corners.alloc = mem_general();
-    corners.resize_fill((u32)n, Corner{});
+    corners.resize_fill(n, Corner{});
     for (usize i = 0; i < n; ++i) {
         cgltf_size v = p.indices ? cgltf_accessor_read_index(p.indices, i) : i;
         if (v >= pos->count) { sayf(*c.o, "mesh %u primitive %u: an index past its vertices", mesh_index, prim_index); corners.free(); c.failed = true; return false; }
@@ -484,12 +484,12 @@ bool cook_primitive(GltfCook& c, const cgltf_primitive& p, u32 mesh_index, u32 p
     usize unique = meshopt_generateVertexRemapMulti(remap.data, nullptr, verts.len, verts.len, streams, sets ? 2 : 1);
     Array<MokVertex> uv;
     uv.alloc = mem_general();
-    uv.resize_fill((u32)unique, MokVertex{});
+    uv.resize_fill(unique, MokVertex{});
     meshopt_remapVertexBuffer(uv.data, verts.data, verts.len, sizeof(MokVertex), remap.data);
     Array<MokSkinVertex> us;
     us.alloc = mem_general();
     if (sets) {
-        us.resize_fill((u32)unique, MokSkinVertex{});
+        us.resize_fill(unique, MokSkinVertex{});
         meshopt_remapVertexBuffer(us.data, skin.data, verts.len, sizeof(MokSkinVertex), remap.data);
     }
     Array<u32> idx;
@@ -613,7 +613,7 @@ bool names_value(GltfCook& c, const cgltf_node& nd, const char* what, const char
 // Which nodes are colliders, before the meshes cook: a mesh only colliders use is not drawn.
 void find_colliders(GltfCook& c) {
     c.col.alloc = mem_general();
-    c.col.resize_fill((u32)c.data->nodes_count, ColNode{});
+    c.col.resize_fill(c.data->nodes_count, ColNode{});
     for (cgltf_size i = 0; i < c.data->nodes_count && !c.failed; ++i) {
         const cgltf_node& nd = c.data->nodes[i];
         ColNode& cn = c.col[(u32)i];
@@ -1377,6 +1377,7 @@ i32 cook_level3(const char* in, const char* asset, const char* out_dir, const Co
     // tiles name beside it: the map itself, for one the map holds.
     constexpr u32 kTilesets = 32;
     char (*tileset_file)[400] = (char (*)[400])alloc_in(mem_scratch(), kTilesets * 400, 1);
+    if (!tileset_file) { sayf(o, "no memory for the tilesets' names"); return 1; }
     if (m.tileset_count > kTilesets) { sayf(o, "more than %u tilesets", kTilesets); return 1; }
     for (u32 i = 0; i < m.tileset_count; ++i) {
         format(tileset_file[i], 400, "%s", m.tilesets[i].image ? asset : m.tilesets[i].name);
