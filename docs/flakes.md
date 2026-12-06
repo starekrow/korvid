@@ -32,6 +32,10 @@ machine far more than any one suite does.
 
   A guess, not a finding: the reload and font tests wait about two seconds for an asset
   to settle, and a loaded machine could miss that.
+- **`krome_tests`' `sparse` check, `worst < 8.3`**, linux-dev, Dec 5, in a full run.
+  The check is a wall-clock bound: the longest of 181 frames while dragging through
+  50,000 rows must fit a 120 Hz refresh. A loaded machine can miss that. Checked in
+  dev and ship builds only (`virtual_test.cc`).
 - **`goldberg_tests`' `berg cli` test**, linux-ship, Nov 24. Passed on rerun
   ([Engine Slice 12](PRDs/Engine-Slice-12-PRD.md)). Its port was random then, and a
   random port could collide with a socket in TIME-WAIT, so this may have been that.
