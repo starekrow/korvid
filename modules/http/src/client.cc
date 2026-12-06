@@ -339,6 +339,7 @@ struct HttpState {
     u32        outbox_count = 0;  // atomic
     u32        stop_req = 0;      // atomic: the main thread asks the guest to let go of everything
     u32        stopped = 0;       // atomic: it has
+    OsEvent    stopped_ev;        // set with `stopped`: what http_provider_stop waits on
     bool       net_gone = false;  // net's stop told the guest: no more passes
     // The guest's own (the net thread's).
     Array<HttpEx*>   live;
@@ -1430,6 +1431,7 @@ void http_guest_pass(void* user, f64 t) {
         if (!atomic_load(&s.stopped, MO_RELAXED)) {
             http_let_go(s);
             atomic_store(&s.stopped, 1u, MO_RELEASE);
+            os_event_set(&s.stopped_ev);
         }
         return;
     }
@@ -1573,19 +1575,34 @@ void http_provider_taken(void* user, Handle request) {
 
 void http_provider_stop(void* user) {
     HttpState* s = (HttpState*)user;
+    bool held = false; // the net thread did not say it let go
     if (!s->net_gone && s->guest) {
         NetStats st;
         if (net_stats(*s->q, &st) && st.thread) {
             // The guest's connections are the net thread's: it lets go of them in a pass.
             atomic_store(&s->stop_req, 1u, MO_RELEASE);
             net_guest_wake(*s->q);
-            f64 end = time_now() + 5.0;
-            while (!atomic_load(&s->stopped, MO_ACQUIRE) && time_now() < end) time_sleep(0.0002);
-            if (!atomic_load(&s->stopped, MO_ACQUIRE)) KV_WARN("http", "detach: the net thread did not let go of http's connections in 5 s");
+            held = !os_event_wait(&s->stopped_ev, 5.0) && !atomic_load(&s->stopped, MO_ACQUIRE);
         } else {
             http_let_go(*s); // Inline: the pump is this thread
         }
         net_guest_remove(*s->q, s->guest);
+    }
+    if (held) {
+        // A shutdown gone wrong already: what the guest holds (its exchanges, its connections,
+        // their file jobs, the state they point into) may be the net thread's still, and is
+        // left to it, a leak in place of a use after free. Only the main thread's own goes.
+        KV_WARN("http", "detach: the net thread did not let go of http's connections in 5 s: %u exchanges and %u connections left to it, not freed",
+                s->live.len, s->conns.len);
+        for (HttpCopy* c : s->inbox) free_copy(c);
+        for (HttpDone& d : s->outbox) done_drop(d);
+        for (HttpShared* sh : s->shares) share_drop_main(sh);
+        s->inbox.free();
+        s->outbox.free();
+        s->shares.free();
+        s->collected.free();
+        for (HttpAttached& a : g_https) if (a.s == s) a = HttpAttached{};
+        return;
     }
     http_let_go(*s);
     http_files_free(s->files);
@@ -1607,6 +1624,7 @@ void http_provider_stop(void* user) {
     s->collected.free();
     s->shares.free();
     os_mutex_destroy(&s->lock);
+    os_event_destroy(&s->stopped_ev);
     for (HttpAttached& a : g_https) if (a.s == s) a = HttpAttached{};
     mem_free(s);
 }
@@ -1680,10 +1698,12 @@ bool http_attach(IoQueue& q, Allocator* storage, const HttpConfig& config) {
     s->closes.alloc = s->closes_taken.alloc = storage;
     s->shares.alloc = storage;
     os_mutex_init(&s->lock);
+    os_event_init(&s->stopped_ev);
     s->files = http_files_make(&q);
     if (!s->files) {
         KV_ERROR("http", "http_attach: no memory for its files");
         os_mutex_destroy(&s->lock);
+        os_event_destroy(&s->stopped_ev);
         mem_free(s);
         return false;
     }
@@ -1707,6 +1727,7 @@ bool http_attach(IoQueue& q, Allocator* storage, const HttpConfig& config) {
         if (s->guest) net_guest_remove(q, s->guest);
         http_files_free(s->files);
         os_mutex_destroy(&s->lock);
+        os_event_destroy(&s->stopped_ev);
         mem_free(s);
         return false;
     }

@@ -16,6 +16,7 @@
 #include "korvid/core/log.h"
 #include "korvid/core/memory.h"
 #include "korvid/core/os_error.h"
+#include "korvid/core/os_thread.h"
 #include "korvid/core/sha256.h"
 #include "korvid/core/time.h"
 #include "korvid/platform/io.h"
@@ -123,18 +124,28 @@ struct Ossl {
 
 Ossl        g_ossl;
 char        g_roots[300] = "";  // where the system's roots came from, once said
-u32         g_state = 0;  // atomic: 0 not loaded, 1 loaded; the lock is g_loading
-u32         g_loading = 0;
+// Atomic. 0: nothing yet; 1: g_load_lock being made, a few instructions; 2: the lock made,
+// the library not loaded (or its load failed, to be tried again); 3: loaded.
+u32         g_state = 0;
+OsMutex     g_load_lock; // made once, by whoever moves g_state from 0; never destroyed
 const char* g_ssl_name = "libssl.so.3";
 const char* g_crypto_name = "libcrypto.so.3";
 
 // The library and every call, once; again at the next context if it failed (a test renames
 // it away and back). 0, or Err::NoTls with a log line naming what was missing.
 i32 load() {
-    if (atomic_load(&g_state, MO_ACQUIRE)) return 0;
-    while (atomic_exchange(&g_loading, 1u, MO_ACQUIRE)) time_sleep(0.0005);
+    if (atomic_load(&g_state, MO_ACQUIRE) == 3) return 0;
+    u32 none = 0;
+    if (atomic_compare_exchange(&g_state, &none, 1u, false, MO_ACQ_REL, MO_ACQUIRE)) {
+        os_mutex_init(&g_load_lock);
+        atomic_store(&g_state, 2u, MO_RELEASE);
+    } else {
+        while (atomic_load(&g_state, MO_ACQUIRE) == 1) atomic_pause(); // the init, not the load
+    }
+    // Who comes while another loads waits here, asleep, for the dlopen to end.
+    os_mutex_lock(&g_load_lock);
     i32 err = 0;
-    if (!atomic_load(&g_state, MO_RELAXED)) {
+    if (atomic_load(&g_state, MO_ACQUIRE) != 3) {
         io_blocking_meant(true); // a file read, once: allowed on the net thread
         Ossl o{};
         o.crypto_lib = dlopen(g_crypto_name, RTLD_NOW | RTLD_LOCAL);
@@ -161,10 +172,10 @@ i32 load() {
             format(o.version, sizeof o.version, "%s", o.OpenSSL_version(0)); // "OpenSSL 3.5.5 27 Jan 2026"
             g_ossl = o;
             KV_INFO("net_tls", "TLS by %s (%s)", g_ossl.version, g_ssl_name);
-            atomic_store(&g_state, 1u, MO_RELEASE);
+            atomic_store(&g_state, 3u, MO_RELEASE);
         }
     }
-    atomic_store(&g_loading, 0u, MO_RELEASE);
+    os_mutex_unlock(&g_load_lock);
     return err;
 }
 
@@ -631,7 +642,7 @@ void end(void* p) {
 }
 
 void describe(char* out, u32 cap) {
-    if (!atomic_load(&g_state, MO_ACQUIRE)) { format(out, cap, "%s not loaded yet: at the first TLS context", g_ssl_name); return; }
+    if (atomic_load(&g_state, MO_ACQUIRE) != 3) { format(out, cap, "%s not loaded yet: at the first TLS context", g_ssl_name); return; }
     format(out, cap, "%s (%s); the system's roots: %s", g_ossl.version, g_ssl_name, g_roots[0] ? g_roots : "not asked for yet");
 }
 

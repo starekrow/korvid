@@ -1,6 +1,6 @@
 # Events Slice 1 — What needs no dispatcher
 
-Dec 6, 2026 · reviewed Dec 6 (see Decided) · milestones 1 to 3 of 5 built
+Dec 6, 2026 · reviewed Dec 6 (see Decided) · milestones 1 to 4 of 5 built
 
 ## Goal and exit criteria
 
@@ -338,3 +338,17 @@ idle, a virtual gamepad by uinput (`/dev/uinput` is writable here by an ACL):
 
 With a gamepad open SDL wakes every millisecond on both; with none the wait holds on both,
 the window hidden. The record says so in place of *suspected*, as one of slice 3's reasons.
+
+**Milestone 4, the spins (EV3, EV4): built.** `http_provider_stop` waits on
+`HttpState::stopped_ev`, set by the guest's pass beside `stopped`. After 5 s it warns with
+the exchanges and connections it leaves, frees the main thread's own (the inbox, the
+outbox, the shares, what the pump collected) and leaks the rest, the state, its lock and
+the files thread with it: what the net thread may still be in. That path is written and
+not run: nothing in the tests stalls the net thread for 5 s.
+
+net_tls's loader takes `g_load_lock`, an `OsMutex` made once: `g_state`'s compare and
+exchange picks who makes it, and the others pause (`atomic_pause`) only for the few
+instructions of its `os_mutex_init`, then sleep on the lock through the `dlopen`. Loaded,
+it is one atomic load, as before. `os_handle.cc`'s `ensure` is the same, its maker holding
+the table's own lock while it makes the table. No `time_sleep` is left in http's or
+net_tls's sources. core, platform, net, net_tls and http pass under `--sanitize thread`.

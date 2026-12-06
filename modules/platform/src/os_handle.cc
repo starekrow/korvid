@@ -52,7 +52,7 @@ struct Table {
 };
 
 Table g_table;
-u32   g_ready = 0; // 0: not made, 1: being made, 2: made. Atomic.
+u32   g_ready = 0; // 0: not made, 1: its lock being made, 3: the table being made under its lock, 2: made. Atomic.
 
 const char* const k_kind_names[kKinds] = {"none", "file", "socket", "pipe", "notify", "process"};
 const char* const k_handle_names[kKinds] = {"", "os.file", "os.socket", "os.pipe", "os.notify", "os.process"};
@@ -90,12 +90,15 @@ int describe_slot(kv_handle h, void*, char* out, size_t cap) {
 #endif
 }
 
-// The table and its kinds, once: whichever thread asks first makes them, the rest wait.
+// The table and its kinds, once: whichever thread asks first makes them, holding the table's
+// lock while it does, and the rest wait on that lock.
 bool ensure() {
     if (atomic_load(&g_ready, MO_ACQUIRE) == 2) return true;
     u32 none = 0;
     if (atomic_compare_exchange(&g_ready, &none, 1u, false, MO_ACQ_REL, MO_ACQUIRE)) {
         os_mutex_init(&g_table.lock);
+        os_mutex_lock(&g_table.lock);
+        atomic_store(&g_ready, 3u, MO_RELEASE);
         g_table.slots = (OsSlot*)os_reserve((usize)kMaxSlots * sizeof(OsSlot));
         for (u32 k = 1; k < kKinds; ++k) {
             kv_handle_kind_desc d{};
@@ -107,9 +110,14 @@ bool ensure() {
             g_table.kind_id[k] = handle_kind_register(d);
         }
         atomic_store(&g_ready, 2u, MO_RELEASE);
+        os_mutex_unlock(&g_table.lock);
         return g_table.slots != nullptr;
     }
-    while (atomic_load(&g_ready, MO_ACQUIRE) != 2) time_sleep(0.0001);
+    while (atomic_load(&g_ready, MO_ACQUIRE) == 1) atomic_pause(); // the lock's init, a few instructions
+    if (atomic_load(&g_ready, MO_ACQUIRE) != 2) { // made under the lock: asleep on it till it is
+        os_mutex_lock(&g_table.lock);
+        os_mutex_unlock(&g_table.lock);
+    }
     return g_table.slots != nullptr;
 }
 
