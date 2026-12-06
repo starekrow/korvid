@@ -55,6 +55,7 @@ void producer(void* arg) {
         }
         u32 size = block_size(k);
         u8* b = (u8*)mem_alloc(size);
+        KV_TEST_HAVE(b);
         b[0] = b[size / 2] = b[size - 1] = (u8)k;
         p.ring[k % kSlots] = b;
         atomic_store(&p.head, k + 1, MO_RELEASE);

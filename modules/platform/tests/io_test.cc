@@ -86,6 +86,7 @@ void test_backend(kv::TestCtx& c, const Files& f, kv::IoBackend backend) {
     const u32 big = 3 * 1024 * 1024 + 123;
     {
         u8* buf = (u8*)mem_alloc(big);
+        KV_TEST_HAVE(buf);
         for (u32 i = 0; i < big; ++i) buf[i] = (u8)(i * 7 + (i >> 8));
         KV_CHECK(c, io_write_file(big_path, buf, big));
         mem_free(buf);
@@ -147,6 +148,7 @@ void test_io_budget(kv::TestCtx& c) {
     char paths[6][256];
     const u32 size = 1024 * 1024;
     u8* buf = (u8*)mem_alloc(size);
+    KV_TEST_HAVE(buf);
     memset(buf, 0x5A, size);
     for (u32 i = 0; i < 6; ++i) {
         format(paths[i], sizeof paths[i], "%s/f%u.bin", dir.c_str(), i);
@@ -351,6 +353,7 @@ void test_io_now(kv::TestCtx& c) {
     {
         const usize n = 3 * 65536 + 5;
         u8* big = (u8*)malloc(n);
+        KV_TEST_HAVE(big);
         for (usize i = 0; i < n; ++i) big[i] = (u8)(i * 131 + (i >> 9));
         u8 want[32], got_hash[32];
         sha256(big, n, want);
@@ -454,6 +457,7 @@ void test_io_long_ranged_stat(kv::TestCtx& c) {
     const usize kBig = 16u << 20;
     {
         u8* buf = (u8*)mem_alloc(kBig);
+        KV_TEST_HAVE(buf);
         for (usize i = 0; i < kBig; ++i) buf[i] = (u8)(i * 13 + (i >> 9));
         KV_CHECK(c, io_write_file(big, buf, kBig));
         mem_free(buf);
@@ -577,6 +581,7 @@ void test_io_long_ranged_stat(kv::TestCtx& c) {
         IoQueue q;
         KV_CHECK(c, q.init(nullptr, 4));
         char* huge = (char*)mem_alloc(5000);
+        KV_TEST_HAVE(huge);
         memset(huge, 'y', 4999);
         huge[0] = '/';
         huge[4999] = 0;

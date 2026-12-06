@@ -60,7 +60,7 @@ bool write_text(const char* rel, const char* text) { return write_file(rel, text
 
 bool write_png(const char* rel, u32 w, u32 h, u8 r, u8 g, u8 b) {
     Array<u8> px, out;
-    px.resize_fill((u32)(w * h * 4), 0);
+    px.resize_fill((usize)w * h * 4, 0);
     for (u32 i = 0; i < w * h; ++i) { px[i * 4] = r; px[i * 4 + 1] = g; px[i * 4 + 2] = b; px[i * 4 + 3] = 255; }
     const char* why = nullptr;
     bool ok = png_encode(px.data, w, h, 4, out, &why) && write_file(rel, out.data, out.len);

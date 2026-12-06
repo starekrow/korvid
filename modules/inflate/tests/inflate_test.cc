@@ -60,6 +60,7 @@ WinRun win_run(InflateWindow& s, InflateFraming f, const u8* src, usize n, usize
 // copies cross the window's wrap.
 u8* big_plain(usize n) {
     u8* p = (u8*)alloc_in(mem_general(), n, 8);
+    KV_TEST_HAVE(p);
     u32 x = 1;
     for (usize i = 0; i < n; ++i) {
         x = x * 1103515245u + 12345u;
@@ -94,8 +95,10 @@ void test_inflate_window(kv::TestCtx& c) {
     using namespace kv;
     c.begin("inflate window");
     InflateWindow* s = (InflateWindow*)alloc_in(mem_general(), sizeof(InflateWindow), 8);
+    KV_TEST_HAVE(s);
     const usize outcap = 300 * 1024;
     u8* out = (u8*)alloc_in(mem_general(), outcap, 8);
+    KV_TEST_HAVE(out);
     KV_CHECK(c, sizeof(InflateWindow) < 44 * 1024);
 
     // The small streams of the one-call tests.
@@ -120,10 +123,13 @@ void test_inflate_window(kv::TestCtx& c) {
     const usize big = 150 * 1024;
     u8* plain = big_plain(big);
     void* dstate = alloc_in(mem_general(), KV_DEFLATE_STATE_BYTES, 8);
+    KV_TEST_HAVE(dstate);
     usize zcap = deflate_bound(big);
     u8* z = (u8*)alloc_in(mem_general(), zcap, 8);
+    KV_TEST_HAVE(z);
     usize zn = deflate_zlib(plain, big, z, zcap, dstate, 6);
     u8* g = (u8*)alloc_in(mem_general(), 2 * zcap + 128, 8);
+    KV_TEST_HAVE(g);
     KV_CHECK(c, zn > 0 && zn < big);
     {
         WinRun w = win_run(*s, InflateFraming::Zlib, z, zn, 777, 1000, out, outcap);
@@ -305,8 +311,10 @@ void test_inflate(kv::TestCtx& c) {
     // runs shrink, stored blocks do not; a buffer too small says so with 0; the bound
     // holds the worst case (incompressible bytes, stored).
     void* state = alloc_in(mem_general(), KV_DEFLATE_STATE_BYTES, 8);
+    KV_TEST_HAVE(state);
     usize cap = deflate_bound(kPlainLen);
     u8* packed = (u8*)alloc_in(mem_general(), cap, 8);
+    KV_TEST_HAVE(packed);
     KV_CHECK(c, state && packed);
     usize sizes[3] = {};
     const int levels[3] = {0, 6, 10};

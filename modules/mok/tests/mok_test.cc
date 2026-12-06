@@ -14,7 +14,7 @@ using namespace kv;
 struct Aligned {
     u8* p = nullptr;
     usize n = 0;
-    Aligned(const Array<u8>& a) : n(a.len) { p = (u8*)alloc_in(mem_general(), n ? n : 16, 16); memcpy(p, a.data, n); }
+    Aligned(const Array<u8>& a) : n(a.len) { p = (u8*)alloc_in(mem_general(), n ? n : 16, 16); KV_TEST_HAVE(p); memcpy(p, a.data, n); }
     ~Aligned() { free_in(mem_general(), p, n ? n : 16); }
 };
 

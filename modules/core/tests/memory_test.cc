@@ -37,6 +37,7 @@ void test_memory(kv::TestCtx& c) {
     mem_general_tagged(view, tagged, "view");
     mem_set_owner(3);
     void* v = view.alloc(&view, 24, 16);
+    KV_TEST_HAVE(v);
 #if KV_DEV
     KV_CHECK(c, mem_stats_category(cat_b).live_bytes == 24 && mem_stats_module(5).live_allocs == 1);
     KV_CHECK(c, mem_stats_module(3).live_allocs == 0);
@@ -52,6 +53,7 @@ void test_memory(kv::TestCtx& c) {
     void* a = mem_alloc(40);
     void* b = mem_alloc_aligned(100, 64);
     void* d = mem_alloc_aligned(8, 4096);
+    KV_TEST_HAVE(a && b && d);
     KV_CHECK(c, a && ((usize)a & 15) == 0);
     KV_CHECK(c, b && ((usize)b & 63) == 0);
     KV_CHECK(c, d && ((usize)d & 4095) == 0);
@@ -66,8 +68,10 @@ void test_memory(kv::TestCtx& c) {
     // realloc keeps contents, the original tag and the original alignment.
     mem_set_owner(0);
     a = mem_realloc(a, 4000);
+    KV_TEST_HAVE(a);
     KV_CHECK(c, a && ((u8*)a)[39] == 1);
     b = mem_realloc(b, 5000);
+    KV_TEST_HAVE(b);
     KV_CHECK(c, b && ((usize)b & 63) == 0 && ((u8*)b)[99] == 2);
     KV_CHECK(c, mem_stats().live_allocs == before.live_allocs + 3);
     KV_CHECK(c, mem_stats().live_bytes == before.live_bytes + 148 - 40 + 4000 - 100 + 5000);
@@ -97,10 +101,12 @@ void test_memory(kv::TestCtx& c) {
     // one comes from the heap, not pages of its own (its size class is checked by the free).
     {
         u8* f = (u8*)mem_alloc(64);
+        KV_TEST_HAVE(f);
         KV_CHECK(c, f[32] == 0xCD);
         mem_free(f);
         dev_spike_hunt(true);
         u8* q = (u8*)mem_alloc(64);
+        KV_TEST_HAVE(q);
         memset(q, 0x11, 64);
         mem_free(q);
         u8* q2 = (u8*)mem_alloc(64);
@@ -134,6 +140,7 @@ void test_memory(kv::TestCtx& c) {
     KV_CHECK(c, p1 && p2 && p2 > p1 && ((usize)p2 & 63) == 0);
     usize mark = arena_mark(ar);
     u8* big = (u8*)arena_alloc(ar, 300 * 1024); // past the first 64 KB commit
+    KV_TEST_HAVE(big);
     KV_CHECK(c, big != nullptr);
     big[300 * 1024 - 1] = 9;
     KV_CHECK(c, ar.committed >= 300 * 1024 && ar.committed <= ar.reserved);

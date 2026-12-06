@@ -36,6 +36,7 @@
 #include "korvid/core/format.h"
 #include "korvid/core/log.h"
 #include "korvid/core/time.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #if defined(__APPLE__)
@@ -77,6 +78,15 @@ inline int test_report(const TestCtx& c, const char* exe) {
     if (c.failures) KV_ERROR("test", "%s: %u of %u checks failed", exe, c.failures, c.checks);
     else            KV_INFO ("test", "%s: %u checks passed", exe, c.checks);
     return c.failures ? 1 : 0;
+}
+
+// KV_TEST_HAVE's way out: logs the expression that came back null, and where, and ends the
+// run with exit code 1.
+[[noreturn]] inline void test_have_failed(const char* expr, const char* file, int line) {
+    KV_ERROR("test", "no memory: %s (%s:%d)", expr, file, line);
+    fflush(stdout);
+    fflush(stderr);
+    exit(1);
 }
 
 // A fuzz loop's switch and clock. Fuzzing is a heavy test (docs/design/heavy-tests.md), never
@@ -149,3 +159,9 @@ inline void test_source_path(char* out, usize cap, const char* rel) {
 // Checks one condition and carries on: KV_CHECK(c, list.len == 3). Variadic so a braced
 // initializer with commas works inside the expression.
 #define KV_CHECK(ctx, ...) (ctx).check((__VA_ARGS__), #__VA_ARGS__, __FILE__, __LINE__)
+
+// Stops the run, in every build, when `p` is null or false: KV_TEST_HAVE(buf) after a test's
+// own allocation. A test's own allocation, refused, stops the run where it happened rather
+// than crashing later, writing through null. A test of refusal itself checks for null with
+// KV_CHECK instead.
+#define KV_TEST_HAVE(p) do { if (!(p)) ::kv::test_have_failed(#p, __FILE__, __LINE__); } while (0)

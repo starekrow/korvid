@@ -64,6 +64,7 @@ void test_png_encode(kv::TestCtx& c) {
             u32 w = sz[0], h = sz[1];
             usize n = (usize)w * h * channels;
             u8* src = (u8*)mem_general()->alloc(mem_general(), n, 8);
+            KV_TEST_HAVE(src);
             for (u32 y = 0; y < h; ++y)
                 for (u32 x = 0; x < w; ++x)
                     for (u32 k = 0; k < channels; ++k) {

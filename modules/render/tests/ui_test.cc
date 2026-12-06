@@ -149,7 +149,7 @@ void test_ui_lists(kv::TestCtx& c) {
     // Staging copies each region to its base.
     Array<u8> gpu;
     gpu.alloc = mem_general();
-    gpu.resize_fill((u32)w.ui_bytes, 0xEE);
+    gpu.resize_fill(w.ui_bytes, 0xEE);
     rw_ui_stage(w, gpu.data);
     KV_CHECK(c, memcmp(gpu.data + w.ui[1].base, w.ui[1].bytes.data, w.ui[1].bytes.len) == 0);
 

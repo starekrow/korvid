@@ -99,6 +99,7 @@ void test_model3(kv::TestCtx& c) {
     file.alloc = mem_general();
     two_nodes(file);
     u8* bytes = (u8*)alloc_in(mem_general(), file.len, 16);
+    KV_TEST_HAVE(bytes);
     memcpy(bytes, file.data, file.len);
 
     Model3 m;

@@ -141,6 +141,7 @@ void test_handle(kv::TestCtx& c) {
     Handle f = pool.create(Thing{42});
     usize size = pool.snapshot_size();
     u8* shot = (u8*)mem_alloc(size);
+    KV_TEST_HAVE(shot);
     pool.snapshot(shot);
     pool.destroy(f);
     pool.get(a)->value = 1000;
@@ -158,6 +159,7 @@ void test_handle(kv::TestCtx& c) {
     // its own kind, so the original's handles are foreign to it; its own slots match.
     Pool<Thing> other;
     shot = (u8*)mem_alloc(size);
+    KV_TEST_HAVE(shot);
     pool.snapshot(shot);
     KV_CHECK(c, other.restore(shot));
     KV_CHECK(c, other.get(f) == nullptr && other.kind != pool.kind);

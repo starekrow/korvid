@@ -115,6 +115,7 @@ bool run_row(TestCtx& c, const Row& r) {
         }
         if (r.len <= 70000) {
             u32* every = (u32*)malloc(sizeof(u32) * (r.len ? r.len : 1));
+            KV_TEST_HAVE(every);
             u32 k = 0;
             for (u32 i = 1; i < r.len; ++i) every[k++] = i;
             Outcome o;
@@ -288,6 +289,7 @@ void* g_deflate_state = nullptr;
 void coded(const u8* plain, u32 n, int framing, TestBytes& out) {
     usize cap = deflate_bound(n);
     u8* z = (u8*)malloc(cap);
+    KV_TEST_HAVE(z);
     usize zn = deflate_zlib(plain, n, z, cap, g_deflate_state, 6);
     if (framing == 1) out.add(z, (u32)zn);
     else if (framing == 0) out.add(z + 2, (u32)zn - 6);
@@ -329,6 +331,7 @@ void around(TestBytes& r, const char* coding, const TestBytes& body, u32 piece) 
 
 u8* text(u32 n) {
     u8* p = (u8*)malloc(n ? n : 1);
+    KV_TEST_HAVE(p);
     u32 x = 5;
     for (u32 i = 0; i < n; ++i) { x = x * 1103515245u + 12345u; p[i] = (u8)("abcdefgh \n"[(x >> 16) % 10]); }
     return p;
@@ -336,6 +339,7 @@ u8* text(u32 n) {
 
 void run_coded(TestCtx& c) {
     g_deflate_state = malloc(KV_DEFLATE_STATE_BYTES);
+    KV_TEST_HAVE(g_deflate_state);
     const u32 n = 3000;
     u8* plain = text(n);
     const char* codings[] = {"gzip", "deflate", "deflate", "x-gzip", "GZIP"};
@@ -411,6 +415,7 @@ void run_coded(TestCtx& c) {
     {
         const u32 big = 8u << 20;
         u8* zeros = (u8*)calloc(big, 1);
+        KV_TEST_HAVE(zeros);
         TestBytes body, r;
         coded(zeros, big, 2, body);
         around(r, "gzip", body, 0);

@@ -3,6 +3,7 @@
 #pragma once
 #include "korvid/core/array.h"
 #include "korvid/core/memory.h"
+#include "korvid/core/test.h"
 #include "korvid/inflate/inflate.h"
 #include <string.h>
 
@@ -53,8 +54,9 @@ inline void zip_of(Array<ZipEntry>& entries, Array<u8>& out) {
 inline void deflated(const u8* src, usize n, Array<u8>& out) {
     usize cap = deflate_bound(n);
     Array<u8> z{};
-    z.resize_fill((u32)cap, 0);
+    z.resize_fill(cap, 0);
     void* state = mem_alloc(KV_DEFLATE_STATE_BYTES);
+    KV_TEST_HAVE(state);
     usize got = deflate_zlib(src, n, z.data, cap, state);
     mem_free(state);
     out.clear();

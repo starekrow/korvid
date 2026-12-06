@@ -20,6 +20,7 @@ char* slurp(const char* name) {
     kv::IoBytes file;
     if (!kv::io_read_file(path, &file)) return nullptr;
     char* text = (char*)malloc(file.size + 1); // the caller's to free
+    KV_TEST_HAVE(text);
     memcpy(text, file.data, file.size + 1);    // the NUL after the bytes too
     file.free();
     return text;

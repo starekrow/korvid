@@ -85,6 +85,7 @@ struct GState { Counter counter; };
 constinit u32 g_counter_seen = 0;
 bool g_startup(Engine& e, ModuleInstance& self) {
     GState* st = arena_push<GState>(self.arena);
+    if (!st) return false;
     self.set_state(st);
     return engine_publish(e, self, "g.counter", &st->counter);
 }

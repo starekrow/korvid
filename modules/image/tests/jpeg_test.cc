@@ -198,6 +198,7 @@ void test_jpeg(kv::TestCtx& c) {
             long sz = ftell(fp);
             fseek(fp, 0, SEEK_SET);
             u8* data = (u8*)mem_alloc((usize)sz);
+            KV_TEST_HAVE(data);
             if (fread(data, 1, (usize)sz, fp) == (usize)sz) {
                 const u32 scales[] = {1u, 4u, 8u};
                 for (u32 s : scales) {

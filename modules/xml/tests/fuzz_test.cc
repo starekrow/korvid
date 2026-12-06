@@ -46,6 +46,7 @@ void test_xml_fuzz(kv::TestCtx& c) {
             }
         }
         char* exact = (char*)malloc(len ? len : 1);
+        KV_TEST_HAVE(exact);
         memcpy(exact, buf, len);
         ++cases;
         bool ok = false;

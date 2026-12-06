@@ -73,6 +73,7 @@ u32 g_toy_made = 0;                          // atomic: contexts ever made
 
 void* toy_context(const NetTls& tls, bool server, i32*) {
     ToyCtx* c = mem_push<ToyCtx>();
+    if (!c) return nullptr;
     format(c->server_name, sizeof c->server_name, "%s", tls.server_name ? tls.server_name : "");
     format(c->alpn, sizeof c->alpn, "%s", tls.alpn ? tls.alpn : "");
     c->server = server;
@@ -91,6 +92,7 @@ struct ToySession {
 };
 void* toy_begin(void* ctx, const char* name, const NetAddr&, bool server, i32*) {
     ToySession* s = mem_push<ToySession>();
+    if (!s) return nullptr;
     s->ctx = (ToyCtx*)ctx;
     s->server = server;
     format(s->name, sizeof s->name, "%s", name ? name : "");
@@ -325,7 +327,9 @@ void both_ends(Env& e) {
     // 1 MB each way at once, in odd pieces, through 4 KiB queues and 1,000-byte records.
     const u32 total = 1 << 20;
     u8* got_a = (u8*)mem_alloc(total);
+    KV_TEST_HAVE(got_a);
     u8* got_b = (u8*)mem_alloc(total);
+    KV_TEST_HAVE(got_b);
     u32 sent_a = 0, sent_b = 0, recv_a = 0, recv_b = 0;
     f64 until = time_now() + 20.0;
     u8 chunk[1777];

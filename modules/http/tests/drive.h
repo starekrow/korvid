@@ -5,6 +5,7 @@
 #include "../src/http_internal.h"
 #include "korvid/core/memory.h"
 #include "korvid/core/os_error.h"
+#include "korvid/core/test.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -40,6 +41,7 @@ struct TestBytes {
         if (len + n > cap) {
             cap = (len + n) * 2;
             data = (u8*)realloc(data, cap);
+            KV_TEST_HAVE(data);
         }
         memcpy(data + len, p, n);
         len += n;
@@ -94,6 +96,7 @@ inline void drive(const HttpParseSpec& spec_in, const u8* data, u32 n, const u32
     HttpParse p;
     http_parse_init(p, spec);
     u8* buf = (u8*)malloc(room ? room : 1);
+    KV_TEST_HAVE(buf);
     u32 total = 0;
     bool finished = false;
     auto step = [&](const u8* in, u32 len, HttpEnd e) -> u32 { // the bytes used of `in`

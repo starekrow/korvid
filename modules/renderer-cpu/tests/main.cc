@@ -152,6 +152,7 @@ void test_tile_cache(TestCtx& c) {
     KV_CHECK(c, rb_cpu::renderer_render(r, v) && r->tiles_drawn == 1 && r->tiles_skipped == 11);
     usize bytes = (usize)200 * 130 * 4;
     u8* cached = (u8*)alloc_in(mem_general(), bytes);
+    KV_TEST_HAVE(cached);
     memcpy(cached, r->headless.data, bytes);
     // Every tile drawn again: the same bytes.
     r->tile_cache = false;

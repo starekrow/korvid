@@ -779,6 +779,7 @@ void test_colliders(TestCtx& c) {
     IoBytes file;
     KV_CHECK(c, io_read_file(t.path("out/g/level/colliders.mok"), &file));
     u8* bytes = (u8*)alloc_in(mem_general(), file.size + 16, 16);
+    KV_TEST_HAVE(bytes);
     memcpy(bytes, file.data, file.size);
     MokView v;
     const char* why = "";
@@ -876,6 +877,7 @@ void test_skins(TestCtx& c) {
     IoBytes file;
     KV_CHECK(c, io_read_file(t.path("out/g/rig.mok"), &file));
     u8* bytes = (u8*)alloc_in(mem_general(), file.size + 16, 16);
+    KV_TEST_HAVE(bytes);
     memcpy(bytes, file.data, file.size);
     MokView v;
     const char* why = "";
@@ -974,6 +976,7 @@ void test_level(TestCtx& c) {
     IoBytes file;
     KV_CHECK(c, io_read_file(t.path("out/g/level/cellar.lok"), &file));
     u8* bytes = (u8*)alloc_in(mem_general(), file.size + 16, 16);
+    KV_TEST_HAVE(bytes);
     memcpy(bytes, file.data, file.size);
     LokView v;
     const char* why = "";
@@ -1073,6 +1076,7 @@ void test_level3_map(TestCtx& c) {
     IoBytes file;
     KV_CHECK(c, io_read_file(t.path("out/g/maps/hall.lok"), &file));
     u8* bytes = (u8*)alloc_in(mem_general(), file.size + 16, 16);
+    KV_TEST_HAVE(bytes);
     memcpy(bytes, file.data, file.size);
     LokView v;
     const char* why = "";

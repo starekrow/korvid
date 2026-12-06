@@ -27,7 +27,11 @@ struct Tally {
 void* tally_alloc(Allocator* a, usize size, u32 align) {
     Tally* t = (Tally*)a;
     if (!t->calls++) t->first = size;
-    if (t->held == t->room) { t->room = t->room ? t->room * 2 : 64; t->blocks = (void**)realloc(t->blocks, sizeof(void*) * t->room); }
+    if (t->held == t->room) {
+        t->room = t->room ? t->room * 2 : 64;
+        t->blocks = (void**)realloc(t->blocks, sizeof(void*) * t->room);
+        KV_TEST_HAVE(t->blocks);
+    }
     void* p = align <= KV_MEM_DEFAULT_ALIGN ? malloc(size ? size : 1) : nullptr; // exact, so one byte past it is caught
     t->blocks[t->held++] = p;
     return p;
@@ -50,6 +54,7 @@ enum Outcome { Parsed, Failed, Broken };
 // `nodes` gets the tree's size when it parses.
 Outcome probe(const char* text, usize len, u32 flags, u32* nodes = nullptr) {
     char* exact = (char*)malloc(len ? len : 1);
+    KV_TEST_HAVE(exact);
     memcpy(exact, text, len);
     Tally t;
     t.a.alloc = tally_alloc;

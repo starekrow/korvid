@@ -62,7 +62,7 @@ void sys_move_b(TickContext& ctx) {
 struct PState { u32 order[8]; u32 n; u32 levels_a, levels_b, levels_s1, levels_s2; };
 void sys_s1(TickContext& ctx) { PState& s = ctx.state_as<PState>(); s.order[s.n++ % 8] = 1; }
 void sys_s2(TickContext& ctx) { PState& s = ctx.state_as<PState>(); s.order[s.n++ % 8] = 2; }
-bool p_startup(Engine&, ModuleInstance& self) { self.set_state(arena_push<PState>(self.arena)); return true; }
+bool p_startup(Engine&, ModuleInstance& self) { self.set_state(arena_push<PState>(self.arena)); return self.state != nullptr; }
 
 constinit const SystemDesc k_systems[] = {
     {.name = ".s1",     .phase = Phase::Sim, .fn = sys_s1},

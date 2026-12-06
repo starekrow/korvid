@@ -151,6 +151,7 @@ void test_anim3(kv::TestCtx& c) {
     file.alloc = mem_general();
     arm(file);
     u8* bytes = (u8*)alloc_in(mem_general(), file.len, 16);
+    KV_TEST_HAVE(bytes);
     memcpy(bytes, file.data, file.len);
     Model3 m;
     const char* why = nullptr;
@@ -191,6 +192,7 @@ void test_anim3(kv::TestCtx& c) {
         lf.alloc = mem_general();
         library(lf);
         u8* lb = (u8*)alloc_in(mem_general(), lf.len, 16);
+        KV_TEST_HAVE(lb);
         memcpy(lb, lf.data, lf.len);
         Model3 lib;
         KV_CHECK(c, model3_build(nullptr, lb, lf.len, nullptr, nullptr, lib, &why) && lib.tracks.len == 2);
@@ -246,6 +248,7 @@ void test_anim3(kv::TestCtx& c) {
         bf.alloc = mem_general();
         big(bf);
         u8* bb = (u8*)alloc_in(mem_general(), bf.len, 16);
+        KV_TEST_HAVE(bb);
         memcpy(bb, bf.data, bf.len);
         Model3 bm;
         KV_CHECK(c, model3_build(nullptr, bb, bf.len, nullptr, nullptr, bm, &why) && bm.nodes.len == 65);

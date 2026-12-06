@@ -22,6 +22,7 @@
 #include "korvid/core/memory.h"
 #include "korvid/core/name.h"
 #include "korvid/core/sha256.h"
+#include "korvid/core/test.h"
 #include "korvid/core/thread.h"
 #include "korvid/core/time.h"
 #include "korvid/platform/io.h"
@@ -119,6 +120,7 @@ int xform(int argc, char** argv) {
     if (!io_read_file(argv[3], &in, nullptr, &err)) { fprintf(stderr, "cannot read %s (errno %d)\n", argv[3], err); return 1; }
     f64 t1 = time_now();
     u8* out = (u8*)mem_alloc(in.size ? in.size : 1);
+    KV_TEST_HAVE(out);
     transform(hash, in.data, out, in.size);
     f64 t2 = time_now();
     bool ok = io_write_file(argv[4], out, in.size, &err);
@@ -191,6 +193,7 @@ bool resident(const char* path, u64* in, u64* pages) {
 #else
             char* v = (char*)mem_alloc(n);
 #endif
+            KV_TEST_HAVE(v);
             ok = mincore(p, (size_t)st.st_size, v) == 0;
             if (ok) { for (usize i = 0; i < n; ++i) if (v[i] & 1) ++*in; *pages += n; }
             mem_free(v);
@@ -392,6 +395,7 @@ bool write_file(const char* path, u64 size, u64 seed) {
     if (!fp) return false;
     const usize chunk = 1u << 20;
     u8* buf = (u8*)mem_alloc(chunk);
+    KV_TEST_HAVE(buf);
     bool ok = true;
     for (u64 at = 0; at < size && ok; at += chunk) {
         usize n = size - at < chunk ? (usize)(size - at) : chunk;
@@ -524,7 +528,9 @@ bool output_is(const Bench& b, const File& f) {
     bool same = got.size == f.size;
     if (same) {
         u8* src = (u8*)mem_alloc(f.size ? f.size : 1);
+        KV_TEST_HAVE(src);
         u8* want = (u8*)mem_alloc(f.size ? f.size : 1);
+        KV_TEST_HAVE(want);
         fill(src, f.size, f.seed, 0);
         transform(b.o.hash, src, want, f.size);
         same = memcmp(got.data, want, f.size) == 0;
@@ -619,8 +625,11 @@ void verify_job(u32, u32 begin, u32 end, void* user) {
     VerifyCtx& v = *(VerifyCtx*)user;
     const usize chunk = 1u << 20;
     u8* buf = (u8*)mem_alloc(chunk);
+    KV_TEST_HAVE(buf);
     u8* src = (u8*)mem_alloc(chunk + 32);
+    KV_TEST_HAVE(src);
     u8* want = (u8*)mem_alloc(chunk + 32);
+    KV_TEST_HAVE(want);
     for (u32 i = begin; i < end; ++i) {
         File& f = v.b->files.data[i];
         char path[1200];
@@ -667,7 +676,9 @@ Verified verify(Bench& b, bool touched_only_deep) {
     VerifyCtx v{};
     v.b = &b;
     v.digests = (u8*)mem_alloc(32 * (usize)b.files.len);
+    KV_TEST_HAVE(v.digests);
     u8* deep = (u8*)mem_alloc(b.files.len);
+    KV_TEST_HAVE(deep);
     memset(deep, 0, b.files.len);
     // First, middle and last of each class, and whatever was touched.
     for (const Class& c : b.classes) {
@@ -722,6 +733,7 @@ void report_classes(Bench& b, f64 cook_start) {
     printf("\n  %-9s %7s %9s %9s  %9s %9s %9s %9s  %8s  %8s %8s  %s\n", "class", "files", "each", "total",
            "mean", "p50", "p95", "max", "MB/s", "read", "write", "window");
     f64* steps = (f64*)mem_alloc(sizeof(f64) * (b.files.len + 1));
+    KV_TEST_HAVE(steps);
     for (const Class& c : b.classes) {
         u32 n = 0;
         u64 bytes = 0;

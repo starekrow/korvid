@@ -12,6 +12,7 @@ const char* json_of(const JsonDoc& doc) {
     Array<u8> t{};
     json_write(doc, t, 0);
     char* s = (char*)alloc_in(mem_scratch(), t.len + 1, 1);
+    KV_TEST_HAVE(s);
     memcpy(s, t.data, t.len);
     s[t.len] = 0;
     t.free();

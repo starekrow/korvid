@@ -29,6 +29,7 @@ KimbFile* add(const char* name, const char* src) {
     char file[64];
     snprintf(file, sizeof file, "%s.kim", name);
     char* keep = (char*)alloc_in(mem_scratch(), strlen(file) + 1, 1);
+    KV_TEST_HAVE(keep);
     memcpy(keep, file, strlen(file) + 1);
     if (!kim_parse(src, strlen(src), keep, mem_scratch(), doc, e)) {
         char buf[300];

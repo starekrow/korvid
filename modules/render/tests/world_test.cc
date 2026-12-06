@@ -271,6 +271,7 @@ void test_world_sort_check(TestCtx& c) {
 
     const u32 words = rows * 2 + 2 * kBucketCount + 4;
     u32* rb = (u32*)alloc_in(mem_general(), sizeof(u32) * words);
+    KV_TEST_HAVE(rb);
     u32 b0 = rw_bucket_of(0, 1), b2 = rw_bucket_of(2, 1);
     auto build = [&]() {
         memset(rb, 0, sizeof(u32) * words);

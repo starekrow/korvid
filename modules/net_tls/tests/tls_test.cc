@@ -185,6 +185,7 @@ struct TestRoots {
     TestRoots() {
         len = (u32)(root.b.size + inter.b.size);
         both = (u8*)mem_alloc(len);
+        KV_TEST_HAVE(both);
         memcpy(both, root.b.data, root.b.size);
         memcpy(both + root.b.size, inter.b.data, inter.b.size);
     }
@@ -233,7 +234,9 @@ void both_ends(Env& e) {
 
         const u32 total = 1 << 20;
         u8* got_a = (u8*)mem_alloc(total);
+        KV_TEST_HAVE(got_a);
         u8* got_b = (u8*)mem_alloc(total);
+        KV_TEST_HAVE(got_b);
         u32 sent_a = 0, sent_b = 0, recv_a = 0, recv_b = 0;
         f64 until = time_now() + 20.0;
         u8 chunk[3001];

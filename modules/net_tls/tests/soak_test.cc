@@ -158,6 +158,7 @@ struct Soak {
             if (rng.below(2)) f.cut_after = 1 + rng.below(20000); else f.flip_at = 1 + rng.below(20000);
             f.reset = rng.below(4) == 0;
             x.relay = mem_push<NetPeer>();
+            if (!x.relay) return;
             NetPeerStep steps[1] = {peer_relay(net_addr_loopback(NetFamily::V4, port))};
             if (!x.relay->start(steps, 1, f)) { mem_free(x.relay); x.relay = nullptr; return; }
             port = x.relay->port();

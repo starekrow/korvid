@@ -133,6 +133,7 @@ bool reference(const u8* r, usize n, bool head_method, TestBytes& out) {
         if (!strcmp(ce, "other")) return false;
         const usize cap = 2u << 20;
         u8* dec = (u8*)malloc(cap);
+        KV_TEST_HAVE(dec);
         out.clear();
         if (!strcmp(ce, "gzip")) {
             usize p = 0;
@@ -174,6 +175,7 @@ void make_seeds(Seeds& s) {
     s.add("HTTP/1.1 200 OK\r\nFolded: a\r\n b\r\nContent-Length: 2\r\n\r\nok");
     // Coded, by length and chunked.
     void* st = malloc(KV_DEFLATE_STATE_BYTES);
+    KV_TEST_HAVE(st);
     char plain[2000];
     for (u32 i = 0; i < sizeof plain; ++i) plain[i] = "the quick brown fox "[(i * 7) % 20];
     u8 z[4096];
@@ -297,6 +299,7 @@ void test_http_case(kv::TestCtx& c) {
     CaseHead h;
     if (!fp || fread(&h, sizeof h, 1, fp) != 1) { KV_ERROR("test", "%s: not a case", path); KV_CHECK(c, false); if (fp) fclose(fp); return; }
     u8* data = (u8*)malloc(h.len ? h.len : 1);
+    KV_TEST_HAVE(data);
     size_t got = fread(data, 1, h.len, fp);
     fclose(fp);
     KV_CHECK(c, got == h.len);
@@ -335,6 +338,7 @@ void test_http_fuzz(kv::TestCtx& c) {
         b.add(seed.data, seed.len);
         mutate(f, b);
         u8* exact = (u8*)malloc(b.len ? b.len : 1); // exact size: a read past it is the sanitizer's
+        KV_TEST_HAVE(exact);
         memcpy(exact, b.data, b.len);
         HttpParseSpec spec;
         spec.head_method = f.below(16) == 0;

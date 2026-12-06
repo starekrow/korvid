@@ -163,6 +163,7 @@ void test_net_write_now(kv::TestCtx& c) {
     // More than out_limit and the kernel take at once: it waits while the reader catches
     // up, and every byte arrives in order. Nothing dropped, nothing left queued.
     u8* big = (u8*)mem_alloc(kNowBytes);
+    KV_TEST_HAVE(big);
     for (u32 i = 0; i < kNowBytes; ++i) big[i] = now_byte(i);
     NowReader reader;
     reader.sock = &server;

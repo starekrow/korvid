@@ -128,6 +128,7 @@ struct Coded {
     Coded() {
         for (u32 i = 0; i < sizeof plain; ++i) plain[i] = "the quick brown fox jumps "[(i * 7) % 26];
         void* st = mem_alloc(KV_DEFLATE_STATE_BYTES);
+        KV_TEST_HAVE(st);
         zn = deflate_zlib(plain, sizeof plain, z, sizeof z, st, 6);
         mem_free(st);
         const u8 gh[10] = {0x1F, 0x8B, 8, 0, 0, 0, 0, 0, 0, 3};

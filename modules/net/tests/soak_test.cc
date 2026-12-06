@@ -57,6 +57,7 @@ struct Soak {
         x = Session{};
         x.kind = (Kind)rng.below(4);
         x.peer = mem_push<NetPeer>();
+        if (!x.peer) return; // not live: the next turn starts it again
         NetPeerFaults f;
         if (rng.below(4) == 0) f.cut_after = 1 + rng.below(200000);
         f.reset = rng.below(2) == 0;

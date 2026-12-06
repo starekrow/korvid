@@ -19,7 +19,7 @@ using namespace kv;
 struct Slots { void** p; u32 per_chunk; u32 chunks; };
 void alloc_chunk(u32 chunk, u32, u32, void* user) {
     Slots& s = *(Slots*)user;
-    for (u32 k = 0; k < s.per_chunk; ++k) { void* b = mem_alloc(16 + (k % 40) * 8); memset(b, 1, 16); s.p[chunk * s.per_chunk + k] = b; }
+    for (u32 k = 0; k < s.per_chunk; ++k) { void* b = mem_alloc(16 + (k % 40) * 8); KV_TEST_HAVE(b); memset(b, 1, 16); s.p[chunk * s.per_chunk + k] = b; }
 }
 void free_neighbor(u32 chunk, u32, u32, void* user) {
     Slots& s = *(Slots*)user;
@@ -35,6 +35,7 @@ constinit const KTableDesc k_ktables[] = {{.name = ".blob", .components = "Blob"
 struct LimState { void* block; };
 bool lim_startup(Engine&, ModuleInstance& self) {
     LimState* s = arena_push<LimState>(self.arena);
+    if (!s) return false;
     s->block = alloc_in(&self.general, 1000);
     self.set_state(s);
     return s->block != nullptr;
@@ -59,6 +60,7 @@ void test_heap(kv::TestCtx& c) {
     {
         struct Rec { u32 a = 7; u64 b; PathBuf name; };
         Rec* r = mem_push<Rec>();
+        KV_TEST_HAVE(r);
         KV_CHECK(c, r && r->a == 7 && r->b == 0 && r->name.empty());
         r->b = 9;
         r->name.set("a name longer than the inline room of a PathBuf, so that it is on the heap");
@@ -74,7 +76,7 @@ void test_heap(kv::TestCtx& c) {
     // Every class: aligned, writable, accounted, freed. Then again: no new pages needed.
     const u32 sizes[] = {1, 16, 17, 48, 100, 128, 200, 256, 500, 1024, 1500, 2048};
     void* blocks[12];
-    for (u32 i = 0; i < 12; ++i) { blocks[i] = mem_alloc(sizes[i]); KV_CHECK(c, blocks[i] && ((usize)blocks[i] & 15) == 0); memset(blocks[i], 7, sizes[i]); }
+    for (u32 i = 0; i < 12; ++i) { blocks[i] = mem_alloc(sizes[i]); KV_TEST_HAVE(blocks[i]); KV_CHECK(c, blocks[i] && ((usize)blocks[i] & 15) == 0); memset(blocks[i], 7, sizes[i]); }
     KV_CHECK(c, mem_stats().live_allocs == base.live_allocs + 12);
     for (u32 i = 0; i < 12; ++i) mem_free(blocks[i]);
     KV_CHECK(c, mem_stats().live_allocs == base.live_allocs);
@@ -86,7 +88,7 @@ void test_heap(kv::TestCtx& c) {
 
     // A whole page and more of one class, freed in reverse, then forward.
     void* many[3000];
-    for (u32 i = 0; i < 3000; ++i) { many[i] = mem_alloc(64); ((u8*)many[i])[63] = (u8)i; }
+    for (u32 i = 0; i < 3000; ++i) { many[i] = mem_alloc(64); KV_TEST_HAVE(many[i]); ((u8*)many[i])[63] = (u8)i; }
     for (u32 i = 3000; i-- > 0;) { KV_CHECK(c, ((u8*)many[i])[63] == (u8)i); mem_free(many[i]); }
     for (u32 i = 0; i < 3000; ++i) many[i] = mem_alloc(64);
     for (u32 i = 0; i < 3000; ++i) mem_free(many[i]);
@@ -94,10 +96,13 @@ void test_heap(kv::TestCtx& c) {
 
     // Realloc within the class keeps the pointer; across classes moves and keeps the bytes.
     u8* r = (u8*)mem_alloc(40);
+    KV_TEST_HAVE(r);
     memset(r, 5, 40);
     u8* r2 = (u8*)mem_realloc(r, 48);
+    KV_TEST_HAVE(r2);
     KV_CHECK(c, r2 == r && mem_stats().live_bytes == base.live_bytes + 48);
     u8* r3 = (u8*)mem_realloc(r2, 300);
+    KV_TEST_HAVE(r3);
     KV_CHECK(c, r3 != r2 && r3[39] == 5);
     mem_free(r3);
 
@@ -125,11 +130,13 @@ void test_heap(kv::TestCtx& c) {
 
     // Large blocks: malloc, and in dev a guard page for 64 KB and up.
     u8* big = (u8*)mem_alloc(100000);
+    KV_TEST_HAVE(big);
     KV_CHECK(c, big && ((usize)big & 15) == 0);
     memset(big, 9, 100000);
     KV_CHECK(c, mem_stats().live_bytes == base.live_bytes + 100000);
     mem_free(big);
     u8* mid = (u8*)mem_alloc(5000);
+    KV_TEST_HAVE(mid);
     memset(mid, 3, 5000);
     mem_free(mid);
     KV_CHECK(c, mem_stats().live_allocs == base.live_allocs);
