@@ -117,6 +117,10 @@ module "toolchain.apple" {
       srcdirs = { "ios" },
       test_runner = { "%{kormake}", "_ios_test" },
       test_jobs   = 1,
+      -- A device's test is an application: one that has not finished launching in 20 s is
+      -- killed (0x8BADF00D), and a plain main never does. core's kv_ios_test_entry starts
+      -- the application and calls main once it has launched.
+      test_ldflags = { "-Wl,-e,_kv_ios_test_entry", "-framework", "UIKit", "-framework", "Foundation" },
       externals = {
         -- The window, its view and the lifecycle; the audio unit. The SDK's, nothing to install.
         uikit     = { frameworks = { "UIKit", "QuartzCore", "CoreGraphics", "Foundation" } },

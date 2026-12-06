@@ -173,6 +173,12 @@ Everything a caller names (`NetTls`, `NetTrust`, `NetIdentity`) is in
   sent once what was written has gone, the backend logs once that the end goes with the
   close, and the peer sees this end's close when the stream is closed. A protocol that
   shuts and then waits for an answer (an echo's end, say) waits until its own close there.
+- **On Apple, a cut stream is not always told from a closed one.** Network.framework gives
+  no error for a TCP end with no TLS close before it; the backend tells one by the context
+  the end comes in and fails it `TlsTruncated`, but in the fault tests one cut in a few
+  thousand, late in the server's records, still reads as an end in order. A protocol that
+  knows its length (HTTP's `Content-Length`, chunked's last chunk) catches it; one that
+  reads to the end does not. Under review with the net thread's new event handling.
 - **Apple refuses server certificates valid for more than 825 days** ("not standards
   compliant"). Under the caller's own roots (`Only` or `Both`) the engine checks such a
   certificate itself instead: the chain by the basic X.509 policy, then the name and the

@@ -351,8 +351,10 @@ net keeps the lookup, the deny filter and the address race, and asks the backend
 plaintext alone. One difference is Apple's and cannot be hidden: Network.framework's TLS
 has no half-close (a final message reaches the peer only at the cancel), so `shut_write`
 there is held and its end goes with the close, as a named pipe's has only the one close.
-A stream cut without TLS's close is still told apart (its end comes in the default final
-context, not TLS's) and fails `TlsTruncated`.
+A stream cut without TLS's close is told apart by the context its end comes in (the
+default final context, not TLS's) and fails `TlsTruncated`, but not always: in the fault
+tests one cut in a few thousand still reads as an end in order (Dec 2026), to be looked at
+again with the new event handling.
 
 **Linux.** `libssl.so.3` is found with `dlopen` at the first TLS connect, not linked.
 `platform` still links nothing, a program that never makes a TLS connection never loads

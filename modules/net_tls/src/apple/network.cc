@@ -384,8 +384,13 @@ bool identity_of(const NetIdentity& id, SecIdentityRef* out, CFArrayRef* chain, 
         if (found) CFRelease(found);
         CFRelease(label);
         if (!match) {
-            KV_WARN("net_tls", "NetIdentity::stored \"%s\": no identity of that label in the keychain (%d)", id.stored, (int)st);
-            *err = st == errSecSuccess || st == errSecItemNotFound ? (i32)Err::NotFound : (i32)Err::Invalid;
+            // A program with no keychain entitlement (a test spawned in the Simulator) can reach
+            // no identity at all: for it, none of that label is there either.
+            if (st == errSecMissingEntitlement)
+                KV_WARN("net_tls", "NetIdentity::stored \"%s\": this program may not read the keychain (no keychain entitlement)", id.stored);
+            else
+                KV_WARN("net_tls", "NetIdentity::stored \"%s\": no identity of that label in the keychain (%d)", id.stored, (int)st);
+            *err = st == errSecSuccess || st == errSecItemNotFound || st == errSecMissingEntitlement ? (i32)Err::NotFound : (i32)Err::Invalid;
             return false;
         }
         *out = match;

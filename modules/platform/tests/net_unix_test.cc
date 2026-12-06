@@ -170,10 +170,16 @@ void test_net_unix(kv::TestCtx& c) {
 
     // By name: a path, and on Linux the abstract namespace; ENOENT where nothing is, and a
     // name too long for the OS.
-    // Under TMPDIR where it is set: Android has no /tmp (its test runner sets TMPDIR).
-    char path[96];
+    // Under TMPDIR where it is set: Android has no /tmp (its test runner sets TMPDIR), and an
+    // iOS app writes only its own container, whose tmp/ is long: a short name there, so the
+    // path fits sun_path's 104 bytes.
+    char path[104];
     const char* tmp = getenv("TMPDIR");
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    snprintf(path, sizeof path, "%s/u%d", tmp && tmp[0] ? tmp : "/tmp", (int)getpid());
+#else
     snprintf(path, sizeof path, "%s/kv-net-unix-%d", tmp && tmp[0] ? tmp : "/tmp", (int)getpid());
+#endif
     unlink(path);
     int l = listen_on(path, false);
     NetSocket s;

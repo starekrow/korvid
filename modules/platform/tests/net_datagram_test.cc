@@ -255,6 +255,7 @@ void shared_port(TestCtx& c, u32 lo) {
 
     // Another program: it opens the port this one holds, hears the group beside it, and
     // answers the asker at the asker's own port. One that does not ask is refused.
+    if (!process_supported()) return; // iOS starts no other program
     Process child;
     KV_CHECK(c, start_child(child, two.port, "shared") && child_says(child, "ready", 10.0));
     char buf[48];
@@ -348,7 +349,15 @@ void test_net_datagram(kv::TestCtx& c) {
     c.begin("datagrams, multicast");
     const NetInterface lo = loopback_interface();
     KV_CHECK(c, lo.index != 0);
+#if defined(__APPLE__) && TARGET_OS_IPHONE && !TARGET_OS_SIMULATOR
+    // An iPhone sends nothing to a group by loopback's interface ("unreachable", seen on iOS
+    // 27), and a real interface's group is an entitlement's (com.apple.developer.networking.
+    // multicast): left out on a device. The Simulator is the Mac's network, and runs it.
+    KV_INFO("test", "multicast is left out on an iOS device: loopback carries no group there");
+    if (false) {
+#else
     if (lo.index) {
+#endif
         multicast(c, NetFamily::V4, lo.index);
         // IPv6 routes a group only over an interface that is a multicast one. macOS's lo0
         // is; Linux's lo is not (no route to ff00::/8 on it: "network unreachable"), and
