@@ -487,3 +487,31 @@ validation and pass.
   scenes' background is 960x512 now (8 pixels a texel, every edge on a pixel edge; at
   900x480 the edges fell on pixel centres, which each GPU rounds its own way); the Metal set
   has the new pictures, and every run lays each texel over exactly 8 pixels.
+
+## Sockets (net slices 1 to 4)
+
+The posix halves of net slices 1 to 4 built on macOS for the first time on Dec 5 (macOS 27.2,
+Apple clang, the M3 Max). The code had been written with `__APPLE__` in mind (no
+`SOCK_CLOEXEC` or `accept4`, `SO_NOSIGPIPE`), and four things were Darwin's own:
+
+- **`close()` waits for every other thread's use of the descriptor.** A thread blocked in
+  `poll` on a socket is one, and closing the socket does not wake the poll, so
+  `NetListener::close` on a socket the platform's socket watch was polling never returned
+  (`wait_test.cc`, "closed while standing"). Linux's close does not wait. The watch's
+  thread waits in `kevent` instead on Apple (`posix/wake_watch_posix.cc`), on a kqueue made
+  for each wait: a kqueue's registration is no such use, `close()` drops it, and the wait
+  goes on.
+- **`poll` is kqueue underneath, and a descriptor named twice is one registration**: only
+  one of its entries is told. `net_wait_many` polls each descriptor once there, for what
+  every item that names it wants, and tells each item what it asked about
+  (`posix/net_unix_posix.cc`).
+- **`IP_ADD_MEMBERSHIP` takes an `ip_mreqn` and ignores its index**: the group is joined on
+  the default interface, so a group joined on loopback hears nothing. RFC 3678's
+  `MCAST_JOIN_GROUP` names the interface by index and is heard (`posix/net_posix.cc`).
+  `IP_MULTICAST_IF` does honour an `ip_mreqn`'s index.
+- **IPv6 groups route over lo0**, which is a multicast interface on macOS and not on Linux,
+  so `platform_tests` runs the IPv6 multicast case here (it always meant to).
+
+With those, `platform_tests` (4,467 checks), `net_tests` (1,135) and `http_tests` (1,155, plain http; one priority check races, `docs/flakes.md`) pass in
+macos-dev, and every program builds for the iOS Simulator. TLS on Apple is net slice 5
+(`docs/design/net.md`): `net_tls_tests` builds and says it has no backend on this OS yet.

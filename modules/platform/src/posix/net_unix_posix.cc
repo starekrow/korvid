@@ -276,6 +276,10 @@ namespace {
 
 // net_wait_many's work, without the blocking call's warning (net_wait says its own).
 // Items past kStack are polled from a block of their own.
+//
+// Darwin's poll is kqueue underneath, and one descriptor named twice is one registration: only
+// one of its entries is told. There a descriptor is polled once, at the first item that names
+// it, for what any of them wants, and every item that names it is told what it asked about.
 i32 wait_items(NetWaitItem* items, u32 count, NetWaker* waker, f64 seconds, bool* woken) {
     if (woken) *woken = false;
     constexpr u32 kStack = 64;
@@ -289,8 +293,15 @@ i32 wait_items(NetWaitItem* items, u32 count, NetWaker* waker, f64 seconds, bool
         items[i].got = 0;
         i64 v = os_handle_value(items[i].fd, OsKind::Socket);
         if (v >= 0) any = true;
+        short events = (short)((items[i].want_read ? POLLIN : 0) | (items[i].want_write ? POLLOUT : 0));
+#if defined(__APPLE__)
+        bool named = false;
+        for (u32 k = 0; k < i && v >= 0 && !named; ++k)
+            if (p[k].fd == (int)v) { p[k].events |= events; named = true; }
+        if (named) v = -1; // told from the first entry, below
+#endif
         // A negative descriptor is passed over by poll: the item keeps its place.
-        p[n++] = {v >= 0 ? (int)v : -1, (short)((items[i].want_read ? POLLIN : 0) | (items[i].want_write ? POLLOUT : 0)), 0};
+        p[n++] = {v >= 0 ? (int)v : -1, events, 0};
     }
     int wi = -1;
     if (waker && waker->read_end >= 0) { wi = (int)n; p[n++] = {(int)waker->read_end, POLLIN, 0}; any = true; }
@@ -310,6 +321,16 @@ i32 wait_items(NetWaitItem* items, u32 count, NetWaker* waker, f64 seconds, bool
     if (r > 0) {
         for (u32 i = 0; i < count; ++i) {
             short re = p[i].revents;
+#if defined(__APPLE__)
+            if (p[i].fd < 0) {
+                i64 v = os_handle_value(items[i].fd, OsKind::Socket);
+                short asked = (short)((items[i].want_read ? POLLIN : 0) | (items[i].want_write ? POLLOUT : 0) | POLLHUP | POLLERR | POLLNVAL);
+                for (u32 k = 0; k < i && v >= 0; ++k)
+                    if (p[k].fd == (int)v) { re = (short)(p[k].revents & asked); break; }
+            } else {
+                re = (short)(re & ((items[i].want_read ? POLLIN : 0) | (items[i].want_write ? POLLOUT : 0) | POLLHUP | POLLERR | POLLNVAL));
+            }
+#endif
             u8 got = 0;
             if (re & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) got |= kNetReadable;
             if (re & POLLOUT) got |= kNetWritable;

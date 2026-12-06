@@ -66,7 +66,7 @@ void whole_file(TestCtx& c) {
 }
 
 const char* const kSeeds[] = {
-    "example.com", "b\xC3\xBC" "cher.example", "xn--bcher-kva.example", "fa\xC3\x9F.de", "\xE4\xBE\x8B\xE3\x81\x88.jp",
+    "example.com", "b\xC3\xBC\x63her.example", "xn--bcher-kva.example", "fa\xC3\x9F.de", "\xE4\xBE\x8B\xE3\x81\x88.jp",
     "\xD7\x90\xD7\x91.example", "a\xCC\x80.\xD7\x90\xCC\x88", "\xD9\x85\xD8\xAB\xD8\xA7\xD9\x84.\xD8\xA5\xD8\xAE\xD8\xAA\xD8\xA8\xD8\xA7\xD8\xB1",
     "\xE0\xA4\x95\xE0\xA5\x8D\xE2\x80\x8D\xE0\xA4\xB7.in", "\xEF\xBC\xA1\xEF\xBC\xA2\xEF\xBC\xA3\xE3\x80\x82jp", "xn--4db.xn--0ca.", "a.b.c.d.",
     "\xCF\x83\xCF\x82.gr", "\xED\x95\x9C\xEA\xB5\xAD.kr", "\xE1\x84\x92\xE1\x85\xA1\xE1\x86\xAB.kr", "xn--fa-hia.de", "\xF0\x9F\x98\x80.example",
@@ -81,7 +81,7 @@ void test_uts46(kv::TestCtx& c) {
     KV_CHECK(c, !strcmp(idna_tables(), "full") && !strcmp(k_idna_full.version, "16.0.0") && k_idna_full.rank == 2);
 
     // The design's own names.
-    KV_CHECK(c, gives("b\xC3\xBC" "cher.example", "xn--bcher-kva.example") && gives("B\xC3\x9C" "CHER.Example", "xn--bcher-kva.example"));
+    KV_CHECK(c, gives("b\xC3\xBC\x63her.example", "xn--bcher-kva.example") && gives("B\xC3\x9C" "CHER.Example", "xn--bcher-kva.example"));
     KV_CHECK(c, gives("\xE4\xBE\x8B\xE3\x81\x88.jp", "xn--r8jz45g.jp") && gives("fa\xC3\x9F.de", "xn--fa-hia.de") && gives("xn--bcher-kva.example", "xn--bcher-kva.example"));
     // What the small tables refuse and these map: a full-width letter, a letter and its
     // accent typed apart, the ideographic full stop for a dot.
@@ -89,7 +89,7 @@ void test_uts46(kv::TestCtx& c) {
     // Right-to-left, and a joiner where it joins.
     KV_CHECK(c, gives("\xD7\x90\xD7\x91.example", "xn--4dbc.example") && gives("\xE0\xA4\x95\xE0\xA5\x8D\xE2\x80\x8D\xE0\xA4\xB7.in", "xn--11b2ezcw70k.in"));
     // The root's dot is kept, with a name beyond ASCII as with one within.
-    KV_CHECK(c, gives("b\xC3\xBC" "cher.example.", "xn--bcher-kva.example.") && gives("XN--BCHER-KVA.example.", "xn--bcher-kva.example."));
+    KV_CHECK(c, gives("b\xC3\xBC\x63her.example.", "xn--bcher-kva.example.") && gives("XN--BCHER-KVA.example.", "xn--bcher-kva.example."));
 
     // Each rule's refusal, in words.
     KV_CHECK(c, refused("a\xE2\x80\x8D" "b.example", "label 1") && refused("a\xE2\x80\x8D" "b.example", "zero width joiner"));
@@ -100,8 +100,8 @@ void test_uts46(kv::TestCtx& c) {
     KV_CHECK(c, refused("xn--abc-.example", "nothing beyond ASCII") && refused("xn--.example", "nothing beyond ASCII"));
     KV_CHECK(c, refused("xn--caf-dma\xC3\xA9.fr", "not ASCII") && refused("xn--cafe-yvc.fr", "normal form")); // e and its accent apart, inside Punycode
     KV_CHECK(c, gives("xn--Bcher-KVA.example", "xn--bcher-kva.example")); // the name is mapped before its Punycode is read: capitals in it are small by then
-    KV_CHECK(c, refused("-b\xC3\xBC" "cher.example", "hyphen at its start or end") && refused("b\xC3\xBC--x.example", "third and fourth"));
-    KV_CHECK(c, refused("b\xC3\xBC" "cher_.example", "not a letter, a digit or a hyphen") && refused("b\xC3\xBC..example", "label 2 (\"\"): an empty label"));
+    KV_CHECK(c, refused("-b\xC3\xBC\x63her.example", "hyphen at its start or end") && refused("b\xC3\xBC--x.example", "third and fourth"));
+    KV_CHECK(c, refused("b\xC3\xBC\x63her_.example", "not a letter, a digit or a hyphen") && refused("b\xC3\xBC..example", "label 2 (\"\"): an empty label"));
     KV_CHECK(c, refused("a.b\xFF", "not UTF-8") && refused("\xE2\x80\x8B", "an empty label")); // a zero width space is dropped: nothing is left
     char name[1200];
     u32 n = 0;
@@ -115,8 +115,8 @@ void test_uts46(kv::TestCtx& c) {
 
     // For showing: an xn-- label that decodes and passes becomes what it stands for; one
     // that does not, and every other label, stays (lower-cased where it is ASCII).
-    KV_CHECK(c, shows("xn--bcher-kva.Example", "b\xC3\xBC" "cher.example") && shows("XN--R8JZ45G.jp.", "\xE4\xBE\x8B\xE3\x81\x88.jp."));
-    KV_CHECK(c, shows("xn--a.xn--bcher-kva", "xn--a.b\xC3\xBC" "cher") && shows("xn--b.example", "xn--b.example") && shows("B\xC3\x9C" "cher.xn--fa-hia", "B\xC3\x9C" "cher.fa\xC3\x9F"));
+    KV_CHECK(c, shows("xn--bcher-kva.Example", "b\xC3\xBC\x63her.example") && shows("XN--R8JZ45G.jp.", "\xE4\xBE\x8B\xE3\x81\x88.jp."));
+    KV_CHECK(c, shows("xn--a.xn--bcher-kva", "xn--a.b\xC3\xBC\x63her") && shows("xn--b.example", "xn--b.example") && shows("B\xC3\x9C" "cher.xn--fa-hia", "B\xC3\x9C" "cher.fa\xC3\x9F"));
     // The bidi rule is the whole name's: beside a right-to-left label, one that starts with
     // a digit is not shown as what it stands for.
     KV_CHECK(c, shows("xn--0-sfa.com", "0\xC3\xA0.com") && shows("xn--0-sfa.xn--4db", "xn--0-sfa.\xD7\x90"));

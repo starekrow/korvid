@@ -43,6 +43,7 @@
 #define KV_RB_SHADER_EXT ".metallib"
 #define KV_RB_SURFACE    RendererSurface::Metal
 #define KV_RB_UI         1
+#define KV_RB_MIPS       1 // a texture keeps its mip levels (render3's materials sample them)
 #define KV_RB_FRAME_SCOPE @autoreleasepool
 #define KV_RB_NS          rb_mt
 #define KV_RB_ID          KV_RENDER_ID_METAL
@@ -111,6 +112,7 @@ struct PendingUpload {
     usize          offset;
     u32            width, height;
     u32            x = 0, y = 0; // where in the texture: a glyph page's rectangle, or the whole at 0, 0
+    u32            level = 0;    // the mip level (3D slice 2)
 };
 
 struct FrameInFlight : FrameCore {

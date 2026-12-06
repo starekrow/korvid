@@ -348,10 +348,22 @@ bool net_os_broadcast(Handle fd, bool on) {
 bool net_os_membership(Handle fd, const NetAddr& group, u32 interface_index, bool join) {
     int s = (int)os_handle_value(fd);
     if (group.family == NetFamily::V4) {
+#if KV_NET_APPLE
+        // Darwin takes an ip_mreqn here and ignores its index (the group is joined on the
+        // default interface); RFC 3678's request names the interface by index and is heard.
+        group_req m{};
+        m.gr_interface = interface_index;
+        sockaddr_in* g = (sockaddr_in*)&m.gr_group;
+        g->sin_len    = sizeof(sockaddr_in);
+        g->sin_family = AF_INET;
+        memcpy(&g->sin_addr, group.ip, 4);
+        return setsockopt(s, IPPROTO_IP, join ? MCAST_JOIN_GROUP : MCAST_LEAVE_GROUP, &m, sizeof m) == 0;
+#else
         ip_mreqn m{};
         memcpy(&m.imr_multiaddr, group.ip, 4);
         m.imr_ifindex = (int)interface_index;
         return setsockopt(s, IPPROTO_IP, join ? IP_ADD_MEMBERSHIP : IP_DROP_MEMBERSHIP, &m, sizeof m) == 0;
+#endif
     }
     ipv6_mreq m{};
     memcpy(&m.ipv6mr_multiaddr, group.ip, 16);

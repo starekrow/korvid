@@ -58,7 +58,7 @@ bool agrees(const char* name, bool* answered) {
 }
 
 const char* const kSeeds[] = {
-    "example.com", "b\xC3\xBC" "cher.example", "xn--bcher-kva.example", "fa\xC3\x9F.de", "\xE4\xBE\x8B\xE3\x81\x88.jp",
+    "example.com", "b\xC3\xBC\x63her.example", "xn--bcher-kva.example", "fa\xC3\x9F.de", "\xE4\xBE\x8B\xE3\x81\x88.jp",
     "\xCE\x95\xCE\xBB\xCE\xBB\xCE\xAC\xCE\xB4\xCE\xB1.gr", "\xD0\xBF\xD1\x80\xD0\xB8\xD0\xBC\xD0\xB5\xD1\x80.\xD1\x80\xD1\x84", "\xED\x95\x9C\xEA\xB5\xAD.kr",
     "\xD7\x90\xD7\x91.example", "cafe\xCC\x81.fr", "\xEF\xBC\xA1\xEF\xBC\xA2\xE3\x80\x82jp", "xn--r8jz45g.jp.", "\xCF\x83\xCF\x82.gr", "\xC3\x85\xC3\x98.dk",
 };
@@ -74,7 +74,7 @@ void test_idna_small(kv::TestCtx& c) {
 
     // What the list holds: Latin with its accents, Greek, Cyrillic, Chinese, Japanese,
     // Korean. Capitals fold; ß stays itself.
-    KV_CHECK(c, gives("b\xC3\xBC" "cher.example", "xn--bcher-kva.example") && gives("B\xC3\x9C" "CHER.Example.", "xn--bcher-kva.example."));
+    KV_CHECK(c, gives("b\xC3\xBC\x63her.example", "xn--bcher-kva.example") && gives("B\xC3\x9C" "CHER.Example.", "xn--bcher-kva.example."));
     KV_CHECK(c, gives("fa\xC3\x9F.de", "xn--fa-hia.de") && gives("\xE4\xBE\x8B\xE3\x81\x88.jp", "xn--r8jz45g.jp") && gives("\xED\x95\x9C\xEA\xB5\xAD.kr", "xn--3e0b707e.kr"));
     KV_CHECK(c, gives("\xCE\x95\xCE\xBB\xCE\xBB\xCE\xAC\xCE\xB4\xCE\xB1.gr", "xn--hxakic4aa.gr") && gives("\xD0\x9F\xD0\xA0\xD0\x98\xD0\x9C\xD0\x95\xD0\xA0.\xD1\x80\xD1\x84", "xn--e1afmkfd.xn--p1ai"));
     KV_CHECK(c, gives("www.\xE0\xB9\x84\xE0\xB8\x97\xE0\xB8\xA2.example", "www.xn--o3cw4h.example")); // Thai, where no mark is in the word
@@ -91,8 +91,8 @@ void test_idna_small(kv::TestCtx& c) {
     KV_CHECK(c, refused("a\xE3\x80\x82" "b", Err::NotSupported, "U+3002") && refused("\xCF\x83\xCF\x82.gr", Err::NotSupported, "U+03C2"));
     KV_CHECK(c, refused("xn--4dbc.example", Err::NotSupported, "label 1 (\"xn--4dbc\"): U+05D0 needs idna_full") && refused("a\xC2\x80.b", Err::NotSupported, "U+0080"));
     // What is no name with any tables is said to be that.
-    KV_CHECK(c, refused("-b\xC3\xBC" "cher.example", Err::Invalid, "hyphen at its start or end") && refused("b\xC3\xBC--x.example", Err::Invalid, "third and fourth"));
-    KV_CHECK(c, refused("b\xC3\xBC" "cher_.example", Err::Invalid, "not a letter, a digit or a hyphen") && refused("b\xC3\xBC..example", Err::Invalid, "label 2 (\"\"): an empty label"));
+    KV_CHECK(c, refused("-b\xC3\xBC\x63her.example", Err::Invalid, "hyphen at its start or end") && refused("b\xC3\xBC--x.example", Err::Invalid, "third and fourth"));
+    KV_CHECK(c, refused("b\xC3\xBC\x63her_.example", Err::Invalid, "not a letter, a digit or a hyphen") && refused("b\xC3\xBC..example", Err::Invalid, "label 2 (\"\"): an empty label"));
     KV_CHECK(c, refused("xn--b.example", Err::Invalid, "not valid Punycode") && refused("xn--abc-.example", Err::Invalid, "nothing beyond ASCII") && refused("a.b\xFF", Err::Invalid, "not UTF-8"));
     KV_CHECK(c, refused("xn--bcher-kva\xC3\xBC.example", Err::Invalid, "not ASCII"));
     // But never while a code point the list has not is in the label: the full tables might
@@ -118,7 +118,7 @@ void test_idna_small(kv::TestCtx& c) {
     KV_CHECK(c, refused(name, Err::Invalid, "longer than 63 bytes"));
 
     // For showing: a label the list can answer for is decoded, another stays.
-    KV_CHECK(c, shows("xn--bcher-kva.Example", "b\xC3\xBC" "cher.example") && shows("xn--4dbc.xn--r8jz45g", "xn--4dbc.\xE4\xBE\x8B\xE3\x81\x88") && shows("xn--b.x", "xn--b.x"));
+    KV_CHECK(c, shows("xn--bcher-kva.Example", "b\xC3\xBC\x63her.example") && shows("xn--4dbc.xn--r8jz45g", "xn--4dbc.\xE4\xBE\x8B\xE3\x81\x88") && shows("xn--b.x", "xn--b.x"));
 
     // Unicode's file, every line: converted exactly as the full tables do and as the file
     // has it, or refused as beyond the tables, or refused where the file refuses.

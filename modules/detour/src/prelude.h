@@ -39,7 +39,11 @@ void  kv_dt_qsort(void* base, size_t count, size_t size, int (*compare)(const vo
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 #pragma GCC diagnostic ignored "-Wunused-function"
 #pragma GCC diagnostic ignored "-Wimplicit-fallthrough"
-#pragma GCC diagnostic ignored "-Wclass-memaccess"
+#if !defined(__clang__)
+#pragma GCC diagnostic ignored "-Wclass-memaccess" // gcc's alone; clang errors on a group it does not know
 #pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
+#elif __has_warning("-Wnontrivial-memcall")
+#pragma GCC diagnostic ignored "-Wnontrivial-memcall" // clang's class-memaccess
+#endif
 #pragma GCC diagnostic ignored "-Wuninitialized"
 #endif

@@ -177,6 +177,11 @@ rm -f "$out/3d-filtering"/*.ppm
 for s in mips3 normal3 models3_alpha models3_mirror models3_emissive; do
     [ -f "$out/3d/gallery_$s.ppm" ] && mv "$out/3d/gallery_$s.ppm" "$out/3d-filtering/"
 done
+# The mip level's debug view is held to the backend's own references alone (the exact step
+# above), as the CPU renderer's is: its bands' edges are where each GPU's quad derivatives
+# round to the next level (Metal on Apple's GPU against Vulkan's on AMD: single pixels on the
+# edges, FLIP mean 0.001, p99.9 0.21).
+rm -f "$out/3d/gallery_debug3_mips.ppm"
 if "$dev/kvimagetool$exe" compare "$out/3d" examples/gallery/references/vulkan --perceptual --max-mean 0.02 >"$out/compare-vulkan-3d.log" 2>&1; then
     pass "3D against Vulkan's, perceptual: $(tail -1 "$out/compare-vulkan-3d.log")"
 else fail "3D scenes outside the perceptual limits of Vulkan's"; cat "$out/compare-vulkan-3d.log"; fi

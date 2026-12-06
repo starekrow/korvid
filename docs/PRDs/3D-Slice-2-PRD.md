@@ -551,3 +551,12 @@ and the 54 samplers, light, fog, the sky, MSAA with alpha to coverage and the de
 `renderer-d3d12` (`docs/design/renderer-d3d12.md`, "3D"; what the gate and the cook check said
 is in `3D-Slice-1-PRD.md`, "On Windows"). Every sample model, the fetched helmet with them
 (checked later the same day), cooks to Linux's bytes there, and `viewer3` shows a `.glb` through its own goldberg watch. Metal's half remains.
+
+Milestone 7 on macOS (Dec 5; `docs/design/renderer-metal.md`, "3D slices 2 to 4"): Metal's half,
+models in both vertex formats, the five maps with their mip levels, the 54 samplers (an argument
+buffer of their own on Metal), light, fog, the sky, MSAA and the debug views. The render gate on
+the M3 Max: the 31 new scenes within the GPU limits of Vulkan's but `models3_alpha`, whose blend
+panel is slice 5's, and `debug3_mips`, whose bands' edges each GPU rounds its own way (now held to
+the backend's own references); the 48 pictures committed as Metal's. orbit and warren run under
+Metal's API and shader validation with no message. The sample models but the helmet (not fetched)
+cook to Linux's bytes, on one thread and every core.

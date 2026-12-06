@@ -57,8 +57,8 @@ It is done when:
 
 ## Before the slice
 
-Slice 2's milestone 7 is done on Windows (D3D12) and open on Metal; slices 3 and 4 likewise
-(their milestones 8 and 7: Windows done Dec 4, macOS to come). They stay theirs. This
+Slice 2's milestone 7 is done on Windows (D3D12) and on Metal (Dec 5); slices 3 and 4 likewise
+(their milestones 8 and 7: Windows done Dec 4, macOS Dec 5). They stay theirs. This
 slice's GPU work is written in Slang for Vulkan first, so D3D12 and Metal get the same
 shader source; D3D12's side is milestone 7, Metal's milestone 8.
 
@@ -480,7 +480,7 @@ Each leaves the tree building and every example running. The first six are done 
 7. **D3D12 and Windows** (TE18). From the same Slang source; the gallery against Vulkan's
    references; the cooks' bytes; the replay's hash.
 8. **Metal and macOS** (TE19). With or after slices 2 to 4's Metal milestones, on its
-   machines.
+   machines. (Metal's half done Dec 5, after slices 2 to 4's that day; see "Open".)
 
 ## For review
 
@@ -891,6 +891,29 @@ At the close on Linux (milestone 6, its fourth part, Dec 5; the numbers are in
   section gains Effekseer's effects and turning effects off or sorting them one way, and takes in
   the 3D tasks earlier slices left under "Not built yet"; the roadmap's particles, billboards and
   the Effekseer question corrected, and its "Found in slice 5".
+
+Turned while it was built (milestone 8, Metal's half, Dec 5; `docs/design/renderer-metal.md`,
+"3D slice 5"):
+
+- **From the same Slang source, with three Metal branches**: `ddx_fine` is HLSL's, so the decals'
+  pixel step is `ddx`/`ddy` on Metal; the blended pipeline's skinned vertex passes the skin
+  stream's index with the mesh's offset, as Metal's `[[vertex_id]]` has it in the opaque path; and
+  sky3 gains `fs_clear` for Metal alone. `KV_R3_BLEND` is everyone's but D3D12's.
+- **Every buffer index a Metal stage has is used**: the slice's tables keep Vulkan's numbers, 17 to
+  27, the bindless set takes 28, the decals 29, the vertex input 30. A table more wants an argument
+  buffer of tables.
+- **Metal has no render area**: a view with a clear of its own over a target the views share draws
+  a triangle under its scissor, and those passes keep the samples, since a resolve writes the
+  whole target. MSAA targets are private for it, not memoryless.
+- **The stencil is always there** (Depth32Float_Stencil8 on every Apple GPU).
+- **A draw a slot**: no multi-draw on Metal, so the blended list is one indirect draw per slot.
+- **The gallery**: `billboard3`, `blend3`, `decals3`, `particles3` and `views3` within the GPU
+  limits of Vulkan's, `models3_alpha`'s panel fading; every earlier Metal picture byte for byte
+  what it was. Under Metal's API and shader validation, warren `--demo --two` and orbit at one
+  sample and four, one view and two, with decals, soft particles and the blended bench, ran 75 s
+  each with no message (the split's second pass at one sample samples the depth it tests, which
+  validation allows). orbit's 65,536 blended boxes: 4.3 ms of the GPU's frame against 2.2 ms
+  opaque, the sort included; the frame's recording about 0.2 ms more at 120 Hz.
 
 - [ ] warren's own `torch.efkefc` (flame and smoke) and `impact.efkefc` (sparks and smoke), made
       in Effekseer's editor by hand, replacing the samples in `assets/fx` and the `fitted`

@@ -12,17 +12,14 @@ static const uint kR3Billboard = 4;   // 3D slice 5: its uv, tint and pivot in g
 static const uint kR3FaceCamera = 8;  // turned by the cull to face the view
 static const uint kR3FaceAxis = 16;   // turned by the cull about its up axis toward the camera
 
-// Skinning (3D slice 4) is Vulkan's and D3D12's: Metal's argument buffers gain the palette and
-// the skin stream in its own milestone, and until then its shaders neither declare nor read
-// them, so skinned meshes draw as cooked there.
-#if !defined(KV_TARGET_METAL)
+// Skinning (3D slice 4): every backend's.
 #define KV_R3_SKIN 1
-#endif
 
-// Blending (3D slice 5) is Vulkan's for now: D3D12 and Metal draw a blended material as a mask
-// (render/world3.h's blend_supported) until their milestones, and their shaders neither declare
-// nor read the blended list.
-#if !defined(KV_TARGET_METAL) && !defined(KV_TARGET_D3D12)
+// Blending (3D slice 5) is Vulkan's and Metal's for now: D3D12 draws a blended material as a
+// mask (render/world3.h's blend_supported) until its milestone, and its shaders neither declare
+// nor read the blended list. On Metal the tables take buffer indices 17 to 27 in declaration
+// order, the bindless set 28, mesh3's decals 29 and the vertex input 30: every index a stage has.
+#if !defined(KV_TARGET_D3D12)
 #define KV_R3_BLEND 1
 #endif
 
@@ -121,8 +118,18 @@ struct InstanceMatrix {
 [[vk::binding(10, 0)]] R3_RW(uint)           gIndirect R3_RW_REG(10);
 [[vk::binding(11, 0)]] StructuredBuffer<GpuView3>         gView KV_REG(t11);
 // The materials' samplers: ((mag * 3 + min) * 3 + wrap_s) * 3 + wrap_t (world3.h's rw3_sampler_of).
-// On D3D12 they follow the sprites' two (s0, s1) in the one sampler heap.
+// On D3D12 they follow the sprites' two (s0, s1) in the one sampler heap. On Metal, which
+// binds at most 16 samplers to a stage, they are an argument buffer of their own, at the
+// buffer index Vulkan's binding has.
+#if defined(KV_TARGET_METAL)
+struct Samplers3Set {
+    SamplerState samplers[54];
+};
+ParameterBlock<Samplers3Set> gSamplers3Set;
+#define gSamplers3 gSamplers3Set.samplers
+#else
 [[vk::binding(12, 0)]] SamplerState                       gSamplers3[54] KV_REG(s2);
+#endif
 // The frame's point lights, and the four the cull chose for each visible row (kR3Culled: none).
 [[vk::binding(13, 0)]] StructuredBuffer<GpuLight3>        gLights KV_REG(t13);
 [[vk::binding(14, 0)]] R3_RW(uint4)          gInstanceLights R3_RW_REG(14);

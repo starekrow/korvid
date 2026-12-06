@@ -555,6 +555,13 @@ gallery's `skin3` is Vulkan's picture to the pixel (FLIP 0). warren draws the he
 at 1,000 walkers (`docs/design/render3-notes.md`, "On Windows"). The rig cooks to Linux's bytes, and
 warren's recording, hero and walkers in it, matches. Metal and macOS remain.
 
+Milestone 7 on macOS (Dec 5; `docs/design/renderer-metal.md`, "3D slices 2 to 4"): Metal skins.
+`KV_R3_SKIN` is on for every backend, the palette at buffer 15 and the skin stream at 16.
+Metal's `[[vertex_id]]` includes the draw's base vertex (Slang passes it as it is), so the
+stream is read at it unchanged there. The gallery's `skin3` is at a FLIP mean of 0.0002 against
+Vulkan's; warren draws the hero and its walkers under Metal's validation with no message, the
+rig cooks to Linux's bytes, and warren's recording matches.
+
 - [ ] Blender's exporter's bytes for armatures and actions from one Blender version to the
       next: measured in milestone 1 and again at the next Blender; if they differ, the committed
       `.glb` (as the kit's) is what the build cooks, and the `.blend` is the source by hand.

@@ -55,7 +55,7 @@ void test_url(kv::TestCtx& c) {
         "http://h:0/", "http://h:65536/", "http://h:99999999999/", "http://h:8a/", "http://h:-1/",
         "http://[::1/", "http://[fe80::1%25eth0]/", "http://[::1]x/", "http://[zz]/", "http://[]/", "http://[1.2.3.4]/x:",
         "http://h/a\tb", "http://h/\x01", "http://h/\x7f", "http://h\\@evil/", "http://h/a\\b",
-        "http://exa%6dple.com/", "http://exa mple.com/", "http://b\xC3\xBC" "cher.example/", "http://a_b.com/", "http://-a.com/",
+        "http://exa%6dple.com/", "http://exa mple.com/", "http://b\xC3\xBC\x63her.example/", "http://a_b.com/", "http://-a.com/",
         "http://xn--a.com/", "http://xn--bcher-kva.example/", // the second needs tables this binary does not link
     };
     for (const char* r : refused) {

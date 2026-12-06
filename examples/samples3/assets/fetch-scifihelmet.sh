@@ -13,9 +13,9 @@ base="https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/$sha/Mod
 mkdir -p "$dir"
 while read -r want file path; do
     out="$dir/$file"
-    if [ -f "$out" ] && echo "$want  $out" | sha256sum -c --status 2>/dev/null; then continue; fi
+    if [ -f "$out" ] && echo "$want  $out" | sha256sum -c - >/dev/null 2>&1; then continue; fi
     curl -sSfL -o "$out.part" "$base/$path"
-    echo "$want  $out.part" | sha256sum -c --status || { echo "fetch-scifihelmet: $file is not what was pinned" >&2; rm -f "$out.part"; exit 1; }
+    echo "$want  $out.part" | sha256sum -c - >/dev/null 2>&1 || { echo "fetch-scifihelmet: $file is not what was pinned" >&2; rm -f "$out.part"; exit 1; }
     mv "$out.part" "$out"
 done <<'LIST'
 a0b16736890a481ffdbfb1c9a10c7e24130edc6a370dd1d8d7baf4e5078e5e28 LICENSE.md LICENSE.md
