@@ -72,7 +72,7 @@ struct IoMount {
     u32       generation = 0;  // times read again after its file changed
     // A directory's listings by name, for a path whose case is not the file's (engine slice
     // 15, P6): made at a directory's first miss, made again when its time changes.
-    struct DirNames { PathBuf dir; i64 mtime_ns; Array<char> names; };
+    struct DirNames { PathBuf dir; i64 mtime_ns; bool racy; Array<char> names; }; // racy: listed too soon after the change to trust the time (io.cc, find_folded)
     Array<DirNames>* folds = nullptr;
     void free_paths() {
         path.free(); prefix.free(); at.free(); real.free();

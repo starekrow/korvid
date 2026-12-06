@@ -19,6 +19,9 @@
 #include <new>
 #include <stdlib.h>
 #include <string.h>
+#if !defined(_WIN32)
+#include <time.h> // clock_gettime: find_folded's racy listings
+#endif
 
 namespace kv {
 
@@ -823,8 +826,13 @@ static bool find_folded(IoMount& m, const char* rel, PathBuf& full) {
         if (!os_path_stat(dir.c_str(), &st) || st.kind != OsPathKind::Dir) return false;
         IoMount::DirNames* d = nullptr;
         for (IoMount::DirNames& x : *m.folds) if (!strcmp(x.dir.c_str(), dir.c_str())) { d = &x; break; }
-        if (!d) { m.folds->push(IoMount::DirNames{}); d = &m.folds->last(); d->dir.set(dir.c_str()); d->mtime_ns = -1; }
-        if (d->mtime_ns != st.mtime_ns) { // listed once, again when the directory changes
+        if (!d) { m.folds->push(IoMount::DirNames{}); d = &m.folds->last(); d->dir.set(dir.c_str()); d->mtime_ns = -1; d->racy = false; }
+        // Listed once, again when the directory changes. A file system's times move in ticks
+        // (a jiffy on a kernel before 6.13, as Android's 6.6 is; 2 s on FAT), so a name added
+        // in the tick the listing was made leaves the time as it was: a listing made within
+        // 2 s of the directory's time is not trusted, and a miss lists it again (git's
+        // "racy" entries). Seen in the Android emulator: mount_test's Late.png.
+        if (d->mtime_ns != st.mtime_ns || d->racy) {
             d->names.clear();
             os_dir_each(dir.c_str(), [](void* user, const char* name) {
                 Array<char>& names = *(Array<char>*)user;
@@ -832,6 +840,9 @@ static bool find_folded(IoMount& m, const char* rel, PathBuf& full) {
                 memcpy(names.push_n((u32)k), name, k);
             }, &d->names);
             d->mtime_ns = st.mtime_ns;
+            timespec now{};
+            clock_gettime(CLOCK_REALTIME, &now);
+            d->racy = (i64)now.tv_sec * 1000000000ll + now.tv_nsec - st.mtime_ns < 2000000000ll;
         }
         const char* found = nullptr;
         for (u32 at = 0; at < d->names.len; at += (u32)strlen(d->names.data + at) + 1)

@@ -666,3 +666,14 @@ backend here yet, so `http` is plain http.
 
 What ran: `net_tests` 1,135 checks, `http_tests` 1,155, `platform_tests` 4,204, idna's three
 suites. Not run: a live lookup or connection from an app, and a device.
+
+### A directory listed in the tick it changed
+
+`mount_test`'s "io mounts, case" made `Rocks/Late.png` after a miss had listed `Rocks/`,
+and the case-folding lookup did not find it: it lists a directory again only when the
+directory's time changes, and the emulator's kernel (6.6) stamps times from the coarse
+clock, one jiffy a step, so a file made in the tick of the listing leaves the time as it
+was. Linux's own kernel (7.0 here) has fine-grained times since 6.13 and never showed it.
+A listing made within 2 s of the directory's time is not trusted now: a miss lists it
+again, as git treats its "racy" entries. Any file system with coarse times (FAT's 2 s) had
+the same hole.
