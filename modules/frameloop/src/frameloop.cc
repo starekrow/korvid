@@ -662,7 +662,10 @@ bool demand_frame(Engine& engine, FrameLoopState& s) {
     if (in && memcmp(&before, &in->raw, sizeof before) != 0) want = true;
     if (s.window && (s.window->width() != s.presented_w || s.window->height() != s.presented_h)) want = true;
     if (others_want(engine, s)) want = true; // another window's size, or lists set outside a frame
-    if (IoQueue* io = platform_io(engine)) if (io->pending() || io->completed_count()) want = true;
+    // A completion to take or a request to hand over; a read on its way alone is pumped for
+    // (the idle wait is a poll's length while one is out), not drawn for.
+    if (IoQueue* io = platform_io(engine))
+        if (io->queued.len || io->tasks_pending || io->providers_pending || io->completed_count()) want = true;
     if (engine_holds(engine) & HoldLoading) want = true;
     if (engine_wake(engine)) want = true; // a module's socket had something (engine_add_waker)
     if (s.woke) want = true;              // a watched socket: a tick (with its frame), for the CLI's
@@ -879,6 +882,14 @@ void run(Engine& engine, FrameLoopState& s) {
         {
             KV_ZONE("pump");
             platform_pump(engine);
+        }
+        // Continuous pacing never idles, so what an idle wait does is done here, once a pass:
+        // each waker asked (a watch restated, wake_due cleared, as under every pacing; a frame
+        // is coming anyway, so its answer is not needed) and the standing members that closed
+        // let go (Events slice 1, EV7).
+        if (s.config.pacing == Pacing::Continuous && !decided) {
+            (void)engine_wake(engine);
+            platform_members_tend(engine);
         }
         f64 t_pumped = time_now();
         bool loading = (engine_holds(engine) & HoldLoading) != 0;

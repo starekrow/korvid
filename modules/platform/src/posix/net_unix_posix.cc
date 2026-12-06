@@ -61,6 +61,23 @@ int poll_ms(f64 seconds) {
     return ms > 2.0e9 ? 2000000000 : (int)ms;
 }
 
+// poll for `seconds` (less than 0: as long as it takes) as given, where the OS takes a time
+// finer than a millisecond: ppoll on Linux and Android, so a deadline a fraction of a
+// millisecond off is not waited a whole one past. Apple has no ppoll: poll_ms, rounded up.
+int poll_for(struct pollfd* p, nfds_t n, f64 seconds) {
+#if defined(__linux__)
+    if (seconds < 0.0) return ::ppoll(p, n, nullptr, nullptr);
+    struct timespec ts;
+    ts.tv_sec = seconds >= 2.0e9 ? (time_t)2000000000 : (time_t)seconds;
+    ts.tv_nsec = (long)((seconds - (f64)ts.tv_sec) * 1e9);
+    if (ts.tv_nsec < 0) ts.tv_nsec = 0;
+    if (ts.tv_nsec > 999999999) ts.tv_nsec = 999999999;
+    return ::ppoll(p, n, &ts, nullptr);
+#else
+    return ::poll(p, n, poll_ms(seconds));
+#endif
+}
+
 // A descriptor that arrived, as a handle of the kind it is.
 Handle adopt_received(int fd) {
 #if KV_NET_APPLE
@@ -111,7 +128,7 @@ bool net_connect_unix_now(const char* name, NetUnixName kind, NetSocket* out, f6
             struct pollfd p = {s, POLLOUT, 0};
             f64 left = deadline < 0.0 ? -1.0 : deadline - time_now();
             if (deadline >= 0.0 && left <= 0.0) { ::close(s); return os_fail(err, ETIMEDOUT); }
-            ::poll(&p, 1, net_unix::poll_ms(left));
+            net_unix::poll_for(&p, 1, left);
             int se = 0; socklen_t sl = sizeof se;
             if (getsockopt(s, SOL_SOCKET, SO_ERROR, &se, &sl) != 0) se = errno;
             if (se == 0 && (p.revents & POLLOUT)) break;
@@ -314,7 +331,7 @@ i32 wait_items(NetWaitItem* items, u32 count, NetWaker* waker, f64 seconds, bool
     int r;
     for (;;) {
         f64 left = deadline < 0.0 ? -1.0 : deadline - time_now();
-        r = ::poll(p, n, deadline < 0.0 ? -1 : net_unix::poll_ms(left > 0.0 ? left : 0.0));
+        r = net_unix::poll_for(p, n, deadline < 0.0 ? -1.0 : left > 0.0 ? left : 0.0);
         if (r >= 0 || errno != EINTR) break;
     }
     i32 found = 0;

@@ -82,6 +82,10 @@ void platform_wake(Engine& e);
 // not watch (engine_add_waker), or a read the queue's pump has yet to hand over or collect
 // (the queue's task workers wake the loop themselves). 0 or less: do not wait.
 f64 platform_idle_time(Engine& e, f64 most);
+// What platform_idle_time does for the standing watch, without its answer: a member that
+// closed is let go, and its place at the watching thread freed. For a loop that never
+// idles (continuous pacing), once a pass; platform_idle_time does it itself. Loop's thread.
+void platform_members_tend(Engine& e);
 // The window's wait: platform_hid sets it at startup and clears it (null) at shutdown.
 void platform_set_waiter(Engine& e, const PlatformWaiter* w);
 // What ended the waits so far: for a loop's last line, and a measurement.

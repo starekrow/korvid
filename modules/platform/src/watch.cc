@@ -168,6 +168,11 @@ void platform_watch_remove(Engine& e, const void* owner, const Process& p) {
     member_remove(e, owner, p.process);
 }
 
+void platform_members_tend(Engine& e) {
+    PlatformState* s = members_of(e);
+    if (s && s->members.len) (void)platform_members_soon(e, *s); // the letting-go; the answer is an idle wait's
+}
+
 bool platform_members_soon(Engine& e, PlatformState& s) {
     bool soon = false;
     for (u32 i = 0; i < s.members.len;) {

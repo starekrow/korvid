@@ -1,6 +1,6 @@
 # Events Slice 1 — What needs no dispatcher
 
-Dec 6, 2026 · reviewed Dec 6 (see Decided) · milestones 1 to 4 of 5 built
+Dec 6, 2026 · reviewed Dec 6 (see Decided) · milestones 1 to 4 built, 5 but for EV5
 
 ## Goal and exit criteria
 
@@ -352,3 +352,44 @@ instructions of its `os_mutex_init`, then sleep on the lock through the `dlopen`
 it is one atomic load, as before. `os_handle.cc`'s `ensure` is the same, its maker holding
 the table's own lock while it makes the table. No `time_sleep` is left in http's or
 net_tls's sources. core, platform, net, net_tls and http pass under `--sanitize thread`.
+
+**Milestone 5, the loops: EV6, EV7 and EV10 built; EV5 held for the owner.**
+
+EV6. The tool loop ticks for a completion to take or a request the pump has yet to hand
+over; a read in flight with nothing else asking goes round again to pump, 0.1 ms apart, and
+runs no tick. `demand_frame` wants a frame for those and for tasks and providers, as
+before, and not for a read in flight alone, which the idle wait polls for. Measured with
+`kpack --prof-report pack out.kpak modules` (every file through the queue, hot): 63 to 65
+ticks before, 7 or 8 after, 0.17 s either way. Not measured against `--io sync`, as the
+exit criterion has it: a tool takes no `--io`.
+
+EV7. The continuous body, after its pump, calls `engine_wake` and the new
+`platform_members_tend`, which is `platform_members_soon`'s letting-go without its answer
+(`platform_idle_time` still calls `platform_members_soon`, so the letting-go is written
+once). Built and run under the tests, the determinism check and the render gate; no test
+of its own says a closed member is let go within a frame.
+
+EV10. `net_unix_posix.cc`'s two `poll`s (`net_wait_many`, which `net_wait` calls, and a
+Unix-domain connect's wait) go through `poll_for`: `ppoll` with a `timespec` on Linux and
+Android, `poll` and `poll_ms` on Apple. `net_posix.cc`'s straight-line helpers
+(`net_wait_writable`, `net_wait_readable`) still round up: not the net thread's deadlines.
+
+EV5 is not built, because what it was to fix is not where the PRD put it. In the case
+`wake-numbers.sh` measures, a hidden window, the frame's body never runs: every pass is
+`decoupled_pass`, which pumps once and ticks. The trace of one line shows three pumps of
+six zero-time polls each: `decoupled_pass`'s, then two inside `platform_wait`, which are
+SDL's own `SDL_WaitEventTimeout` pumping before it sleeps. Skipping the body's pump when
+`demand_frame` or `decoupled_pass` has pumped is still right for a shown window under
+demand pacing, but it moves nothing in EV1's table, so the exit criterion ("zero-time polls
+a line fall by about half") cannot be met by it. What would meet it is SDL's wait, slice
+3's. The owner to say: build the body's skip anyway and measure it with a shown window,
+or move EV5 to slice 3.
+
+`wake-numbers.sh` after milestone 5: p50 0.48 ms, p99 0.90 ms; wakeups a line 6.0 (main
+1.7, watch 2.0, Wayland reader 1.3, job 1.0); main's syscalls 28.8 a line, 15.9 zero-time
+polls. As before it, as expected: nothing built here is on that path.
+
+`tools/determinism-check.sh`: ok. `tools/render-gate.sh linux vulkan`: 53 of 53 gallery
+pictures within tolerance, sort checks and validation clean, one check failed for want of a
+baseline (`--baseline` at `main`, never taken on this machine); this slice changes no
+shader.
