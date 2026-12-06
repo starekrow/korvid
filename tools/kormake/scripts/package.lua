@@ -99,13 +99,18 @@ function M.run(c, build, inst, ninja, target)
   local apk = nil
   if stage then
     -- A game that draws links the module that provides "render".
-    local draws, java_dir = false, nil
+    -- The permissions the toolchain ties to a module the game links (net: the network).
+    local draws, java_dir, permissions, asked = false, nil, {}, {}
+    local by_module = inst.toolchain.fields.app_permissions or {}
     for _, d in ipairs(inst.closure) do
       if d.module.fields.provides == "render" then draws = true end
+      for _, p in ipairs(by_module[d.module.name] or {}) do
+        if not asked[p] then asked[p] = true; permissions[#permissions + 1] = p end
+      end
       -- The window module's Java (its activity), if it has any.
       if d.module.name == inst.toolchain.fields.app_module then java_dir = util.join(d.module.dir, "src/android/java") end
     end
-    local path, signed, id, activity = kormake.load("package_apk").run(build, dist, stage, exe, exe_bin, inst.toolchain, target:match("%-([^%-]+)$"), draws, java_dir)
+    local path, signed, id, activity = kormake.load("package_apk").run(build, dist, stage, exe, exe_bin, inst.toolchain, target:match("%-([^%-]+)$"), draws, java_dir, permissions)
     apk, bundle = path, string.format(", %s/%s, signed %s", id, activity, signed)
   end
   print(string.format("kormake: %s: %s%s, %d license files%s%s", apk or app or dist, exe,

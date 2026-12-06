@@ -3,6 +3,7 @@
 // listen on a name (nothing has asked to).
 #include "korvid/platform/net.h"
 #include "korvid/core/atomic.h"
+#include "korvid/core/log.h"
 #include "korvid/core/os_thread.h"
 #include "korvid/core/test.h"
 #include "korvid/core/time.h"
@@ -10,6 +11,7 @@
 #include <string.h>
 #if !defined(_WIN32)
 #include <stddef.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -39,7 +41,7 @@ int listen_on(const char* name, bool abstract) {
     socklen_t len;
     if (abstract) { memcpy(a.sun_path + 1, name, n); len = (socklen_t)(offsetof(sockaddr_un, sun_path) + 1 + n); }
     else { memcpy(a.sun_path, name, n); len = (socklen_t)(offsetof(sockaddr_un, sun_path) + n + 1); }
-    if (bind(s, (sockaddr*)&a, len) != 0 || listen(s, 4) != 0) { close(s); return -1; }
+    if (bind(s, (sockaddr*)&a, len) != 0 || listen(s, 4) != 0) { int e = errno; close(s); errno = e; return -1; }
     return s;
 }
 #endif
@@ -168,20 +170,30 @@ void test_net_unix(kv::TestCtx& c) {
 
     // By name: a path, and on Linux the abstract namespace; ENOENT where nothing is, and a
     // name too long for the OS.
+    // Under TMPDIR where it is set: Android has no /tmp (its test runner sets TMPDIR).
     char path[96];
-    snprintf(path, sizeof path, "/tmp/kv-net-unix-%d", (int)getpid());
+    const char* tmp = getenv("TMPDIR");
+    snprintf(path, sizeof path, "%s/kv-net-unix-%d", tmp && tmp[0] ? tmp : "/tmp", (int)getpid());
     unlink(path);
     int l = listen_on(path, false);
-    KV_CHECK(c, l >= 0);
     NetSocket s;
-    KV_CHECK(c, net_connect_unix_now(path, NetUnixName::Path, &s, 2.0, &err) && s.is_open());
-    int peer = accept(l, nullptr, nullptr);
-    KV_CHECK(c, peer >= 0 && write(peer, "hi", 2) == 2);
-    KV_CHECK(c, s.read(buf, sizeof buf, 2.0) == 2 && memcmp(buf, "hi", 2) == 0);
-    s.close();
-    close(peer);
-    close(l);
-    unlink(path);
+#if defined(__ANDROID__)
+    // adb's shell may make no socket file anywhere it can write (SELinux: no sock_file create
+    // for the shell domain); an app may, in its own directories. Said, and the rest checked.
+    if (l < 0 && errno == EACCES) KV_INFO("test", "net unix: a socket file is refused to this shell (%s): the path case is not run", path);
+    else
+#endif
+    {
+        KV_CHECK(c, l >= 0);
+        KV_CHECK(c, net_connect_unix_now(path, NetUnixName::Path, &s, 2.0, &err) && s.is_open());
+        int peer = accept(l, nullptr, nullptr);
+        KV_CHECK(c, peer >= 0 && write(peer, "hi", 2) == 2);
+        KV_CHECK(c, s.read(buf, sizeof buf, 2.0) == 2 && memcmp(buf, "hi", 2) == 0);
+        s.close();
+        close(peer);
+        close(l);
+        unlink(path);
+    }
     KV_CHECK(c, !net_connect_unix_now(path, NetUnixName::Path, &s, 1.0, &err) && err == ENOENT && !s.is_open());
     char longname[200];
     memset(longname, 'a', sizeof longname - 1);

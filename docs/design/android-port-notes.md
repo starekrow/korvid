@@ -642,3 +642,27 @@ What ran:
 - warren and orbit, `--demo`, at 2424x1080: 60 fps, no error. warren's debug package under
   the validation layer: 2,390 frames, 0 validation errors, 0 warnings.
 - Every 3D suite in `kormake test androidemu-dev`.
+
+### The net slices
+
+Net slices 1, 2 and 4 (addresses, connections on the I/O queue, HTTP) on Android, as on
+macOS: the posix halves met bionic and compiled unchanged. `getifaddrs` is bionic's since
+API 24, under the toolchain's 33 (net slice 1's open question). TLS on Android is net slice
+5 (`SSLEngine` over JNI, `docs/design/net.md`): `net_tls_tests` builds and says it has no
+backend here yet, so `http` is plain http.
+
+- **The root** names idna, net, net_peer, net_tls and http, so their tests run in
+  `kormake test androidemu-dev`; idna's and net's already ran there, brought in by others.
+- **The manifest's INTERNET permission.** The toolchain's `app_permissions` ties a module to
+  what a package asks for (`net` to `android.permission.INTERNET`); the packager adds it when
+  the game links the module. Packaging `window` with `net` added to its deps writes it
+  (`aapt dump permissions`), and without, not.
+- **http's fuzz test** called `strtok`, which bionic marks deprecated: an error under
+  `-Werror`. `strtok_r` (`strtok_s` on Windows).
+- **A Unix socket by path** is refused to adb's shell: SELinux gives the shell domain no
+  `sock_file` create, even under `/data/local/tmp`, and Android has no `/tmp`. The test makes
+  its socket under `TMPDIR` and, refused (EACCES) on Android, says so and checks the rest. An
+  app makes them in its own cache directory (`docs/design/net.md`).
+
+What ran: `net_tests` 1,135 checks, `http_tests` 1,155, `platform_tests` 4,204, idna's three
+suites. Not run: a live lookup or connection from an app, and a device.

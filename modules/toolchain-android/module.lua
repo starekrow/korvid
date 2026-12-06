@@ -89,6 +89,9 @@ module "toolchain.android" {
   -- kormake package writes an .apk (package_apk.lua) with the SDK's build tools, checked
   -- against this API level.
   package     = "apk",
+  -- What a package's manifest asks for when the game links a module: the network for net
+  -- (docs/design/net.md, "Platform notes").
+  app_permissions = { net = { "android.permission.INTERNET" } },
   build_tools = "36.0.0",
   target_api  = "36",
   os_min      = "33",

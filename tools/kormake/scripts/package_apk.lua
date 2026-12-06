@@ -15,6 +15,8 @@
 --   - a signature: the debug key (~/.android/debug.keystore, made with keytool the first
 --     time, the one Android's own tools use), or the keystore KORMAKE_ANDROID_KEYSTORE
 --     names with KORMAKE_ANDROID_KEY_ALIAS and KORMAKE_ANDROID_KEYSTORE_PASS.
+-- The toolchain's app_permissions name what the manifest asks for when the game links a
+-- module (INTERNET for net): `permissions`, from package.lua.
 -- A package whose game draws (it links a module that provides "render") says it needs
 -- Vulkan 1.3, so a store or an installer refuses a device that cannot run it. A debug
 -- package carries the Khronos validation layer when there is one to carry: Android has no
@@ -49,7 +51,7 @@ function M.package_id(exe) return "org.korvid." .. segment(exe) end
 
 -- build: the build directory (for the log); dist: dist/<exe>/; stage: dist/<exe>/apk/;
 -- lib: the library's file name. Returns the .apk's path and who signed it.
-function M.run(build, dist, stage, exe, lib, tc, config, draws, java_dir)
+function M.run(build, dist, stage, exe, lib, tc, config, draws, java_dir, permissions)
   local q = util.shell_quote
   local f = tc.fields
   local log = util.join(build, "package.log")
@@ -108,6 +110,9 @@ function M.run(build, dist, stage, exe, lib, tc, config, draws, java_dir)
     '  <uses-sdk android:minSdkVersion="' .. xml(f.os_min or "33") .. '" android:targetSdkVersion="' .. xml(api) .. '"/>',
     draws and '  <uses-feature android:name="android.hardware.vulkan.version" android:version="0x403000" android:required="true"/>' or false,
     draws and '  <uses-feature android:name="android.hardware.vulkan.level" android:version="1" android:required="true"/>' or false,
+  }
+  for _, p in ipairs(permissions or {}) do manifest[#manifest + 1] = '  <uses-permission android:name="' .. xml(p) .. '"/>' end
+  for _, line in ipairs({
     '  <application android:label="' .. xml(exe) .. '" android:hasCode="' .. (has_java and "true" or "false") .. '" android:extractNativeLibs="false"',
     '               android:appCategory="game" android:isGame="true">',
     '    <activity android:name="' .. (has_java and "org.korvid.KorvidActivity" or "android.app.NativeActivity") .. '" android:exported="true" android:launchMode="singleTask"',
@@ -123,7 +128,7 @@ function M.run(build, dist, stage, exe, lib, tc, config, draws, java_dir)
     '  </application>',
     '</manifest>',
     '',
-  }
+  }) do manifest[#manifest + 1] = line end
   local manifest_path = util.join(work, "AndroidManifest.xml")
   local lines = {}
   for _, line in ipairs(manifest) do if line then lines[#lines + 1] = line end end

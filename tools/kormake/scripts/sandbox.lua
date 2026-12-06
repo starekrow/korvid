@@ -113,6 +113,9 @@ local toolchain_fields = {
   -- build_tools the SDK build tools the apk packager runs ("36.0.0"), target_api the API
   -- level it is checked against ("36").
   app_module = true, app_file = true, app_ldflags = true, abi = true, build_tools = true, target_api = true,
+  -- What a package asks the OS for when its program links a module: app_permissions maps a
+  -- module's name to the permissions its manifest then names ({ net = { "android.permission.INTERNET" } }).
+  app_permissions = true,
   -- A library a host program loads (a module's output = "shared"): shared_file names it
   -- ("lib%s.so"), shared_cxxflags are what it and everything it links compile with besides
   -- the toolchain's own ("-fPIC"), and the `shared` rule links it.

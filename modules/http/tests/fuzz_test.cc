@@ -18,6 +18,7 @@
 #include <stdio.h>
 #if defined(_WIN32)
 #define strcasecmp _stricmp
+#define strtok_r strtok_s // the same three arguments
 #else
 #include <strings.h>
 #endif
@@ -119,7 +120,8 @@ bool reference(const u8* r, usize n, bool head_method, TestBytes& out) {
     for (u32 i = 0; i < nh; ++i) {
         if (!ref_ieq(h[i].name, h[i].nn, "Content-Encoding")) continue;
         char* v = h[i].value;
-        for (char* t = strtok(v, ", \t"); t; t = strtok(nullptr, ", \t")) {
+        char* rest = nullptr; // strtok_r: bionic marks strtok deprecated, and -Werror makes that an error
+        for (char* t = strtok_r(v, ", \t", &rest); t; t = strtok_r(nullptr, ", \t", &rest)) {
             if (!strcasecmp(t, "identity")) continue;
             ++codings;
             ce = !strcasecmp(t, "gzip") || !strcasecmp(t, "x-gzip") ? "gzip" : !strcasecmp(t, "deflate") ? "deflate" : "other";
