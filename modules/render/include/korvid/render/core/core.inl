@@ -650,12 +650,14 @@ bool renderer_screenshot(Renderer* r, const char* path) {
 }
 
 // Each row's key as this frame computes it, kept for the check: the rows may change before
-// the frame's results are back.
-void rc_snapshot_keys(Renderer* r, f32 alpha) {
+// the frame's results are back. False when the heap refuses them: the check waits a frame.
+bool rc_snapshot_keys(Renderer* r, f32 alpha) {
     u32 rows = r->world.sprites.len;
     free_in(mem_general(), r->check_keys, sizeof(f32) * (r->check_rows ? r->check_rows : 1));
     r->check_keys = (f32*)alloc_in(mem_general(), sizeof(f32) * (rows ? rows : 1));
+    if (!r->check_keys) { r->check_rows = 0; return false; }
     rw_snapshot_keys(r->world, alpha, r->check_keys);
+    return true;
 }
 
 bool rc_verify_sort(Renderer* r) {

@@ -134,7 +134,7 @@ bool record_frame(Renderer* r, FrameInFlight& f, const RenderView& view, bool ui
     PushData push = rw_push_block(r->world, view, (f32)f.width, (f32)f.height, (f32)(time_now() - r->start_time), KV_RB_CLIP_Y_UP != 0);
     if (draw) {
         rb_sort(r, f, push);
-        if (r->check_pending) { rc_snapshot_keys(r, view.alpha); rb_read_sort(r, f); }
+        if (r->check_pending && rc_snapshot_keys(r, view.alpha)) rb_read_sort(r, f);
     }
     rb_sort_end(r, f, draw);
     if (w3) {

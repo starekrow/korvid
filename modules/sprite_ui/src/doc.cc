@@ -326,9 +326,12 @@ const FontAsset* spui_doc_font(Engine& e, SpuiState_& s, SpuiDoc& d, u32 px) {
 void spui_node_set_text(SpuiState_& s, SpuiNode& n, const char* text) {
     usize len = text ? strlen(text) : 0;
     if (len + 1 > n.text_cap) {
+        u32 cap = (u32)(len + 1 < 16 ? 16 : len + 1);
+        char* grown = (char*)alloc_in(s.general, cap);
+        if (!grown) { KV_WARN("sprite_ui", "no memory for a text of %llu bytes; the node keeps what it had", (unsigned long long)len); return; }
         if (n.text) free_in(s.general, n.text, n.text_cap);
-        n.text_cap = (u32)(len + 1 < 16 ? 16 : len + 1);
-        n.text = (char*)alloc_in(s.general, n.text_cap);
+        n.text = grown;
+        n.text_cap = cap;
     }
     if (len) memcpy(n.text, text, len);
     n.text[len] = 0;

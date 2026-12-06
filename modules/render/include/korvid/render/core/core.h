@@ -372,7 +372,7 @@ void     rc_ring_release(Renderer* r, FrameInFlight& f);   // the frame is done
 
 // --check-sort and --screenshot: the CPU's halves. The backend records the readback (and
 // sets check_recorded or shot_recorded); once the frame is done the core verifies or writes.
-void rc_snapshot_keys(Renderer* r, f32 alpha); // when the check is recorded
+bool rc_snapshot_keys(Renderer* r, f32 alpha); // when the check is recorded; false: no memory, it waits
 bool rc_verify_sort(Renderer* r);
 bool rc_write_screenshot(Renderer* r);
 

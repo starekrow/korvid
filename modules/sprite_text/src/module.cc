@@ -279,10 +279,12 @@ void sptext_paragraph_set(Engine& e, Paragraph& p, const char* utf8) {
         else { s->strings.push(nullptr); p.string = s->strings.len; }
     }
     char*& slot = s->strings[p.string - 1];
-    if (slot) free_in(s->alloc, slot, strlen(slot) + 1);
     usize n = strlen(utf8) + 1;
-    slot = (char*)alloc_in(s->alloc, n, 1);
-    memcpy(slot, utf8, n);
+    char* copy = (char*)alloc_in(s->alloc, n, 1);
+    if (!copy) { KV_WARN("sprite_text", "no memory for a text of %llu bytes; the paragraph keeps what it had", (unsigned long long)(n - 1)); return; }
+    memcpy(copy, utf8, n);
+    if (slot) free_in(s->alloc, slot, strlen(slot) + 1);
+    slot = copy;
 }
 
 const char* sptext_paragraph_get(Engine& e, const Paragraph& p) {
