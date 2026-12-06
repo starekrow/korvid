@@ -688,3 +688,46 @@ every pass: every pass was input, and drew. The snapshot is a `memcpy` now
 (`input_snapshot`): 42 frames in the same run, the first ones and the heartbeat's. GCC copies
 the struct whole, which is why Linux never showed it (44 waits in ten seconds, as before).
 ticker joins the Android root, as the measure of the window's wait below.
+
+### The window's wait
+
+`HostWindow::wait` was slice 12's 4 ms sleep, and `wake` did nothing: an idle window woke
+about 240 times a second, and a `platform_wake` (the I/O queue's completions, the net
+thread, a watched socket) was heard at the next of those. It waits in the game thread's
+looper now (`ALooper_pollOnce`), which the wake pipe and the input queue end, and `wake` is
+`ALooper_wake`, from any thread. Neither takes anything off a queue: the pump does.
+
+Writing it found that the looper had never had either fd. It was prepared with
+`ALooper_prepare(0)`, which refuses an fd added by ident with no callback (that takes
+`ALOOPER_PREPARE_ALLOW_NON_CALLBACKS`), and `ALooper_addFd`'s answer was not read: the
+surface and input queue handed over by the OS's thread, and the touches, were found when a
+poll's time ran out (50 ms at open, 250 with no surface), never when they came. A touch
+waited out the rest of the wait it fell in. With the looper's fds in place, `poll_looper`
+stops at a readable input queue (the pump drains it), and with no window to give the
+events to (before open, or no surface) it finishes them unhandled, so they cannot end
+every poll after.
+
+ticker, 10 s at `--pacing decoupled`:
+
+| | waits | ended by the window | by a wake | by the time |
+|---|---|---|---|---|
+| asking for nothing, the 4 ms sleep | 2,387 | 0 | 1 | 2,386 |
+| asking for nothing, the looper | 42 | 0 | 1 | 41 |
+| five taps, the looper | 43 | 5 | 1 | 37 |
+| `--want-ticks`, the looper | 600 | 0 | 1 | 599 |
+
+`--frame-every 100`: 99 frames drawn, 1.13 ms late on average and 2.06 at most (the looper
+takes whole milliseconds, rounded up, as SDL's wait does). The CLI on `--cli-port`,
+reached through `adb forward`: replies in 1.6 to 2.0 ms on a still window, 9 waits ended
+by a wake. warren through Home and back three times: the surface released and taken each
+time, 60 fps after.
+
+### Not done
+
+- **The CLI's listener needs INTERNET**: an app without it is refused a socket ("cannot
+  listen on port 4100: operation not permitted"). Every game links the CLI through the frame
+  loop; `app_permissions` gives INTERNET only to one that links `net`. The CLI run above
+  packaged ticker with `net` in its deps for the run. Whether a debug or dev package should
+  ask for it is open.
+- **iOS's `HostWindow::wait`** is the same 4 ms sleep, and `wake` does nothing.
+- **TLS** (net slice 5), a live connection from an app, and a device.

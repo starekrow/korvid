@@ -262,8 +262,12 @@ void tell_platform(ANativeActivity* a) {
 void* game_thread(void*) {
     DroidApp& app = g_app;
     app.activity->vm->AttachCurrentThread(&app.env, nullptr);
-    app.looper = ALooper_prepare(0);
-    ALooper_addFd(app.looper, app.wake[0], kLooperWake, ALOOPER_EVENT_INPUT, nullptr, nullptr);
+    // ALLOW_NON_CALLBACKS: the pipe and the input queue are added by ident, with no callback,
+    // which a looper prepared without it refuses (addFd fails, and nothing but a poll's time
+    // ever ended a wait).
+    app.looper = ALooper_prepare(ALOOPER_PREPARE_ALLOW_NON_CALLBACKS);
+    if (ALooper_addFd(app.looper, app.wake[0], kLooperWake, ALOOPER_EVENT_INPUT, nullptr, nullptr) != 1)
+        __android_log_write(ANDROID_LOG_ERROR, "korvid", "the looper refused the wake pipe: waits end only by their time");
 
     // A relative path the engine writes (--screenshot, --profile) lands in the app's
     // external files directory: /sdcard/Android/data/<package>/files, which adb pull reads.
@@ -388,13 +392,21 @@ void take_handoffs() {
 }
 
 // One pass over the looper: waits up to timeout_ms (-1: until something arrives), empties
-// the wake pipe. Input events stay in their queue for drain.
+// the wake pipe. Input events stay in their queue for drain: the queue's fd stays readable
+// till then, so it ends the pass rather than being asked about again.
 void poll_looper(int timeout_ms) {
     int ident;
     while ((ident = ALooper_pollOnce(timeout_ms, nullptr, nullptr, nullptr)) >= 0) {
         if (ident == kLooperWake) {
             char buf[64];
             while (read(g_app.wake[0], buf, sizeof buf) > 0) {}
+        }
+        if (ident == kLooperInput) {
+            // No window to give them to (before open, or with no surface): nobody would
+            // drain them, and the readable queue would end every later poll at once.
+            if (g_app.opened && g_app.window) break;
+            AInputEvent* ev = nullptr;
+            while (g_app.queue && AInputQueue_getEvent(g_app.queue, &ev) >= 0) AInputQueue_finishEvent(g_app.queue, ev, 0);
         }
         timeout_ms = 0;
     }
@@ -780,13 +792,25 @@ void HostWindow::drain(EventBus& bus, Input& input) {
     }
 }
 
-// Not written yet (slice 12 left it open): a wait is the 4 ms poll the loop had. The OS's
-// wait goes here (docs/PRDs/Engine-Slice-12-PRD.md, "Waiting").
+// The game thread's looper is its one wait on the OS: the wake pipe (what the OS's thread
+// posts, a surface or input queue handed over) and the input queue end it, and so does
+// ALooper_wake. It takes nothing off either: the next pump does (an ident's fd is only
+// reported, not read). The looper takes whole milliseconds: rounded up, so a wait does not
+// end just short of its time.
 bool HostWindow::wait(f64 seconds) {
-    if (seconds > 0.0) time_sleep(seconds < 0.004 ? seconds : 0.004);
-    return false;
+    if (seconds <= 0.0 || !g_app.looper) return false;
+    f64 ms = seconds * 1000.0 + 0.999;
+    int r = ALooper_pollOnce(ms >= 2.0e9 ? 2000000000 : (int)ms, nullptr, nullptr, nullptr);
+    return r != ALOOPER_POLL_TIMEOUT && r != ALOOPER_POLL_ERROR;
 }
-void HostWindow::wake() {}
+
+// From any thread (platform_wake: the I/O queue's completions, the net thread, a watched
+// socket): ends the wait under way, or the next to begin. The looper keeps one wake at most
+// till a poll takes it, the pump's own if no wait comes first. It lives as long as the game's
+// thread, which outlives every waiter.
+void HostWindow::wake() {
+    if (g_app.looper) ALooper_wake(g_app.looper);
+}
 
 void HostWindow::on_modal(void (*fn)(void* ctx), void* ctx) {
     modal_fn_  = fn; // never called: nothing on Android holds the game's thread in a loop of its own
