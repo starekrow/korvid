@@ -1,6 +1,6 @@
 # Events Slice 2 — The dispatcher, with no window
 
-Dec 6, 2026 · reviewed Dec 6 (see Decided) · being built (see Status)
+Dec 6, 2026 · reviewed Dec 6 (see Decided) · milestones 1 to 5 built; 6 waits on a question (see Status)
 
 ## Goal and exit criteria
 
@@ -504,4 +504,23 @@ to here.
 `kormake test` on linux-debug, linux-dev and linux-ship; platform, cli, net and http under
 `--sanitize thread`: ok.
 
-Milestone 6 is next.
+**Milestone 6, the watch thread on the dispatcher (EV20): not started, a question first.**
+
+The eventfd is in the epoll the watch thread would poll. Under a window, `platform_wake`
+writes the eventfd as well as calling the waiter's wake, and nothing on the window's path
+reads it: the epoll's descriptor stays readable, the thread fires after every rearm, and
+its `platform_wake` ends SDL's wait at once. A loop that never sleeps. Three ways out, none
+in the PRD:
+
+1. The watch thread drains the eventfd when it is all that fired. That races the loop's
+   own epoll wait when the window's waiter answers -1 (closed): the thread can take the
+   write the loop was waiting for, and the loop sleeps its time out. A lost wake.
+2. The eventfd in an epoll of its own, nested: the dispatcher's epoll holds the handles
+   alone, and the wait with no window is on a second epoll holding the eventfd and the
+   first. The watch thread polls the first only. One more descriptor, no race.
+3. Under a window, `platform_wake` does not write the eventfd, and a waiter that answers -1
+   waits on the event it had (or a second eventfd). Two wake paths again, which is what
+   EV13 took away.
+
+The second is likely right, but it changes milestone 2's shape, so it is the owner's call.
+The windowed `wake-numbers.sh` run before and after is not taken either.
