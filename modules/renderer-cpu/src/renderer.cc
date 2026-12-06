@@ -45,6 +45,7 @@ Renderer* renderer_create(Engine& engine, const RendererDesc& desc) {
     if (owner->renderer) { KV_ERROR(KV_RB_NAME, "a renderer already exists"); return nullptr; }
     Allocator* ga = owner->general;
     Renderer* r = (Renderer*)ga->alloc(ga, sizeof(Renderer), alignof(Renderer));
+    if (!r) { KV_ERROR(KV_RB_NAME, "no memory for the renderer"); return nullptr; }
     *r = Renderer{};
     r->general    = ga;
     r->owner_slot = &owner->renderer;

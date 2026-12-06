@@ -119,6 +119,7 @@ bool rb_shader_entries_from(const char* file, const u8* data, usize size, const 
             continue;
         if (data_off + pe.csize > size) continue;
         u8* blob = (u8*)alloc_in(mem_general(), (usize)pe.size ? (usize)pe.size : 1);
+        if (!blob) { KV_ERROR("d3d12", "shader '%s': no memory for an entry point", file); break; } // fails as one missing
         bool good = false;
         if (pe.method == ZipStored && pe.csize == pe.size) { memcpy(blob, data + data_off, (usize)pe.size); good = true; }
         else if (pe.method == ZipDeflate) {

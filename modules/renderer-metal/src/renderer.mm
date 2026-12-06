@@ -73,6 +73,7 @@ Renderer* renderer_create(Engine& engine, const RendererDesc& desc) {
     if (owner->renderer) { KV_ERROR("metal", "a renderer already exists"); return nullptr; }
     Allocator* ga = owner->general;
     Renderer* r = (Renderer*)ga->alloc(ga, sizeof(Renderer), alignof(Renderer));
+    if (!r) { KV_ERROR("metal", "no memory for the renderer"); return nullptr; }
     *r = Renderer{}; // plain data: Metal objects are plain pointers here (no ARC)
     r->general      = ga;
     r->owner_slot   = &owner->renderer;

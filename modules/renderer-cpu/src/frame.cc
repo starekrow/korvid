@@ -22,6 +22,15 @@ u32* starts_of(Renderer* r) { return (u32*)r->sort_meta.data + kBucketCount; }
 
 f32 lerp(f32 a, f32 b, f32 t) { return a + (b - a) * t; }
 
+// The frame's scratch refused: that piece is skipped, and said the first time only (it
+// would be said every frame).
+bool g_scratch_said = false;
+void scratch_refused(const char* what) {
+    if (g_scratch_said) return;
+    g_scratch_said = true;
+    KV_WARN(KV_RB_NAME, "no scratch memory for %s: skipped while it lasts", what);
+}
+
 // A 64-bit hash of `n` bytes (a tile's draws are compared by theirs). Not core's hash_bytes:
 // it runs on every quad and UI item every frame, is never stored, and is 4x faster (18 ns a
 // CpuQuad against 77).
@@ -102,6 +111,7 @@ void sort_keyed(Renderer* r, u32 b) {
     MemScope scope;
     u64* keyed = arena_push_n<u64>(*scope.arena, n);
     u64* tmp   = arena_push_n<u64>(*scope.arena, n);
+    if (!keyed || !tmp) { scratch_refused("a keyed bucket's sort"); return; } // left in row order
     for (u32 i = 0; i < n; ++i) {
         const GpuSprite& s = sprites_of(r)[rows[i]];
         u32 mode = (s.flags >> kSpriteSortShift) & 3u;
@@ -479,6 +489,11 @@ void rb_sort(Renderer* r, FrameInFlight& f, const PushData& push) {
     starts[kBucketCount] = at; // the visible count, after the starts: the GPU's meta
     MemScope scope;
     u32* cursor = arena_push_n<u32>(*scope.arena, kBucketCount);
+    if (!cursor) { // nothing visible this frame
+        scratch_refused("the sort");
+        memset(totals, 0, sizeof(u32) * (2 * kBucketCount + 1));
+        return;
+    }
     memcpy(cursor, starts, sizeof(u32) * kBucketCount);
     u32* sorted = (u32*)r->tables.sorted.data;
     for (u32 i = 0; i < rows; ++i)
@@ -647,6 +662,7 @@ static void pass_end(Renderer* r) {
     for (u32 i = 0; i < r->bin_counts[tiles]; ++i) r->bin_items.push(0);
     MemScope scope;
     u32* fill = arena_push_n<u32>(*scope.arena, tiles);
+    if (!fill) { scratch_refused("a pass's tiles"); return; } // this pass draws nothing
     memcpy(fill, r->bin_counts.data, sizeof(u32) * tiles);
     for (u32 d : r->draws) {
         i32 x0, y0, x1, y1;
@@ -660,13 +676,16 @@ static void pass_end(Renderer* r) {
     // shader looks: drawn whole.
     u8* skip = nullptr;
     if (r->pass == RcPass::Window && r->tile_cache && !r->post_on) {
+        skip = arena_push_n<u8>(*scope.arena, tiles);
+        if (!skip) scratch_refused("the tile cache"); // drawn whole, as with it off
+    }
+    if (skip) {
         bool same_target = r->hashed_target == r->target && r->hashed_width == r->target_width && r->hashed_height == r->target_height &&
                            r->hashed_pitch == r->target_pitch && r->hashed_rgba == r->target_rgba && r->tile_hash.len == tiles;
         if (!same_target) {
             r->tile_hash.clear();
             for (u32 t = 0; t < tiles; ++t) r->tile_hash.push(0);
         }
-        skip = arena_push_n<u8>(*scope.arena, tiles);
         u64 base = frame_hash_mix(frame_hash_mix(0x2545F4914F6CDD1Dull, (u64)r->clear[0] | (u64)r->clear[1] << 16 | (u64)r->clear[2] << 32), r->quantize8);
         for (u32 t = 0; t < tiles; ++t) {
             u64 h = base;
@@ -691,9 +710,11 @@ static void pass_end(Renderer* r) {
     u32 count = tiles;
     if (skip) {
         todo = arena_push_n<u32>(*scope.arena, tiles);
-        count = 0;
-        for (u32 t = 0; t < tiles; ++t)
-            if (!skip[t]) todo[count++] = t;
+        if (todo) {
+            count = 0;
+            for (u32 t = 0; t < tiles; ++t)
+                if (!skip[t]) todo[count++] = t;
+        } else scratch_refused("the tiles to draw"); // drawn whole: the hashes still hold
     }
     u32 skipped = tiles - count;
     if (r->pass == RcPass::Window) { r->tiles_skipped = skipped; r->tiles_drawn = count; }

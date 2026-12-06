@@ -22,6 +22,7 @@
 // function computes (exposure, the tonemap, premultiplied over what is below), and each debug
 // line likewise (dev and debug builds), so the tile cache and the draw order are the pass's.
 #include "renderer_internal.h"
+#include "korvid/core/atomic.h"
 #include "korvid/core/job.h"
 #include "korvid/core/memory.h"
 #include "korvid/core/profile.h"
@@ -33,6 +34,13 @@
 namespace kv { namespace KV_RB_NS {
 
 namespace {
+
+// The frame's scratch refused: that piece is skipped, and said the first time only (it would
+// be said every frame). The tile jobs say it too, so the flag is taken atomically.
+u32 g_scratch_said = 0;
+void scratch_refused(const char* what) {
+    if (atomic_exchange(&g_scratch_said, 1u, MO_RELAXED) == 0) KV_WARN(KV_RB_NAME, "no scratch memory for %s: skipped while it lasts", what);
+}
 
 // A material as the shading reads it: its maps' textures, samplers, uv sets and transforms.
 struct Cpu3Mat {
@@ -395,6 +403,14 @@ void cull(Cpu3& s, f32 alpha) {
     u32* rank = arena_push_n<u32>(*scope.arena, w.instances.len + 1);
     affine3* m = arena_push_n<affine3>(*scope.arena, w.instances.len + 1);
     sphere3* sph = arena_push_n<sphere3>(*scope.arena, w.instances.len + 1);
+    if (!count || !rank || !m || !sph) { // the view draws nothing this frame
+        scratch_refused("the 3D cull");
+        s.order.clear();
+        s.placed.clear();
+        s.inst_lights.clear();
+        s.opaque_rows = 0;
+        return;
+    }
     memset(count, 0, sizeof(u32) * (groups + 1));
     for (u32 i = 0; i < w.instances.len; ++i) {
         rank[i] = kR3Culled;
@@ -444,6 +460,7 @@ void cull(Cpu3& s, f32 alpha) {
     struct Item { u32 key, b; };
     const u32 total = rw3_blend_items(w), instances = w.blended.len < total ? w.blended.len : total;
     Item* items = arena_push_n<Item>(*scope.arena, total + 1);
+    if (!items) { scratch_refused("the blended sort"); return; } // the opaque alone this frame
     u32 nb = 0;
     const f32 cam[3] = {s.camera.x, s.camera.y, s.camera.z}, fwd[3] = {s.forward.x, s.forward.y, s.forward.z};
     for (u32 b = 0; b < instances; ++b) {
@@ -1081,6 +1098,7 @@ void blend_tile(const Renderer* r, const Cpu3& s, const Cpu3Frame& frame, const 
     MemScope scope;
     f32* samples = arena_push_n<f32>(*scope.arena, (usize)tw * th * ns * 4);
     u8* touched = arena_push_n<u8>(*scope.arena, (usize)tw * th);
+    if (!samples || !touched) { scratch_refused("a tile's blending"); return; } // the opaque alone there
     memset(touched, 0, (usize)tw * th);
     for (u32 n = 0; n < count; ++n) {
         u32 index = items[n];
@@ -1323,6 +1341,7 @@ void raster_world(const Renderer* r, Cpu3& s) {
         out.resize_fill(counts[tiles], 0u);
         MemScope scope;
         u32* fill = arena_push_n<u32>(*scope.arena, tiles + 1);
+        if (!fill) { scratch_refused("the 3D tiles"); out.clear(); counts.clear(); counts.resize_fill(tiles + 1, 0u); return; } // none drawn
         memcpy(fill, counts.data, sizeof(u32) * tiles);
         for (u32 i = first; i < last; ++i) {
             const Cpu3Tri& t = s.tris[i];

@@ -35,6 +35,7 @@ Renderer* renderer_create(Engine& engine, const RendererDesc& desc) {
     }
     Allocator* ga = owner->general;
     Renderer* r = (Renderer*)ga->alloc(ga, sizeof(Renderer), alignof(Renderer));
+    if (!r) { KV_ERROR("d3d12", "no memory for the renderer"); return nullptr; }
     *r = Renderer{};
     r->general      = ga;
     r->owner_slot   = &owner->renderer;

@@ -36,6 +36,7 @@ Renderer* renderer_create(Engine& engine, const RendererDesc& desc) {
     }
     Allocator* ga = owner->general;
     Renderer* r = (Renderer*)ga->alloc(ga, sizeof(Renderer), alignof(Renderer));
+    if (!r) { KV_ERROR("vulkan", "no memory for the renderer"); return nullptr; }
     *r = Renderer{}; // plain data: default member values, no constructor to run
     r->general      = ga;
     r->owner_slot   = &owner->renderer;
