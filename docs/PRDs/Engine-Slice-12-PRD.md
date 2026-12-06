@@ -503,6 +503,7 @@ Left open:
 - **Blackwing's `widgets.kim`** keeps its `def placeholder` until it builds on this slice;
   then it can go.
 - **`krome_set_doc`'s order:** its documents are applied before a frame's sets, whatever
-  order they were made in, though its header says in order (milestone 5).
+  order they were made in, though its header said in order (milestone 5). Settled Dec 6:
+  the header and the module page now say what the code does; the code is unchanged.
 - **For review, 1 to 3** stand as drafted: the heartbeat stays at 0.25 s, a read under way
   keeps the 4 ms poll, and sockets are watched from a thread of the platform's.

@@ -1,6 +1,6 @@
 # Krome Slice 1 — Boxes from Lua
 
-Nov 15, 2026 · @starekrow · draft
+Nov 15, 2026 · @starekrow · built Nov 15 on Linux (see As built)
 
 ## Goal and exit criteria
 

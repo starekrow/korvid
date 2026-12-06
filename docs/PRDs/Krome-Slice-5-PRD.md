@@ -1,6 +1,6 @@
 # Krome Slice 5 — Shapes
 
-Nov 15, 2026 · @starekrow · draft
+Nov 15, 2026 · @starekrow · built Nov 16 on Linux (see [Krome-Master-PRD.md](Krome-Master-PRD.md), slice 5)
 
 ## Goal and exit criteria
 

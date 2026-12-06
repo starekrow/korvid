@@ -155,9 +155,8 @@ applies the blend before the instance's matrix, the normal and tangent by its li
 there are no extra pipelines, only a branch on the instance's flag. A skinned mesh is culled
 by a sphere twice its cooked one, since a pose may reach past the cooked box. The palette is
 a host-visible buffer a frame in flight (`kR3MaxPalette` joint matrices, about 3 MB);
-the skin stream a device table beside the quantized vertices. Vulkan, D3D12 and the CPU
-renderer skin; Metal draws skinned meshes as cooked until its milestone (its shaders neither
-declare nor read the two tables).
+the skin stream a device table beside the quantized vertices. Every backend skins: Vulkan,
+D3D12, Metal and the CPU renderer.
 
 **The color pipeline.** Factors and vertex colors are linear; the base color texture is
 sampled as sRGB (one made `RGBA8_UNORM` is logged by name and read as it is); the world stays
@@ -199,7 +198,7 @@ Header `korvid/render3/render3.h`:
 
 | name | kind | what |
 |---|---|---|
-| `renderer3_supported` | function | whether the drawing backend has its 3D half (Vulkan, D3D12 and the CPU renderer; Metal draws slice 1 and takes slices 2 and 4 in its milestones) |
+| `renderer3_supported` | function | whether the drawing backend has its 3D half (every one: Vulkan, D3D12, Metal and the CPU renderer) |
 | `renderer3_mesh_create`, `renderer3_mesh_destroy`, `renderer3_mesh_bounds` | functions | meshes; destruction deferred past the frames in flight |
 | `renderer3_material_create`, `renderer3_material_set`, `renderer3_material_destroy`, `renderer3_default_material` | functions | materials, unlit or lit; row 0 the default |
 | `renderer3_apply`, `renderer3_instance_count` | functions | instances by `Mesh3Delta` |
@@ -252,8 +251,8 @@ What the module registers with the engine: nothing but its startup. Its shaders 
 - **A blended surface in another's plane** z-fights as any surface does, and the GPU and the
   CPU renderer settle a tie of depths differently: keep decals off their surface (or wait for
   slice 5's decals).
-- **D3D12 and Metal draw `Blend` as a mask at 0.5**, said once by name, until their
-  milestones of slice 5.
+- **D3D12 draws `Blend` as a mask at 0.5**, said once by name, until its milestone of
+  slice 5.
 - **At most 65,536 blended items a view** (`kR3MaxBlended`): the blended instances first, then
   the particles' items; past it the last by slot are not drawn, logged. At most 262,144
   particles and 4,096 runs a frame.
@@ -273,8 +272,8 @@ What the module registers with the engine: nothing but its startup. Its shaders 
   about four times one on the GPU. A view that sees few things costs its cull and its share
   of the passes' setup (a minimap of the same scene does not: mask what it need not draw).
 - **One MSAA setting for every view**, the first view's `samples`.
-- **D3D12 and Metal draw the first view alone**, over the whole window, until their
-  milestones of 3D slice 5.
+- **D3D12 draws the first view alone**, over the whole window, until its milestone of 3D
+  slice 5.
 - **Changing `samples` makes the world's pipelines and targets again** on the next frame
   (logged); it is a setting, not a per-frame choice.
 

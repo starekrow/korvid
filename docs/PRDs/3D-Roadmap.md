@@ -425,7 +425,7 @@ Each slice is done on Vulkan and the CPU renderer; D3D12 and Metal follow inside
 or as their own milestone, as Krome's slices did. Since Metal took slice 1 with few
 surprises, the next slice starts on Linux when one closes there, and the ports catch up.
 
-1. **Space** ([3D-Slice-1-PRD.md](3D-Slice-1-PRD.md)). The math; `Transform3` and
+1. **Space** ([3D-Slice-1-PRD.md](3D-Slice-1-PRD.md); built on Linux, D3D12 and Metal). The math; `Transform3` and
    parenting; cameras and one view; depth; the world target, the world layer, tonemap and
    encode; unlit meshes made in code; debug drawing and the free camera; the CPU
    renderer's quality setting; the perceptual measure in the gate; how 3D stays out of a

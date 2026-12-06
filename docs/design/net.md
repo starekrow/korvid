@@ -551,8 +551,9 @@ reason it must go through events rather than reading a connection from a sim sys
    Unicode's test file. All five OSes; no new dependency.
 2. **The net thread on the I/O queue** (platform, net): a provider seam and streams on
    `IoQueue`, the net thread, `Inline` for tests, connect by name with the race,
-   listeners, splice, the scripted peer, `/net`. The CLI's TCP transport moves onto it
-   within agreed numbers, then `asset_live` and goldberg.
+   listeners, splice, the scripted peer, `/net`. The CLI's TCP transport was to move
+   onto it within agreed numbers, then `asset_live` and goldberg; the numbers were missed,
+   and they stay on `NetSocket` (Dec 6, below).
 3. **TLS** on Linux and Windows, client and server, trust options, pins, mutual TLS.
 4. **HTTP**: the client, sinks, the pool, redirects, encodings, resume, proxies.
 5. **TLS on Apple and Android**, as a catch-up slice of its own; each is a different
@@ -560,11 +561,12 @@ reason it must go through events rather than reading a connection from a sim sys
 6. **Reachability**, then WebSocket.
 7. **Local sockets** (platform, net): `local` on `net_connect` and `net_listen`, `Name`
    and `Native`, the lock and the stale file, the peer's user checked, the blocking twin,
-   the scripted peer over one; a sockit2m scenario against loopback TCP. Then the CLI and
-   goldberg offered over it. `AF_UNIX` on all five OSes. Numbered as written, not as
-   built: it needs only slice 2, so it can go before TLS, and its Windows half goes with
-   or after the Windows catch-up. Named pipes are not in it; they are a piece of their
-   own on Windows when a peer needs one.
+   the scripted peer over one; a sockit2m scenario against loopback TCP. The CLI and
+   goldberg stay on `NetSocket` (Dec 6), so offering them over a local socket is their own
+   work on the platform's Unix-domain sockets, not this slice's. `AF_UNIX` on all five
+   OSes. Numbered as written, not as built: it needs only slice 2, so it can go before
+   TLS, and its Windows half goes with or after the Windows catch-up. Named pipes are not
+   in it; they are a piece of their own on Windows when a peer needs one.
 
 ## Decided
 
@@ -593,6 +595,7 @@ Dec 2, 2026, by the owner, on the first read.
   `asset_live` and goldberg hold polled sockets too and follow the CLI. The D-Bus
   client does not: it has a thread of its own and an exact wait already (KR49), and is
   the reason `NetSocket` stays public.
+  (Not so: the number came in at 71.8 KB against 40 KB, and the CLI stays. Dec 6, below.)
 - **The tables are the program's choice** (the same day, at the review of
   [Net Slice 1](../PRDs/Net-Slice-1-PRD.md)): none, a small exact list, or the full
   tables. Where this record says `idna`'s tables above, read "whichever the program
@@ -627,9 +630,18 @@ Dec 4, 2026, at the review of [Net Slice 3](../PRDs/Net-Slice-3-PRD.md#decided):
 - **Test certificates** are made with the `openssl` command for now; an engine tool that
   makes roots and peer certificates replaces it later.
 
+Dec 6, 2026, by the owner, on Net Slice 2's numbers:
+
+- **The CLI and `asset_live` stay on `NetSocket`**, and goldberg with them, since it was
+  to follow the CLI. On the queue, `hello` ship grew 71.8 KB against the 40 KB agreed
+  ([Net Slice 2](../PRDs/Net-Slice-2-PRD.md#decided), Decided 12). A program with a CLI
+  links no `net`, no net thread and no `idna`. The CLI's sessions in `/net`, or the CLI
+  behind TLS, is work in `cli` if it is wanted; it listens on both families already.
+
 ## Open questions
 
 None of the first draft's are left. What the slices will raise goes here.
 
 - **Does the CLI's default become a local socket**, with `--cli-port` for another
-  machine? Slice 7 offers it; the default is a question for that slice's review.
+  machine? Since the CLI stays on `NetSocket` (Dec 6), it would be on the platform's
+  Unix-domain sockets, not slice 7's; the default is a question for when that is built.

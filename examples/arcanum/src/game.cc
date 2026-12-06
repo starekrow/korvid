@@ -444,7 +444,7 @@ void talk(TickContext& ctx, Game& g, Handle npc) {
 
 // The save's format, written as "version". 1: ktables named "example_arcanum.*" and the game
 // "example_arcanum", from when the module was named so. 2: the module is "arcanum", and so
-// are its ktables and the game.
+// are its ktables and the game. 3: the ktables are kept under "ktables", not "kinds".
 constexpr i64 kSaveVersion = 3;
 
 // An older save brought up to kSaveVersion in place, or false when it cannot be. Version 2

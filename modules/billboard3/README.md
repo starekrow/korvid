@@ -88,8 +88,8 @@ What the module registers with the engine: component `Billboard3`; system `billb
   not have.
 - **The tint is linear**, as 3D colors are, where a 2D sprite's multiplies the output's encoded
   color: a mid-grey tint darkens a billboard less than the same sprite in 2D.
-- **D3D12 and Metal** turn billboards but draw them without their uv rect, tint or pivot until
-  3D slice 5's milestones 7 and 8.
+- **D3D12** turns billboards but draws them without their uv rect, tint or pivot until 3D
+  slice 5's milestone 7.
 
 ## Not in this module
 

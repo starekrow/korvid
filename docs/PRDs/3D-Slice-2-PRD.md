@@ -1,6 +1,6 @@
 # 3D Slice 2 — Models
 
-Dec 2, 2026 · @starekrow · draft
+Dec 2, 2026 · @starekrow · done on Linux, on Windows with D3D12 and on macOS with Metal, Dec 5 (see Status)
 
 ## Goal and exit criteria
 

@@ -151,9 +151,10 @@ the square root before the polynomial), and pi times a comparison in place of a 
   `sinf` on 1 in 100), but not all: its `tanf`, `atanf`, `asinf` and `acosf` matched the
   correctly rounded result on all of 4M inputs and are faster still. Larger tables (log's
   cells, atan's sectors) are the obvious next step.
-- **Other platforms, run.** The functions are written for cl, gcc and clang on x86-64 and
-  ARM64, but only Linux has run them here. The tests' hashes are the proof: they must pass
-  on Windows and macOS as they do on Linux.
+- **This check, on other platforms.** The functions are written for cl, gcc and clang on
+  x86-64 and ARM64, and `math_tests`' golden hashes pass off Linux too (on Android in engine
+  slice 8, the third C library they had run on; arcfire's replays match on all five
+  platforms). This directory's exhaustive check and its bench have run only on Linux.
 - **The f64 functions are not correctly rounded**, only within an ulp or a few (see
   above). Only the vendored decoders use them.
 - **Outside this module:** the GPU's math (shaders), printf and strtod (exact on all three

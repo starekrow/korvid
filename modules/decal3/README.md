@@ -94,7 +94,7 @@ system `decal3.draw` (Frame, main thread; reads `*[Decal3].Transform3`, `*[Decal
   decals. The normal is taken toward the pixel's nearer neighbour each way, so an edge's pixel
   keeps its own surface's.
 - **Without a stencil** (a device with no D32F and S8 depth, said once), every mesh takes decals.
-- **D3D12 and Metal** draw no decals until 3D slice 5's milestones 7 and 8.
+- **D3D12** draws no decals until 3D slice 5's milestone 7.
 
 ## Not in this module
 

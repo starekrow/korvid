@@ -1,6 +1,6 @@
 # 3D Slice 5 — Effects
 
-Dec 4, 2026 · @starekrow · draft
+Dec 4, 2026 · @starekrow · closed on Linux and Metal Dec 5; D3D12 to come, milestone 7 (see Open)
 
 ## Goal and exit criteria
 

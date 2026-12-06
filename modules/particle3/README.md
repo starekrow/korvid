@@ -166,7 +166,7 @@ What the module registers with the engine: component `Effect3` (cosmetic); syste
   own, `ring_segments + 1` of the frame's particles.
 - **The CPU renderer draws particles**, a sample at a time over the opaque, and pays for them: a
   screenful of overlapping smoke is most of its frame.
-- **D3D12 and Metal** draw no particles until 3D slice 5's milestones 7 and 8.
+- **D3D12** draws no particles until 3D slice 5's milestone 7.
 
 ## Not in this module
 

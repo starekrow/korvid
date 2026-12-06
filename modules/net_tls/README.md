@@ -3,10 +3,10 @@
 TLS for [net](../net/README.md)'s connections: the OS's own, behind the queue's stream, so
 a holder reads and writes plaintext exactly as on a plain connection. OpenSSL 3 on Linux,
 found with `dlopen` at the first TLS connection and never linked; SChannel on Windows.
-Planned in [Net Slice 3](../../docs/PRDs/Net-Slice-3-PRD.md). **Built on Linux**: the
-system's roots, a caller's own or both, pins, a client's and a listener's identity, a
-listener that requires one, ALPN, and every check named when it fails. Windows (SChannel)
-is milestone 6; on any other OS a request with `tls` fails `Err::NoTls`.
+Planned in [Net Slice 3](../../docs/PRDs/Net-Slice-3-PRD.md). **Built on Linux and
+Windows**: the system's roots, a caller's own or both, pins, a client's and a listener's
+identity, a listener that requires one, ALPN, and every check named when it fails. On any
+other OS a request with `tls` fails `Err::NoTls`.
 
 ## How it works
 
@@ -20,6 +20,18 @@ never touches the socket. Neither BIO is filled past about a record, so the stre
 limits hold. The system's roots are OpenSSL's own paths (or `SSL_CERT_FILE` and
 `SSL_CERT_DIR`); where those are not there, the bundle the distribution keeps
 (`/etc/ssl/certs/ca-certificates.crt` and four others), said once in the log.
+
+**Windows: SChannel.** The same filter over SSPI (`src/windows/schannel.cc`): SChannel
+decrypts a record in place, fed net's ciphertext through buffers, and never sees the
+socket. secur32, crypt32 and ncrypt are delay-loaded, so a program that makes no TLS
+context does not load them. The engine checks the peer itself, as soon as SChannel has its
+certificate: the chain by `CertGetCertificateChain` (an engine whose only roots are the
+caller's for `Only`), the name by the SSL chain policy. A PKCS#12 identity's key is
+imported to the user's CNG store and deleted when the context is freed, since SChannel
+cannot use a key that is not stored; a process killed in between leaves it there. A
+listener sends its leaf alone unless the intermediates are in the machine's stores, so
+give a chain's intermediates in `roots`. TLS 1.3 on Windows 11; Windows 10 stops at 1.2
+(`KV_NET_TLS13=0` takes that path on 11, to test it).
 
 `net` holds the seam: `NetTls` on a connect or a listen, a copy of it made at the request,
 the handshake as a state of the connection, and a filter between the socket and the
@@ -130,13 +142,15 @@ Everything a caller names (`NetTls`, `NetTrust`, `NetIdentity`) is in
 ## Not in this module
 
 - **The connection, the handshake's place in it, the copy of `NetTls`**: `net`.
-- **HTTP**: net slice 4.
+- **HTTP**: [http](../http/README.md), which names this module for `https`.
 - **TLS on macOS, iOS and Android**: net slice 5.
 
 ## Seen in
 
-Nothing yet: no example asks for TLS. The module's tests talk to OpenSSL's own tools by hand
-(`KV_TLS_SERVER=port`, `KV_TLS_LISTEN=port`) and to `example.com` (`KV_NET_LIVE=1`).
+[sockit2m](../../examples/sockit2m/README.md): its `tls` scenarios, bulk, splice and
+handshakes a second. [http](../http/README.md)'s tests, for `https`. The module's tests talk
+to OpenSSL's own tools by hand (`KV_TLS_SERVER=port`, `KV_TLS_LISTEN=port`) and to
+`example.com` (`KV_NET_LIVE=1`).
 
 ## See also
 

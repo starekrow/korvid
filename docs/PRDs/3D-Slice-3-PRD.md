@@ -1,6 +1,6 @@
 # 3D Slice 3 — World
 
-Dec 3, 2026 · @starekrow · draft
+Dec 3, 2026 · @starekrow · built on Linux; Windows Dec 4, macOS Dec 5 (see Open)
 
 ## Goal and exit criteria
 

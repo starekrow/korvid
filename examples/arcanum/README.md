@@ -49,11 +49,12 @@ the disk's speed never reaches the state. `--screenshot FILE --screenshot-tick N
 a moment of it.
 
 The save is `~/.local/share/korvid/arcanum/save.json` (the demo's is `save-demo.json`,
-so a scripted run never overwrites a game). It carries a `version`, which is 2 since the
-module lost its `example_` prefix and its ktables were renamed with it. A save from a newer
-version is refused, and so is an older one unless `upgrade_save` (src/game.cc) can bring
-it up. For now that is a stub that brings up nothing, so version 1 saves say "The save is
-from an older version".
+so a scripted run never overwrites a game). It carries a `version`, which is 3 since its
+ktables are kept under `ktables`, not `kinds`. A save from a newer version is refused, and
+so is an older one unless `upgrade_save` (src/game.cc) can bring it up: a version 2 save is
+upgraded in place (its `kinds` renamed). A version 1 save names ktables from when the
+module was `example_arcanum`, which are not there any more, so it says "The save is from an
+older version".
 
 ## How it is built
 

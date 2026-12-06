@@ -211,7 +211,9 @@ reads it (`"Saved {saves} times"`), sets every binding on it, and rebuilds every
 applied by the pump in the next frame's Frame cycle and asks for that frame, so a window
 that draws only when asked shows it, once. A string of any length arrives whole: past the
 event's `KROME_SET_TEXT` bytes Krome keeps it beside the event (kind 3), still in order with
-the other sets; a text that reads it shows all of it.
+the other sets; a text that reads it shows all of it. A frame's `krome_set_doc` documents
+are applied first, in their own order, then its `krome_set` values in theirs: a document and
+a set of the same key in one frame leave the set's value, whichever was made first.
 
 **Events.** A press goes to the nearest node with an event, a binding or a `hit`, captured
 until the release; a release over it flips its binding, runs the screen's handler

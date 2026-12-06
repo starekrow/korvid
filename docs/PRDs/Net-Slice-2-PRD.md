@@ -1,6 +1,6 @@
 # Net Slice 2 — The net thread, on the I/O queue
 
-Dec 3, 2026 · reviewed Dec 3 (see Decided) · milestones 1 to 6 built on Linux; milestone 7 back to review (Decided 8's numbers)
+Dec 3, 2026 · reviewed Dec 3 (see Decided) · milestones 1 to 6 built on Linux; milestones 7 and 8 not built: the CLI and `asset_live` stay on `NetSocket` (Decided 12, Dec 6)
 
 ## Goal and exit criteria
 
@@ -15,7 +15,8 @@ accepts, every send and receive.
 A program asks for a connection by name and gets a completion on the list it already
 reaps for files; the completion has a stream. It listens, and each connection arrives the
 same way. Then the three things in the engine that poll a socket from a tick today (the
-CLI, `asset_live`, goldberg) move onto it, with the cost of that measured first.
+CLI, `asset_live`, goldberg) move onto it, with the cost of that measured first. (They
+did not: the cost was measured and they stay on `NetSocket`, Decided 12.)
 
 No TLS and no HTTP: slices 3 and 4, both written on this. No external dependency.
 [Net Slice 1](Net-Slice-1-PRD.md) is what this stands on.
@@ -48,6 +49,7 @@ It is done when:
 - `ls /net` lists connections, listeners and requests (N21).
 - The cost of `cli` depending on `net` is in Status (W3); and, within the numbers
   agreed (Decided 8), the CLI, then `asset_live` and goldberg, are on the queue (W3, W4).
+  The first half met; the second withdrawn by Decided 12.
 - sockit2m has the stream scenarios, and its README their numbers (W5).
 
 ## What the code has
@@ -485,8 +487,8 @@ calls do not move: they are why `NetSocket` stays public.
 | N21 | `/net`; counters | P1 |
 | N19 | `splice` | P1 |
 | N22 | A stream as an `Alertable` source | P1 |
-| W3 | The CLI's cost on the queue measured; then, within Decided 8's numbers, the CLI on it with every test passing | P0, P1 |
-| W4 | asset_live and goldberg on the queue | P2 |
+| W3 | The CLI's cost on the queue measured; then, within Decided 8's numbers, the CLI on it with every test passing (the move withdrawn: Decided 12) | P0, P1 |
+| W4 | asset_live and goldberg on the queue (withdrawn: Decided 12) | P2 |
 | W5 | sockit2m's stream scenarios and their numbers | P1 |
 | W1 | Every game's demo hashes and render-gate's pictures as they were | P0 |
 | R14 | Module pages and quick references change with their headers (platform's, cli's; a new page for `net`); `docs/tasks.md` gains its lines; `docs/design/net.md` is brought in line with Decided below; `tools/doccheck.sh` reports nothing new | P0 |
@@ -504,8 +506,8 @@ calls do not move: they are why `NetSocket` stays public.
 5. **Listeners, splice, alerts** (N18, N19, N22); then the soak, which wants all of it.
 6. **Visible and measured** (N21, W5, M1, W3's table). The numbers decide milestone 7
    (Decided 8): within them, go on; outside, **stop for review**.
-7. **The CLI moves** (W3).
-8. **asset_live and goldberg move** (W4).
+7. **The CLI moves** (W3). Not built: Decided 12.
+8. **asset_live and goldberg move** (W4). Not built: Decided 12.
 
 **Verification.** `kormake test` on linux-debug, linux-dev and linux-ship after every
 milestone, every suite (`ninja -k 0`). `platform`, `net` and `cli` under `--sanitize
@@ -553,6 +555,18 @@ Dec 3, 2026, at review. The first three in the first pass, the rest in the secon
     `owner_gone`. An owner that drains is going away.
 11. **A Windows catch-up comes before slice 3.** After this slice two slices of Win32
     code are written and never compiled, and SChannel cannot be written blind.
+
+Dec 6, 2026, by the owner, on milestone 6's numbers:
+
+12. **The CLI and `asset_live` stay on `NetSocket`.** The lighter weight wins: on the
+    queue, `hello` ship grew 71,818 bytes against Decided 8's 40 KB, even with the
+    scripted peer out of the library, and a line's round trip within one program took two
+    ticks. Milestones 7 and 8 are not built, and the `cli-on-net` branch is not merged.
+    goldberg's move was to follow the CLI's (W4: "only if it moved"), so goldberg stays
+    polled too. What the move would have bought goes with it: the CLI's sessions in
+    `/net`, and a devkit's CLI behind TLS with nothing new in `cli`. Either, if wanted, is
+    now work in `cli` on its own socket. (IPv6 is not lost: `NetListener` has listened on
+    both families since Net Slice 1.)
 
 ## Status
 
@@ -832,14 +846,13 @@ The numbers send milestone 7 back to review.**
   2.6 KB, lookups 2.4 KB, splice 1.9 KB. The parent itself is 15 KB larger than the PRD's
   1,454,109: what milestones 1 and 2 added to `platform` (the provider seam, streams,
   `net_lookup_start`), which every program links.
-- **So milestone 7 does not go ahead**: the ship build grows by about twice what was
-  agreed, and the sockit2m round trip is two ticks. What could change the first: the peer
-  out of the library (a module of its own, or test sources), the CLI's `net` without
-  lookups, connect, race and splice (it only listens), or a dead-code pass in ship builds:
-  kormake does none today (no `-ffunction-sections` or `--gc-sections` in linux-ship's
-  `build.ninja`), and with a module built as one unity object, whatever is linked of it
-  is all of it. Back to review with
-  this table.
+- **So milestone 7 does not go ahead** (and, from Decided 12, will not): the ship build
+  grows by about twice what was agreed, and the sockit2m round trip is two ticks. What
+  could change the first: the peer out of the library (a module of its own, or test
+  sources), the CLI's `net` without lookups, connect, race and splice (it only listens),
+  or a dead-code pass in ship builds: kormake does none today (no `-ffunction-sections` or
+  `--gc-sections` in linux-ship's `build.ninja`), and with a module built as one unity
+  object, whatever is linked of it is all of it. Back to review with this table.
 - Verified: every suite on linux-debug, linux-dev and linux-ship; `--no-unity` in all three;
   `net_tests` and `platform_tests` clean under both sanitizers; sockit2m builds in all
   three and its debug `--quick` run is clean.

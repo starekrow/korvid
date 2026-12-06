@@ -1,6 +1,6 @@
 # 3D Slice 4 — Skins
 
-Dec 3, 2026 · @starekrow · draft
+Dec 3, 2026 · @starekrow · closed on Linux, D3D12 and Windows Dec 4; Metal and macOS Dec 5 (see Open)
 
 ## Goal and exit criteria
 

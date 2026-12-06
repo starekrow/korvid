@@ -167,7 +167,8 @@ the end of the cold cook (logged; nothing lost).
   Embedding wants a generated-source feature in kormake.
 - **Polling and `settle`.** A walk every 250 ms cannot tell a quiet file from one it has
   not looked at, so held files wait at least 300 ms on the polling watcher whatever the
-  converter's `settle` says. macOS has only that watcher today.
+  converter's `settle` says. Every desktop OS has a native watcher now (macOS's is FSEvents,
+  `fs_watch_macos.cc`); only the phones poll, and goldberg does not run there.
 - **A converter must write everything, every run.** A file it did not write this time is
   taken as left over from last time. A script that skips unchanged outputs loses them.
 - **Failure does not spread downstream.** A failed step leaves what was cooked from its

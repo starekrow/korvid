@@ -105,8 +105,10 @@ void krome_set(Engine& e, Name screen, const char* key, f64 value);
 void krome_set(Engine& e, Name screen, const char* key, const char* value);
 void krome_set_bool(Engine& e, Name screen, const char* key, bool value);
 // A list or a table from C++: a KBOR document (JsonBuilder and kbor_write make one), set
-// as the Lua value it decodes to by the pump, in order with the others. An each over the
-// key is built again.
+// as the Lua value it decodes to by the pump. A frame's documents are applied in the order
+// they were set, and all of them before that frame's krome_set calls, whenever those were
+// made: a document and a set of the same key in one frame leave the set's value. An each
+// over the key is built again.
 void krome_set_doc(Engine& e, Name screen, const char* key, const void* kbor, usize size);
 
 // Fires the node with this id as a press would: its Lua handler, then KromeEvent. False when

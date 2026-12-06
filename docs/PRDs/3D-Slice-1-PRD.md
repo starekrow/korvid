@@ -1,6 +1,6 @@
 # 3D Slice 1 — Space
 
-Dec 2, 2026 · @starekrow · draft
+Dec 2, 2026 · @starekrow · built on Linux; milestone 5 on D3D12 and Metal (see Status)
 
 ## Goal and exit criteria
 
