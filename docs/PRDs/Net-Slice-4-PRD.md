@@ -285,7 +285,7 @@ marked or not.
 | `HttpBody::memory(span)` | copied at the call; `Content-Length` | yes |
 | `HttpBody::lent(span)` | not copied: the caller keeps it until the completion | yes |
 | `HttpBody::file(path)` | read on the file thread; `Content-Length` from its size at open, and a file that changes size under the send fails the request | yes |
-| `HttpBody::conn(stream)` | the stream read to its end; chunked | no |
+| `HttpBody::conn(stream)` | the stream read to its end, lent to the request ([Decided 15](#decided)); chunked | no |
 | `HttpBody::pieces()` | what the owner gives with `http_send(q, h, data, size)`, bounded as a stream's write is, ended with `http_send_end`; chunked, or `Content-Length` when `size` is said | no |
 
 **Sinks** (H7):
@@ -295,7 +295,7 @@ marked or not.
 | `HttpSink::memory(max_bytes = 16 MB)` | into `alloc` | `bytes`, NUL-ended as a file's |
 | `HttpSink::file(path, resume = true, sync = true)` | beside the path, renamed when whole ([Downloads](#downloads-h12-h13)) | the size and the SHA-256, in the result |
 | `HttpSink::chunks(limit = 256 KiB)` | a bounded queue the owner drains: `http_read(q, h, buf, cap)`, as a stream's `read` | the count |
-| `HttpSink::conn(stream)` | another stream's outbound queue, at its pace | the count |
+| `HttpSink::conn(stream)` | another stream's outbound queue, at its pace, lent to the request ([Decided 15](#decided)) | the count |
 | `HttpSink::discard()` | nowhere: counted and hashed | the count |
 
 `max_bytes` is on every sink (none unless said, but for `memory`). A consumer that is
@@ -835,7 +835,8 @@ Ship sizes with them: `http`, what the seam adds to `net`, what the window adds 
 3. **The pool and redirects** (H9, H10, H6).
 4. **Sinks, bodies and files** (H7, H8, H12, H15's rest): the file thread, landing, the
    hash, `Expect`, coded bodies end to end.
-5. **Resume and upgrade** (H13, H19).
+5. **Resume and upgrade** (H13, H19), and the lent stream of Decided 15 first: the
+   stream's wake in `platform`, `conn` held on the thread, the pump's copy gone.
 6. **Proxies** (H16).
 7. **Visible and measured** (H17, H18, W9, M1, W10): `/net/http`, `--net-log`, sockit2m,
    the sizes, the soak's ten minutes under each sanitizer. **The `http beside` number
@@ -899,6 +900,30 @@ else there was; 9 was changed at the review.
 13. **The upgrade's hand-over is here**, so that WebSocket in slice 6 is framing alone.
 14. **Six a host and 24 in all**, with `net`'s `max_conns` at 64: a program that wants
     more says so at attach.
+15. **A `conn` body's or sink's stream is lent to the request, and held on the net
+    thread.** Dec 5, by the owner, after milestone 4, which copied them at the main
+    thread's pump: a copy and a main-queue turn a piece, so a relay ran at a queue a frame
+    and stalled with the tick. Seen from the API, the rules are a splice's:
+    - The caller's `read` (for a body) or `write` (for a sink) says 0 or false until the
+      completion; `stream_info` still answers. A stream lent already or in a splice is
+      refused at the call.
+    - The caller's `close` cancels the request (`Cancelled`), as it ends a splice: the
+      handle goes at once, the stream at the guest's next pass.
+    - At the completion the stream is the caller's again. A body's has been read to its
+      end; a sink's is shut after the body, unless the request says not to (a splice's
+      `shut_after`). The count moved is in the completion.
+    - Any stream may be lent, whatever its backend: the holder's side is the same rings,
+      reached by pointer (`io_stream_hold_*`), and one thread holds it at a time.
+
+    **The stream's wake.** A backend that fills `in` or empties `out` wakes the queue's
+    holder, the main thread. `platform` gains a wake on the stream itself, which a lend
+    sets to `net_guest_wake` and the return clears; a backend calls it in place of the
+    queue's while it is set. A `net` stream needs none (the thread serves it), any other
+    does. Instead of: the provider's pump looking at lent streams on the queue's wake and
+    waking the guest, which needs nothing in `platform` and keeps a main-queue turn for
+    every stream not `net`'s. Cost: a field and a call in `platform`'s stream, and the
+    order of the lend against the backend's wake to get right. Gone with it: the pump's
+    copy (`http_move_conns`) and the completions held for a sink's last bytes.
 
 ## Open questions
 
@@ -1143,11 +1168,10 @@ H15's `http_get_now`): built on Linux, Dec 5.**
   checks by reading one byte past the size. A full disk (`Err::NoSpace` at `Sink`). The
   counting allocator's bound with the file thread's blocks: they are the queue's, 1 MiB
   at most, not an exchange's.
-- **Owner's call**: a `conn` sink or body is a stream on the main queue, and the guest
-  cannot reach it from the net thread. The provider's pump copies between the two on the
-  main thread, as the `chunks` and `pieces` streams are read and written there. That
-  costs a copy and a main-queue turn per piece; the other way is a stream the net thread
-  owns, which the PRD does not settle.
+- **`conn` sinks and bodies** are copied by the provider's pump on the main thread, as
+  the `chunks` and `pieces` streams are read and written there: a copy and a main-queue
+  turn a piece. The owner chose the other way after this milestone, the stream lent and
+  held on the net thread (Decided 15), for milestone 5.
 - **Verified**: every suite on linux-debug, linux-dev and linux-ship; `http`, `net`,
   `net_tls`, `inflate`, `platform` and `core` under `address,undefined` and `thread`;
   `--no-unity` on all three, with `http`, `net` and `platform` run there. At dev,
