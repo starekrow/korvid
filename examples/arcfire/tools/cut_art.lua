@@ -1,6 +1,6 @@
 -- Cuts arcfire's boss, enemy and effect art out of the CC0 packs. Run from anywhere:
 --
---     kormake run examples/arcfire/tools/cut_art.lua ~/code/asset-packs
+--     kormake exec examples/arcfire/tools/cut_art.lua ~/code/asset-packs
 --
 -- The argument is the directory that holds the packs as received (assets/CREDITS.md names
 -- each pack and its authors). Writes assets/generated/ (the bosses' hulls and parts, the
@@ -151,7 +151,7 @@ end
 -- ---- the bosses ---------------------------------------------------------------------------
 
 local packs = arg[1]
-if not packs or arg[2] then error("usage: kormake run examples/arcfire/tools/cut_art.lua <asset-packs directory>", 0) end
+if not packs or arg[2] then error("usage: kormake exec examples/arcfire/tools/cut_art.lua <asset-packs directory>", 0) end
 packs = packs:gsub("^~", os.getenv("HOME") or os.getenv("USERPROFILE") or "~")
 local gen, made = HERE .. "/generated", HERE .. "/made"
 

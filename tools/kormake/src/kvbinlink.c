@@ -1025,7 +1025,7 @@ int main(int argc, char** argv) {
     debug("running %s%s%s", row->exe, row->script[0] ? " run " : "", row->script);
     args[0] = row->exe;
     if (row->script[0]) {
-        /* A script command: kvscript run SCRIPT ARGS, as `kormake run` runs it. */
+        /* A script command: kvscript run SCRIPT ARGS, as `kormake exec` runs it. */
         char** sargv = (char**)calloc((size_t)nargs + 3, sizeof(char*));
         sargv[0] = row->exe;
         sargv[1] = (char*)"run";

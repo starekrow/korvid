@@ -114,6 +114,20 @@ run check cross-dev
 run graph cross-dev
 run graph --why base cross-dev
 run build extra host-dev
+# run: the game or app the directory means, or the one named; never a library, another
+# platform's program, or one of several (each refused before anything is built).
+run run
+run run base
+run run tool.lua
+run test -- x
+run exec
+cwd=$root/modules/base
+run run
+cwd=$root/modules/game
+run run cross-dev
+cwd=$root/modules
+run run
+cwd=$root
 # A root's package that is not there: a problem check reports, graph marks and gen stops on.
 run KORMAKE_PKG_DIR=nowhere check host-dev
 run KORMAKE_PKG_DIR=nowhere graph host-dev
@@ -239,6 +253,15 @@ if [ "$host" != windows ]; then
   shim packer --diagnose-tool-lookup
   cwd=$root/samples/demo shim stamp --diagnose-tool-lookup
   shim kormake --diagnose-tool-lookup
+  # run: the game built (the fake Ninja's words), then run with the words after --, from
+  # the directory kormake ran in; its status is kormake's. In dev without a config.
+  stub "$root/build/$host-dev/bin/game" "the fixture's game" 3
+  stub "$root/build/$host-ship/bin/game" "the fixture's ship game"
+  cwd=$root/modules/game
+  run run -- one "two words"
+  run run ship --no-unity -- --demo
+  cwd=$root
+  run run game
   shim "$lt/home/kvbinlink" nosuch
   shim "$lt/home/kvbinlink" packer x
   # Outside any tree: the next program of the name on PATH, or nothing.
@@ -269,6 +292,8 @@ if [ "$host" != windows ]; then
   run $fake link tools mkatlas
   shim mkatlas --out atlas
   shim mkatlas --diagnose-tool-lookup
+  # exec: the same kvscript, built for the host, given the script and every word after it.
+  run $fake exec scripts/mkatlas.lua --out "an atlas" dev
   # Out of tree, a default: the project's packer, until it is cleared.
   run $fake link default packer
   run $fake link default nosuch

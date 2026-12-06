@@ -5,9 +5,9 @@ tools that make a game's assets: cut sprites from a sheet, fit and composite the
 a few letters, read a zip of a pack, write PNGs. Before it they were Python scripts that
 needed Python and Pillow; now they need nothing the engine does not build. It is an engine tool, as
 `kpack` and `kvimagetool` are (see `modules/tool`): built for the host, its one command
-`kvscript run`, which `kormake run` builds and calls.
+`kvscript run`, which `kormake exec` builds and calls.
 
-    kormake run examples/arcfire/tools/cut_art.lua ~/code/asset-packs
+    kormake exec examples/arcfire/tools/cut_art.lua ~/code/asset-packs
     kvscript run SCRIPT.lua [ARGS...]           # the same, once it is built
 
 The script gets `arg` (arg[0] the script, then its arguments, which also come as `...`)

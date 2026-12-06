@@ -2,7 +2,7 @@
 -- here: cuts from the packs and plain shapes. The bosses, the egg, the clouds, the beam and
 -- the items come from the newer packs through tools/cut_art.lua. Run from anywhere:
 --
---     kormake run examples/arcfire/tools/make_art.lua ~/code/asset-packs/arcfire
+--     kormake exec examples/arcfire/tools/make_art.lua ~/code/asset-packs/arcfire
 --
 -- The argument is the directory the archives were downloaded and unpacked into (`pack/`
 -- under it holds one directory per archive). Writes examples/arcfire/assets/: the vendored
@@ -115,7 +115,7 @@ local function cursor(pack)
 end
 
 local pack = arg[1]
-if not pack or arg[2] then error("usage: kormake run examples/arcfire/tools/make_art.lua <asset-packs/arcfire>", 0) end
+if not pack or arg[2] then error("usage: kormake exec examples/arcfire/tools/make_art.lua <asset-packs/arcfire>", 0) end
 pack = pack:gsub("^~", os.getenv("HOME") or os.getenv("USERPROFILE") or "~")
 for _, v in ipairs(VENDORED) do
     local out = HERE .. "/" .. v[2]

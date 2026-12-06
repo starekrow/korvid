@@ -241,7 +241,7 @@ function M.eval_config(path, text)
     end
   end
   -- command "mkatlas" { script = "tools/mkatlas.lua" }: a Lua script published as a
-  -- command (kormake link tools), run with the engine's kvscript as `kormake run` runs one.
+  -- command (kormake link tools), run with the engine's kvscript as `kormake exec` runs one.
   env.command = function(name)
     return function(t)
       if type(name) ~= "string" or name == "" or type(t) ~= "table" then util.fail("%s: command takes a name and a table", path) end

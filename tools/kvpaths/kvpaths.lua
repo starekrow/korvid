@@ -1,6 +1,6 @@
 -- kvpaths: paths in the engine's formats (engine slice 15, docs/design/paths.md).
 --
---   kormake run tools/kvpaths/kvpaths.lua migrate [--as /assets/MODULE/PATH] [--dry] FILE...
+--   kormake exec tools/kvpaths/kvpaths.lua migrate [--as /assets/MODULE/PATH] [--dry] FILE...
 --
 -- migrate rewrites a file's paths from the asset root, as the formats read them before
 -- slice 15 ("kromedemo/skin.png" from anywhere), to where they are written: relative where

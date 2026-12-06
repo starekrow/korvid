@@ -1,5 +1,5 @@
--- kormake: the entry point. Commands: build, gen, check, graph, test, package, clean, help,
--- --version; the rest of the command line is module names and one target.
+-- kormake: the entry point. Commands: build, gen, check, graph, test, package, run, exec,
+-- link, clean, help, --version; the rest of the command line is module names and one target.
 kormake = {}
 local loaded = {}
 function kormake.load(name)
@@ -26,7 +26,9 @@ usage: kormake [COMMAND] [NAME...] [TARGET] [OPTIONS]
   build    build the named modules, or what the current directory means (the default)
   test     build and run their tests; --heavy: their heavy tests (tests/heavy/), -- ARGS for those
   package  dist/<exe>/: one executable, its pack, shaders and licenses (an .app on Apple)
-  run      kormake run SCRIPT.lua [ARGS...]: the script with kvscript, built for the host
+  run      build and run the game or app you are in: kormake run [CONFIG] [NAME] [-- ARGS]
+           (host-dev without a config; ARGS are the program's)
+  exec     kormake exec SCRIPT.lua [ARGS...]: the script with kvscript, built for the host
   link     kormake link tools|list|which|default|remove [NAME...]: the published tools on your path
   gen      write build.ninja and compile_commands.json only
   check    resolve only: cycles, bindings, duplicates
@@ -65,7 +67,7 @@ local function parse(args)
     elseif a == "-C" then opts.dir = value(a)
     elseif a == "--heavy" then opts.heavy = true
     elseif a == "--sanitize" then opts.sanitize = value(a)
-    elseif a == "--" then -- the rest is a heavy test's
+    elseif a == "--" then -- the rest is a heavy test's, or the program's that run runs
       opts.rest = {}
       for j = i + 1, #args do opts.rest[#opts.rest + 1] = args[j] end
       break
@@ -199,12 +201,50 @@ local function stale_check(root)
   end
 end
 
+-- `kormake run [CONFIG] [NAME] [-- ARGS]`: the game or app (an executable module) that the
+-- current directory, or the name, means: built by Ninja for this machine, then run from
+-- the current directory with ARGS. A directory of several modules means its one
+-- executable, if it has one.
+local function run_program(c, g, build, ninja, target, selected, from_dir, opts)
+  local here = "kormake run [debug|dev|ship] [-- ARGS] runs the game or app whose directory you are in (examples/warren), or the one it names"
+  if not selected then util.fail("run: no game or app here: %s", here) end
+  local list = {}
+  for _, inst in ipairs(selected) do
+    if inst.module.fields.output == "exe" then list[#list + 1] = inst
+    elseif not from_dir[inst.module] or #selected == 1 then
+      util.fail("run: %s is not a game or app (its output is %s, not an executable): %s", inst.module.name, inst.module.fields.output or "lib", here)
+    end
+  end
+  if #list == 0 then util.fail("run: no game or app here, only libraries: %s", here) end
+  if #list > 1 then
+    local which = {}
+    for _, inst in ipairs(list) do which[#which + 1] = inst.module.name end
+    util.fail("run: which one? %s: cd into its directory, or kormake run NAME", table.concat(which, ", "))
+  end
+  local inst = list[1]
+  print(string.format("kormake: building %s for %s", inst.module.name, target))
+  local rc = util.ninja_exec(build, string.format("%s -C %s %s", ninja, util.shell_quote(build), util.shell_quote(inst.module.name)))
+  if rc ~= 0 then return rc end
+  local exe = util.native(util.join(build, inst.prefix .. "bin/" .. inst.exe_file))
+  local words = { util.shell_quote(exe) }
+  for _, a in ipairs(opts.rest or {}) do words[#words + 1] = util.shell_quote(a) end
+  print("kormake: running " .. table.concat(words, " "))
+  rc = kfs.exec(table.concat(words, " "))
+  return rc ~= -1 and rc or 1
+end
+
 local function run(cmd, words, opts)
   if cmd == "--version" or cmd == "-v" then print("kormake " .. KORMAKE_VERSION .. " (" .. _VERSION .. ")"); return 0 end
   if cmd == "help" or cmd == "--help" then usage(); return 0 end
   if opts.heavy and cmd ~= "test" then util.fail("--heavy is for test: kormake test --heavy [NAME...] [-- ARGS]") end
-  if opts.rest and not opts.heavy then util.fail("the words after -- are a heavy test's: kormake test --heavy NAME -- ARGS") end
-  if opts.sanitize and cmd ~= "build" and cmd ~= "test" and cmd ~= "gen" then util.fail("--sanitize is for build, test and gen") end
+  if opts.rest and not opts.heavy and cmd ~= "run" then
+    util.fail("the words after -- are a heavy test's or a program's: kormake test --heavy NAME -- ARGS, kormake run [CONFIG] -- ARGS")
+  end
+  if opts.sanitize and cmd ~= "build" and cmd ~= "test" and cmd ~= "gen" and cmd ~= "run" then util.fail("--sanitize is for build, test, run and gen") end
+  -- run took the script runner's name once: a script there is exec's now.
+  if cmd == "run" and words[1] and words[1]:match("%.lua$") then
+    util.fail("run builds and runs a game or app; a script is kormake exec %s [ARGS...]", words[1])
+  end
   if opts.sanitize then
     -- The names, each once, in name order: the build directory's suffix and what the
     -- regeneration passes on. The toolchain says which it has (emit.lua).
@@ -226,12 +266,18 @@ local function run(cmd, words, opts)
       target = w
     else names[#names + 1] = w end
   end
+  -- run: this machine's program, in dev unless a config is named (not korvid.config's
+  -- target, which may be another platform's).
+  if cmd == "run" and not target then target = util.contains(c.master.configs, "dev") and "dev" or "host" end
   if not target and c.default_target then
     if not is_target(c.default_target, c.master) then util.fail("%s: target '%s' is not a target of the master file", c.config, c.default_target) end
     target = c.default_target
   end
   local platform, config = split_target(target, c)
   target = platform .. "-" .. config
+  if cmd == "run" and platform ~= KORMAKE_HOST then
+    util.fail("run runs a program on this machine, not on %s: kormake run [debug|dev|ship]", platform)
+  end
   if cmd == "clean" then
     -- What kormake writes there and nothing else: one target's directory, or every
     -- target's and compile_commands.json (and the directory, if that leaves it empty).
@@ -395,6 +441,7 @@ local function run(cmd, words, opts)
     end
     return util.ninja_exec(build, string.format("%s -C %s %s", ninja, util.shell_quote(build), table.concat(targets, " ")))
   end
+  if cmd == "run" then return run_program(c, g, build, ninja, target, selected, from_dir, opts) end
   if cmd == "package" then
     if not selected or #selected ~= 1 then util.fail("package makes one executable: name it (kormake package NAME [TARGET])") end
     return kormake.load("package").run(c, build, selected[1], ninja, target)
@@ -452,17 +499,17 @@ local function run(cmd, words, opts)
   return 2
 end
 
--- `kormake run SCRIPT [ARGS...]`: the script with the engine's script runner (tools/kvscript),
+-- `kormake exec SCRIPT [ARGS...]`: the script with the engine's script runner (tools/kvscript),
 -- built for the host first (quietly: a built one costs a no-op Ninja run). Everything after
 -- the script is the script's, options and targets alike, so this comes before the
 -- command line is parsed. The script runs from the current directory.
-local function run_script(args)
+local function exec_script(args)
   local script = args[2]
-  if not script then util.fail("run: kormake run SCRIPT.lua [ARGS...]") end
+  if not script then util.fail("exec: kormake exec SCRIPT.lua [ARGS...]") end
   local c = collect.run(collect.discover(kfs.cwd()))
   local config = c.master.host_config or "dev"
   local g = resolve.run(c, KORMAKE_HOST, config, {})
-  if not c.by_name.kvscript then util.fail("run: this engine has no kvscript module (tools/kvscript)") end
+  if not c.by_name.kvscript then util.fail("exec: this engine has no kvscript module (tools/kvscript)") end
   local build = emit.run(c, g, {})
   local ninja = g.ninja and util.shell_quote(util.native(g.ninja)) or "ninja"
   local rc = util.ninja_exec(build, string.format("%s --quiet -C %s kvscript", ninja, util.shell_quote(build)))
@@ -543,7 +590,7 @@ local function internal(args)
 end
 
 local ok, result = pcall(function()
-  if arg[1] == "run" then return run_script(arg) end
+  if arg[1] == "exec" then return exec_script(arg) end
   if arg[1] == "_link" then return link_internal(arg) end
   if arg[1] == "link" then return kormake.load("link").command(arg) end
   if arg[1] and arg[1]:sub(1, 1) == "_" then

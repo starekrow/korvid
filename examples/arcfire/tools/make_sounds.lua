@@ -1,7 +1,7 @@
 -- Arcfire's sounds and music: the vendored effects, copied unmodified under new names, and
 -- the two music tracks, resampled. Run from anywhere:
 --
---     kormake run examples/arcfire/tools/make_sounds.lua ~/code/asset-packs/arcfire
+--     kormake exec examples/arcfire/tools/make_sounds.lua ~/code/asset-packs/arcfire
 --
 -- The argument is the directory the archives were downloaded and unpacked into (`pack/`
 -- under it holds one directory per archive). Writes examples/arcfire/assets/sound/
@@ -100,7 +100,7 @@ local function halve_to_mono(src, dst)
 end
 
 local pack = arg[1]
-if not pack or arg[2] then error("usage: kormake run examples/arcfire/tools/make_sounds.lua <asset-packs/arcfire>", 0) end
+if not pack or arg[2] then error("usage: kormake exec examples/arcfire/tools/make_sounds.lua <asset-packs/arcfire>", 0) end
 pack = pack:gsub("^~", os.getenv("HOME") or os.getenv("USERPROFILE") or "~")
 kv.fs.mkdir(ASSETS .. "/sound")
 kv.fs.mkdir(ASSETS .. "/music")

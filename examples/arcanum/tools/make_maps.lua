@@ -1,6 +1,6 @@
 -- Writes arcanum's first maps and tilesets (assets/maps/*.tmj, *.tsj) as Tiled 1.10 JSON.
 --
---     kormake run examples/arcanum/tools/make_maps.lua
+--     kormake exec examples/arcanum/tools/make_maps.lua
 --
 -- Run once to make them; after that they are edited in Tiled and committed as Tiled saves
 -- them, and this script is only the record of where they came from. Ported from

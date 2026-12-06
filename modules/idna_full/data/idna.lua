@@ -9,7 +9,7 @@
 -- from the Unicode files beside this script and core's CaseFolding.txt, which must all be
 -- one version. Run it again when they are replaced by a newer Unicode's:
 --
---   kormake run modules/idna_full/data/idna.lua
+--   kormake exec modules/idna_full/data/idna.lua
 --
 -- idna_full_tests and idna_small_tests read IdnaTestV2.txt and NormalizationTest.txt beside
 -- this script and hold the tables to every line, version included.

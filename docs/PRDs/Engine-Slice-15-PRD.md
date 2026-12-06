@@ -354,7 +354,7 @@ breaking: `.kim` first, then the JSON formats with Lua and the reload lines. As 
   C++'s (`LevelDesc`), from `/assets`, unchanged; Tiled's files were already read where they
   are written. A material's `texture_path` is the resolved path.
 - **goldberg's reload lines** (P11) are absolute: `changed /assets/<module>/<path>`.
-- **`tools/kvpaths/kvpaths.lua migrate`**, run by kvscript (`kormake run tools/kvpaths/kvpaths.lua
+- **`tools/kvpaths/kvpaths.lua migrate`**, run by kvscript (`kormake exec tools/kvpaths/kvpaths.lua
   migrate FILE...`), not a tool module of its own: `.kim`, `.material.json`, `.sheet.json`,
   `.spui.json`, and a Krome `.lua`'s `kim()` calls; a file's place from the `module.lua` beside
   its `assets/`, or `--as`; `--dry` prints. It rewrote 8 `.kim`, 18 JSON and 4 Lua files of the

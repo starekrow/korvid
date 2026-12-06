@@ -100,7 +100,7 @@ from an older version".
   integer zoom that shows 240 rows, with pixel snap.
 - **The credits** are `assets/credits.json`, read as a blob and shown as one rich-text label
   in a scroll. A test checks that every author `CREDITS.md` names appears in them.
-- **The maps** were first written by `tools/make_maps.lua` (`kormake run`; once Python). They are plain
+- **The maps** were first written by `tools/make_maps.lua` (`kormake exec`; once Python). They are plain
   Tiled JSON: open `assets/maps/*.tmj` in Tiled, edit, save, then type `level reload` into
   the CLI (`--cli-stdin`) to see the change without restarting.
 

@@ -37,6 +37,9 @@ character, each with its own clip times.
     build/linux-dev/bin/warren --no-fx      # no decals (the blob shadows) and no particles
     build/linux-dev/bin/warren --particle-sort group  # every emitter sorted as one item (each: particle by particle)
 
+From `examples/warren`, `kormake run -- --demo` builds warren for dev and runs it with those
+arguments (`kormake run ship -- --demo` for ship).
+
 **Effects** (3D slice 5, its milestone 6). The hero, the second hero and every
 walker stand on a blob shadow (`decal3`'s `BlobShadow3`, on a row of its own at the feet),
 which their meshes do not take (`NoDecals3`). Each torch burns (`particle3`: an `Effect3` on a

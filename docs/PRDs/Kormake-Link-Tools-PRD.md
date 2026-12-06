@@ -7,7 +7,7 @@ Nov 27, 2026 · @starekrow
 Today a developer gets the engine's tools onto their path by hand. The root README says to
 add `tools/kormake/bin/<platform>` to `PATH`, which covers kormake. The tools kormake
 builds (`kpack`, `kvimagetool`, `kbor`, `kimc`, `kvscript`, `goldberg`) sit in
-`build/<target>/bin/`, and you reach them by full path or through `kormake run`. This
+`build/<target>/bin/`, and you reach them by full path or through `kormake exec`. This
 breaks down as soon as there are two of anything:
 
 - **Two engines.** With two checkouts (`korvid/` and `korvid-B/`), `PATH` points at one
@@ -306,7 +306,7 @@ the engine's.
 command "mkatlas" { script = "tools/mkatlas.lua" }   -- path relative to this file
 ```
 
-Its row runs the root's `kvscript` with `run <script> ARGS`, exactly as `kormake run` does,
+Its row runs the root's `kvscript` with `run <script> ARGS`, exactly as `kormake exec` does,
 from the current directory. The build step is kvscript's. In the table it is a `tool` row
 for kvscript's binary, with `config=` (the file that published it) and `script=` (the
 script's absolute path) added.

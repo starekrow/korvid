@@ -3,7 +3,7 @@
 -- Turkic, are left out). Writes modules/core/src/casefold.inl. Run it again when the file is
 -- replaced by a newer Unicode's:
 --
---   kormake run modules/core/data/casefold.lua
+--   kormake exec modules/core/data/casefold.lua
 --
 -- core_tests reads CaseFolding.txt beside this script and checks the table against it,
 -- version included, so a table made from another file fails there.

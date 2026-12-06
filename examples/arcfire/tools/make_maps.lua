@@ -2,7 +2,7 @@
 -- JSON, from Kenney's Pixel Shmup terrain tiles (assets/kenney/tiles.png). Run from
 -- anywhere:
 --
---     kormake run examples/arcfire/tools/make_maps.lua
+--     kormake exec examples/arcfire/tools/make_maps.lua
 --
 -- The map is 17 tiles wide (16 px tiles, drawn at 2x: 544 units over the 540-unit field)
 -- and as many rows as MAP_LENGTH (the stage, and what scrolls by at its bosses) plus the

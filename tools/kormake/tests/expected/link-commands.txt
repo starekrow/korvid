@@ -64,6 +64,33 @@ $ kormake --diagnose-tool-lookup
   out: chosen     1: kormake is the engine's own (tools/kormake/bin/linux), not a module; PATH programs are used only outside a linked tree
 [exit 0]
 
+$ kormake run -- one two words
+kormake: {root}/build/{host}-dev/build.ninja (10 instances)
+kormake: host tools for {host}-dev: compiler (-lpkg), packer (no system libraries), stamp (no system libraries)
+kormake: building game for {host}-dev
+fake ninja -C {root}/build/{host}-dev game
+kormake: running '{root}/build/{host}-dev/bin/game' 'one' 'two words'
+the fixture's game: ran as {root}/build/{host}-dev/bin/game () with one two words
+[exit 3]
+
+$ kormake run ship --no-unity -- --demo
+kormake: {root}/build/{host}-ship/build.ninja (11 instances)
+kormake: host tools for {host}-dev: compiler (-lpkg), packer (no system libraries), stamp (no system libraries)
+kormake: building game for {host}-ship
+fake ninja -C {root}/build/{host}-ship game
+kormake: running '{root}/build/{host}-ship/bin/game' '--demo'
+the fixture's ship game: ran as {root}/build/{host}-ship/bin/game () with --demo
+[exit 0]
+
+$ kormake run game
+kormake: {root}/build/{host}-dev/build.ninja (10 instances)
+kormake: host tools for {host}-dev: compiler (-lpkg), packer (no system libraries), stamp (no system libraries)
+kormake: building game for {host}-dev
+fake ninja -C {root}/build/{host}-dev game
+kormake: running '{root}/build/{host}-dev/bin/game'
+the fixture's game: ran as {root}/build/{host}-dev/bin/game () with 
+[exit 3]
+
 $ {lt}/home/kvbinlink nosuch
   err: nosuch: not published here (engine root {root} publishes kormake, packer, stamp, stamper)
 [exit 127]
@@ -177,6 +204,11 @@ $ mkatlas --diagnose-tool-lookup
   out: candidates
   out:   1 project  {project}/build/{host}-dev/bin/kvscript run {project}/scripts/mkatlas.lua   built, up to date
   out: chosen     1: {project}/korvid.config publishes the script {project}/scripts/mkatlas.lua, run by kvscript; PATH programs are used only outside a linked tree
+[exit 0]
+
+$ KORMAKE_PKG_CONFIG=pkgs/fake-pkg-config kormake exec scripts/mkatlas.lua --out an atlas dev
+fake ninja --quiet -C {project}/build/{host}-dev kvscript
+kvscript: ran as {project}/build/{host}-dev/bin/kvscript () with run scripts/mkatlas.lua --out an atlas dev
 [exit 0]
 
 $ KORMAKE_PKG_CONFIG=pkgs/fake-pkg-config kormake link default packer

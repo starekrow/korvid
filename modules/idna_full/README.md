@@ -62,7 +62,7 @@ idna_use(&k_idna_full);
 them, and core's `CaseFolding.txt`, together):
 
 ```bash
-kormake run modules/idna_full/data/idna.lua
+kormake exec modules/idna_full/data/idna.lua
 ```
 
 The script refuses files of different versions, writes this module's two tables and

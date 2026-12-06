@@ -14,7 +14,8 @@ kormake — build Korvid modules and the programs and tools made from them
     kormake check   [TARGET] [OPTIONS]
     kormake graph   [NAME...] [TARGET] [--dot] [--why MODULE] [OPTIONS]
     kormake clean   [TARGET] [OPTIONS]
-    kormake run     SCRIPT.lua [ARGS...]
+    kormake run     [CONFIG] [NAME] [OPTIONS] [-- ARGS]
+    kormake exec    SCRIPT.lua [ARGS...]
     kormake link    tools|list|which|default|remove [NAME...] [--bin DIR] [--system] [--force] [--forget] [--clear]
     kormake help | --help | -h
     kormake --version | -v
@@ -94,6 +95,21 @@ in any order, except that the command has to be the first word.
   prints the chain of instances that pulled MODULE into the graph.
 
 **run**
+: Builds and runs the game or app (a module with `output = "exe"`) whose directory you
+  are in, for this machine: `cd examples/warren && kormake run`. CONFIG is `debug`, `dev`
+  or `ship` (or `host-<config>`), and `dev` without one, whatever target the
+  `korvid.config` names; a target of another platform is an error. A NAME runs that
+  module instead; a directory that holds several executables (`examples/`) asks for one.
+  In a module that is not an executable (a library), run says so and stops. kormake's own
+  words and options (`--sanitize`, `--no-unity`, `-C DIR`) come before `--`; every word
+  after it is the program's:
+
+      kormake run ship -- --demo
+      kormake run warren --sanitize address -- --bench 100
+
+  The program runs from the current directory, and its exit status is kormake's.
+
+**exec**
 : Runs a Lua script with the engine's script runner, `kvscript` (`tools/kvscript`):
   Lua 5.5 with `kv.image`, `kv.font`, `kv.zip` and `kv.fs`, for the tools that make a
   game's assets. kormake builds `kvscript` for the host first (quietly; a built one costs
@@ -298,7 +314,7 @@ where the master file's paths, a toolchain's external `dir`s (such as `vendor/`)
 ### Linked tools
 
 A command is published by a module (`publish`) or by a `korvid.config` (`command`, a Lua
-script that the engine's `kvscript` runs, as `kormake run` does). `kormake link tools`
+script that the engine's `kvscript` runs, as `kormake exec` does). `kormake link tools`
 links each name to the shim, `kvbinlink`. The bootstrap builds the shim beside kormake, in
 `tools/kormake/bin/<host>/`. When you run a name, the shim:
 

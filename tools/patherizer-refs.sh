@@ -51,5 +51,5 @@ for line in io.lines(arg[1]) do
 end
 print(n)
 LUA
-n=$(tools/kormake/bin/linux/kormake run "$tmp/reduce.lua" "$list" | tail -1)
+n=$(tools/kormake/bin/linux/kormake exec "$tmp/reduce.lua" "$list" | tail -1)
 echo "patherizer-refs: $n pictures from resvg $(resvg --version), at 8x and reduced, in $refs"

@@ -71,6 +71,9 @@ tools they need.
 Try them out. The examples build into `build/<platform>-<config>/bin`, so
 something like `build/linux-debug/bin/arcfire` should bring up one of the
 example games.
+Or, in a game's own directory, `kormake run` builds it and runs it: `cd
+examples/arcfire && kormake run`, or `kormake run ship -- --demo` for a config
+and the game's own arguments.
 
 Run tests: In `modules` or `examples`, run `kormake test`.
 

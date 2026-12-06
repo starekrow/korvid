@@ -31,7 +31,7 @@ kormake: --sanitize: toolchain 'toolchain.cross' has no sanitizers
 [exit 1]
 
 $ kormake check host-dev --sanitize address
-kormake: --sanitize is for build, test and gen
+kormake: --sanitize is for build, test, run and gen
 [exit 1]
 
 $ kormake check cross-dev
@@ -61,6 +61,50 @@ base@{host}-dev: pulled in by compiler
 $ kormake build extra host-dev
 kormake: extra: nothing to build for {host}-dev: external 'missing' (toolchain toolchain.host) is not at {root}/packages/missing.
 Fetch it into packages/missing.
+[exit 1]
+
+$ kormake run
+kormake: {root}/build/{host}-dev/build.ninja (10 instances)
+kormake: host tools for {host}-dev: compiler (-lpkg), packer (no system libraries), stamp (no system libraries)
+kormake: run: no game or app here: kormake run [debug|dev|ship] [-- ARGS] runs the game or app whose directory you are in (examples/warren), or the one it names
+[exit 1]
+
+$ kormake run base
+kormake: {root}/build/{host}-dev/build.ninja (10 instances)
+kormake: host tools for {host}-dev: compiler (-lpkg), packer (no system libraries), stamp (no system libraries)
+kormake: run: base is not a game or app (its output is lib, not an executable): kormake run [debug|dev|ship] [-- ARGS] runs the game or app whose directory you are in (examples/warren), or the one it names
+[exit 1]
+
+$ kormake run tool.lua
+kormake: run builds and runs a game or app; a script is kormake exec tool.lua [ARGS...]
+[exit 1]
+
+$ kormake test -- x
+kormake: the words after -- are a heavy test's or a program's: kormake test --heavy NAME -- ARGS, kormake run [CONFIG] -- ARGS
+[exit 1]
+
+$ kormake exec
+kormake: exec: kormake exec SCRIPT.lua [ARGS...]
+[exit 1]
+
+$ kormake run
+kormake: {root}/build/{host}-dev/build.ninja (10 instances)
+kormake: host tools for {host}-dev: compiler (-lpkg), packer (no system libraries), stamp (no system libraries)
+kormake: run: base is not a game or app (its output is lib, not an executable): kormake run [debug|dev|ship] [-- ARGS] runs the game or app whose directory you are in (examples/warren), or the one it names
+[exit 1]
+
+$ kormake run cross-dev
+kormake: run runs a program on this machine, not on cross: kormake run [debug|dev|ship]
+[exit 1]
+
+$ kormake run
+kormake: skipping extra: external 'missing' (toolchain toolchain.host) is not at {root}/packages/missing.
+Fetch it into packages/missing.
+kormake: skipping toolchain.cross: it is a toolchain
+kormake: skipping toolchain.host: it is a toolchain
+kormake: {root}/build/{host}-dev/build.ninja (10 instances)
+kormake: host tools for {host}-dev: compiler (-lpkg), packer (no system libraries), stamp (no system libraries)
+kormake: run: which one? compiler, game, packer: cd into its directory, or kormake run NAME
 [exit 1]
 
 $ KORMAKE_PKG_DIR=nowhere kormake check host-dev
