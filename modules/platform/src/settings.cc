@@ -18,7 +18,6 @@
 #include "os_file.h"
 #include "platform_state.h"
 #include <errno.h>
-#include <new>
 #include <stdlib.h>
 #include <string.h>
 
@@ -351,7 +350,7 @@ void end_set(SettingsStore* s, Entry* e) {
 
 SettingsStore* settings_open_dir(const char* dir, i32* err) {
     if (!dir || !dir[0] || !io_make_dirs(dir)) { if (err) *err = ENOENT; return nullptr; }
-    SettingsStore* s = new (mem_alloc(sizeof(SettingsStore))) SettingsStore{};
+    SettingsStore* s = mem_push<SettingsStore>();
     usize n = strlen(dir);
     s->dir.set(dir);
     if (!n || dir[n - 1] != '/') s->dir.append('/');
@@ -401,7 +400,6 @@ void settings_close(SettingsStore* s) {
     os_cond_destroy(&s->wake);
     os_cond_destroy(&s->done);
     os_mutex_destroy(&s->m);
-    s->~SettingsStore();
     mem_free(s);
 }
 

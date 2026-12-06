@@ -16,7 +16,6 @@
 #include "korvid/core/random.h"
 #include "korvid/core/test.h"
 #include "korvid/core/time.h"
-#include <new>
 #include <stdlib.h>
 #include <string.h>
 
@@ -158,9 +157,9 @@ struct Soak {
             NetPeerFaults f;
             if (rng.below(2)) f.cut_after = 1 + rng.below(20000); else f.flip_at = 1 + rng.below(20000);
             f.reset = rng.below(4) == 0;
-            x.relay = new (mem_alloc(sizeof(NetPeer))) NetPeer{};
+            x.relay = mem_push<NetPeer>();
             NetPeerStep steps[1] = {peer_relay(net_addr_loopback(NetFamily::V4, port))};
-            if (!x.relay->start(steps, 1, f)) { x.relay->~NetPeer(); mem_free(x.relay); x.relay = nullptr; return; }
+            if (!x.relay->start(steps, 1, f)) { mem_free(x.relay); x.relay = nullptr; return; }
             port = x.relay->port();
             ++relayed;
         }
@@ -195,7 +194,6 @@ struct Soak {
             f64 wind = time_now() + 2.0;
             while (!atomic_load(&x.relay->done, MO_ACQUIRE) && time_now() < wind) { tend(); q.pump(); time_sleep(0.0002); }
             x.relay->finish(1.0);
-            x.relay->~NetPeer();
             mem_free(x.relay);
         }
         x.live = false;

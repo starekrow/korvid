@@ -18,7 +18,6 @@
 #include "korvid/core/time.h"
 #include "korvid/platform/io.h"
 #include "korvid/render/renderer.h"
-#include <new>
 #include <string.h>
 
 namespace kv {
@@ -220,7 +219,6 @@ bool copy_shape(PathShape& to, const PathShape& from, Allocator* a) {
 void free_job(KromeModule& s, KromeShapeJob* j) {
     j->shape.free();
     if (j->px) free_in(s.general, j->px, (usize)j->w * j->h * 4);
-    j->~KromeShapeJob();
     free_in(s.general, j, sizeof *j);
 }
 
@@ -243,9 +241,8 @@ IoQueue* job_queue(KromeModule& s) {
 bool start_job(KromeModule& s, const ShapeAsset& shape, Handle asset, u32 w, u32 h, u32 colour) {
     IoQueue* io = job_queue(s);
     if (!io) return false;
-    void* mem = alloc_in(s.general, sizeof(KromeShapeJob), alignof(KromeShapeJob));
-    if (!mem) return false;
-    KromeShapeJob* j = new (mem) KromeShapeJob;
+    KromeShapeJob* j = mem_place<KromeShapeJob>(alloc_in(s.general, sizeof(KromeShapeJob), alignof(KromeShapeJob)));
+    if (!j) return false;
     j->w = w;
     j->h = h;
     j->colour = colour;

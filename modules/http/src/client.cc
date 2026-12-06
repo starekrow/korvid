@@ -20,7 +20,6 @@
 #include "korvid/core/time.h"
 #include "korvid/net/guest.h"
 #include "korvid/platform/io_provider.h"
-#include <new>
 #include <string.h>
 
 namespace kv {
@@ -56,7 +55,6 @@ struct HttpShared {
 void share_unref(HttpShared* sh) {
     if (atomic_sub_fetch(&sh->refs, 1u, MO_ACQ_REL)) return;
     if (sh->head.data) sh->head.free();
-    sh->~HttpShared();
     mem_free(sh);
 }
 
@@ -257,7 +255,7 @@ struct HttpEx {
     bool          retried = false;
     // This hop.
     HttpUrl       url;
-    LocalPath     shown;        // the URL with its query struck: logs, the failure's record
+    PathBuf       shown;        // the URL with its query struck: logs, the failure's record
     char          key[kKeyMax] = {};
     HttpParseSpec ps;
     HttpConn*     conn = nullptr;
@@ -483,10 +481,10 @@ void ex_free(HttpState& s, HttpEx* x) {
     x->url.free();
     x->head.free();
     x->ch.free();
+    x->shown.free();
     share_drop_guest(x->sh);
     x->rq->sh = nullptr;
     free_copy(x->rq);
-    x->~HttpEx();
     mem_free(x);
 }
 
@@ -724,11 +722,10 @@ i32 ex_acquire(HttpState& s, HttpEx& x, f64 t) {
         c.tls = &tls;
     }
     // The record first: refused after the connect, there would be a connection to undo.
-    HttpConn* pc = mem_new<HttpConn>();
+    HttpConn* pc = mem_push<HttpConn>();
     if (!pc) { ex_fail(s, x, HttpStage::Connect, Err::NoMemory, "no memory for the connection", t); return -1; }
     NetGuestConn* gc = net_guest_connect(*s.q, s.guest, c);
     if (!gc) {
-        pc->~HttpConn();
         mem_free(pc);
         ex_fail(s, x, HttpStage::Connect, Err::Invalid, "the connect could not be asked", t);
         return -1;
@@ -1443,7 +1440,7 @@ void http_guest_pass(void* user, f64 t) {
     s.closes.clear();
     os_mutex_unlock(&s.lock);
     for (HttpCopy* c : s.taken) {
-        HttpEx* x = mem_new<HttpEx>();
+        HttpEx* x = mem_push<HttpEx>();
         if (!x) { // the request fails as any exchange that ends early: its completion, its streams told
             KV_ERROR("http", "%s: no memory for the exchange", c->url);
             if (c->sh && c->sh->chunks) io_stream_fail(c->sh->chunks, Err::NoMemory);
@@ -1611,7 +1608,6 @@ void http_provider_stop(void* user) {
     s->shares.free();
     os_mutex_destroy(&s->lock);
     for (HttpAttached& a : g_https) if (a.s == s) a = HttpAttached{};
-    s->~HttpState();
     mem_free(s);
 }
 
@@ -1666,7 +1662,7 @@ bool http_attach(IoQueue& q, Allocator* storage, const HttpConfig& config) {
     HttpAttached* slot = nullptr;
     for (HttpAttached& a : g_https) if (!a.q) { slot = &a; break; }
     if (!slot) return false;
-    HttpState* s = mem_new<HttpState>();
+    HttpState* s = mem_push<HttpState>();
     if (!s) { KV_ERROR("http", "http_attach: no memory for its state"); return false; }
     s->q = &q;
     s->storage = storage;
@@ -1688,7 +1684,6 @@ bool http_attach(IoQueue& q, Allocator* storage, const HttpConfig& config) {
     if (!s->files) {
         KV_ERROR("http", "http_attach: no memory for its files");
         os_mutex_destroy(&s->lock);
-        s->~HttpState();
         mem_free(s);
         return false;
     }
@@ -1712,7 +1707,6 @@ bool http_attach(IoQueue& q, Allocator* storage, const HttpConfig& config) {
         if (s->guest) net_guest_remove(q, s->guest);
         http_files_free(s->files);
         os_mutex_destroy(&s->lock);
-        s->~HttpState();
         mem_free(s);
         return false;
     }
@@ -1751,7 +1745,7 @@ Handle http_request(IoQueue& q, const HttpRequest& req) {
     req_pack(fill, req, s->caps, &c);
     c->size = measure.at;
     // What both threads hold: the streams a Chunks sink and a Pieces body go through.
-    HttpShared* sh = mem_new<HttpShared>();
+    HttpShared* sh = mem_push<HttpShared>();
     if (!sh) {
         KV_ERROR("http", "%s: no memory for the request", req.url);
         mem_free(c);

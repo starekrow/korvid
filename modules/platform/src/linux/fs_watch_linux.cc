@@ -7,7 +7,6 @@
 #include "korvid/core/map.h"
 #include "korvid/platform/module.h"
 #include <errno.h>
-#include <new>
 #include <stdio.h>
 #include <string.h>
 #include <sys/inotify.h>
@@ -144,7 +143,7 @@ bool        fs_native_set_wake(FsNative*, void (*)(void*), void*) { return false
 FsNative* fs_native_create() {
     int fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
     if (fd < 0) return nullptr;
-    FsNative* n = new (mem_alloc(sizeof(FsNative))) FsNative{};
+    FsNative* n = mem_push<FsNative>();
     n->fd = fd;
     return n;
 }

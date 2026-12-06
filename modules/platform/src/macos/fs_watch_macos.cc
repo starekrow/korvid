@@ -32,7 +32,6 @@
 #include <CoreServices/CoreServices.h>
 #include <dispatch/dispatch.h>
 #include <fcntl.h>
-#include <new>
 #include <os/lock.h>
 #include <stdlib.h>
 #include <string.h>
@@ -157,7 +156,7 @@ const char* fs_native_name() { return "fsevents"; }
 i64         fs_native_fd(FsNative*) { return -1; } // its callbacks queue, and wake (set_wake); poll takes them
 
 FsNative* fs_native_create() {
-    FsNative* n = new (mem_alloc(sizeof(FsNative))) FsNative{};
+    FsNative* n = mem_push<FsNative>();
     n->queue = dispatch_queue_create("korvid.fs_watch", DISPATCH_QUEUE_SERIAL);
     if (!n->queue) { mem_free(n); return nullptr; }
     return n;
@@ -170,14 +169,13 @@ void fs_native_destroy(FsNative* n) {
     dispatch_release(n->queue);
     n->heard.release();
     n->taking.release();
-    n->~FsNative();
     mem_free(n);
 }
 
 bool fs_native_add(FsNative* n, u32 root, const char* dir) {
     char* canon = fsev_canonical(dir);
     if (!canon) return false;
-    FsevRoot* r = new (mem_alloc(sizeof(FsevRoot))) FsevRoot{};
+    FsevRoot* r = mem_push<FsevRoot>();
     r->id = root;
     r->dir = canon;
     r->dir_len = (u32)strlen(canon);

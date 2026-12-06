@@ -14,7 +14,6 @@
 #include "korvid/core/log.h"
 #include "korvid/core/memory.h"
 #include "korvid/core/os_error.h"
-#include <new>
 
 namespace kv {
 
@@ -57,12 +56,11 @@ void net_listen_free(NetListen* l) {
     if (l->tls_listener) l->tls_b->listen_close(l->tls_listener);
     l->tls_listener = nullptr;
     l->l.close();
-    l->~NetListen();
     mem_free(l);
 }
 
 void net_listen_begin(NetState& s, Array<NetDone>& out, Handle h, const NetListenCmd& cmd, const void* owner) {
-    NetListen* l = mem_new<NetListen>();
+    NetListen* l = mem_push<NetListen>();
     if (!l) {
         KV_ERROR("net", "listen at port %u: no memory for the listener", cmd.at.family != NetFamily::None ? cmd.at.port : cmd.port);
         net_tls_config_free(cmd.tls); // the thread's to take: nobody else will

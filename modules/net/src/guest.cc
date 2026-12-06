@@ -2,7 +2,6 @@
 // the guest's record in place of a completion); once up, every call is the stream's
 // holder's, by pointer (platform's io_stream_hold_*), on the net thread.
 #include "net_internal.h"
-#include <new>
 
 namespace kv {
 
@@ -42,7 +41,6 @@ IoStream* net_guest_hand_over(NetGuestConn* c) {
     if (c->conn) c->conn->gc = nullptr; // an ordinary connection from now on
     c->stream = nullptr;
     c->conn = nullptr;
-    c->~NetGuestConn();
     mem_free(c);
     return s;
 }
@@ -50,7 +48,6 @@ IoStream* net_guest_hand_over(NetGuestConn* c) {
 void net_guest_close(NetGuestConn* c) {
     if (!c) return;
     net_guest_conn_drop(*c->net, c);
-    c->~NetGuestConn();
     mem_free(c);
 }
 

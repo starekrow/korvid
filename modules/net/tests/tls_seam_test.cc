@@ -22,7 +22,6 @@
 #include "korvid/core/os_error.h"
 #include "korvid/core/test.h"
 #include "korvid/core/time.h"
-#include <new>
 #include <string.h>
 
 namespace {
@@ -39,7 +38,7 @@ void  ident_context_free(void*) { atomic_sub_fetch(&g_ident_contexts, 1u, MO_REL
 struct IdentSession { bool shut; };
 void* ident_begin(void*, const char*, const NetAddr&, bool, i32*) {
     atomic_add_fetch(&g_ident_sessions, 1u, MO_RELAXED);
-    return new (mem_alloc(sizeof(IdentSession))) IdentSession{};
+    return mem_push<IdentSession>();
 }
 i32 ident_step(void* session, NetTlsIo& io, u32* flags) {
     IdentSession& s = *(IdentSession*)session;
@@ -73,7 +72,7 @@ u32 g_toy_contexts = 0, g_toy_sessions = 0; // atomic: made and not freed or end
 u32 g_toy_made = 0;                          // atomic: contexts ever made
 
 void* toy_context(const NetTls& tls, bool server, i32*) {
-    ToyCtx* c = new (mem_alloc(sizeof(ToyCtx))) ToyCtx{};
+    ToyCtx* c = mem_push<ToyCtx>();
     format(c->server_name, sizeof c->server_name, "%s", tls.server_name ? tls.server_name : "");
     format(c->alpn, sizeof c->alpn, "%s", tls.alpn ? tls.alpn : "");
     c->server = server;
@@ -91,7 +90,7 @@ struct ToySession {
     char    name[64];
 };
 void* toy_begin(void* ctx, const char* name, const NetAddr&, bool server, i32*) {
-    ToySession* s = new (mem_alloc(sizeof(ToySession))) ToySession{};
+    ToySession* s = mem_push<ToySession>();
     s->ctx = (ToyCtx*)ctx;
     s->server = server;
     format(s->name, sizeof s->name, "%s", name ? name : "");

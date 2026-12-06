@@ -7,7 +7,6 @@
 #include "korvid/core/sort.h"
 #include "korvid/core/time.h"
 #include "korvid/platform/module.h"
-#include <new>
 #include <errno.h>
 #include <string.h>
 
@@ -229,7 +228,7 @@ bool FsWatcher::open(FsWatchBackend backend, f64 poll_interval, f64 remote_inter
     close();
     bool native = backend != FsWatchBackend::Poll && fs_watch_has_native();
     if (backend == FsWatchBackend::Native && !native) { if (err) *err = ENOTSUP; return false; }
-    FsWatchState* s = new (mem_alloc(sizeof(FsWatchState))) FsWatchState{};
+    FsWatchState* s = mem_push<FsWatchState>();
     s->native   = native;
     s->asked    = backend;
     s->interval = poll_interval;

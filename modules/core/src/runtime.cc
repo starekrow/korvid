@@ -7,7 +7,6 @@
 #include "korvid/core/log.h"
 #include "korvid/core/memory.h"
 #include "korvid/core/name.h"
-#include <new>
 #include <string.h>
 
 namespace kv {
@@ -56,9 +55,8 @@ u32 engine_add_event_type(Engine& e, const char* module, const EventTypeDesc& d)
     e.events.check_outside();
     Name interned = name_intern(d.name); // the engine's copy, for the run
     if (interned.is_null()) { KV_ERROR("engine", "event type '%s': no room for its name", d.name); return 0; }
-    void* mem = mem_alloc(sizeof(Engine::RuntimeEventType));
-    if (!mem) { KV_ERROR("engine", "event type '%s': out of memory", d.name); return 0; }
-    Engine::RuntimeEventType* r = new (mem) Engine::RuntimeEventType{};
+    Engine::RuntimeEventType* r = mem_push<Engine::RuntimeEventType>();
+    if (!r) { KV_ERROR("engine", "event type '%s': out of memory", d.name); return 0; }
     r->desc       = d;
     r->desc.name  = name_str(interned);
     r->desc.id    = &r->id;
@@ -166,9 +164,8 @@ u32 engine_add_ktable(Engine& e, const char* module, const RuntimeKTableDesc& d)
     }
     Name interned = name_intern(name);
     if (interned.is_null()) { KV_ERROR("engine", "ktable '%s': no room for its name", name); return 0; }
-    void* mem = mem_alloc(sizeof(Engine::RuntimeKTable));
-    if (!mem) { KV_ERROR("engine", "ktable '%s': out of memory", name); return 0; }
-    Engine::RuntimeKTable* r = new (mem) Engine::RuntimeKTable{};
+    Engine::RuntimeKTable* r = mem_push<Engine::RuntimeKTable>();
+    if (!r) { KV_ERROR("engine", "ktable '%s': out of memory", name); return 0; }
     for (u32 i = 0; i < d.components.len; ++i) {
         ComponentDesc c = d.components[i];
         c.flags |= CompCosmetic;
@@ -180,7 +177,6 @@ u32 engine_add_ktable(Engine& e, const char* module, const RuntimeKTableDesc& d)
         if (problem) {
             if (field) KV_ERROR("engine", "ktable '%s': component '%s': field '%s' %s", name, c.name ? c.name : "?", field, problem);
             else       KV_ERROR("engine", "ktable '%s': component '%s' %s", name, c.name ? c.name : "?", problem);
-            r->~RuntimeKTable();
             mem_free(r);
             return 0;
         }
@@ -232,10 +228,10 @@ bool engine_remove_ktable(Engine& e, u32 ktable_id) {
 }
 
 void engine_free_runtime(Engine& e) {
-    for (Engine::RuntimeEventType* r : e.runtime_events) { r->~RuntimeEventType(); mem_free(r); }
+    for (Engine::RuntimeEventType* r : e.runtime_events) { mem_free(r); }
     e.runtime_events.free();
     e.listeners.free();
-    for (Engine::RuntimeKTable* r : e.runtime_ktables) { r->~RuntimeKTable(); mem_free(r); }
+    for (Engine::RuntimeKTable* r : e.runtime_ktables) { mem_free(r); }
     e.runtime_ktables.free();
 }
 

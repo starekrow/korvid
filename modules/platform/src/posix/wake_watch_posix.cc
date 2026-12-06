@@ -14,7 +14,6 @@
 #include "korvid/core/memory.h"
 #include <errno.h>
 #include <fcntl.h>
-#include <new>
 #include <poll.h>
 #include <unistd.h>
 #if defined(__APPLE__)
@@ -140,7 +139,7 @@ bool wake_watch_readable(Handle h) {
 }
 
 WakeWatch* wake_watch_create(PlatformState& s) {
-    WakeWatch* w = new (mem_alloc(sizeof(WakeWatch))) WakeWatch{};
+    WakeWatch* w = mem_push<WakeWatch>();
     w->s = &s;
     os_mutex_init(&w->lock);
     if (pipe(w->ctl) != 0) {
@@ -168,7 +167,6 @@ void wake_watch_destroy(WakeWatch* w) {
     close(w->ctl[0]);
     close(w->ctl[1]);
     os_mutex_destroy(&w->lock);
-    w->~WakeWatch();
     mem_free(w);
 }
 

@@ -27,7 +27,6 @@
 #include "renderer_internal.h"
 #include "korvid/render/world3.h"
 #include "korvid/core/memory.h"
-#include <new>
 #include <string.h>
 
 namespace kv { namespace KV_RB_NS {
@@ -1457,7 +1456,6 @@ bool frame3(Renderer* r, FrameInFlight* f, const RenderView& view, Rc3Point at, 
     case Rc3Point::Destroy:
         destroy_now(r, *s);
         rw3_free(s->world);
-        s->~R3();
         free_in(r->general, s, sizeof(R3));
         g_r3 = nullptr;
         return false;
@@ -1540,9 +1538,8 @@ bool r3_supported() { return true; }
 RenderWorld3* r3_world(Renderer* r) {
     if (g_r3) return &g_r3->world;
     r3_install();
-    void* p = alloc_in(r->general, sizeof(R3), alignof(R3));
-    if (!p) return nullptr;
-    g_r3 = new (p) R3();
+    g_r3 = mem_place<R3>(alloc_in(r->general, sizeof(R3), alignof(R3)));
+    if (!g_r3) return nullptr;
     if (!rw3_init(g_r3->world, r->general)) { KV_ERROR("vulkan", "the 3D world could not be made"); return nullptr; }
     g_r3->world.frames_in_flight = kFramesInFlight;
     g_r3->world.blend_supported = true; // 3D slice 5: sorted blending

@@ -70,6 +70,7 @@ void now_clean(Now& n) {
     n.xfer = false;
     n.ns.close();
     n.land.abort();
+    n.land.free();
     n.file.close();
     n.head.free();
     n.url.free();

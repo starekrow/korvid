@@ -10,7 +10,6 @@
 #include "korvid/core/atomic.h"
 #include "korvid/core/log.h"
 #include "korvid/core/memory.h"
-#include <new>
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #pragma comment(lib, "ws2_32.lib")
@@ -140,7 +139,7 @@ void CALLBACK exit_heard(PVOID arg, BOOLEAN) {
 ExitWait* exit_wait_start(WakeWatch& w, Handle fd) {
     i64 v = os_handle_value(fd, OsKind::Process);
     if (v < 0) return nullptr;
-    ExitWait* x = new (mem_alloc(sizeof(ExitWait))) ExitWait{};
+    ExitWait* x = mem_push<ExitWait>();
     x->w = &w;
     HANDLE self = GetCurrentProcess();
     if (!DuplicateHandle(self, (HANDLE)(intptr_t)v, self, &x->dup, SYNCHRONIZE, FALSE, 0) ||
@@ -194,12 +193,11 @@ WakeWatch* wake_watch_create(PlatformState& s) {
         KV_ERROR("platform", "the socket watch has no Winsock");
         return nullptr;
     }
-    WakeWatch* w = new (mem_alloc(sizeof(WakeWatch))) WakeWatch{};
+    WakeWatch* w = mem_push<WakeWatch>();
     w->s = &s;
     w->ctl = self_socket();
     if (w->ctl == INVALID_SOCKET) {
         KV_ERROR("platform", "the socket watch has no socket of its own (%d)", WSAGetLastError());
-        w->~WakeWatch();
         mem_free(w);
         WSACleanup();
         return nullptr;
@@ -220,7 +218,6 @@ void wake_watch_destroy(WakeWatch* w) {
     for (u32 i = 0; i < w->count; ++i) exit_wait_end(w->list[i].exit); // the pool's calls finished first
     closesocket(w->ctl);
     os_mutex_destroy(&w->lock);
-    w->~WakeWatch();
     mem_free(w);
     WSACleanup();
 }

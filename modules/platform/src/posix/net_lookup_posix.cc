@@ -17,7 +17,6 @@
 #include <net/if.h>
 #include <netdb.h>
 #include <netinet/in.h>
-#include <new>
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
@@ -149,9 +148,8 @@ NetOsLookup* net_os_lookup_start(const char* host, u16 port, NetFamily only, voi
         *err = Err::Busy;
         return nullptr;
     }
-    Lookup* l = (Lookup*)malloc(sizeof(Lookup));
+    Lookup* l = mem_place<Lookup>(malloc(sizeof(Lookup))); // malloc: a lookup the resolver never answers outlives the engine
     if (!l) { *err = Err::NoMemory; return nullptr; }
-    new (l) Lookup{};
     os_mutex_init(&l->lock);
     usize n = strlen(host);
     if (n >= sizeof l->host) n = sizeof l->host - 1;

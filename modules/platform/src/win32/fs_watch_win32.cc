@@ -19,7 +19,6 @@
 #include "korvid/core/map.h"
 #include "korvid/platform/module.h"
 #include "wide.h"
-#include <new>
 #include <string.h>
 
 namespace kv {
@@ -185,7 +184,6 @@ void close_root(FsWinRoot* r) {
     r->dir_at.free();
     if (r->buf) mem_free(r->buf);
     if (r->dir) mem_free(r->dir);
-    r->~FsWinRoot();
     mem_free(r);
 }
 
@@ -287,7 +285,7 @@ void poll_root(FsWinRoot& r, FsSink& sink) {
 const char* fs_native_name() { return "readdirectorychanges"; }
 i64         fs_native_fd(FsNative*) { return -1; } // a finished read sets its event: set_wake waits on it
 
-FsNative* fs_native_create() { return new (mem_alloc(sizeof(FsNative))) FsNative{}; }
+FsNative* fs_native_create() { return mem_push<FsNative>(); }
 
 void fs_native_destroy(FsNative* n) {
     if (!n) return;
@@ -299,7 +297,7 @@ void fs_native_destroy(FsNative* n) {
 bool fs_native_add(FsNative* n, u32 root, const char* dir) {
     usize len = strlen(dir);
     while (len > 1 && (dir[len - 1] == '/' || dir[len - 1] == '\\')) --len;
-    FsWinRoot* r = new (mem_alloc(sizeof(FsWinRoot))) FsWinRoot{};
+    FsWinRoot* r = mem_push<FsWinRoot>();
     r->id  = root;
     r->owner = n;
     r->dir = (char*)mem_alloc(len + 1);

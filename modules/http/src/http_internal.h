@@ -226,14 +226,14 @@ struct HttpChain {
     const char*       method = "GET";
     bool              body   = false;  // the hop sends the request's body (a redirect to GET drops it)
     Array<HttpHeader> hdrs;            // the caller's, less what a change of origin dropped
-    LocalPath         url_text;        // the hop's URL: the caller's, then each Location resolved
-    LocalPath         carry;           // userinfo kept across a redirect within the origin
+    PathBuf           url_text;        // the hop's URL: the caller's, then each Location resolved
+    PathBuf           carry;           // userinfo kept across a redirect within the origin
     u32               hops = 0;        // redirects followed
     Array<u64>        seen;            // each hop's method and URL
     u8                deny = 0;        // kNetDeny*: the redirect's guard
     char              first_host[kHttpHostMax] = {};
     u16               first_port = 0;
-    void free() { hdrs.free(); seen.free(); }
+    void free() { hdrs.free(); seen.free(); url_text.free(); carry.free(); }
 };
 // What the request says of redirects.
 struct HttpChainRules {
@@ -290,7 +290,7 @@ HttpResumeAct http_resume_act(const HttpParse& p, const HttpResume& r, const cha
 // `<path>.part` written and hashed, then synced and renamed over `path`. The file thread's,
 // and the twin's on its own thread.
 struct HttpLand {
-    LocalPath    path, part, record;
+    PathBuf      path, part, record; // plain data, so a record holding one is: free() gives them back
     IoFileWriter w;
     Sha256       sha;
     u64          size = 0;
@@ -304,6 +304,7 @@ struct HttpLand {
     // part is then removed.
     bool finish(bool sync, const u8* expect, u8 hash[32], i32* err, HttpStage* stage, const char** why);
     void abort(); // closed, the part and its record removed
+    void free() { path.free(); part.free(); record.free(); } // the names' bytes, once it is done with
     // A cut that may be resumed: the part synced (with `sync`) and closed, and its record
     // written beside it. Nothing written yet: aborted instead. True if kept.
     bool keep(const char* url, const char* validator, u64 total, bool sync);

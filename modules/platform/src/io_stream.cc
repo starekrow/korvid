@@ -15,7 +15,6 @@
 #include "korvid/core/os_error.h"
 #include "korvid/core/os_thread.h"
 #include "io_internal.h"
-#include <new>
 #include <string.h>
 
 namespace kv {
@@ -588,7 +587,7 @@ void io_stream_release(IoStream* s) {
 Handle io_stream_adopt(IoQueue& q, IoStream* s, const void* owner) {
     if (!s || !q.entries) return Handle{};
     if (!q.streams) {
-        q.streams = new (mem_alloc(sizeof(Pool<IoStreamSlot>))) Pool<IoStreamSlot>{};
+        q.streams = mem_push<Pool<IoStreamSlot>>();
         kv_handle_kind_desc desc{};
         desc.name     = "platform.stream";
         desc.type_key = type_key<IoStreamSlot>();

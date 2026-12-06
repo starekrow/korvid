@@ -55,6 +55,22 @@ void test_heap(kv::TestCtx& c) {
     MemStats base = mem_stats();
     u64 pages_before = mem_small_pages();
 
+    // mem_push and mem_place: a record is T{} (its member defaults kept), a refusal is null.
+    {
+        struct Rec { u32 a = 7; u64 b; PathBuf name; };
+        Rec* r = mem_push<Rec>();
+        KV_CHECK(c, r && r->a == 7 && r->b == 0 && r->name.empty());
+        r->b = 9;
+        r->name.set("a name longer than the inline room of a PathBuf, so that it is on the heap");
+        r->name.free();
+        mem_free(r);
+        KV_CHECK(c, mem_place<Rec>(nullptr) == nullptr); // a refused block: no write through it
+        alignas(Rec) u8 dirty[sizeof(Rec)];
+        memset(dirty, 0xAB, sizeof dirty);
+        Rec* d = mem_place<Rec>(dirty);
+        KV_CHECK(c, d == (Rec*)dirty && d->a == 7 && d->b == 0 && d->name.empty());
+    }
+
     // Every class: aligned, writable, accounted, freed. Then again: no new pages needed.
     const u32 sizes[] = {1, 16, 17, 48, 100, 128, 200, 256, 500, 1024, 1500, 2048};
     void* blocks[12];

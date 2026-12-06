@@ -27,7 +27,6 @@
 #include "korvid/core/os_error.h"
 #include "korvid/core/os_thread.h"
 #include "korvid/core/sha256.h"
-#include <new>
 #include <stdlib.h>
 #include <string.h>
 #include <netinet/in.h>
@@ -471,7 +470,6 @@ void ctx_release(Ctx* c) {
     if (c->chain) CFRelease(c->chain);
     if (c->identity) CFRelease(c->identity);
     if (c->roots) CFRelease(c->roots);
-    c->~Ctx();
     mem_free(c);
 }
 
@@ -509,7 +507,7 @@ void* ctx_make(const NetTls& tls, bool server, i32* err) {
         *err = Err::Invalid;
         return nullptr;
     }
-    Ctx* c = mem_new<Ctx>();
+    Ctx* c = mem_push<Ctx>();
     if (!c) { *err = Err::NoMemory; return nullptr; }
     c->refs = 1;
     c->server = server;
@@ -639,7 +637,6 @@ void session_release(Session* s) {
     mem_free(s->rx);
     ctx_release(s->ctx);
     os_mutex_destroy(&s->lock);
-    s->~Session();
     mem_free(s);
 }
 
@@ -752,7 +749,7 @@ void receive(Session& s) {
 
 // Null when refused.
 Session* session_new(Ctx* c, bool server) {
-    Session* s = mem_new<Session>();
+    Session* s = mem_push<Session>();
     if (!s) return nullptr;
     s->refs = 1; // net's
     os_mutex_init(&s->lock);
@@ -986,13 +983,12 @@ void listener_release(Listener* l) {
     ctx_release(l->ctx);
     os_event_destroy(&l->bound);
     os_mutex_destroy(&l->lock);
-    l->~Listener();
     mem_free(l);
 }
 
 void* listen(void* ctx, u16 port, NetScope scope, const NetAddr& at, u32 backlog, NetTlsWake wake, NetTlsBound* out, i32* err) {
     Ctx* c = (Ctx*)ctx;
-    Listener* l = mem_new<Listener>();
+    Listener* l = mem_push<Listener>();
     if (!l) { *err = Err::NoMemory; return nullptr; }
     l->refs = 1;
     os_mutex_init(&l->lock);

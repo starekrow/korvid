@@ -33,7 +33,6 @@
 #include "korvid/platform/io.h"
 #include <dlfcn.h>
 #include <jni.h>
-#include <new>
 #include <pthread.h>
 #include <string.h>
 #include <unistd.h>
@@ -541,7 +540,7 @@ void* ctx_build(JNIEnv* e, const NetTls& tls, bool server, i32* err) {
         *err = Err::NoTls;
         return nullptr;
     }
-    Ctx* c = mem_new<Ctx>();
+    Ctx* c = mem_push<Ctx>();
     if (!c) { *err = Err::NoMemory; return nullptr; }
     c->ssl = e->NewGlobalRef(ssl);
     c->tm = tm && c->ssl ? e->NewGlobalRef(tm) : nullptr;
@@ -677,7 +676,7 @@ void* begin_on(JNIEnv* e, Ctx& c, const char* name, const NetAddr& peer, bool se
     u32 in_cap = 2 * (u32)packet, out_cap = (u32)packet, app_cap = (u32)app;
     u8* mem = (u8*)mem_alloc(in_cap + out_cap + app_cap + kSrc);
     if (!mem) { *err = Err::NoMemory; return nullptr; }
-    Session* s = mem_new<Session>();
+    Session* s = mem_push<Session>();
     if (!s) { mem_free(mem); *err = Err::NoMemory; return nullptr; }
     s->ctx = &c;
     s->server = server;

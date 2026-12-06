@@ -99,6 +99,11 @@ struct Allocator {
 
 - `mem_alloc(size)`, `mem_alloc_aligned(size, align)`, `mem_realloc(p, size)`,
   `mem_free(p)`: the general allocator, thread-safe, 16-byte aligned by default.
+- `mem_push<T>()`, `mem_place<T>(block)`: a record, `T{}` in a `mem_alloc` block or one the
+  caller has, null when that block is null. Engine code makes its records this way, never
+  with `new`: a record is plain data, as `arena_push` makes (checked when it compiles), good
+  zeroed, and undone by its own `free()` calls and `mem_free`, with no destructor. A path a
+  record keeps is a `PathBuf`; `LocalPath` is for a function's own use.
 - `mem_general()`: the general allocator as an `Allocator*`.
 - `mem_scratch()`: the calling thread's scratch arena. Frame lifetime on the main thread
   (reset at the top of `engine_frame`), job lifetime on workers. `MemScope` marks and

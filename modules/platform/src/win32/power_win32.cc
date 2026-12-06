@@ -9,7 +9,6 @@
 #include "korvid/core/log.h"
 #include "korvid/core/memory.h"
 #include "wide.h"
-#include <new>
 #include "korvid/core/os_thread.h"
 #include <windows.h>
 #include <powrprof.h>
@@ -97,7 +96,7 @@ ULONG CALLBACK on_power(PVOID ctx, ULONG type, PVOID) {
 } // namespace power_win32
 
 OsPower* os_power_start(PowerWakeFn wake, void* user, char*, u32) {
-    OsPower* p = new (mem_alloc(sizeof(OsPower))) OsPower{};
+    OsPower* p = mem_push<OsPower>();
     os_mutex_init(&p->lock);
     p->wake = wake;
     p->wake_user = user;
@@ -130,7 +129,6 @@ void os_power_stop(OsPower* p) {
     os_mutex_destroy(&p->lock);
     set(p, (u32)KeepAwake::System, false, "");
     set(p, (u32)KeepAwake::Display, false, "");
-    p->~OsPower();
     mem_free(p);
 }
 

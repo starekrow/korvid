@@ -21,7 +21,6 @@
 #include "korvid/platform/io.h"
 #include <dlfcn.h>
 #include <stdlib.h>
-#include <new>
 #include <string.h>
 #include <sys/stat.h>
 
@@ -382,7 +381,7 @@ void* ctx_make(const NetTls& tls, bool server, i32* err) {
         o.SSL_CTX_free(ctx);
         return nullptr;
     }
-    Ctx* c = mem_new<Ctx>();
+    Ctx* c = mem_push<Ctx>();
     if (!c) {
         o.SSL_CTX_free(ctx);
         *err = Err::NoMemory;
@@ -434,7 +433,7 @@ void* begin(void* ctx, const char* name, const NetAddr& peer, bool server, i32* 
         return nullptr;
     }
     o.SSL_set_bio(ssl, rb, wb); // the SSL's now
-    Session* s = mem_new<Session>();
+    Session* s = mem_push<Session>();
     if (!s) {
         o.SSL_free(ssl); // and its BIOs
         *err = Err::NoMemory;

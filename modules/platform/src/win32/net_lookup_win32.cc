@@ -19,7 +19,6 @@
 #include <iphlpapi.h>
 #include <errno.h>
 #include <atomic>
-#include <new>
 #include <stdlib.h>
 #include <string.h>
 #include "../net_sockaddr.h" // after the socket headers: it is written in their types
@@ -106,7 +105,6 @@ void collect(NetOsLookup* l, int r) {
 void lookup_free(NetOsLookup* l) {
     if (l->ov.hEvent) CloseHandle(l->ov.hEvent);
     os_mutex_destroy(&l->lock);
-    l->~NetOsLookup();
     free(l);
 }
 
@@ -161,9 +159,8 @@ NetOsLookup* net_os_lookup_start(const char* host, u16 port, NetFamily only, voi
     if (!seam && !winsock_up_for_lookup()) { *err = ENETDOWN; return nullptr; }
     wchar_t wide[260];
     if (!widen(host, wide, 260)) { *err = Err::Invalid; return nullptr; }
-    NetOsLookup* l = (NetOsLookup*)malloc(sizeof(NetOsLookup));
+    NetOsLookup* l = mem_place<NetOsLookup>(malloc(sizeof(NetOsLookup))); // malloc: a lookup the resolver never answers outlives the engine
     if (!l) { *err = Err::NoMemory; return nullptr; }
-    new (l) NetOsLookup{};
     os_mutex_init(&l->lock);
     l->told = done;
     l->user = user;

@@ -9,7 +9,6 @@
 #include "korvid/core/os_error.h"
 #include "korvid/core/os_thread.h"
 #include "korvid/core/time.h"
-#include <new>
 #include <string.h>
 
 namespace kv {
@@ -103,7 +102,6 @@ void tls_free(NetStreamTls* t) {
     if (t->ev_made) os_event_destroy(&t->ev);
     if (t->ctx && t->b->context_free) t->b->context_free(t->ctx);
     net_tls_config_free(t->cfg);
-    t->~NetStreamTls();
     mem_free(t);
 }
 
@@ -242,14 +240,13 @@ bool connect_owned(const char* host, u16 port, PathBuf& ascii, const NetAddrs& f
                    const NetTls* tls, const NetTlsBackend* b) {
     NetTlsConfig* cfg = net_tls_copy(tls, false);
     if (!cfg) { if (err) *err = Err::NoMemory; return false; }
-    void* tmem = mem_alloc(sizeof(NetStreamTls));
-    if (!tmem) {
+    NetStreamTls* t = mem_push<NetStreamTls>();
+    if (!t) {
         KV_ERROR("net", "connect to %s:%u: no memory for its TLS", host, port);
         net_tls_config_free(cfg);
         if (err) *err = Err::NoMemory;
         return false;
     }
-    NetStreamTls* t = new (tmem) NetStreamTls{};
     t->b = b;
     t->cfg = cfg;
     t->owned = true;
@@ -342,8 +339,8 @@ bool net_connect_now(const char* host, u16 port, NetStream* out, f64 seconds, i3
         // plaintext stream where TLS was wanted.
         NetTlsConfig* cfg = net_tls_copy(tls, false);
         i32 e = 0;
-        void* tmem = cfg ? mem_alloc(sizeof(NetStreamTls)) : nullptr;
-        if ((tls || net_tls_every_connection()) && !tmem) {
+        NetStreamTls* t = cfg ? mem_push<NetStreamTls>() : nullptr;
+        if ((tls || net_tls_every_connection()) && !t) {
             KV_ERROR("net", "connect to %s:%u: no memory for its TLS", host, port);
             net_tls_config_free(cfg);
             cfg = nullptr;
@@ -351,7 +348,6 @@ bool net_connect_now(const char* host, u16 port, NetStream* out, f64 seconds, i3
         }
         if (cfg) {
             const NetTlsBackend* b = net_tls_backend();
-            NetStreamTls* t = new (tmem) NetStreamTls{};
             t->b = b;
             t->cfg = cfg;
             out->tls = t;

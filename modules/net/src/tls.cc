@@ -7,7 +7,6 @@
 #include "korvid/core/log.h"
 #include "korvid/core/memory.h"
 #include "korvid/core/os_error.h"
-#include <new>
 #include <string.h>
 
 namespace kv {
@@ -74,9 +73,8 @@ NetTlsConfig* net_tls_copy(const NetTls* tls, bool server) {
     }
     Writer count{nullptr};
     write_all(count, *tls, nullptr);
-    NetTlsConfig* cfg = (NetTlsConfig*)mem_alloc(sizeof(NetTlsConfig) + count.size);
+    NetTlsConfig* cfg = mem_place<NetTlsConfig>(mem_alloc(sizeof(NetTlsConfig) + count.size)); // its bytes after it
     if (!cfg) return nullptr;
-    new (cfg) NetTlsConfig{};
     cfg->bytes = (u8*)(cfg + 1);
     Writer w{cfg->bytes};
     write_all(w, *tls, &cfg->tls);
@@ -88,7 +86,6 @@ NetTlsConfig* net_tls_copy(const NetTls* tls, bool server) {
 
 void net_tls_config_free(NetTlsConfig* cfg) {
     if (!cfg) return;
-    cfg->~NetTlsConfig();
     mem_free(cfg);
 }
 

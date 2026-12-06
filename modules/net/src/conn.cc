@@ -16,7 +16,6 @@
 #include "korvid/core/memory.h"
 #include "korvid/core/os_error.h"
 #include "korvid/core/time.h"
-#include <new>
 #include <string.h>
 
 namespace kv {
@@ -52,7 +51,6 @@ void conn_free(NetConn* c) {
     c->ascii.free();
     c->sock.close();
     c->sock.out.free();
-    c->~NetConn();
     mem_free(c);
 }
 
@@ -817,7 +815,7 @@ const IoStreamOps kNetStreamOps = {conn_poke, conn_describe, net_splice_op};
 void net_conn_begin(NetState& s, Array<NetDone>& out, Handle h, const NetConnectCmd& cmd, const void* owner, const NetSeams& seams,
                     NetGuestConn* gc) {
     count(&s.stats.connects, 1);
-    NetConn* c = mem_new<NetConn>();
+    NetConn* c = mem_push<NetConn>();
     if (!c) {
         KV_ERROR("net", "connect to %s: no memory for the connection", cmd.host);
         net_tls_config_free(cmd.tls); // the thread's to take: nobody else will
@@ -1050,7 +1048,7 @@ f64 net_conns_deadline(const NetState& s) {
 }
 
 NetConn* net_conn_accepted(NetState& s, Handle fd, const NetAddr& peer, NetListen* l) {
-    NetConn* c = mem_new<NetConn>();
+    NetConn* c = mem_push<NetConn>();
     if (!c) { // turned away: the peer sees its connection closed
         NetSocket turned;
         turned.adopt(fd);
@@ -1087,7 +1085,7 @@ NetConn* net_conn_accepted(NetState& s, Handle fd, const NetAddr& peer, NetListe
 }
 
 NetConn* net_conn_owned_accepted(NetState& s, NetListen* l) {
-    NetConn* c = mem_new<NetConn>();
+    NetConn* c = mem_push<NetConn>();
     if (!c) return nullptr;
     c->net = &s;
     c->owner = l->owner;

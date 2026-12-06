@@ -10,7 +10,6 @@
 #include "korvid/patherizer/patherizer.h"
 #include "korvid/platform/io.h"
 #include "korvid/svg/svg.h"
-#include <new>
 #include <string.h>
 
 namespace kv {
@@ -21,8 +20,7 @@ namespace kvs_shape {
 constexpr const char* kShapeMeta = "kv.shape";
 
 PathShape* push_shape(lua_State* L) {
-    PathShape* s = (PathShape*)lua_newuserdatauv(L, sizeof(PathShape), 0);
-    new (s) PathShape();
+    PathShape* s = mem_place<PathShape>(lua_newuserdatauv(L, sizeof(PathShape), 0)); // Lua raises, not null
     s->init(mem_general());
     luaL_setmetatable(L, kShapeMeta);
     return s;

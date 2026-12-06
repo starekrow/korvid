@@ -17,7 +17,6 @@
 #include "korvid/platform/io.h"
 #include "korvid/platform/process.h"
 #include "korvid/tilemap/tilemap.h"
-#include <new>
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
@@ -37,14 +36,14 @@ void sayf(const CookOut& o, const char* fmt, ...) {
 }
 
 // "dir/sub/name.ext" -> "dir/sub"; "" when there is no slash.
-void dir_of(const char* path, LocalPath& out) {
+void dir_of(const char* path, PathBuf& out) {
     const char* slash = strrchr(path, '/');
     out.clear();
     if (slash) out.setf("%.*s", (int)(slash - path), path);
 }
 
 // "name.glb" -> "name" (up to the first dot of the last part).
-void stem_of(const char* path, LocalPath& out) {
+void stem_of(const char* path, PathBuf& out) {
     const char* slash = strrchr(path, '/');
     const char* name = slash ? slash + 1 : path;
     const char* dot = strchr(name, '.');
@@ -114,12 +113,13 @@ struct ColNode {
     u32      layer = 1, surface = 0;
 };
 
+// Plain data, good zeroed: gltf_close gives back what it holds.
 struct GltfCook {
-    const CookOut& o;
+    const CookOut* o;
     const char*    in;
     const char*    asset;
     const char*    out_dir;
-    LocalPath        asset_dir, stem, in_dir;
+    PathBuf        asset_dir, stem, in_dir;
     cgltf_data*    data = nullptr;
     MokWriter      w;
     Array<TexKey>  textures;  // cooked, by image and slot
@@ -127,8 +127,6 @@ struct GltfCook {
     bool           failed = false;
     CookNames      names;
     Array<ColNode> col;      // a node each: whether it is a collider, and of what
-
-    explicit GltfCook(const CookOut& out) : o(out) {}
 };
 
 
@@ -141,7 +139,7 @@ void use_uri(GltfCook& c, const char* uri) {
     char path[600];
     if (c.asset_dir.empty()) format(path, sizeof path, "%s", decoded);
     else format(path, sizeof path, "%s/%s", c.asset_dir.c_str(), decoded);
-    if (c.o.use) c.o.use(c.o.user, path);
+    if (c.o->use) c.o->use(c.o->user, path);
 }
 
 // A texture view's image cooked for its slot (once per image and slot), its asset path's
@@ -159,7 +157,7 @@ u32 cook_texture(GltfCook& c, const cgltf_texture* t, Slot slot) {
         bytes = cgltf_buffer_view_data(image->buffer_view);
         size = image->buffer_view->size;
     } else if (image->uri && !strncmp(image->uri, "data:", 5)) {
-        sayf(c.o, "image %u: a data: uri, which the cook does not read; put it in a file or the .glb", index);
+        sayf(*c.o, "image %u: a data: uri, which the cook does not read; put it in a file or the .glb", index);
         return kMokNone;
     } else if (image->uri) {
         char decoded[400];
@@ -167,7 +165,7 @@ u32 cook_texture(GltfCook& c, const cgltf_texture* t, Slot slot) {
         cgltf_decode_uri(decoded);
         char path[800];
         format(path, sizeof path, "%s%s%s", c.in_dir.c_str(), c.in_dir.empty() ? "" : "/", decoded);
-        if (!io_read_file(path, &file)) { sayf(c.o, "image %u: cannot read '%s'", index, decoded); return kMokNone; }
+        if (!io_read_file(path, &file)) { sayf(*c.o, "image %u: cannot read '%s'", index, decoded); return kMokNone; }
         bytes = file.data;
         size = file.size;
     }
@@ -175,7 +173,7 @@ u32 cook_texture(GltfCook& c, const cgltf_texture* t, Slot slot) {
     PngImage img;
     char what[64];
     format(what, sizeof what, "image %u", index);
-    bool ok = decode_image(bytes, size, what, img, c.o);
+    bool ok = decode_image(bytes, size, what, img, *c.o);
     file.free();
     if (!ok) { c.failed = true; return kMokNone; }
     // Its name: the image's, its file's, or its index.
@@ -201,10 +199,10 @@ u32 cook_texture(GltfCook& c, const cgltf_texture* t, Slot slot) {
             break;
         }
     const char* why = nullptr;
-    if (!check_back(out, false, &why)) { sayf(c.o, "%s: the cook made a .ktex its reader refuses (%s)", file_path, why); out.free(); c.failed = true; return kMokNone; }
+    if (!check_back(out, false, &why)) { sayf(*c.o, "%s: the cook made a .ktex its reader refuses (%s)", file_path, why); out.free(); c.failed = true; return kMokNone; }
     bool wrote = write_bytes(file_path, out);
     out.free();
-    if (!wrote) { sayf(c.o, "cannot write '%s'", file_path); c.failed = true; return kMokNone; }
+    if (!wrote) { sayf(*c.o, "cannot write '%s'", file_path); c.failed = true; return kMokNone; }
     u32 at = c.w.add_string(asset_path);
     c.textures.push(TexKey{image, slot});
     c.texture_path.push(at);
@@ -215,7 +213,7 @@ MokTexture texture_ref(GltfCook& c, const cgltf_texture_view& v, Slot slot) {
     MokTexture t{};
     t.path = cook_texture(c, v.texture, slot);
     t.uv_set = (u8)(v.has_transform && v.transform.has_texcoord ? v.transform.texcoord : v.texcoord);
-    if (t.uv_set > 1) { sayf(c.o, "a texture on uv set %u: only sets 0 and 1 are kept; drawn with set 0", t.uv_set); t.uv_set = 0; }
+    if (t.uv_set > 1) { sayf(*c.o, "a texture on uv set %u: only sets 0 and 1 are kept; drawn with set 0", t.uv_set); t.uv_set = 0; }
     t.mag_linear = 1;
     t.min_filter = 2;
     t.scale[0] = t.scale[1] = 1.0f;
@@ -262,7 +260,7 @@ void cook_materials(GltfCook& c) {
             r.base_color_tex = texture_ref(c, p.base_color_texture, Slot::Color);
             r.metal_rough_tex = texture_ref(c, p.metallic_roughness_texture, Slot::Data);
         }
-        if (m.has_pbr_specular_glossiness) sayf(c.o, "material %u: specular-glossiness (KHR_materials_pbrSpecularGlossiness), drawn as metal/roughness from its defaults", (u32)i);
+        if (m.has_pbr_specular_glossiness) sayf(*c.o, "material %u: specular-glossiness (KHR_materials_pbrSpecularGlossiness), drawn as metal/roughness from its defaults", (u32)i);
         r.normal_tex = texture_ref(c, m.normal_texture, Slot::Data);
         r.normal_scale = m.normal_texture.scale;
         r.occlusion_tex = texture_ref(c, m.occlusion_texture, Slot::Data);
@@ -354,12 +352,12 @@ const cgltf_accessor* attr(const cgltf_primitive& p, cgltf_attribute_type type, 
 // where it has none and needs them, quantized, welded, put in meshoptimizer's orders.
 bool cook_primitive(GltfCook& c, const cgltf_primitive& p, u32 mesh_index, u32 prim_index, bool skinned) {
     if (p.type != cgltf_primitive_type_triangles) {
-        sayf(c.o, "mesh %u primitive %u: not triangles (points, lines or strips), left out", mesh_index, prim_index);
+        sayf(*c.o, "mesh %u primitive %u: not triangles (points, lines or strips), left out", mesh_index, prim_index);
         return true;
     }
-    if (p.targets_count) sayf(c.o, "mesh %u primitive %u: morph targets, left out (the base shape is kept)", mesh_index, prim_index);
+    if (p.targets_count) sayf(*c.o, "mesh %u primitive %u: morph targets, left out (the base shape is kept)", mesh_index, prim_index);
     const cgltf_accessor* pos = attr(p, cgltf_attribute_type_position, 0);
-    if (!pos || !pos->count) { sayf(c.o, "mesh %u primitive %u: no positions, left out", mesh_index, prim_index); return true; }
+    if (!pos || !pos->count) { sayf(*c.o, "mesh %u primitive %u: no positions, left out", mesh_index, prim_index); return true; }
     const cgltf_accessor* nrm = attr(p, cgltf_attribute_type_normal, 0);
     const cgltf_accessor* tan = attr(p, cgltf_attribute_type_tangent, 0);
     const cgltf_accessor* uv0 = attr(p, cgltf_attribute_type_texcoord, 0);
@@ -374,17 +372,17 @@ bool cook_primitive(GltfCook& c, const cgltf_primitive& p, u32 mesh_index, u32 p
         wsets[sets] = attr(p, cgltf_attribute_type_weights, (int)sets);
         ++sets;
     }
-    if (skinned && !sets) sayf(c.o, "mesh %u primitive %u: drawn by a skin and has no JOINTS_0 and WEIGHTS_0: drawn unskinned", mesh_index, prim_index);
+    if (skinned && !sets) sayf(*c.o, "mesh %u primitive %u: drawn by a skin and has no JOINTS_0 and WEIGHTS_0: drawn unskinned", mesh_index, prim_index);
     bool more_than_four = false;
     bool normal_mapped = p.material && p.material->normal_texture.texture;
     usize n = p.indices ? p.indices->count : pos->count;
-    if (n % 3) { sayf(c.o, "mesh %u primitive %u: %u indices, not whole triangles", mesh_index, prim_index, (u32)n); c.failed = true; return false; }
+    if (n % 3) { sayf(*c.o, "mesh %u primitive %u: %u indices, not whole triangles", mesh_index, prim_index, (u32)n); c.failed = true; return false; }
     Array<Corner> corners;
     corners.alloc = mem_general();
     corners.resize_fill((u32)n, Corner{});
     for (usize i = 0; i < n; ++i) {
         cgltf_size v = p.indices ? cgltf_accessor_read_index(p.indices, i) : i;
-        if (v >= pos->count) { sayf(c.o, "mesh %u primitive %u: an index past its vertices", mesh_index, prim_index); corners.free(); c.failed = true; return false; }
+        if (v >= pos->count) { sayf(*c.o, "mesh %u primitive %u: an index past its vertices", mesh_index, prim_index); corners.free(); c.failed = true; return false; }
         Corner& k = corners[(u32)i];
         cgltf_accessor_read_float(pos, v, k.pos, 3);
         if (nrm) cgltf_accessor_read_float(nrm, v, k.nrm, 3);
@@ -401,7 +399,7 @@ bool cook_primitive(GltfCook& c, const cgltf_primitive& p, u32 mesh_index, u32 p
                 for (u32 q = 0; q < 4; ++q) js[s * 4 + q] = (u32)ju[q];
             }
             if (!skin_vertex(js, ws, sets * 4, &k.skin, &more_than_four)) {
-                sayf(c.o, "mesh %u primitive %u: a joint index past 255", mesh_index, prim_index);
+                sayf(*c.o, "mesh %u primitive %u: a joint index past 255", mesh_index, prim_index);
                 corners.free(); c.failed = true; return false;
             }
         }
@@ -435,7 +433,7 @@ bool cook_primitive(GltfCook& c, const cgltf_primitive& p, u32 mesh_index, u32 p
         ctx.m_pInterface = &iface;
         ctx.m_pUserData = &user;
         tangents = genTangSpaceDefault(&ctx) != 0;
-        if (!tangents) sayf(c.o, "mesh %u primitive %u: MikkTSpace made no tangents; its normal map is not drawn", mesh_index, prim_index);
+        if (!tangents) sayf(*c.o, "mesh %u primitive %u: MikkTSpace made no tangents; its normal map is not drawn", mesh_index, prim_index);
     }
     // The box, and the corners quantized against it.
     aabb3 box = aabb3_empty();
@@ -468,7 +466,7 @@ bool cook_primitive(GltfCook& c, const cgltf_primitive& p, u32 mesh_index, u32 p
             v.color[q] = (u8)(i32)(x * 255.0f + 0.5f);
         }
     }
-    if (more_than_four) sayf(c.o, "mesh %u primitive %u: vertices with more than four weights keep their heaviest four", mesh_index, prim_index);
+    if (more_than_four) sayf(*c.o, "mesh %u primitive %u: vertices with more than four weights keep their heaviest four", mesh_index, prim_index);
     // The skin stream beside them, when there is one.
     Array<MokSkinVertex> skin;
     skin.alloc = mem_general();
@@ -590,7 +588,7 @@ bool names_value(GltfCook& c, const cgltf_node& nd, const char* what, const char
     if (!v) return true;
     if (v->type == JsonType::Number) { *out = (u32)json_u64(v, 0); return true; }
     const char* text = json_string(v, nullptr);
-    if (!text) { sayf(c.o, "node '%s': its %s is neither a number nor a name", node_name(nd), what); return false; }
+    if (!text) { sayf(*c.o, "node '%s': its %s is neither a number nor a name", node_name(nd), what); return false; }
     u32 bits = 0;
     bool any = false;
     for (const char* p = text; *p;) {
@@ -601,7 +599,7 @@ bool names_value(GltfCook& c, const cgltf_node& nd, const char* what, const char
         u32 one = 0;
         if (*word >= '0' && *word <= '9') one = (u32)strtoul(word, nullptr, 0);
         else if (!names_find(map, word, (usize)(p - word), &one)) {
-            sayf(c.o, "node '%s': its %s '%.*s' is not a name the rules give (\"%ss\": \"%s\")", node_name(nd), what, (int)(p - word), word, what, map ? map : "");
+            sayf(*c.o, "node '%s': its %s '%.*s' is not a name the rules give (\"%ss\": \"%s\")", node_name(nd), what, (int)(p - word), word, what, map ? map : "");
             return false;
         }
         bits |= one;
@@ -632,10 +630,10 @@ void find_colliders(GltfCook& c) {
             if (prop && prop->type == JsonType::Bool && !json_bool(prop, true)) {
                 cn.shape = ColShape::None; // collider = false: an ordinary node, whatever its name
             } else if (cn.shape == ColShape::None) {
-                sayf(c.o, "node '%s': collider = '%s' is not hull, mesh, box, sphere, capsule or visual", node_name(nd), shape);
+                sayf(*c.o, "node '%s': collider = '%s' is not hull, mesh, box, sphere, capsule or visual", node_name(nd), shape);
                 c.failed = true;
             } else if (!nd.mesh) {
-                sayf(c.o, "node '%s': a collider with no mesh, left out", node_name(nd));
+                sayf(*c.o, "node '%s': a collider with no mesh, left out", node_name(nd));
                 cn.shape = ColShape::None;
             } else if (!names_value(c, nd, "layer", c.names.layers, get("layer"), &cn.layer) ||
                        !names_value(c, nd, "surface", c.names.surfaces, get("surface"), &cn.surface)) {
@@ -677,12 +675,12 @@ void cook_colliders(GltfCook& c) {
             for (usize k = 0; k + 2 < n; k += 3)
                 for (usize j = 0; j < 3; ++j) {
                     cgltf_size v = pr.indices ? cgltf_accessor_read_index(pr.indices, k + j) : k + j;
-                    if (v >= pos->count) { sayf(c.o, "node '%s': its collider mesh has an index past its vertices", node_name(nd)); c.failed = true; break; }
+                    if (v >= pos->count) { sayf(*c.o, "node '%s': its collider mesh has an index past its vertices", node_name(nd)); c.failed = true; break; }
                     idx.push(base + (u32)v);
                 }
         }
         if (c.failed) break;
-        if (pts.len < 3 || idx.len < 3) { sayf(c.o, "node '%s': a collider with no triangles, left out", node_name(nd)); continue; }
+        if (pts.len < 3 || idx.len < 3) { sayf(*c.o, "node '%s': a collider with no triangles, left out", node_name(nd)); continue; }
 
         // Its own placement under the node it belongs to; a visual one is its node's own.
         Placement3 at;
@@ -717,10 +715,10 @@ void cook_colliders(GltfCook& c) {
             }
             Hull3Storage hs;
             if (uniq.len > kHullSourcePoints) {
-                sayf(c.o, "node '%s': more than %u points to make a hull of: model the collider with fewer, or say collider = \"mesh\"", node_name(nd), kHullSourcePoints);
+                sayf(*c.o, "node '%s': more than %u points to make a hull of: model the collider with fewer, or say collider = \"mesh\"", node_name(nd), kHullSourcePoints);
                 c.failed = true;
             } else if (!hull3_build(uniq.data, uniq.len, &hs)) {
-                sayf(c.o, "node '%s': its points make no hull: flat, or more than %u corners (model it with fewer, split it, or say collider = \"mesh\")", node_name(nd), k_hull3_max_points);
+                sayf(*c.o, "node '%s': its points make no hull: flat, or more than %u corners (model it with fewer, split it, or say collider = \"mesh\")", node_name(nd), k_hull3_max_points);
                 c.failed = true;
             } else {
                 out.shape = (u32)MokColliderShape::Hull;
@@ -813,7 +811,7 @@ void cook_skins(GltfCook& c) {
     for (cgltf_size i = 0; i < c.data->skins_count && !c.failed; ++i) {
         const cgltf_skin& sk = c.data->skins[i];
         if (sk.joints_count == 0 || sk.joints_count > kMokMaxJoints) {
-            sayf(c.o, "skin %u: %u joints, where a skin has 1 to %u", (u32)i, (u32)sk.joints_count, kMokMaxJoints);
+            sayf(*c.o, "skin %u: %u joints, where a skin has 1 to %u", (u32)i, (u32)sk.joints_count, kMokMaxJoints);
             c.failed = true;
             return;
         }
@@ -859,12 +857,12 @@ void cook_clips(GltfCook& c) {
                 case cgltf_animation_path_type_rotation: t.channel = (u32)MokChannel::Rotation; break;
                 case cgltf_animation_path_type_scale: t.channel = (u32)MokChannel::Scale; break;
                 default:
-                    if (!said_weights) sayf(c.o, "animation %u: morph weights, left out", (u32)a);
+                    if (!said_weights) sayf(*c.o, "animation %u: morph weights, left out", (u32)a);
                     said_weights = true;
                     continue;
             }
             if (smp.interpolation == cgltf_interpolation_type_cubic_spline) {
-                if (!said_cubic) sayf(c.o, "animation %u: a cubic spline track, left out (step and linear are read)", (u32)a);
+                if (!said_cubic) sayf(*c.o, "animation %u: a cubic spline track, left out (step and linear are read)", (u32)a);
                 said_cubic = true;
                 continue;
             }
@@ -879,7 +877,7 @@ void cook_clips(GltfCook& c) {
                 negative = negative || at < 0.0f;
             }
             if (negative) {
-                if (!said_negative) sayf(c.o, "animation %u: keys before time zero, their track left out", (u32)a);
+                if (!said_negative) sayf(*c.o, "animation %u: keys before time zero, their track left out", (u32)a);
                 said_negative = true;
                 continue;
             }
@@ -926,18 +924,18 @@ bool gltf_open(GltfCook& c, const char* in, const char* asset, const char* out_d
     c.textures.alloc = c.texture_path.alloc = mem_general();
     cgltf_options opts{};
     cgltf_result r = cgltf_parse_file(&opts, in, &c.data);
-    if (r != cgltf_result_success) { sayf(c.o, "not glTF that cgltf reads (cgltf result %d)", (int)r); c.data = nullptr; return false; }
+    if (r != cgltf_result_success) { sayf(*c.o, "not glTF that cgltf reads (cgltf result %d)", (int)r); c.data = nullptr; return false; }
     // What it names beside it: its inputs, so a save of one cooks this again.
     for (cgltf_size i = 0; i < c.data->buffers_count; ++i) use_uri(c, c.data->buffers[i].uri);
     for (cgltf_size i = 0; i < c.data->images_count; ++i) use_uri(c, c.data->images[i].uri);
     r = cgltf_load_buffers(&opts, c.data, in);
     if (r == cgltf_result_success) r = cgltf_validate(c.data);
-    if (r != cgltf_result_success) { sayf(c.o, "its buffers would not load or it is not valid glTF (cgltf result %d)", (int)r); return false; }
+    if (r != cgltf_result_success) { sayf(*c.o, "its buffers would not load or it is not valid glTF (cgltf result %d)", (int)r); return false; }
     static const char* const known[] = {"KHR_materials_unlit", "KHR_materials_emissive_strength", "KHR_texture_transform", "KHR_lights_punctual", "KHR_mesh_quantization"};
     for (cgltf_size i = 0; i < c.data->extensions_used_count; ++i) {
         bool ok = false;
         for (const char* k : known) ok |= !strcmp(c.data->extensions_used[i], k);
-        if (!ok) sayf(c.o, "extension %s is not read: drawn without it", c.data->extensions_used[i]);
+        if (!ok) sayf(*c.o, "extension %s is not read: drawn without it", c.data->extensions_used[i]);
     }
     return true;
 }
@@ -962,7 +960,7 @@ bool gltf_build(GltfCook& c, bool textures = true) {
                 drawn = drawn || node_drawn(c, (u32)n);
                 if (node_drawn(c, (u32)n)) { skinned = skinned || c.data->nodes[n].skin; bare = bare || !c.data->nodes[n].skin; }
             }
-        if (skinned && bare) { sayf(c.o, "mesh %u is drawn by a skin and without one: a mesh drawn both ways is not cooked", (u32)m); c.failed = true; }
+        if (skinned && bare) { sayf(*c.o, "mesh %u is drawn by a skin and without one: a mesh drawn both ways is not cooked", (u32)m); c.failed = true; }
         for (cgltf_size p = 0; p < mesh.primitives_count && !c.failed && (drawn || !used); ++p) cook_primitive(c, mesh.primitives[p], (u32)m, (u32)p, skinned);
         mm.primitive_count = c.w.primitives.len - mm.first_primitive;
         c.w.meshes.push(mm);
@@ -979,12 +977,12 @@ bool gltf_write_mok(GltfCook& c) {
     out.alloc = mem_general();
     c.w.write(out);
     const char* why = nullptr;
-    if (!check_back(out, true, &why)) { sayf(c.o, "the cook made a .mok its reader refuses (%s)", why); out.free(); return false; }
+    if (!check_back(out, true, &why)) { sayf(*c.o, "the cook made a .mok its reader refuses (%s)", why); out.free(); return false; }
     char path[800];
     format(path, sizeof path, "%s/%s.mok", c.out_dir, c.stem.c_str());
     bool wrote = write_bytes(path, out);
     out.free();
-    if (!wrote) sayf(c.o, "cannot write '%s'", path);
+    if (!wrote) sayf(*c.o, "cannot write '%s'", path);
     return wrote;
 }
 
@@ -995,12 +993,16 @@ void gltf_close(GltfCook& c) {
     c.w.free();
     c.textures.free();
     c.texture_path.free();
+    c.asset_dir.free();
+    c.stem.free();
+    c.in_dir.free();
 }
 
 } // namespace
 
 i32 cook_gltf(const char* in, const char* asset, const char* out_dir, const CookNames& names, const CookOut& o) {
-    GltfCook c(o);
+    GltfCook c{};
+    c.o = &o;
     bool ok = gltf_open(c, in, asset, out_dir, names) && gltf_build(c) && gltf_write_mok(c);
     gltf_close(c);
     return ok ? 0 : 1;
@@ -1174,7 +1176,8 @@ bool node_class(const cgltf_node& nd, char* out, usize cap) {
 } // namespace
 
 i32 cook_level(const char* in, const char* asset, const char* out_dir, const CookLevel& level, const CookOut& o) {
-    GltfCook c(o);
+    GltfCook c{};
+    c.o = &o;
     if (!(gltf_open(c, in, asset, out_dir, level.names) && gltf_build(c) && gltf_write_mok(c))) { gltf_close(c); return 1; }
     LokWriter lw;
     lw.init(mem_general());
@@ -1280,8 +1283,7 @@ namespace {
 struct Kit {
     char     asset[400];
     GltfCook cook;
-    u32      model = 0;
-    explicit Kit(const CookOut& o) : cook(o) { asset[0] = 0; }
+    u32      model;
 };
 
 u32 linear_to_srgb8(f32 c) {
@@ -1401,7 +1403,9 @@ i32 cook_level3(const char* in, const char* asset, const char* out_dir, const Co
             if (!strcmp(k->asset, kit_asset)) return k;
         char disk[900];
         if (!disk_of(kit_asset, disk, sizeof disk)) { sayf(o, "kit '%s' is in another root than the map: a map and its kits share a root", kit_asset); return nullptr; }
-        Kit* k = new (alloc_in(mem_general(), sizeof(Kit), alignof(Kit))) Kit(o);
+        Kit* k = mem_push<Kit>();
+        if (!k) { sayf(o, "kit '%s': no memory", kit_asset); return nullptr; }
+        k->cook.o = &o;
         format(k->asset, sizeof k->asset, "%s", kit_asset);
         kits.push(k);
         if (o.use) o.use(o.user, kit_asset);
@@ -1532,8 +1536,7 @@ i32 cook_level3(const char* in, const char* asset, const char* out_dir, const Co
     ok = ok && lok_write(lw, out_dir, stem.c_str(), o);
     for (Kit* k : kits) {
         gltf_close(k->cook);
-        k->~Kit();
-        free_in(mem_general(), k, sizeof(Kit));
+        mem_free(k);
     }
     kits.free();
     lw.free();

@@ -24,7 +24,6 @@
 #include "korvid/platform/dbus.h"
 #include "korvid/platform/net.h"
 #include "korvid/platform/os_handle.h"
-#include <new>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
@@ -376,7 +375,7 @@ void run(void* arg) {
 using power_linux::how_name;
 
 OsPower* os_power_start(PowerWakeFn wake, void* user, char* why, u32 cap) {
-    OsPower* p = new (mem_alloc(sizeof(OsPower))) OsPower{};
+    OsPower* p = mem_push<OsPower>();
     p->wake = wake;
     p->wake_user = user;
     power_linux::app_name(p->app, sizeof p->app);
@@ -386,7 +385,6 @@ OsPower* os_power_start(PowerWakeFn wake, void* user, char* why, u32 cap) {
         format(why, cap, "the power thread would not start");
         os_event_destroy(&p->event);
         os_mutex_destroy(&p->lock);
-        p->~OsPower();
         mem_free(p);
         return nullptr;
     }
@@ -402,7 +400,6 @@ void os_power_stop(OsPower* p) {
     os_thread_join(&p->thread);
     os_event_destroy(&p->event);
     os_mutex_destroy(&p->lock);
-    p->~OsPower();
     mem_free(p);
 }
 

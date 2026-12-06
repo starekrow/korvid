@@ -9,7 +9,6 @@
 #include "korvid/core/format.h"
 #include "korvid/core/log.h"
 #include "korvid/core/memory.h"
-#include <new>
 
 namespace kv {
 
@@ -91,7 +90,7 @@ AwakeState platform_awake_state(Engine& e) {
 }
 
 PowerState* power_startup(PlatformState& s) {
-    PowerState* p = new (mem_alloc(sizeof(PowerState))) PowerState{};
+    PowerState* p = mem_push<PowerState>();
     p->tried = true;
     p->os = os_power_start([](void* st) { platform_wake_state(*(PlatformState*)st); }, &s, p->not_offered, sizeof p->not_offered);
     if (!p->os) KV_INFO("platform", "the machine's power is not heard here: %s", p->not_offered);
@@ -125,7 +124,6 @@ void power_pump(TickContext& ctx) {
 void power_shutdown(PowerState* p) {
     if (!p) return;
     if (p->os) os_power_stop(p->os); // lets go of whatever the OS holds
-    p->~PowerState();
     mem_free(p);
 }
 

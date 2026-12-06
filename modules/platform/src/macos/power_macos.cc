@@ -13,7 +13,6 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/IOMessage.h>
 #include <IOKit/pwr_mgt/IOPMLib.h>
-#include <new>
 #include <time.h>
 
 namespace kv {
@@ -139,7 +138,7 @@ void run(void* arg) {
 } // namespace power_macos
 
 OsPower* os_power_start(PowerWakeFn wake, void* user, char*, u32) {
-    OsPower* p = new (mem_alloc(sizeof(OsPower))) OsPower{};
+    OsPower* p = mem_push<OsPower>();
     os_mutex_init(&p->lock);
     os_event_init(&p->started);
     p->wake = wake;
@@ -177,7 +176,6 @@ void os_power_stop(OsPower* p) {
     os_mutex_destroy(&p->lock);
     set(p, (u32)KeepAwake::System, false, "");
     set(p, (u32)KeepAwake::Display, false, "");
-    p->~OsPower();
     mem_free(p);
 }
 

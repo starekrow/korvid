@@ -7,7 +7,6 @@
 #include "korvid/core/log.h"
 #include "korvid/core/memory.h"
 #include "korvid/core/os_error.h"
-#include <new>
 #include <string.h>
 
 namespace kv {
@@ -165,7 +164,7 @@ IoBytes http_xfer_result(HttpXfer& x, const char* url, const NetConnInfo* info, 
     x.body = nullptr;
     x.cap = 0;
     b[x.len] = 0;
-    HttpRec* r = new (b + at) HttpRec{};
+    HttpRec* r = mem_place<HttpRec>(b + at);
     r->magic = kRecMagic;
     r->kind = 1;
     HttpResponse& o = r->resp;
@@ -209,7 +208,7 @@ IoBytes http_failure_bytes(Allocator* alloc, HttpStage stage, u16 code, i32 err,
     u8* b = (u8*)alloc_in(alloc, total);
     if (!b) return IoBytes{};
     b[0] = 0;
-    HttpRec* r = new (b + at) HttpRec{};
+    HttpRec* r = mem_place<HttpRec>(b + at);
     r->magic = kRecMagic;
     r->kind = 2;
     usize sat = at + sizeof(HttpRec);

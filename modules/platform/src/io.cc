@@ -19,7 +19,6 @@
 #include "os_paths.h"
 #include "korvid/platform/module.h"
 #include <errno.h>
-#include <new>
 #include <stdlib.h>
 #include <string.h>
 #if !defined(_WIN32)
@@ -526,10 +525,10 @@ i32 io_stat_errno(const char* path, IoStat* out) {
 }
 
 bool IoQueue::init(Allocator* storage, u32 max_in_flight, IoBackend backend) {
-    entries = new (mem_alloc(sizeof(Pool<IoEntry>))) Pool<IoEntry>{};
-    mounts  = new (mem_alloc(sizeof(Array<IoMount>))) Array<IoMount>{};
+    entries = mem_push<Pool<IoEntry>>();
+    mounts  = mem_push<Array<IoMount>>();
     queued.alloc = completed.alloc = mounts->alloc = storage;
-    owned   = new (mem_alloc(sizeof(Array<IoOwned>))) Array<IoOwned>{};
+    owned   = mem_push<Array<IoOwned>>();
     owned->alloc = storage;
     kv_handle_kind_desc desc{};
     desc.name     = "platform.io";

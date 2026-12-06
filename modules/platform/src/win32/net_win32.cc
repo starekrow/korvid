@@ -19,7 +19,6 @@
 #include <mswsock.h> // SIO_UDP_CONNRESET
 #include "korvid/core/os_error.h"
 #include <errno.h>
-#include <new>
 #include <string.h>
 #include "../net_sockaddr.h" // after the socket headers: it is written in their types
 #pragma comment(lib, "ws2_32.lib")
@@ -639,7 +638,7 @@ bool NetWaker::open(i32* err) {
         wake = wake_socket(err);
         if (wake == INVALID_SOCKET) return false;
     }
-    Port* p = new (mem_alloc(sizeof(Port))) Port{};
+    Port* p = mem_push<Port>();
     p->port = port;
     p->notify = notify;
     p->wake = wake;
@@ -654,7 +653,6 @@ void NetWaker::close() {
     if (p->port) CloseHandle(p->port);
     if (p->wake != INVALID_SOCKET) closesocket(p->wake);
     mem_free(p->block);
-    p->~Port();
     mem_free(p);
 }
 

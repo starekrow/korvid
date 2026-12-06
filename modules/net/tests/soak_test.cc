@@ -13,7 +13,6 @@
 #include "korvid/core/random.h"
 #include "korvid/core/test.h"
 #include "korvid/core/time.h"
-#include <new>
 #include <stdlib.h>
 #include <string.h>
 
@@ -57,7 +56,7 @@ struct Soak {
     void start(Session& x) {
         x = Session{};
         x.kind = (Kind)rng.below(4);
-        x.peer = new (mem_alloc(sizeof(NetPeer))) NetPeer{};
+        x.peer = mem_push<NetPeer>();
         NetPeerFaults f;
         if (rng.below(4) == 0) f.cut_after = 1 + rng.below(200000);
         f.reset = rng.below(2) == 0;
@@ -94,7 +93,6 @@ struct Soak {
         }
         KV_CHECK(c, q.pending(&x.owner) == 0 && q.completions(&x.owner).len == 0);
         x.peer->finish(0.0);
-        x.peer->~NetPeer();
         mem_free(x.peer);
         x.live = false;
     }

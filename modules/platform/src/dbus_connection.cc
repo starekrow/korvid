@@ -13,7 +13,6 @@
 #include "korvid/core/os_thread.h"
 #include "korvid/core/time.h"
 #include "korvid/platform/net.h"
-#include <new>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -683,8 +682,12 @@ bool read_line(NetSocket& s, char* line, u32 cap, f64 deadline, Array<u8>& rest)
 
 DbusConnection* start(NetSocket* s, f64 seconds, char* why, u32 cap) {
     f64 deadline = time_now() + (seconds > 0 ? seconds : 5.0);
-    DbusConnection* c = (DbusConnection*)mem_alloc(sizeof(DbusConnection));
-    new (c) DbusConnection();
+    DbusConnection* c = mem_push<DbusConnection>();
+    if (!c) {
+        set_why(why, cap, "no memory for the connection");
+        s->close();
+        return nullptr;
+    }
     c->sock.adopt(s->fd);
     s->fd = Handle{};
     s->close();
@@ -698,7 +701,6 @@ DbusConnection* start(NetSocket* s, f64 seconds, char* why, u32 cap) {
         c->rbuf.free();
         os_cond_destroy(&c->cond);
         os_mutex_destroy(&c->lock);
-        c->~DbusConnection();
         mem_free(c);
         return nullptr;
     };
@@ -834,7 +836,6 @@ void dbus_close(DbusConnection* c) {
     c->out.free();
     os_cond_destroy(&c->cond);
     os_mutex_destroy(&c->lock);
-    c->~DbusConnection();
     mem_free(c);
 }
 

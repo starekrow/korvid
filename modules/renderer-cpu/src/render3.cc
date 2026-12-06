@@ -28,7 +28,6 @@
 #include "korvid/math/math3.h"
 #include "korvid/render/world3.h"
 #include "korvid/renderer-cpu-raster/raster3.h"
-#include <new>
 #include <string.h>
 
 namespace kv { namespace KV_RB_NS {
@@ -1562,7 +1561,6 @@ bool frame3(Renderer* r, FrameInFlight* f, const RenderView& view, Rc3Point at, 
         s->tris.free(); s->bin_counts.free(); s->bin_items.free(); s->blend_counts.free(); s->blend_items.free(); s->order.free(); s->group_start.free(); s->placed.free(); s->decal_rects.free();
         s->lit.free(); s->texs.free(); s->tex_made.free(); s->mats.free(); s->mat_made.free(); s->lights.free(); s->inst_lights.free();
         rw3_free(s->world);
-        s->~Cpu3();
         free_in(r->general, s, sizeof(Cpu3));
         g_cpu3 = nullptr;
         return false;
@@ -1612,9 +1610,8 @@ bool r3_supported() { return true; }
 RenderWorld3* r3_world(Renderer* r) {
     if (g_cpu3) return &g_cpu3->world;
     r3_install();
-    void* p = alloc_in(r->general, sizeof(Cpu3), alignof(Cpu3));
-    if (!p) return nullptr;
-    g_cpu3 = new (p) Cpu3();
+    g_cpu3 = mem_place<Cpu3>(alloc_in(r->general, sizeof(Cpu3), alignof(Cpu3)));
+    if (!g_cpu3) return nullptr;
     if (!rw3_init(g_cpu3->world, r->general)) { KV_ERROR(KV_RB_NAME, "the 3D world could not be made"); return nullptr; }
     Allocator* a = r->general;
     g_cpu3->tris.alloc = a;

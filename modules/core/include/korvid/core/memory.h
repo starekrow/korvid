@@ -17,7 +17,6 @@
 // Arenas and pools are in arena.h and pool.h; docs/design/allocators.md has the design.
 #pragma once
 #include "korvid/core/types.h"
-#include <new>
 
 namespace kv {
 
@@ -83,14 +82,23 @@ void*      mem_alloc(usize size);
 void*      mem_alloc_aligned(usize size, u32 align);
 void*      mem_realloc(void* p, usize size);
 void       mem_free(void* p);
-// One T, value-initialized, in a mem_alloc block; null when the allocator refuses. The
-// block is checked before the T is made: placement new on null is undefined (CWG 1748),
-// so `T* p = new (mem_alloc(sizeof(T))) T{}; if (!p)` may construct through null and lose
-// the check. Undo with p->~T() and mem_free(p).
+// One T, value-initialized (T{}), in a mem_alloc block, or null when the allocator refuses
+// (logged): how engine code makes a record, never with new. Plain data only, as arena_push:
+// no constructor runs and mem_free gives it back with no destructor, so a T must make sense
+// as T{} and need nothing but its own free() calls undone (a PathBuf, not a LocalPath).
+// mem_place is the same for a block the caller has (another allocator's, or a record at the
+// front of a larger block): T{} written at `block`, which holds sizeof(T) at T's alignment.
+// Null in, null out.
 template <class T>
-T* mem_new() {
-    void* p = mem_alloc(sizeof(T));
-    return p ? new (p) T{} : nullptr;
+T* mem_place(void* block) {
+    static_assert(__is_trivially_copyable(T), "mem_place makes plain data: no constructor, no destructor");
+    T* p = (T*)block;
+    if (p) *p = T{};
+    return p;
+}
+template <class T>
+T* mem_push() {
+    return mem_place<T>(mem_alloc_aligned(sizeof(T), alignof(T) > KV_MEM_DEFAULT_ALIGN ? alignof(T) : KV_MEM_DEFAULT_ALIGN));
 }
 // The general allocator as an Allocator*, untagged: what a container with no alloc uses.
 Allocator* mem_general();

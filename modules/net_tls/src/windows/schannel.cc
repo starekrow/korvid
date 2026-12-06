@@ -22,7 +22,6 @@
 #include "korvid/core/memory.h"
 #include "korvid/core/os_error.h"
 #include "korvid/core/sha256.h"
-#include <new>
 #include <stdlib.h>
 #include <string.h>
 #define WIN32_LEAN_AND_MEAN
@@ -227,7 +226,6 @@ void ctx_free(void* p) {
     }
     if (c->id) CertFreeCertificateContext(c->id);
     if (c->id_store) CertCloseStore(c->id_store, 0);
-    c->~Ctx();
     mem_free(c);
     atomic_sub_fetch(&g_contexts, 1u, MO_RELAXED);
 }
@@ -264,7 +262,7 @@ void* ctx_make(const NetTls& tls, bool server, i32* err) {
         *err = Err::Invalid;
         return nullptr;
     }
-    Ctx* c = mem_new<Ctx>();
+    Ctx* c = mem_push<Ctx>();
     if (!c) { *err = Err::NoMemory; return nullptr; }
     atomic_add_fetch(&g_contexts, 1u, MO_RELAXED);
     SecInvalidateHandle(&c->cred);
@@ -374,7 +372,7 @@ bool out_put(Session& s, const void* p, u32 n) {
 
 void* begin(void* ctx, const char* name, const NetAddr& peer, bool server, i32* err) {
     Ctx& c = *(Ctx*)ctx;
-    Session* s = mem_new<Session>();
+    Session* s = mem_push<Session>();
     if (!s) { *err = Err::NoMemory; return nullptr; }
     SecInvalidateHandle(&s->h);
     s->ctx = &c;

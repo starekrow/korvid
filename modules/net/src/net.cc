@@ -16,7 +16,6 @@
 #include "korvid/core/time.h"
 #include "korvid/idna/idna.h"
 #include "korvid/platform/io_provider.h"
-#include <new>
 #include <string.h>
 
 namespace kv {
@@ -347,7 +346,7 @@ int listen_describe(kv_handle h, void* ctx, char* out, size_t cap) {
 // The handle for a listener the thread bound: the completion's `made`.
 Handle listen_slot(NetState& s, IoQueue&, NetListen* l, u16 by) {
     if (!s.listen_pool) {
-        s.listen_pool = mem_new<Pool<NetListenSlot>>();
+        s.listen_pool = mem_push<Pool<NetListenSlot>>();
         if (!s.listen_pool) { KV_ERROR("net", "no memory for the listeners' handles"); return Handle{}; }
         kv_handle_kind_desc desc{};
         desc.name     = "net.listener";
@@ -556,7 +555,6 @@ void provider_stop(void* user) {
     os_mutex_destroy(&s->hs_lock);
     os_mutex_destroy(&s->guest_lock);
     for (NetAttached& a : g_nets) if (a.s == s) a = NetAttached{};
-    s->~NetState();
     mem_free(s);
 }
 
@@ -572,7 +570,7 @@ bool net_attach(IoQueue& q, Allocator* storage, u32 max_conns, NetBackend b) {
     NetAttached* slot = nullptr;
     for (NetAttached& a : g_nets) if (!a.q) { slot = &a; break; }
     if (!slot) return false;
-    NetState* s = mem_new<NetState>();
+    NetState* s = mem_push<NetState>();
     if (!s) { KV_ERROR("net", "net_attach: no memory for its state"); return false; }
     s->q = &q;
     s->storage = storage;
@@ -604,7 +602,6 @@ bool net_attach(IoQueue& q, Allocator* storage, u32 max_conns, NetBackend b) {
         os_mutex_destroy(&s->hs_lock);
         os_mutex_destroy(&s->guest_lock);
         os_mutex_destroy(&s->lock);
-        s->~NetState();
         mem_free(s);
         return false;
     }
@@ -743,7 +740,7 @@ NetGuestConn* net_guest_connect(IoQueue& q, u32 guest, const NetConnectRequest& 
     if (!s || !s->pass_out) { KV_ERROR("net", "net_guest_connect: not from a guest's pass"); return nullptr; }
     NetConnectCmd k;
     if (!net_connect_cmd(req, &k, "net_guest_connect")) return nullptr;
-    NetGuestConn* g = mem_new<NetGuestConn>();
+    NetGuestConn* g = mem_push<NetGuestConn>();
     if (!g) { KV_ERROR("net", "net_guest_connect to %s: no memory for it", k.host); net_tls_config_free(k.tls); return nullptr; }
     g->net = s;
     g->guest = guest;

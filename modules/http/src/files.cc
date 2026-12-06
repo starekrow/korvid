@@ -14,7 +14,6 @@
 #include "korvid/core/os_error.h"
 #include "korvid/core/os_thread.h"
 #include "korvid/net/guest.h"
-#include <new>
 #include <string.h>
 
 namespace kv {
@@ -23,7 +22,7 @@ namespace kv {
 
 namespace {
 
-void names_of(const char* p, LocalPath& part, LocalPath& record) {
+void names_of(const char* p, PathBuf& part, PathBuf& record) {
     part.set(p);
     part.append(".part");
     record.set(part.c_str());
@@ -174,14 +173,14 @@ struct HttpBlk {
 struct HttpJob {
     HttpFiles*   f = nullptr;
     bool         sink = false;   // a File sink's landing; else a file body's reading
-    LocalPath    path;
+    PathBuf      path;           // plain data, as the record is (mem_push): job_free gives the bytes back
     bool         sync = true;
     bool         has_expect = false;
     u8           expect[32] = {};
     u64          from = 0;       // a sink resumed: the part's bytes there already
     bool         probe = false;  // only the record and the part looked at (resume)
     bool         forget = false; // only the part and its record removed
-    LocalPath    url;            // a probe's; a sink's that may be kept on a cut (else empty)
+    PathBuf      url;            // a probe's; a sink's that may be kept on a cut (else empty)
     char         validator[kHttpValidatorMax] = {};
     u64          total = 0;
     // Under the lock.
@@ -224,7 +223,9 @@ constexpr u32 kAhead = 4; // a body's blocks read ahead
 void job_free(HttpJob* j) {
     j->todo.free();
     j->ready.free();
-    j->~HttpJob();
+    j->path.free();
+    j->url.free();
+    j->land.free();
     mem_free(j);
 }
 
@@ -452,7 +453,7 @@ void poke(HttpFiles& f) {
 // A job's record, or null (logged): each caller fails its exchange on null, as for a file
 // thread that would not start.
 HttpJob* job_new(HttpFiles* f) {
-    HttpJob* j = mem_new<HttpJob>();
+    HttpJob* j = mem_push<HttpJob>();
     if (!j) { KV_ERROR("http", "no memory for a file job"); return nullptr; }
     j->f = f;
     return j;
@@ -473,7 +474,7 @@ HttpJob* job_add(HttpFiles* f, HttpJob* j) {
 } // namespace
 
 HttpFiles* http_files_make(IoQueue* q) {
-    HttpFiles* f = mem_new<HttpFiles>();
+    HttpFiles* f = mem_push<HttpFiles>();
     if (!f) return nullptr;
     f->q = q;
     os_mutex_init(&f->lock);
@@ -500,7 +501,6 @@ void http_files_free(HttpFiles* f) {
     f->free_blocks.free();
     os_cond_destroy(&f->cond);
     os_mutex_destroy(&f->lock);
-    f->~HttpFiles();
     mem_free(f);
 }
 
