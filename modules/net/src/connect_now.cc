@@ -242,7 +242,14 @@ bool connect_owned(const char* host, u16 port, PathBuf& ascii, const NetAddrs& f
                    const NetTls* tls, const NetTlsBackend* b) {
     NetTlsConfig* cfg = net_tls_copy(tls, false);
     if (!cfg) { if (err) *err = Err::NoMemory; return false; }
-    NetStreamTls* t = new (mem_alloc(sizeof(NetStreamTls))) NetStreamTls{};
+    void* tmem = mem_alloc(sizeof(NetStreamTls));
+    if (!tmem) {
+        KV_ERROR("net", "connect to %s:%u: no memory for its TLS", host, port);
+        net_tls_config_free(cfg);
+        if (err) *err = Err::NoMemory;
+        return false;
+    }
+    NetStreamTls* t = new (tmem) NetStreamTls{};
     t->b = b;
     t->cfg = cfg;
     t->owned = true;
@@ -331,11 +338,20 @@ bool net_connect_now(const char* host, u16 port, NetStream* out, f64 seconds, i3
         race.socks[won] = NetSocket{};
         race.close_all();
         // TLS: its own context, the session, the handshake, all inside `seconds`.
+        // A null copy is no TLS only when none was asked for: refused, it would be a
+        // plaintext stream where TLS was wanted.
         NetTlsConfig* cfg = net_tls_copy(tls, false);
         i32 e = 0;
+        void* tmem = cfg ? mem_alloc(sizeof(NetStreamTls)) : nullptr;
+        if ((tls || net_tls_every_connection()) && !tmem) {
+            KV_ERROR("net", "connect to %s:%u: no memory for its TLS", host, port);
+            net_tls_config_free(cfg);
+            cfg = nullptr;
+            e = Err::NoMemory;
+        }
         if (cfg) {
             const NetTlsBackend* b = net_tls_backend();
-            NetStreamTls* t = new (mem_alloc(sizeof(NetStreamTls))) NetStreamTls{};
+            NetStreamTls* t = new (tmem) NetStreamTls{};
             t->b = b;
             t->cfg = cfg;
             out->tls = t;
