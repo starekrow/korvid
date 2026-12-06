@@ -119,7 +119,8 @@ struct JsonDoc {
 
     // Node 0. After a failed parse it is a lone null, so a loader can still ask it
     // questions.
-    const JsonValue& root() const { return nodes[0]; }
+    // A doc whose failed parse could not even keep its one null node has none: root is null.
+    const JsonValue& root() const { static const JsonValue none{}; return nodes ? nodes[0] : none; }
 };
 
 // How deep arrays and objects may nest. One level deeper fails the parse, JSON or KBOR,
