@@ -49,6 +49,7 @@ const char* quoted(const char*& p, const char* end, Allocator* a) {
     usize n = 0;
     for (const char* q = p; q < end && *q != '"' && *q != '\n'; ++q, ++n) if (*q == '\\' && q + 1 < end) ++q;
     char* out = (char*)alloc_in(a, n + 1, 1);
+    if (!out) return nullptr; // read as a bad line: the file is refused
     usize k = 0;
     while (p < end && *p != '"' && *p != '\n') {
         if (*p == '\\' && p + 1 < end) ++p;
@@ -121,6 +122,7 @@ bool describe(AssetState_& s, FontBitmap& b, const BitmapFontDesc& d, const char
     b.advance = d.advance;
     b.char_count = (u32)utf8_count(d.chars);
     b.chars = (u32*)alloc_in(s.general, sizeof(u32) * b.char_count);
+    if (!b.chars) { *why = "no memory for its characters"; return false; }
     const char* p = d.chars;
     for (u32 i = 0; i < b.char_count; ++i) b.chars[i] = utf8_next(p);
     if (d.missing && *d.missing) {
@@ -289,6 +291,11 @@ Handle bitmap_font_load(Engine& e, AssetState_& s, const char* path, const Bitma
     if (h.is_null()) { f.path.free(); f.key.free(); return Handle{}; }
     FontAsset* rec = s.fonts.get(h);
     FontBitmap* b = alloc_items<FontBitmap>(s.general, 1);
+    if (!b) { // a font that failed, by its key as any other
+        s.font_by_key.add(key, h);
+        fail_bitmap(e, s, h, *rec, AssetError::Read, "no memory for it");
+        return h;
+    }
     *b = FontBitmap{};
     rec->bitmap = b;
     // The page's texture now, so the font's is valid from load on, as a strike's is.

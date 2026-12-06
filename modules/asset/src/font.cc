@@ -180,9 +180,10 @@ u32 make_locked(const FontAsset& f, FontStrike& st, u32 cp, u32 quarter) {
         if (x1 > x0 && y1 > y0) {
             u32 px = 0, py = 0;
             FontPage* page = place(st, f.path.c_str(), w, h, &px, &py);
-            if (page) {
-                MemScope scope;
-                u8* cov = (u8*)alloc_in(mem_scratch(), (usize)w * h, 1);
+            MemScope scope;
+            u8* cov = page ? (u8*)alloc_in(mem_scratch(), (usize)w * h, 1) : nullptr;
+            if (page && !cov) KV_WARN("asset", "font '%s': no memory to draw a %ux%u glyph; it is blank", f.path.c_str(), w, h);
+            if (page && cov) {
                 stbtt_MakeGlyphBitmapSubpixel(info, cov, (int)w, (int)h, (int)w, scale, scale, shift, 0.0f, gi);
                 for (u32 r = 0; r < h; ++r) {
                     u8* row = page->rgba + ((usize)(py + r) * KV_FONT_PAGE + px) * 4;
