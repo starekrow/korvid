@@ -129,6 +129,7 @@ struct NetListen {
     void*       tls_ctx;
     const NetTlsBackend* tls_b;
     bool        require_peer;
+    void*       tls_listener;       // a backend that owns the connection: its listener, in place of `l`'s sockets
     f64         handshake_seconds;
     u32         handshaking;        // atomic: accepted, the handshake under way (the thread writes)
     u64         handshakes_failed;  // atomic
@@ -236,6 +237,10 @@ struct NetConn {
     bool         tls_up;         // the handshake ended
     bool         tls_shut_sent;  // this end's close is in `cout`, or sent
     NetListen*   hs_listener;    // accepted, shaking hands: whose arrival it becomes
+    // A backend that owns the connection (tls_backend.h): no socket of net's, `tls` the whole
+    // connection, stepped on the net thread whenever it wakes it. A client's tries the race's
+    // addresses one at a time, from `race.next`.
+    bool         owned;
     // The handshake thread's (Decided 9), while the connection is in its hands.
     u32          abandon;        // atomic: the net thread gave up on it (a cancel, its listener closed, a stop)
     bool         tls_server;     // its session is the listener's end (set at the accept; never changes)
@@ -385,6 +390,11 @@ Handle net_splice_op(void* user, IoQueue& q, const IoSpliceRequest& req, IoStrea
 // A connection a listener accepted: up at once, its stream made. Null (the socket closed)
 // without memory.
 struct NetConn* net_conn_accepted(NetState& s, Handle fd, const NetAddr& peer, NetListen* l);
+// The next connection waiting at a listener of a backend that owns the connection, shaking
+// hands; null when none waits (or without memory).
+struct NetConn* net_conn_owned_accepted(NetState& s, NetListen* l);
+// A listener's wake, from a backend that owns the connection: on any thread.
+void net_listen_wake(void* user);
 // Listeners (listen.cc), on the thread.
 void net_listen_begin(NetState& s, Array<NetDone>& out, Handle h, const NetListenCmd& c, const void* owner);
 void net_listens_serve(NetState& s, Array<NetDone>& out, bool all);

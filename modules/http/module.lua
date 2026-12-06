@@ -6,4 +6,5 @@ module "http" {
   deps          = { "core", "platform", "idna", "inflate", "net" },
   engine_module = true,
   test_deps     = { "net_peer", "net_tls" }, -- the scripted peer the tests talk to; TLS for https, with net_tls's test certificates
+  test_files    = { "modules/net_tls/tests/data/root.pem", "modules/net_tls/tests/data/server.p12" }, -- those certificates, on a device
 }

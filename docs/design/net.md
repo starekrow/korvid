@@ -345,6 +345,17 @@ with two implementations: socket plus filter, and `nw_connection` with its callb
 ferried to the net thread as the Apple I/O ring's are. Everything above (queues,
 deadlines, HTTP, splice) is written once.
 
+As built (slice 5), the second implementation is the same backend seam with `owns` set:
+net keeps the lookup, the deny filter and the address race, and asks the backend for one
+`nw_connection` an address at a time (or an `nw_listener`); the session's step then moves
+plaintext alone. One difference is Apple's and cannot be hidden: Network.framework's TLS
+has no half-close (a final message reaches the peer only at the cancel), so `shut_write`
+there is held and its end goes with the close, as a named pipe's has only the one close.
+A stream cut without TLS's close is told apart by the context its end comes in (the
+default final context, not TLS's) and fails `TlsTruncated`, but not always: in the fault
+tests one cut in a few thousand still reads as an end in order (Dec 2026), to be looked at
+again with the new event handling.
+
 **Linux.** `libssl.so.3` is found with `dlopen` at the first TLS connect, not linked.
 `platform` still links nothing, a program that never makes a TLS connection never loads
 it, and a machine without it gets `Err::NoTls` with a log line that names the library
@@ -567,7 +578,8 @@ reason it must go through events rather than reading a connection from a sim sys
 3. **TLS** on Linux and Windows, client and server, trust options, pins, mutual TLS.
 4. **HTTP**: the client, sinks, the pool, redirects, encodings, resume, proxies.
 5. **TLS on Apple and Android**, as a catch-up slice of its own; each is a different
-   backend shape (Network.framework's ownership, JNI). Android's built Dec 6, 2026.
+   backend shape (Network.framework's ownership, JNI). Both are built, Dec 6, 2026: Apple's
+   (macOS and iOS) and Android's.
 6. **Reachability**, then WebSocket.
 7. **Local sockets** (platform, net): `local` on `net_connect` and `net_listen`, `Name`
    and `Native`, the lock and the stale file, the peer's user checked, the blocking twin,

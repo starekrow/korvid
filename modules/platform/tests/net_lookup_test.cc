@@ -181,7 +181,9 @@ void test_net_interfaces(kv::TestCtx& c) {
         if (i.broadcast.family != NetFamily::None && (i.addr.family != NetFamily::V4 || i.broadcast.family != NetFamily::V4)) ++s.bad;
         if (i.loopback && i.up && i.addr.family == NetFamily::V4 && i.addr.is_loopback() && i.prefix == 8) s.lo4 = true;
         if (i.loopback && i.up && i.addr.family == NetFamily::V6 && i.addr.is_loopback() && i.prefix == 128) s.lo6 = true;
-        if (i.up && !i.loopback) {
+        // Not a phone's cellular interface (pdp_ip0): its address is the carrier's, and a
+        // connection from the phone to it never arrives.
+        if (i.up && !i.loopback && strncmp(i.name, "pdp_ip", 6) != 0) {
             if (i.addr.family == NetFamily::V4 && !s.other4.index) s.other4 = i;
             if (i.addr.family == NetFamily::V6 && i.addr.is_link_local() && !s.link.index) s.link = i;
             if (i.addr.family == NetFamily::V6 && !i.addr.is_link_local() && !s.other6.index) s.other6 = i;

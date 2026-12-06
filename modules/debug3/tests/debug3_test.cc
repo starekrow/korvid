@@ -27,7 +27,7 @@ constinit const SystemDesc k_systems[] = {
     {.name = ".sim", .phase = Phase::Sim, .fn = sim_draw, .appends = "debug3.shapes"},
     {.name = ".frame", .phase = Phase::Frame, .fn = frame_draw, .appends = "debug3.shapes"},
 };
-KV_MODULE_DEFINE(k_t) = {.name = "t", .systems = k_systems};
+[[maybe_unused]] KV_MODULE_DEFINE(k_t) = {.name = "t", .systems = k_systems}; // its test is a dev build's
 
 } // namespace
 

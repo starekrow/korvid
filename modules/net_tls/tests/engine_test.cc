@@ -21,6 +21,8 @@ namespace {
 constexpr const char* kBackendWords = "backend    schannel, SChannel, Windows";
 #elif defined(__ANDROID__)
 constexpr const char* kBackendWords = "backend    sslengine, SSLEngine (Conscrypt)";
+#elif defined(__APPLE__)
+constexpr const char* kBackendWords = "backend    network, Network.framework";
 #else
 constexpr const char* kBackendWords = "backend    openssl, OpenSSL 3";
 #endif

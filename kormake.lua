@@ -48,13 +48,17 @@ root "windows" {
 
 -- macOS is slice 7 (docs/PRDs/Engine-Slice-7-PRD.md), brought up the same way: "render" is
 -- renderer-metal there, and the root holds every module the windows root does, and
--- sockit2m.
+-- sockit2m. Metal has 3D slice 5, so billboard3, decal3 and particle3 too.
 root "macos" {
   modules   = { "lua", "core", "math", "inflate", "image", "pack", "xml", "platform", "cli", "tool", "kpack", "kvimagetool", "kbor", "kimb", "kim", "kimc", "save",
                 "bulletml", "platform_hid", "platform_audio", "render", "asset", "asset_render", "sprite", "scene", "sprite_text", "anim",
                 "collision", "tilemap", "level", "audio", "sprite_ui", "touchpad", "frameloop", "renderer-metal", "renderer-cpu", "renderer-cpu-raster",
                 "sockit2m", "window", "testbed", "stones", "cpukiller",
-                "rocks", "arcanum", "arcfire", "gallery", "script", "truetype", "dejavu", "typeset", "krome", "goldberg", "kromedemo", "kromescreens", "patherizer" },
+                "rocks", "arcanum", "arcfire", "gallery", "script", "truetype", "dejavu", "typeset", "krome", "goldberg", "kromedemo", "kromescreens", "patherizer",
+                "scene3", "render3", "mesh3", "camera3", "debug3", "light3", "mok", "model3", "anim3", "lok", "collision3", "level3",
+                "billboard3", "decal3", "particle3", "samples3",
+                "recast", "detour", "navbake", "nav3", "audio3", "orbit", "warren", "viewer3",
+                "idna", "net", "net_peer", "net_tls", "http" },
   tests     = true,
   platforms = { "macos" },
 }
@@ -62,13 +66,18 @@ root "macos" {
 -- iOS and its Simulator (slice 7, milestones 7 and 8): native UIKit, Core Audio and Metal,
 -- no SDL. The modules with their tests, which run in the booted Simulator (kormake test
 -- iossim-dev) or on a device (kormake test ios-dev), and the games, which `kormake package
--- ios-dev <game>` makes apps of. The Simulator cannot draw them (no indirect draws).
+-- ios-dev <game>` makes apps of. The Simulator cannot draw them (no indirect draws), nor
+-- Metal's 3D: the 3D modules and their examples run on a device. TLS is Network.framework.
 root "ios" {
   modules   = { "lua", "tool", "core", "math", "inflate", "image", "pack", "xml", "platform", "cli", "save", "bulletml",
                 "platform_hid", "platform_audio", "render", "asset", "asset_render", "sprite", "scene", "sprite_text", "anim",
                 "collision", "tilemap", "level", "audio", "sprite_ui", "touchpad", "frameloop", "renderer-metal", "renderer-cpu", "renderer-cpu-raster",
                 "window", "testbed", "stones", "rocks", "arcanum",
-                "arcfire", "gallery", "script", "truetype", "dejavu", "typeset", "kim", "kimb", "krome", "kromedemo", "kromescreens" },
+                "arcfire", "gallery", "script", "truetype", "dejavu", "typeset", "kim", "kimb", "krome", "kromedemo", "kromescreens",
+                "scene3", "render3", "mesh3", "camera3", "debug3", "light3", "mok", "model3", "anim3", "lok", "collision3", "level3",
+                "billboard3", "decal3", "particle3", "samples3",
+                "recast", "detour", "navbake", "nav3", "audio3", "orbit", "warren",
+                "idna", "net", "net_peer", "net_tls", "http" },
   tests     = true,
   platforms = { "ios", "iossim" },
 }

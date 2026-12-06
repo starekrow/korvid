@@ -253,8 +253,8 @@ struct NetStream {
     bool    shut_write(f64 seconds = -1.0); // with TLS, its close first
     // With TLS, its close is sent if the kernel takes it at once; then the socket closes.
     void    close();
-    NetAddr peer() const { return sock.peer; }
-    NetAddr local() const { return sock.local; }
+    NetAddr peer() const;
+    NetAddr local() const;
     // peer and local, and TLS's fields once the handshake has ended.
     void    conn_info(NetConnInfo* out) const;
 };

@@ -1,10 +1,12 @@
-// Korvid net: what a TLS backend gives net (net slice 3). A program reads none of this:
-// net_tls fills it in (OpenSSL on Linux, SChannel on Windows), and net's connections ask it.
+// Korvid net: what a TLS backend gives net (net slices 3 and 5). A program reads none of
+// this: net_tls fills it in (OpenSSL on Linux, SChannel on Windows, Network.framework on
+// macOS and iOS), and net's connections ask it.
 //
-// A backend is a filter, not a socket. net owns the socket, the wait, the deadline and the
-// holder's two plaintext rings; the backend turns ciphertext from the socket into plaintext
-// for the holder and the holder's plaintext into ciphertext for the socket, in buffers net
-// hands it (NetTlsIo), and never touches the socket. Every call is on the net thread, or on
+// A backend is a filter, not a socket (but for Apple's, which owns the connection: below).
+// net owns the socket, the wait, the deadline and the holder's two plaintext rings; the
+// backend turns ciphertext from the socket into plaintext for the holder and the holder's
+// plaintext into ciphertext for the socket, in buffers net hands it (NetTlsIo), and never
+// touches the socket. Every call is on the net thread, or on
 // the caller's thread for the blocking twin, never on two threads at once for one session.
 #pragma once
 #include "korvid/net/net.h"
@@ -25,10 +27,30 @@ struct NetTlsIo {
 // What a step says, in *flags.
 constexpr u32 kNetTlsUp       = 1; // the handshake has ended, and the peer is checked
 constexpr u32 kNetTlsPeerEnd  = 2; // the peer's close came, with everything before it given out
-constexpr u32 kNetTlsShutSent = 4; // this end's close is in `cout`
+constexpr u32 kNetTlsShutSent = 4; // this end's close is in `cout` (a backend that owns the connection: handed to it)
+
+// ---- A backend that owns the connection (net slice 5) ----------------------------------------
+// Apple's TLS (Network.framework) cannot be given a socket: it makes its own TCP connection
+// and its own listener. Such a backend says `owns` and fills open, listen, accept and
+// listen_close. net then makes no socket for a TLS connection or listener: it looks a name
+// up and filters it (deny) as ever, asks `open` for a connection to one address at a time
+// (the next if it cannot be reached), and serves the session's `step` as a filter's, with
+// no ciphertext: `cin` and `cout` stay empty, and only the plaintext moves. The backend's
+// own threads never step a session; they say that something changed with the session's
+// `wake`, which asks net for another step. A wake may come on any thread until `end` (or
+// `listen_close`) returns, and never after it.
+struct NetTlsWake {
+    void (*fn)(void* user) = nullptr;
+    void* user = nullptr;
+};
+// Where an owned listener was bound: what NetListener's fields say for a socket's.
+struct NetTlsBound {
+    u16 port = 0;
+    u8  families = 0; // kNetV4, kNetV6
+};
 
 struct NetTlsBackend {
-    const char* name = "";  // "openssl", "schannel"; a test's
+    const char* name = "";  // "openssl", "schannel", "network"; a test's
     // A context for one configuration (`tls` and its copies' bytes live as long as the
     // context): the trust store, the identity, the ALPN list. net keeps one per distinct
     // configuration until it detaches. Null with *err (and a log line) when it cannot be
@@ -50,6 +72,23 @@ struct NetTlsBackend {
     void  (*end)(void* session) = nullptr;
     // For /net/tls: the library and the roots, in words; may be null. Any thread.
     void  (*describe)(char* out, u32 cap) = nullptr;
+
+    // A backend that owns the connection (above); the rest are null when this is false.
+    bool  owns = false;
+    // A client's session over a TCP connection of the backend's own to `to`, under way: its
+    // first step starts it. `name` as begin's. info() then gives NetConnInfo's peer and
+    // local too. Null with *err.
+    void* (*open)(void* ctx, const char* name, const NetAddr& to, bool nodelay, NetTlsWake wake, i32* err) = nullptr;
+    // A listener of the backend's own, bound before it returns: `at` when its family is set,
+    // else `port` at `scope` on both families. `wake` is said when a connection is waiting.
+    // Null with *err (EADDRINUSE for a port in use).
+    void* (*listen)(void* ctx, u16 port, NetScope scope, const NetAddr& at, u32 backlog, NetTlsWake wake, NetTlsBound* out,
+                    i32* err) = nullptr;
+    // The next connection waiting at `listener`, as a session whose handshake starts at its
+    // first step and which says `wake`; *peer its address. Null when none waits.
+    void* (*accept)(void* listener, NetTlsWake wake, NetAddr* peer) = nullptr;
+    // No more connections; those waiting are dropped. No wake after it returns.
+    void  (*listen_close)(void* listener) = nullptr;
 };
 
 // Installs `backend` for every queue and the blocking twin; null: none again (a test's).

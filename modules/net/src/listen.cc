@@ -47,7 +47,15 @@ bool net_listen_full(NetListen* l) {
     return atomic_load(&l->untaken, MO_ACQUIRE) + shaking >= l->waiting_limit || shaking >= kNetHandshakesAtOnce;
 }
 
+void net_listen_wake(void* user) {
+    NetListen* l = (NetListen*)user;
+    atomic_store(&l->poked, 1u, MO_RELAXED);
+    net_give_work(*l->net, false);
+}
+
 void net_listen_free(NetListen* l) {
+    if (l->tls_listener) l->tls_b->listen_close(l->tls_listener);
+    l->tls_listener = nullptr;
     l->l.close();
     l->~NetListen();
     mem_free(l);
@@ -77,7 +85,15 @@ void net_listen_begin(NetState& s, Array<NetDone>& out, Handle h, const NetListe
             return;
         }
     }
-    bool ok = cmd.at.family != NetFamily::None ? l->l.open(cmd.at, &err) : l->l.open(cmd.port, cmd.scope, &err);
+    bool ok;
+    if (l->tls_ctx && l->tls_b->owns) {
+        // The backend's own listener (net slice 5): no socket of net's. `l` holds what it bound.
+        NetTlsBound bound;
+        l->tls_listener = l->tls_b->listen(l->tls_ctx, cmd.port, cmd.scope, cmd.at, cmd.backlog, NetTlsWake{net_listen_wake, l}, &bound, &err);
+        ok = l->tls_listener != nullptr;
+        l->l.port = bound.port;
+        l->l.families = bound.families;
+    } else ok = cmd.at.family != NetFamily::None ? l->l.open(cmd.at, &err) : l->l.open(cmd.port, cmd.scope, &err);
     if (!ok) {
         KV_INFO("net", "listen at port %u: %s", cmd.at.family != NetFamily::None ? cmd.at.port : cmd.port, os_error_text(err));
         post(out, h, IoStatus::Failed, err ? err : (i32)Err::Io, nullptr, nullptr, false);
@@ -109,7 +125,10 @@ void net_listens_serve(NetState& s, Array<NetDone>& out, bool all) {
         bool poked = atomic_exchange(&l->poked, 0u, MO_RELAXED) != 0;
         if (!all && !poked && !l->ready) continue;
         l->ready = 0;
-        while (!net_listen_full(l)) {
+        while (l->tls_listener && !net_listen_full(l)) { // the backend's: each waiting one shakes hands
+            if (!net_conn_owned_accepted(s, l)) break;
+        }
+        while (!l->tls_listener && !net_listen_full(l)) {
             NetAddr peer;
             Handle fd = l->l.accept(&peer);
             if (!os_handle_open(fd)) break;
@@ -122,6 +141,8 @@ void net_listens_serve(NetState& s, Array<NetDone>& out, bool all) {
 
 void net_listen_close(NetState&, NetListen* l) {
     l->closed = true; // freed by the next pass's serve, which no item names after this one
+    if (l->tls_listener) l->tls_b->listen_close(l->tls_listener);
+    l->tls_listener = nullptr;
     l->l.close();
 }
 

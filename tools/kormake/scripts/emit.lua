@@ -1105,7 +1105,10 @@ function M.run(c, g, opts)
       -- a changed asset reruns the test without relinking it.
       local li = link_inputs(inst, extra)
       local exe = pre .. "bin/" .. sym .. "_tests" .. flags(inst).tc.fields.exe_suffix
-      link(inst, exe, objs, li)
+      -- The toolchain's test_ldflags, for the target's tests alone (an iOS device's: an
+      -- entry that launches the application before main runs).
+      local tl = flags(inst).tc.fields.test_ldflags
+      link(inst, exe, objs, li, (pre == "" and tl) and flag_list(tl) or nil)
       -- An executable's tests do not link it (it has a main of its own): they run it, so
       -- it is built before they are, and they run again when it changes.
       local implicit = {}

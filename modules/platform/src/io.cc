@@ -7,6 +7,9 @@
 #include "korvid/core/time.h"
 #include "korvid/core/utf8.h"
 #include "korvid/inflate/inflate.h"
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 #include "io_ring.h"
 #include "io_internal.h"
 #include "blocking.h"
@@ -802,9 +805,10 @@ const char* under(const char* path, const PathBuf& at) {
 // A file of a directory mount whatever the case of its path (engine slice 15, P6), into
 // `full`: the exact path is tried first (the caller has, with one stat); then, segment by
 // segment, a name whose folded form is the segment's. On macOS and Windows, whose file
-// systems fold already, the exact try is the answer and nothing here runs.
+// systems fold already, the exact try is the answer and nothing here runs. iOS's does not
+// fold (an app's container is case-sensitive APFS), so it searches as Linux does.
 static bool find_folded(IoMount& m, const char* rel, PathBuf& full) {
-#if defined(_WIN32) || defined(__APPLE__)
+#if defined(_WIN32) || (defined(__APPLE__) && !TARGET_OS_IPHONE)
     (void)m; (void)rel; (void)full;
     return false;
 #else
