@@ -267,7 +267,7 @@ void record_texture_uploads(Renderer* r, id<MTLBlitCommandEncoder> blit) {
         // The slot may have been destroyed or re-uploaded since: then this copy has no target.
         if (!r->textures.is_alive(up.slot) || r->textures.items[up.slot].tex != up.tex) continue;
         [blit copyFromBuffer:up.src sourceOffset:up.offset sourceBytesPerRow:up.width * 4 sourceBytesPerImage:(NSUInteger)up.width * up.height * 4
-                  sourceSize:MTLSizeMake(up.width, up.height, 1) toTexture:up.tex destinationSlice:0 destinationLevel:0
+                  sourceSize:MTLSizeMake(up.width, up.height, 1) toTexture:up.tex destinationSlice:0 destinationLevel:up.level
            destinationOrigin:MTLOriginMake(up.x, up.y, 0)];
     }
     r->uploads.clear();

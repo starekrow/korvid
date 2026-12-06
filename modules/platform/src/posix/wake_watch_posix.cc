@@ -2,6 +2,11 @@
 // in poll (KR26). A pipe wakes the thread when the set changes or it is to stop. A socket
 // that can be read wakes the loop once and is left out of the poll until the loop's next
 // wait arms it again (wake_watch_rearm), by which time the pass it woke has read it.
+//
+// On Apple the thread waits in kevent instead, on a kqueue made for each wait: Darwin's
+// close() waits for every other thread's use of the descriptor to end, and a poll blocked on
+// it is one, so closing a watched socket would wait for the poll, which nothing wakes. A
+// kqueue's registration is no such use: close() drops it, and the wait goes on.
 #include "../wake_watch.h"
 #include "../platform_state.h"
 #include "korvid/core/atomic.h"
@@ -12,6 +17,10 @@
 #include <new>
 #include <poll.h>
 #include <unistd.h>
+#if defined(__APPLE__)
+#include <stdint.h>
+#include <sys/event.h>
+#endif
 
 namespace kv {
 
@@ -60,12 +69,38 @@ void watch_main(void* arg) {
                 if (v >= 0) fds[n++] = {(int)v, POLLIN, 0};
             }
         os_mutex_unlock(&w.lock);
+#if defined(__APPLE__)
+        int kq = kqueue();
+        if (kq < 0) {
+            KV_ERROR("platform", "the socket watch stops: no kqueue (%d)", errno);
+            return;
+        }
+        for (u32 k = 0; k < n; ++k) {
+            struct kevent ch;
+            EV_SET(&ch, fds[k].fd, EVFILT_READ, EV_ADD, 0, 0, (void*)(uintptr_t)k);
+            (void)kevent(kq, &ch, 1, nullptr, 0, nullptr); // refused: closed since it was stated, and left out
+        }
+        struct kevent got[kMaxWatched + 1];
+        int r = kevent(kq, nullptr, 0, got, (int)n, nullptr);
+        int why = errno;
+        close(kq);
+        if (r < 0) {
+            if (why == EINTR) continue;
+            KV_ERROR("platform", "the socket watch stops: kevent failed (%d)", why);
+            return;
+        }
+        for (int i = 0; i < r; ++i) {
+            uintptr_t k = (uintptr_t)got[i].udata;
+            if (!(got[i].flags & EV_ERROR) && k < n) fds[k].revents = POLLIN; // data, a connection, or the end
+        }
+#else
         int r = poll(fds, (nfds_t)n, -1);
         if (r < 0) {
             if (errno == EINTR) continue;
             KV_ERROR("platform", "the socket watch stops: poll failed (%d)", errno);
             return;
         }
+#endif
         if (fds[0].revents) {
             char buf[64];
             while (read(w.ctl[0], buf, sizeof buf) > 0) {}

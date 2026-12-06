@@ -530,6 +530,15 @@ its modules' tests pass, the level and navmesh cooks give Linux's bytes, and the
 on Linux matches in every configuration of `tools/determinism-check.sh`, on D3D12 and on the
 CPU renderer. macOS remains.
 
+Milestone 8 on macOS (Dec 5): the slice builds under Apple clang's warnings (two gcc-only
+groups in Recast's and Detour's prelude guarded, and clang's `-Wnontrivial-memcall` silenced
+there), its modules' tests pass, the level and navmesh cook gives Linux's bytes, and the
+recording made on Linux matches in every configuration of `tools/determinism-check.sh`, on Metal
+and on the CPU renderer. `math_tests`' collision hash differed under clang: the test drew its
+random shapes as the operands of one call, whose order clang takes left to right and gcc and cl
+right to left; drawn in statements, in gcc's order, it gives Linux's hash. The collision code
+itself was never in question.
+
 
 - [x] What the sim casts a pick from: a ray in world space, made at the frame and recorded
       as input (Dec 3; "Queries", above).
@@ -545,7 +554,7 @@ CPU renderer. macOS remains.
       engine's (Dec 3), and not looked into until milestone 8 compares the hashes. If it
       does not, that milestone finds it. On Windows it does (Dec 4): MSVC's build bakes
       `Cellar.nok` to Linux's bytes, and warren's recording, whose paths come from the
-      navmeshes cooked there, matches. macOS remains.
+      navmeshes cooked there, matches. So does Apple clang's on macOS (Dec 5).
 - [ ] Whether `audio_set` once a tick is smooth enough for a fast source, or the mixer needs
       to ramp between sets as it does for fades. By ear, at the 60 Hz tick.
 - [x] The skin width (1 mm) and the cap on slides (four): both hold. A thousand ticks

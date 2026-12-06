@@ -9,22 +9,7 @@
 // A mask material takes its coverage from its alpha under MSAA.
 // The world target holds it in RGBA16F until the composite tonemaps it.
 #include "render3_common.slangh"
-
-#if defined(KV_TARGET_METAL)
-// The sprites' argument buffer, as sprite_fragment.slangh declares it (MSL has no unbounded
-// texture array): samplers then textures, kMaxTextures of them. renderer-metal binds the
-// frame's at the buffer index after the tables.
-struct BindlessSet {
-    SamplerState samplers[2];    // nearest, linear
-    Texture2D    textures[1024]; // kMaxTextures
-};
-ParameterBlock<BindlessSet> gBindless;
-#define gSamplers gBindless.samplers
-#define gTextures gBindless.textures
-#else
-[[vk::binding(0, 1)]] SamplerState gSamplers[2]  KV_REG(s0);             // nearest, linear
-[[vk::binding(1, 1)]] Texture2D    gTextures[]   KV_REG_SPACE(t0, space1);
-#endif
+#include "render3_textures.slangh"
 
 static const float kPi = 3.14159265358979;
 
@@ -135,10 +120,16 @@ MeshVaryings mesh_q(MeshInQ i, uint row, uint vid) {
     // the instance's. SV_VertexID is the index within the draw, without its vertex offset (as
     // D3D has it, and Slang keeps it on Vulkan): the mesh's offset is added for the skin
     // stream, which lies beside every mesh's vertices. The normal and tangent go by the
-    // blend's linear part: right for rotation and uniform scale, as joints are.
+    // blend's linear part: right for rotation and uniform scale, as joints are. Metal's
+    // [[vertex_id]] includes the draw's base vertex, and Slang passes it as it is, so there
+    // vid is already the stream's index.
     GpuInstance3 inst = gInstances[row];
     if ((inst.flags & kR3Skinned) != 0) {
+#if defined(KV_TARGET_METAL)
+        uint2 sv = gSkin[vid];
+#else
         uint2 sv = gSkin[uint(mesh.vertex_offset) + vid];
+#endif
         float4 r0 = float4(0.0, 0.0, 0.0, 0.0), r1 = r0, r2 = r0;
         [unroll] for (uint k = 0; k < 4; ++k) {
             float w = float((sv.y >> (8 * k)) & 0xFFu) / 255.0;
@@ -306,7 +297,11 @@ MeshVaryings vs_blend(uint vid : SV_VertexID, uint iid : SV_InstanceID, uint bas
     q.uv0      = float2(half_bits(w4 & 0xFFFFu), half_bits(w4 >> 16u));
     q.uv1      = float2(half_bits(w5 & 0xFFFFu), half_bits(w5 >> 16u));
     q.color    = float4((float)(w6 & 0xFFu), (float)((w6 >> 8u) & 0xFFu), (float)((w6 >> 16u) & 0xFFu), (float)(w6 >> 24u)) / 255.0;
+#if defined(KV_TARGET_METAL)
+    return mesh_q(q, row, at); // mesh_q reads the skin stream at its vid as Metal's [[vertex_id]] has it: with the offset
+#else
     return mesh_q(q, row, index);
+#endif
 }
 #endif
 
@@ -581,7 +576,11 @@ float4 fs_decal(DecalVaryings i) : SV_Target {
     float depth = gDepth3.Load(int3(px, 0));
     float4 c = clip_of(i.world);
     float2 ndc = c.xy / c.w;
+#if defined(KV_TARGET_METAL)
+    float2 step = float2(ddx(ndc.x), ddy(ndc.y)); // Metal has one derivative (dfdx), Slang no fine one for it
+#else
     float2 step = float2(ddx_fine(ndc.x), ddy_fine(ndc.y)); // a pixel in clip xy; before any discard
+#endif
     if (depth <= 0.0) discard;                 // reverse-Z: nothing drawn there
     float3 p = surface_at(v, ndc, depth);
     float3 local = row3(d.to_local, p);

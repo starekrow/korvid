@@ -73,6 +73,7 @@ bool rb_texture_create(Renderer* r, Texture& t) {
     @autoreleasepool {
         MTLTextureDescriptor* d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:pixel_format(t.format)
                                                                                      width:t.width height:t.height mipmapped:NO];
+        d.mipmapLevelCount = t.levels ? t.levels : 1;
         d.usage       = MTLTextureUsageShaderRead;
         d.storageMode = MTLStorageModePrivate;
         t.tex = [r->device newTextureWithDescriptor:d];
@@ -132,6 +133,38 @@ bool rb_stage_texture(Renderer* r, u32 slot, Texture& t, const u8* pixels) {
     }
     r->uploads.push(up);
     t.resident = true;
+    return true;
+}
+
+// A mip level below the image (3D slice 2), staged as level 0 is and copied after it in the
+// same blit.
+bool rb_stage_texture_level(Renderer* r, u32 slot, Texture& t, u32 level, const u8* pixels) {
+    if (!t.tex || level >= t.levels) return false;
+    u32 w = t.width >> level, h = t.height >> level;
+    w = w ? w : 1;
+    h = h ? h : 1;
+    usize bytes = (usize)w * h * 4;
+    PendingUpload up{};
+    up.slot   = slot;
+    up.tex    = t.tex;
+    up.width  = w;
+    up.height = h;
+    up.level  = level;
+    if (bytes <= r->ring.size / 2) {
+        RingSpan span = rc_ring_alloc(r, bytes, 16);
+        if (!span.ptr) return false;
+        memcpy(span.ptr, pixels, bytes);
+        up.src    = span.buffer;
+        up.offset = span.offset;
+    } else {
+        id<MTLBuffer> staging = rb_buffer(r, bytes, MTLResourceStorageModeShared | MTLResourceCPUCacheModeWriteCombined, "texture staging");
+        if (!staging) return false;
+        memcpy(staging.contents, pixels, bytes);
+        up.src    = staging;
+        up.offset = 0;
+        rb_defer_release(r, staging);
+    }
+    r->uploads.push(up);
     return true;
 }
 

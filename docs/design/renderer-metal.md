@@ -156,7 +156,7 @@ reverse-Z depth (Depth32Float), the composite and the debug lines. What differs:
   so the four pipeline slots share two pipeline states.
 - **The textures.** `mesh3.slang` declares the sprites' argument buffer (`BindlessSet`) under
   `KV_TARGET_METAL`, as `sprite_fragment.slangh` does: MSL refuses the unbounded array. It is
-  buffer 12, after the twelve tables; the vertices are buffer 30, out of Slang's way. The
+  buffer 12, after the twelve tables (17 since slice 2's catch-up, below); the vertices are buffer 30, out of Slang's way. The
   frame's argument buffer is bound there and its textures made resident with
   `rb_use_textures`. A dev build checks the indices against the reflection of `cull3`,
   `mesh3`, `composite3` and `debug3`.
@@ -183,6 +183,98 @@ a mean of 0.02 and the same percentiles.
 **On iOS** the 3D half builds for the device and the Simulator. The Simulator's GPU cannot
 run this renderer (above), so there the CPU renderer draws `orbit`, at a third of the
 window's pixels.
+
+## 3D slices 2 to 4 (Dec 5)
+
+`render3.mm` brought up to renderer-d3d12's 3D half: models in both vertex formats, the five
+maps with their mip levels and the 54 samplers, the frame's point lights and the four the cull
+chooses per row, fog, the sky, MSAA with alpha to coverage, the debug views and GPU skinning.
+Slice 5 (sorted blending, billboards, particles, decals, a cull per view) is not here: Metal
+draws a blended material as a mask (`world3.h`'s `blend_supported` stays false) and its shaders
+neither declare nor read the blended list. What differs from D3D12's, besides what slice 1 found:
+
+- **The samplers.** A stage binds at most 16 samplers on Metal, so the materials' 54 are an
+  argument buffer of their own (`Samplers3Set` in `render3_common.slangh`, under
+  `KV_TARGET_METAL`), made once with the samplers' resource ids. It takes buffer 12, which is
+  Vulkan's binding for them, so every table keeps Vulkan's number: lights 13, the chosen lights
+  14, the palette 15, the skin stream 16, the sprites' bindless set 17 (now in
+  `render3_textures.slangh`, which `mesh3` and `sky3` share; 28 since slice 5, below). The vertices stay at 30. The dev
+  check reads all of them from `cull3`, `mesh3` and `sky3`.
+- **Mip levels.** The backend keeps them (`KV_RB_MIPS`): a texture is made with its levels and
+  each is a blit of its own after level 0. The sprites' samplers are not mipmapped, so they read
+  level 0 as before.
+- **`[[vertex_id]]` includes the base vertex**, and Slang passes it as it is (it compensates
+  `[[instance_id]]`, not this). The skin stream is read at `vid` on Metal and at
+  `vertex_offset + vid` elsewhere (`mesh3.slang`).
+- **MSAA.** The multisampled color and depth are memoryless (private since slice 5, below) and
+  resolve as the world pass stores (`MTLStoreActionMultisampleResolve`), the depth by its
+  maximum, the nearest under reverse-Z, for debug3's lines. The sky draws in the same pass
+  before it ends.
+- **The vertex formats.** Vertex3Q is a vertex descriptor of its own (unorm16 x4, snorm16 x2
+  twice, half2 twice, unorm8 x4); the draws bind the vertex buffer by format as D3D12's do.
+
+The shader edits leave the other targets alone: GLSL and HLSL emitted from every 3D entry point
+before and after are identical.
+
+**Against Vulkan** (M3 Max, the render gate): the 31 new scenes are within the GPU limits of
+Vulkan's; `skin3` at a FLIP mean of 0.0002, the gradients and fog under 0.007, `msaa3_4x` 0.003.
+Two are past them for reasons outside this half. `models3_alpha`'s blend panel is Vulkan's
+blended picture and Metal's mask (slice 5). `debug3_mips` differs in single pixels on its bands'
+edges, where each GPU's quad derivatives round to the next level (mean 0.001, p99.9 0.21): the
+gate now holds it to the backend's own references, as it holds the CPU renderer's. The 48
+pictures are run to run identical and committed as Metal's references; the five slice 5 scenes
+are not, until Metal draws them.
+
+## 3D slice 5 (Dec 5)
+
+`render3.mm` brought up to renderer-vulkan's slice 5: several views, each culled on its own and
+drawn into its rectangle; the blended list, its bitonic sort and its one pipeline (meshes of
+either format, skinned or not, billboards, particles and ribbons, soft particles and particles lit
+by their run's four lights); billboards in the opaque path; decals, with the stencil that keeps
+them off what takes none; blob shadows. `blend_supported` is true and the shaders declare the
+blended tables on Metal (`KV_R3_BLEND`, in `render3_common.slangh`, is everyone's but D3D12's).
+What differs from Vulkan's:
+
+- **Every buffer index a stage has.** The slice's tables take Vulkan's numbers, 17 to 27, so the
+  bindless set moves to 28 and the decals take 29, beside the vertex input at 30: the 31 a Metal
+  stage binds. blend3's push block is 28 in compute, sky3's clear color 29. The opaque's depth is
+  texture 0 (the bindless textures are in their argument buffer). The dev check reads every one.
+- **The depth is Depth32Float_Stencil8**, which every Apple GPU draws into and samples, so every
+  surface's `NoDecals3` is kept (Vulkan's has a fallback without the stencil; Metal needs none).
+  The opaque pipelines write the run's reference into bit 0, its groups that take decals first
+  with 0, then the rest with 1, as Vulkan's two ranges; the decals' boxes pass where it is 0.
+- **No render area.** A Metal pass clears, keeps or drops a whole attachment. One view over the
+  whole target clears as its pass begins, as before; views that share it are cleared whole once
+  by a pass with no draws, each pass loads it, and a view with a clear color of its own, or over
+  the view before (its depth and stencil only), draws sky3's `fs_clear` under its scissor:
+  `vs_sky`'s triangle at the far plane, the depth and stencil always written. Those passes store
+  everything, the samples too, since the next view's resolve writes the whole resolved target.
+- **MSAA targets are private, not memoryless**: the samples outlive a pass when views share the
+  target or the pass is split. A pass that keeps nothing neither loads nor stores them, so one
+  view at four samples moves no more memory than before.
+- **The split around the depth read.** Under MSAA the first pass stores the samples and resolves
+  the depth by its maximum; the second loads them and samples the resolve, a texture apart from
+  its attachment. At one sample the second pass tests the depth it samples, writing none.
+- **The soft particles' and decals' surfaces** come from the view's inverse, whose second column
+  the backend negates with the projection's y (slice 1's rule), so they needed nothing more.
+- **`ddx_fine` is HLSL's**: Slang has none for Metal, whose `dfdx` is the only derivative, so the
+  decals' pixel step is `ddx`/`ddy` there.
+- **The blended pipeline's skinned vertex** passes the stream's index (the mesh's offset added) to
+  `mesh_q` on Metal, where `[[vertex_id]]` already carries it in the opaque path.
+- **A draw a slot, no multi-draw.** The blended list is one `drawPrimitives` indirect per slot,
+  as the groups are one indexed indirect draw each; an indirect command buffer is the way to fewer
+  calls if a game's list grows long (orbit's bench holds 65,536).
+
+**Against Vulkan** (M3 Max, the render gate): `billboard3`, `blend3`, `decals3`, `particles3` and
+`views3` within the GPU limits of Vulkan's (FLIP means 0.016, 0.013, 0.002, 0.015, 0.008), and
+`models3_alpha`'s panel now fades (0.003). Every earlier Metal picture is byte for byte what it
+was; the six are committed as Metal's references, 53 in all.
+
+**Under validation** (`MTL_DEBUG_LAYER=1`, `MTL_SHADER_VALIDATION=1`, the debug build): warren
+`--demo --two` and orbit with `--samples 1` and `4`, `--views 1` and `2`, `--decals 3 --soft 1
+--particles 5000 --blended`, 75 s each, no message. **The bench**: orbit's 65,536 boxes take 2.2 ms
+of the GPU's frame opaque and 4.3 ms blended, the sort included; recording the draw a slot costs
+about 0.2 ms more of the frame at 120 Hz.
 
 ## Open, not blocking
 

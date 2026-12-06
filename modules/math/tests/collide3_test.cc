@@ -17,7 +17,14 @@ constexpr f32 k_eps = 1e-3f; // a millimeter: what a float GJK gives among shape
 
 vec3 rand_vec(Rng& r, f32 s) { return vec3{r.range(-s, s), r.range(-s, s), r.range(-s, s)}; }
 point3 rand_point(Rng& r, f32 s) { return as_point(rand_vec(r, s)); }
-quat rand_quat(Rng& r) { return quat_axis_angle(rand_vec(r, 1.0f) + vec3{0.01f, 0.0f, 0.0f}, r.range(-3.0f, 3.0f)); }
+// The draws are sequenced by statements, never as the operands of one call or operator, whose
+// order the compiler chooses (gcc and cl take them right to left, clang left to right): every
+// compiler draws the same numbers. The order is the one gcc chose, which the hash below has.
+quat rand_quat(Rng& r) {
+    f32  angle = r.range(-3.0f, 3.0f);
+    vec3 axis  = rand_vec(r, 1.0f) + vec3{0.01f, 0.0f, 0.0f};
+    return quat_axis_angle(axis, angle);
+}
 
 // Three hulls for the run: a few corners, more, and many.
 constinit Hull3Storage g_hulls[3] = {};
@@ -46,7 +53,10 @@ convex3 rand_core(Rng& r, Convex3Kind kind) {
     case Convex3Kind::Segment: return convex3_of(segment3{at, at + rand_vec(r, 1.5f)});
     case Convex3Kind::Triangle: return convex3_of(triangle3{at, at + rand_vec(r, 1.5f), at + rand_vec(r, 1.5f)});
     case Convex3Kind::Box: return convex3_of(obb3{at, rand_quat(r), vec3{r.range(0.1f, 1.2f), r.range(0.1f, 1.2f), r.range(0.1f, 1.2f)}});
-    case Convex3Kind::Hull: return convex3_of(&g_hull_views[r.below(3)], at, rand_quat(r));
+    case Convex3Kind::Hull: {
+        quat rot = rand_quat(r);
+        return convex3_of(&g_hull_views[r.below(3)], at, rot);
+    }
     }
     return convex3_of(at);
 }
@@ -84,7 +94,10 @@ point3 rand_in(Rng& r, const convex3& s) {
         return s.p[0] + (s.p[1] - s.p[0]) * u + (s.p[2] - s.p[0]) * v;
     }
     case Convex3Kind::Box:
-        return s.p[0] + s.rot.x * r.range(-s.half.x, s.half.x) + s.rot.y * r.range(-s.half.y, s.half.y) + s.rot.z * r.range(-s.half.z, s.half.z);
+    {
+        f32 z = r.range(-s.half.z, s.half.z), y = r.range(-s.half.y, s.half.y), x = r.range(-s.half.x, s.half.x);
+        return s.p[0] + s.rot.x * x + s.rot.y * y + s.rot.z * z;
+    }
     case Convex3Kind::Hull: {
         vec3 sum{};
         f32 total = 0.0f;
@@ -241,7 +254,15 @@ void test_rays(TestCtx& c) {
                 if (rounded || k == Convex3Kind::Point || k == Convex3Kind::Segment) s.radius = r.range(0.1f, 0.8f);
                 ray3 ray{rand_point(r, 5), vec3{}};
                 // Mostly at the shape, so that most rays have something to say.
-                ray.dir = normalize((n % 4 ? rand_in(r, s) + rand_vec(r, 0.6f) : rand_point(r, 5)) - ray.origin) * r.range(0.5f, 2.0f);
+                f32 speed = r.range(0.5f, 2.0f);
+                point3 aim;
+                if (n % 4) {
+                    vec3 off = rand_vec(r, 0.6f);
+                    aim = rand_in(r, s) + off;
+                } else {
+                    aim = rand_point(r, 5);
+                }
+                ray.dir = normalize(aim - ray.origin) * speed;
                 const f32 max_t = 12.0f / length(ray.dir);
                 f32 t = -1.0f;
                 vec3 nrm{};
@@ -319,7 +340,14 @@ void test_casts(TestCtx& c) {
             if (n % 2 || k == Convex3Kind::Point) target.radius = r.range(0.05f, 0.6f);
             point3 from = rand_point(r, 5);
             convex3 mover = n % 3 ? convex3_of(capsule3{from, from + rand_vec(r, 0.8f), r.range(0.1f, 0.5f)}) : convex3_of(sphere3{from, r.range(0.1f, 0.5f)});
-            vec3 delta = (n % 5 ? rand_in(r, target) + rand_vec(r, 0.8f) : rand_point(r, 5)) - from;
+            point3 aim;
+            if (n % 5) {
+                vec3 off = rand_vec(r, 0.8f);
+                aim = rand_in(r, target) + off;
+            } else {
+                aim = rand_point(r, 5);
+            }
+            vec3 delta = aim - from;
             delta = delta * r.range(0.6f, 1.6f);
             f32 len = length(delta);
             if (!(len > 0.1f)) continue;

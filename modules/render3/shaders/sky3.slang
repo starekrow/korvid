@@ -4,9 +4,7 @@
 // ground through the horizon to the zenith, or a cubemap's six faces as six textures; unlit,
 // and fogged toward the horizon when the view asks.
 #include "render3_common.slangh"
-
-[[vk::binding(0, 1)]] SamplerState gSamplers[2]  KV_REG(s0);
-[[vk::binding(1, 1)]] Texture2D    gTextures[]   KV_REG_SPACE(t0, space1);
+#include "render3_textures.slangh"
 
 struct SkyVaryings {
     float4 pos  : SV_Position;
@@ -60,3 +58,19 @@ float4 fs_sky(SkyVaryings i) : SV_Target {
     if (v.sky.z > 0.5) c = lerp(c, v.fog_color.rgb, pow(1.0 - saturate(abs(d.y) * 3.0), 2.0));
     return float4(c, 1.0);
 }
+
+#if defined(KV_TARGET_METAL)
+// Metal clears a whole attachment or none of it: a view's rectangle of a target the views share
+// (3D slice 5) is cleared by vs_sky's triangle at the far plane under the view's scissor, with
+// this color (or none written: the depth and stencil alone, under a view over the one before),
+// the depth and stencil always written.
+struct Clear3 {
+    float4 color;
+};
+[[vk::push_constant]] ConstantBuffer<Clear3> gClear3;
+
+[shader("fragment")]
+float4 fs_clear(SkyVaryings i) : SV_Target {
+    return gClear3.color;
+}
+#endif

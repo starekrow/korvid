@@ -1045,3 +1045,17 @@ is in `docs/design/windows-port-notes.md` ("Sockets").
   (`a watch with a small share`) ran 3,000 `cp`s from its converter's script, two minutes
   of starting processes on Windows against the minute a run is given: the script writes
   its outputs itself now, and the cook is 17 seconds.
+
+**The macOS catch-up: built Dec 5, for net slices 1 to 4.**
+
+macOS 27.2, Apple clang, the M3 Max. The posix halves built there for the first time with no
+change to compile; three things Darwin does differently needed code, and are in
+`docs/design/macos-port-notes.md` ("Sockets"): a `close()` waits for a thread polling the
+socket, so the socket watch waits in `kevent` on Apple; `poll` tells one entry of a socket
+named twice, so `net_wait_many` polls each socket once there; and `IP_ADD_MEMBERSHIP`
+ignores an `ip_mreqn`'s index, so a group is joined with `MCAST_JOIN_GROUP`. Verified in
+macos-dev: `platform_tests` 4,467 checks, `net_tests` 1,135, `http_tests` 1,155 (six runs
+alone; one priority check failed twice under load, likely a race in the test itself,
+`docs/flakes.md`), every other suite as it was; the three suites the same in macos-debug and
+macos-ship (4,453 platform checks there). Every program builds for the iOS Simulator. Not run:
+a device, sockit2m's numbers, a live lookup.

@@ -253,7 +253,7 @@ The glTF sample models (`examples/samples3/assets`), as glTF and as cooked (`dis
 
 - Vulkan on a second GPU, and the 3D passes one by one (the profiler's GPU spans for them are
   slice 1's loose end).
-- Metal: slice 2's milestone 7. (D3D12: below, "On Windows".)
+- Metal: slice 2's milestone 7, done Dec 5 (`docs/design/renderer-metal.md`, "3D slices 2 to 4"). (D3D12: below, "On Windows".)
 - The box filter's mipmaps against a Kaiser filter's (KTX-Software's) on the sample textures.
 - The sample models beside the Khronos sample viewer (TM17's review).
 

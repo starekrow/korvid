@@ -433,7 +433,7 @@ surprises, the next slice starts on Linux when one closes there, and the ports c
    *Done when* a scene of cubes and spheres made in C++ spins under a camera that orbits
    and flies, behind a HUD of sprites that looks exactly as it did, the same on Vulkan and
    CPU within tolerance, with a 2D example's render-gate images unchanged.
-2. **Models** ([3D-Slice-2-PRD.md](3D-Slice-2-PRD.md); done on Linux and on Windows with D3D12, Metal to come). glTF through goldberg (Blender's converter first) into the model format;
+2. **Models** ([3D-Slice-2-PRD.md](3D-Slice-2-PRD.md); done on Linux, on Windows with D3D12 and on macOS with Metal, Dec 5). glTF through goldberg (Blender's converter first) into the model format;
    textures with mipmaps; PBR and unlit; ambient, directional and point lights; fog; MSAA;
    a sky; the model viewer.
    *Done when* a model saved in Blender appears lit and fogged in the viewer and in a
@@ -441,7 +441,7 @@ surprises, the next slice starts on Linux when one closes there, and the ports c
    viewer, and a second cook with nothing changed does nothing.
 3. **World** ([3D-Slice-3-PRD.md](3D-Slice-3-PRD.md); built on Linux through its
    milestone 7, ahead of slice 2's D3D12 and Metal, adding nothing to a backend; its
-   example's three maps, doors, lift and HUD are built; Windows done Dec 4, macOS to come). 3D collision, queries and
+   example's three maps, doors, lift and HUD are built; Windows done Dec 4, macOS Dec 5). 3D collision, queries and
    the character controller; levels from Tiled and
    glTF scenes; navmeshes and click to move; positional audio. TrenchBroom's maps and
    relative mouse mode wait for the shooter.
@@ -450,12 +450,13 @@ surprises, the next slice starts on Linux when one closes there, and the ports c
    the navmesh, a ray picks what's under the mouse, and a replay of it hashes the same on
    Linux, Windows and macOS.
 4. **Skins** ([3D-Slice-4-PRD.md](3D-Slice-4-PRD.md); closed on Linux Dec 4, D3D12 and Windows
-   done the same day, Metal and macOS to come). Skins, clips, the player with crossfades, sockets, GPU and CPU skinning, poses
+   done the same day, Metal and macOS Dec 5). Skins, clips, the player with crossfades, sockets, GPU and CPU skinning, poses
    in the sim when asked.
    *Done when* a Mixamo character, through Blender, walks and runs with a crossfade and
    carries a sword in its hand, the same on every backend.
 5. **Effects** ([3D-Slice-5-PRD.md](3D-Slice-5-PRD.md); closed on Linux Dec 5, with Effekseer's
-   samples standing in for warren's own effects; D3D12 and Windows, Metal and macOS to come). Blended sorting, billboards, particles, decals and blob shadows, several
+   samples standing in for warren's own effects; Metal Dec 5, D3D12 to come; its sim matches on
+   Windows and macOS). Blended sorting, billboards, particles, decals and blob shadows, several
    views a frame.
    *Done when* a scene with smoke, sparks, glass, foliage, scorch marks and a split screen
    with a minimap draws without visible sorting errors in the documented cases.

@@ -23,7 +23,7 @@ failed=0
 for t in 1 0; do
     out=$tmp/cook$t
     args=(); [ $t = 1 ] && args=(--threads 1)
-    line=$(build/$host-dev/bin/goldberg$exe "${args[@]}" cook --root samples3=$samples --out "$out" --state "$tmp/state$t" 2>&1 | grep "^goldberg: samples3:")
+    line=$(build/$host-dev/bin/goldberg$exe ${args[@]+"${args[@]}"} cook --root samples3=$samples --out "$out" --state "$tmp/state$t" 2>&1 | grep "^goldberg: samples3:")
     echo "$line"
     case "$line" in *" 0 failed"*) ;; *) failed=1 ;; esac
     hashes "$out" > "$tmp/h$t"

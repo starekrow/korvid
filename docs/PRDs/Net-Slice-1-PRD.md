@@ -436,7 +436,8 @@ Dec 2, 2026, at review.
 
 Built Dec 2 and 3, 2026, on Linux (x86-64, GCC, kernel 7.0), one commit a milestone and two
 for the fifth. The Win32 halves are written and have never been compiled. macOS and Android
-are not started.
+are not started. (macOS built Dec 5, with net slices 2 to 4's: see net slice 2's Status, "The macOS
+catch-up".)
 
 **What was checked.**
 
