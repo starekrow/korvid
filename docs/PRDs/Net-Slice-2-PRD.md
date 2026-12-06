@@ -1037,6 +1037,11 @@ is in `docs/design/windows-port-notes.md` ("Sockets").
 - The first run raised the firewall's prompt (the tests open sockets to every interface),
   and one multicast send failed while it was up; not seen in the 14 runs after.
 - A wait's time is rounded up to the system's tick: 50 ms asked is about 62 ms.
-- The rest of the tree has not been built on Windows since before engine slice 14: `kimc` and others
-  stop at warnings, `kvbinlink` does not compile (link tools milestone 3), and goldberg
-  and the games were not reached. A catch-up of its own.
+- The rest of the tree had not been built on Windows since before engine slice 14. It
+  builds again (Dec 4): `kimc` stopped at one size conversion and was all that held the
+  build back, and `kvbinlink` wanted MSVC's names for `S_ISREG`, `S_ISDIR` and
+  `strtok_r` (it had never compiled there, so its revision stays). `kormake build` and
+  `kormake test` at the root pass in debug, dev and ship, 44 suites. One goldberg test
+  (`a watch with a small share`) ran 3,000 `cp`s from its converter's script, two minutes
+  of starting processes on Windows against the minute a run is given: the script writes
+  its outputs itself now, and the cook is 17 seconds.

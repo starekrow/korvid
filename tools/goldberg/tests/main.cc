@@ -1536,7 +1536,9 @@ void test_state_slices(TestCtx& c) {
   "converters": { "up": { "from": "raw", "to": "text", "shell": "up", "outputs": ["{stem}_*.txt"] } },
   "rules": [ { "match": "*.raw", "meta": { "type": "raw" } } ] })");
     // Ten outputs a run: the work root is the biggest of the three, as in a real cook.
-    t.put("assets/up.sh", "for i in 0 1 2 3 4 5 6 7 8 9; do cp \"$1\" \"$2/${GOLDBERG_STEM}_$i.txt\"; done\n");
+    // Written by the shell itself, no cp: a process started is some 40 ms on Windows, and
+    // 3,000 of them were two minutes of the cook, past the minute a run is given here.
+    t.put("assets/up.sh", "IFS= read -r text < \"$1\"\nfor i in 0 1 2 3 4 5 6 7 8 9; do printf %s \"$text\" > \"$2/${GOLDBERG_STEM}_$i.txt\"; done\n");
     for (u32 i = 0; i < 300; ++i) {
         snprintf(name, sizeof name, "assets/d%u/f%03u.raw", i / 50, i);
         snprintf(body, sizeof body, "file %u", i);
