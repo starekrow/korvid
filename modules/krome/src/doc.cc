@@ -94,8 +94,14 @@ bool take(KromeModule& s, KromeDoc& d, const void* data, usize size) {
     d.loading = false;
     if (d.script) {
         if (again && d.source_len == size && (!size || !memcmp(d.source, data, size))) return false;
+        char* text = (char*)alloc_in(s.general, size + 1, 1);
+        if (!text) { // a reload keeps the text it has; a first reading fails
+            krome_error(s, name_str(d.path), 0, nullptr, 0, "no memory for its %llu bytes of text", (unsigned long long)size);
+            if (!again) d.failed = true;
+            return false;
+        }
         free_in(s.general, d.source, d.source_len + 1);
-        d.source = (char*)alloc_in(s.general, size + 1, 1);
+        d.source = text;
         if (size) memcpy(d.source, data, size);
         d.source[size] = 0;
         d.source_len = size;

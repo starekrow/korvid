@@ -67,7 +67,11 @@ void free_screen(KromeModule& s, KromeScreen* sc) {
     free_items(s.general, sc, 1);
 }
 
+// A screen by `name`, replacing one by it; null and said when the heap refuses (any by
+// that name stays).
 KromeScreen* new_screen(KromeModule& s, Name name, i32 layer) {
+    KromeScreen* sc = alloc_items<KromeScreen>(s.general, 1);
+    if (!sc) { KV_ERROR("krome", "'%s': no memory for the screen", name_str(name)); return nullptr; }
     for (u32 i = 0; i < s.screens.len; ++i)
         if (s.screens[i]->name == name) {
             free_screen(s, s.screens[i]);
@@ -75,7 +79,6 @@ KromeScreen* new_screen(KromeModule& s, Name name, i32 layer) {
             --s.screens.len;
             break;
         }
-    KromeScreen* sc = alloc_items<KromeScreen>(s.general, 1);
     *sc = KromeScreen{};
     sc->id = s.next_id++;
     sc->name = name;
@@ -560,6 +563,7 @@ Name krome_open(Engine& e, const char* script, i32 layer, u32 window) {
     if (!s || !script || window >= KV_WINDOWS) return Name{};
     Name n = name_intern(script);
     KromeScreen* sc = new_screen(*s, n, layer);
+    if (!sc) return Name{};
     sc->window = (u8)window;
     sc->script = krome_path_name(script); // the screen is called what it was opened by; its file, by its place
     return n;
@@ -572,6 +576,7 @@ Name krome_open(Engine& e, const char* file, const char* screen, i32 layer, u32 
     name.setf("%s#%s", file, screen);
     Name n = name_intern(name.c_str());
     KromeScreen* sc = new_screen(*s, n, layer);
+    if (!sc) return Name{};
     sc->window = (u8)window;
     sc->doc = krome_doc(*s, krome_path_name(file), false);
     sc->screen = name_intern(screen);
@@ -582,6 +587,8 @@ void krome_provide(Engine& e, const char* path, const void* data, usize size) {
     KromeModule* s = krome_state(e);
     if (!s || !path) return;
     Name n = krome_path_name(path);
+    char* copy = (char*)alloc_in(s->general, size ? size : 1, 16);
+    if (!copy) { KV_ERROR("krome", "'%s': no memory for its %llu bytes; what was given before stays", path, (unsigned long long)size); return; }
     u32 generation = 1; // given again: a document already taken takes it as a reload
     for (u32 i = 0; i < s->provided.len; ++i)
         if (s->provided[i].path == n) {
@@ -592,7 +599,7 @@ void krome_provide(Engine& e, const char* path, const void* data, usize size) {
             break;
         }
     engine_want_frame(e);
-    KromeModule::Provided p{n, (char*)alloc_in(s->general, size ? size : 1, 16), size, generation};
+    KromeModule::Provided p{n, copy, size, generation};
     if (size) memcpy(p.data, data, size);
     s->provided.push(p);
 }
@@ -652,10 +659,13 @@ Name krome_open_source(Engine& e, const char* name, const char* source, i32 laye
     KromeModule* s = krome_state(e);
     if (!s || !name || !source) return Name{};
     Name n = name_intern(name);
-    KromeScreen* sc = new_screen(*s, n, layer);
     usize len = strlen(source);
-    sc->source = (char*)alloc_in(s->general, len + 1, 1);
-    memcpy(sc->source, source, len + 1);
+    char* copy = (char*)alloc_in(s->general, len + 1, 1);
+    if (!copy) { KV_ERROR("krome", "'%s': no memory for its %llu bytes of source", name, (unsigned long long)len); return Name{}; }
+    KromeScreen* sc = new_screen(*s, n, layer);
+    if (!sc) { free_in(s->general, copy, len + 1); return Name{}; }
+    memcpy(copy, source, len + 1);
+    sc->source = copy;
     sc->source_len = len;
     return n;
 }
@@ -711,7 +721,9 @@ void send(Engine& e, Name screen, const char* key, f64 number, u32 kind, const c
 void krome_set_doc(Engine& e, Name screen, const char* key, const void* kbor, usize size) {
     KromeModule* s = krome_state(e);
     if (!s || !key || !kbor) return;
-    KromeModule::SetDoc d{screen, name_intern(key), (u8*)alloc_in(s->general, size ? size : 1, 16), size};
+    u8* copy = (u8*)alloc_in(s->general, size ? size : 1, 16);
+    if (!copy) { KV_ERROR("krome", "set_doc '%s': no memory for its %llu bytes", key, (unsigned long long)size); return; }
+    KromeModule::SetDoc d{screen, name_intern(key), copy, size};
     if (size) memcpy(d.data, kbor, size);
     s->set_docs.push(d);
     engine_want_frame(e); // applied in the Frame cycle, as krome_set's

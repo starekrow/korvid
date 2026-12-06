@@ -2175,6 +2175,11 @@ bool take_mask(KromeModule& s, KromeModule::Mask& m, const void* data, usize siz
     usize n = (usize)img.width * img.height;
     if (m.alpha) {
         u8* a = (u8*)alloc_in(s.general, n ? n : 1, 1);
+        if (!a) {
+            free_in(s.general, img.rgba, n * 4);
+            krome_error(s, name_str(m.path), 0, nullptr, 0, "as a mask: no memory for its %ux%u pixels", img.width, img.height);
+            return false;
+        }
         for (usize i = 0; i < n; ++i) a[i] = img.rgba[i * 4 + 3];
         free_in(s.general, img.rgba, n * 4);
         m.px = a;
