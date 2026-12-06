@@ -29,9 +29,10 @@ constexpr DWORD kBufBytes = 64 * 1024; // what one read can hold; the OS's limit
 constexpr DWORD kFilter = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_SIZE |
                           FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_CREATION;
 
-char* win_dup_str(const char* s) {
+char* win_dup_str(const char* s) { // null when the heap refuses
     usize n = strlen(s) + 1;
     char* p = (char*)mem_alloc(n);
+    if (!p) return nullptr;
     memcpy(p, s, n);
     return p;
 }
@@ -75,9 +76,11 @@ bool is_known_dir(const FsWinRoot& r, const char* rel) {
 
 void add_dir(FsWinRoot& r, const char* rel) {
     if (is_known_dir(r, rel)) return;
+    char* copy = win_dup_str(rel);
+    if (!copy) { KV_WARN("platform", "fs_watch: no memory to know the directory '%s'", rel); return; }
     u64 h = hash_str(rel);
     if (!r.dir_at.has(h)) r.dir_at.set(h, r.dirs.len);
-    r.dirs.push(win_dup_str(rel));
+    r.dirs.push(copy);
 }
 
 void index_dirs(FsWinRoot& r) {

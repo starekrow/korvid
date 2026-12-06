@@ -40,8 +40,10 @@ namespace {
 using Kind  = SettingsKind;
 using Entry = SettingsEntry;
 
+// Null when the heap refuses: every caller leaves the value as it was.
 char* dup(const char* s, usize n) {
     char* p = (char*)mem_alloc(n + 1);
+    if (!p) return nullptr;
     memcpy(p, s, n);
     p[n] = 0;
     return p;
@@ -73,7 +75,7 @@ JsonRef copy_value(JsonBuilder& b, const JsonDoc& doc, const JsonValue& v) {
     return b.null();
 }
 
-// The JSON text of one value, compact.
+// The JSON text of one value, compact; null when the heap refuses.
 char* value_text(const JsonDoc& doc, const JsonValue& v) {
     Arena ar;
     if (!arena_create(ar, 64u << 20, "settings.value", MemTag{})) return dup("null");
@@ -206,6 +208,12 @@ void take_doc(SettingsStore* s, const JsonDoc& doc) {
         else if (v->is_number()) { e.kind = Kind::Number; e.n = v->number(); }
         else if (v->is_string()) { e.kind = Kind::String; e.text = dup(v->str(), v->len()); }
         else { e.kind = Kind::Json; e.text = value_text(doc, *v); }
+        if (!e.key || ((e.kind == Kind::String || e.kind == Kind::Json) && !e.text)) {
+            KV_WARN("settings", "no memory for the value '%s': it reads as unset", v->key);
+            if (e.key) mem_free(e.key);
+            free_value(e);
+            continue;
+        }
         s->entries.push(e);
     }
 }
@@ -300,16 +308,24 @@ void writer_main(void* arg) {
         u64 target = s->asked;
         // What changed, copied: the store goes on being set while the file is written.
         Array<Entry> changes{};
+        bool refused = false; // a change not copied stays dirty, for the next write
         for (Entry& e : s->entries) {
             if (!e.dirty) continue;
             Entry c = e;
             c.key = dup(e.key);
             c.text = e.text ? dup(e.text) : nullptr;
+            if (!c.key || (e.text && !c.text)) {
+                if (c.key) mem_free(c.key);
+                free_value(c);
+                refused = true;
+                continue;
+            }
             changes.push(c);
             e.dirty = false;
         }
         os_mutex_unlock(&s->m);
-        bool ok = write_merged(s, changes.span());
+        if (refused) KV_WARN("settings", "no memory to copy every change: the rest are written at the next set");
+        bool ok = write_merged(s, changes.span()) && !refused;
         os_mutex_lock(&s->m);
         if (ok) s->written = target;
         else {
@@ -325,13 +341,19 @@ void writer_main(void* arg) {
     os_mutex_unlock(&s->m);
 }
 
-// A set: the entry changed, and the writer woken (started at the first).
+// A set: the entry changed, and the writer woken (started at the first). Null, unlocked
+// and said, when the heap refuses the key's copy.
 Entry* begin_set(SettingsStore* s, const char* key) {
     os_mutex_lock(&s->m);
     Entry* e = find(s, key);
     if (!e) {
         Entry n;
         n.key = dup(key);
+        if (!n.key) {
+            KV_WARN("settings", "no memory for the key '%s': not set", key);
+            os_mutex_unlock(&s->m);
+            return nullptr;
+        }
         s->entries.push(n);
         e = &s->entries.last();
     }
@@ -437,6 +459,7 @@ bool settings_struct(const SettingsStore* s, const char* key, Span<const FieldDe
 void settings_set_int(SettingsStore* s, const char* key, i64 v) {
     if (!s) return;
     Entry* e = begin_set(s, key);
+    if (!e) return;
     e->kind = Kind::Int;
     e->i = v;
     end_set(s, e);
@@ -445,6 +468,7 @@ void settings_set_int(SettingsStore* s, const char* key, i64 v) {
 void settings_set_number(SettingsStore* s, const char* key, f64 v) {
     if (!s) return;
     Entry* e = begin_set(s, key);
+    if (!e) return;
     e->kind = Kind::Number;
     e->n = v;
     end_set(s, e);
@@ -452,9 +476,12 @@ void settings_set_number(SettingsStore* s, const char* key, f64 v) {
 
 void settings_set_string(SettingsStore* s, const char* key, const char* v) {
     if (!s) return;
+    char* text = dup(v ? v : "");
+    if (!text) { KV_WARN("settings", "no memory for the value of '%s': not set", key); return; }
     Entry* e = begin_set(s, key);
+    if (!e) { mem_free(text); return; }
     e->kind = Kind::String;
-    e->text = dup(v ? v : "");
+    e->text = text;
     end_set(s, e);
 }
 
@@ -480,6 +507,7 @@ void settings_set_struct(SettingsStore* s, const char* key, Span<const FieldDesc
     }
     if (!text) return;
     Entry* e = begin_set(s, key);
+    if (!e) { mem_free(text); return; }
     e->kind = Kind::Json;
     e->text = text;
     end_set(s, e);
@@ -488,6 +516,7 @@ void settings_set_struct(SettingsStore* s, const char* key, Span<const FieldDesc
 void settings_remove(SettingsStore* s, const char* key) {
     if (!s || !find((const SettingsStore*)s, key)) return;
     Entry* e = begin_set(s, key);
+    if (!e) return;
     e->kind = Kind::Removed;
     end_set(s, e);
 }

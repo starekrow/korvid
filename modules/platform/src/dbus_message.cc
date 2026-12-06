@@ -53,6 +53,7 @@ bool dbus_parse(const u8* bytes, u32 len, const Handle* fds, u32 fd_count, DbusM
     if (size == 0 || (u64)size != len) return refuse(why, "a message whose lengths do not add up to its bytes");
     if (len > kDbusMaxMessage) return refuse(why, "a message past this client's 4 MiB");
     out->storage = (u8*)mem_alloc(len);
+    if (!out->storage) return refuse(why, "no memory for the message");
     out->storage_len = len;
     memcpy(out->storage, bytes, len);
     const u8* b = out->storage;

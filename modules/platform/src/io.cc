@@ -1371,21 +1371,35 @@ namespace {
 // Windows nothing is asked of a file, where asking twice (what it is, then its stat) was
 // most of a big tree's scan.
 struct ListEntry { char* name; OsStat st; };
+// A listing's names, and whether the heap refused one: the OS's callback cannot stop.
+struct StatListing { Array<ListEntry> entries; bool refused = false; };
 
 int compare_entries(const void* a, const void* b) { return strcmp(((const ListEntry*)a)->name, ((const ListEntry*)b)->name); }
 
 void collect_entry(void* user, const char* name, const OsStat& st) {
     if (name[0] == '.') return;
+    StatListing* l = (StatListing*)user;
     usize n = strlen(name);
-    char* copy = (char*)alloc_in(mem_general(), n + 1);
+    char* copy = l->refused ? nullptr : (char*)alloc_in(mem_general(), n + 1);
+    if (!copy || !l->entries.try_push(ListEntry{copy, st})) {
+        if (copy) free_in(mem_general(), copy, n + 1);
+        l->refused = true;
+        return;
+    }
     memcpy(copy, name, n + 1);
-    ((Array<ListEntry>*)user)->push(ListEntry{copy, st});
 }
 
 i32 walk(PathBuf& full, usize root_len, bool (*fn)(void*, const char*, const IoStat&), void* user, bool* stop, i32* err = nullptr) {
-    Array<ListEntry> entries;
+    StatListing listing;
+    Array<ListEntry>& entries = listing.entries;
     i32 why = 0;
-    if (!os_dir_each_stat(full.c_str(), collect_entry, &entries, &why)) { entries.free(); if (err) *err = why ? why : EIO; return -1; }
+    bool listed = os_dir_each_stat(full.c_str(), collect_entry, &listing, &why);
+    if (!listed || listing.refused) {
+        for (const ListEntry& e : entries) free_in(mem_general(), e.name, strlen(e.name) + 1);
+        entries.free();
+        if (err) *err = !listed ? (why ? why : EIO) : ENOMEM;
+        return -1;
+    }
     if (entries.len > 1) kv::sort(entries.data, entries.len, sizeof(ListEntry), compare_entries);
     i32 count = 0;
     u32 len = full.len();
@@ -1601,11 +1615,18 @@ bool io_remove(const char* path, i32* err) {
 
 namespace {
 
+struct RemoveNames { Array<char*> names; bool refused = false; };
+
 void collect_entry(void* user, const char* name) {
+    RemoveNames* l = (RemoveNames*)user;
     usize n = strlen(name);
-    char* copy = (char*)alloc_in(mem_general(), n + 1);
+    char* copy = l->refused ? nullptr : (char*)alloc_in(mem_general(), n + 1);
+    if (!copy || !l->names.try_push(copy)) {
+        if (copy) free_in(mem_general(), copy, n + 1);
+        l->refused = true; // what was listed is still removed; the tree's own removal then fails
+        return;
+    }
     memcpy(copy, name, n + 1);
-    ((Array<char*>*)user)->push(copy);
 }
 
 // Each entry is removed as it is (a file, a link, an empty directory); only one that will
@@ -1613,10 +1634,12 @@ void collect_entry(void* user, const char* name) {
 // what it points at is never touched. `full` grows with the tree: a path is as long as the
 // OS allows, as everywhere else in io.
 bool remove_tree(Array<char>& full, u32 len, i32* why) {
-    Array<char*> names;
+    RemoveNames listing;
+    Array<char*>& names = listing.names;
     i32 e = 0;
-    bool ok = os_dir_each(full.data, collect_entry, &names, &e);
+    bool ok = os_dir_each(full.data, collect_entry, &listing, &e);
     if (!ok && !*why) *why = e ? e : EIO;
+    if (listing.refused) { ok = false; if (!*why) *why = ENOMEM; }
     for (char* name : names) {
         u32 n = (u32)strlen(name);
         full.len = len + 1; // what a growth keeps: the path so far and its NUL

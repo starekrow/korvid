@@ -23,9 +23,10 @@ constexpr u32 kMask = IN_CREATE | IN_CLOSE_WRITE | IN_MODIFY | IN_DELETE | IN_MO
                       IN_DELETE_SELF | IN_MOVE_SELF | IN_ONLYDIR;
 
 
-char* ino_dup_str(const char* s) {
+char* ino_dup_str(const char* s) { // null when the heap refuses
     usize n = strlen(s) + 1;
     char* p = (char*)mem_alloc(n);
+    if (!p) return nullptr;
     memcpy(p, s, n);
     return p;
 }
@@ -86,10 +87,22 @@ bool add_tree(FsNative* n, const FsInoRoot& root, const char* rel, FsSink* sink,
     }
     if (u32* at = n->by_wd.find(wd)) { // known already (a rescan, or the same directory by another name)
         FsInoDir& d = n->dirs.data[*at];
-        if (strcmp(d.rel, rel) != 0 || d.root != root.id) { mem_free(d.rel); d.rel = ino_dup_str(rel); d.root = root.id; }
+        if (strcmp(d.rel, rel) != 0 || d.root != root.id) {
+            char* copy = ino_dup_str(rel);
+            if (!copy) return false; // known by its old name until the next rescan
+            mem_free(d.rel);
+            d.rel = copy;
+            d.root = root.id;
+        }
     } else {
+        char* copy = ino_dup_str(rel);
+        if (!copy) {
+            KV_WARN("platform", "fs_watch: no memory to watch '%s'", abs.c_str());
+            inotify_rm_watch(n->fd, wd);
+            return false;
+        }
         n->by_wd.set(wd, n->dirs.len);
-        n->dirs.push(FsInoDir{wd, root.id, ino_dup_str(rel)});
+        n->dirs.push(FsInoDir{wd, root.id, copy});
     }
     DirListing l{};
     os_dir_list(abs.c_str(), false, list_name, &l, nullptr);
