@@ -364,6 +364,12 @@ it is one atomic load, as before. `os_handle.cc`'s `ensure` is the same, its mak
 the table's own lock while it makes the table. No `time_sleep` is left in http's or
 net_tls's sources. core, platform, net, net_tls and http pass under `--sanitize thread`.
 
+Rebased onto `main`'s Android catch-up (net slice 5), whose SSLEngine loader
+(`net_tls/src/android/sslengine.cc`) came with the same spinlock and a 0.5 ms poll for the
+thread that makes a Java VM. It takes the same mutex made once, and waits for the VM on an
+`OsEvent` in `VmStart`; that thread names itself `tls vm`. net_tls's tests pass in the
+emulator (`kormake test net_tls androidemu-debug`, 8,512 checks), the VM made by that path.
+
 **Milestone 5, the loops: EV6, EV7 and EV10 built; EV5 moved to slice 3 (Decided 6).**
 
 EV6. The tool loop ticks for a completion to take or a request the pump has yet to hand

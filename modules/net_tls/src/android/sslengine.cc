@@ -28,6 +28,7 @@
 #include "korvid/core/log.h"
 #include "korvid/core/memory.h"
 #include "korvid/core/os_error.h"
+#include "korvid/core/os_thread.h"
 #include "korvid/core/sha256.h"
 #include "korvid/core/time.h"
 #include "korvid/platform/io.h"
@@ -160,8 +161,10 @@ enum : int { kReasonExpired = 1, kReasonNotYetValid = 2 };                      
 J             g_j;
 JavaVM*       g_vm = nullptr;
 pthread_key_t g_attached;
-u32           g_state = 0;   // atomic: 0 not loaded, 1 loaded; the lock is g_loading
-u32           g_loading = 0;
+// Atomic. 0: nothing yet; 1: g_load_lock being made, a few instructions; 2: the lock made,
+// nothing loaded (or the load failed, to be tried again); 3: loaded. As openssl.cc's.
+u32           g_state = 0;
+OsMutex       g_load_lock; // made once, by whoever moves g_state from 0; never destroyed
 bool          g_own_vm = false;  // made here (a program under adb's shell), not an app's
 char          g_roots[80] = "";  // the system's roots, once counted
 
@@ -183,12 +186,14 @@ JNIEnv* env() {
 
 // A VM of this process's own: made on a thread that stays (a VM's maker may not leave it).
 struct VmStart {
-    void* nh;
-    i32   result;
-    u32   done; // atomic
+    void*   nh;
+    i32     result;
+    u32     done; // atomic
+    OsEvent ready; // set with `done`: what load() waits on
 };
 
 void* vm_thread(void* arg) {
+    os_thread_name("tls vm"); // started by pthread_create, detached, which OsThread cannot say
     VmStart& v = *(VmStart*)arg;
     using CreateFn = void* (*)();
     using InitFn = bool (*)(void*, const char*);
@@ -214,6 +219,7 @@ void* vm_thread(void* arg) {
     else v.result = make(&vm, &e, &a);
     if (v.result == JNI_OK) g_vm = vm;
     atomic_store(&v.done, 1u, MO_RELEASE);
+    os_event_set(&v.ready); // nothing of v is touched after: load() may make it again
     if (v.result != JNI_OK) return nullptr;
     for (;;) pause();
 }
@@ -239,10 +245,18 @@ bool cache(JNIEnv* e) {
 // The VM, the attaching key and every method ID, once; again at the next context if it
 // failed. 0, or Err::NoTls with a log line saying what was missing.
 i32 load() {
-    if (atomic_load(&g_state, MO_ACQUIRE)) return 0;
-    while (atomic_exchange(&g_loading, 1u, MO_ACQUIRE)) time_sleep(0.0005);
+    if (atomic_load(&g_state, MO_ACQUIRE) == 3) return 0;
+    u32 none = 0;
+    if (atomic_compare_exchange(&g_state, &none, 1u, false, MO_ACQ_REL, MO_ACQUIRE)) {
+        os_mutex_init(&g_load_lock);
+        atomic_store(&g_state, 2u, MO_RELEASE);
+    } else {
+        while (atomic_load(&g_state, MO_ACQUIRE) == 1) atomic_pause(); // the init, not the load
+    }
+    // Who comes while another loads waits here, asleep, for the VM.
+    os_mutex_lock(&g_load_lock);
     i32 err = 0;
-    if (!atomic_load(&g_state, MO_RELAXED)) {
+    if (atomic_load(&g_state, MO_ACQUIRE) != 3) {
         f64 t0 = time_now();
         io_blocking_meant(true); // the runtime's files, once: allowed on the net thread
         void* nh = dlopen("libnativehelper.so", RTLD_NOW | RTLD_LOCAL);
@@ -257,14 +271,18 @@ i32 load() {
             g_vm = vm; // the app's
         } else {
             static VmStart v; // the thread reads it after this returns
-            v = VmStart{nh, 0, 0};
+            static bool v_made = false; // its event, once: a failed VM is tried again with the same
+            if (!v_made) { os_event_init(&v.ready); v_made = true; }
+            v.nh = nh;
+            v.result = 0;
+            atomic_store(&v.done, 0u, MO_RELAXED);
             pthread_t t;
             pthread_attr_t at;
             pthread_attr_init(&at);
             pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
-            if (pthread_create(&t, &at, vm_thread, &v) != 0) v = VmStart{nh, -102, 1};
+            if (pthread_create(&t, &at, vm_thread, &v) != 0) { v.result = -102; atomic_store(&v.done, 1u, MO_RELEASE); }
             pthread_attr_destroy(&at);
-            while (!atomic_load(&v.done, MO_ACQUIRE)) time_sleep(0.0005);
+            while (!atomic_load(&v.done, MO_ACQUIRE)) os_event_wait(&v.ready, 1.0); // as long as the VM takes
             if (v.result != JNI_OK) {
                 KV_WARN("net_tls", "no Java VM in this process, and one could not be made (%d): TLS needs one", (int)v.result);
                 err = Err::NoTls;
@@ -276,10 +294,10 @@ i32 load() {
         io_blocking_meant(false);
         if (!err) {
             KV_INFO("net_tls", "TLS by the platform's SSLEngine, in %s Java VM (%.0f ms)", g_own_vm ? "a" : "the app's", (time_now() - t0) * 1e3);
-            atomic_store(&g_state, 1u, MO_RELEASE);
+            atomic_store(&g_state, 3u, MO_RELEASE);
         }
     }
-    atomic_store(&g_loading, 0u, MO_RELEASE);
+    os_mutex_unlock(&g_load_lock);
     return err;
 }
 
@@ -1145,7 +1163,7 @@ void info(void* p, NetConnInfo* out) {
 void end(void* p) { end_on(env(), (Session*)p); }
 
 void describe(char* out, u32 cap) {
-    if (!atomic_load(&g_state, MO_ACQUIRE)) { format(out, cap, "SSLEngine (Conscrypt) not loaded yet: at the first TLS context"); return; }
+    if (atomic_load(&g_state, MO_ACQUIRE) != 3) { format(out, cap, "SSLEngine (Conscrypt) not loaded yet: at the first TLS context"); return; }
     format(out, cap, "SSLEngine (Conscrypt) by JNI, in %s Java VM; the system's roots: %s", g_own_vm ? "a" : "the app's",
            g_roots[0] ? g_roots : "not asked for yet");
 }
