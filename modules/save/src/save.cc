@@ -395,6 +395,7 @@ void fill_row(const JsonDoc& doc, const JsonValue& obj, KTable& t, u32 slot, con
         if (!att || !att->is_object()) continue;
         MemScope scope;
         u8* row = (u8*)alloc_in(mem_scratch(), a.rows.stride ? a.rows.stride : 1);
+        if (!row) { KV_WARN("save", "ktable '%s': no memory for %s; not attached", t.name, a.desc->name); continue; }
         memset(row, 0, a.rows.stride);
         if (const void* had = t.attached(h, *a.desc->id)) memcpy(row, had, a.desc->size); // what the object lacks keeps its value
         load_fields(doc, *att, a.desc->fields, row, remap);

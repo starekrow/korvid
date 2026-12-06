@@ -145,6 +145,7 @@ bool probe(StreamAsset& st, const char** why) {
     stb_vorbis_alloc work;
     work.alloc_buffer_length_in_bytes = (int)KV_STREAM_DECODER_MEMORY;
     work.alloc_buffer = (char*)alloc_in(mem_scratch(), KV_STREAM_DECODER_MEMORY);
+    if (!work.alloc_buffer) { *why = "no memory for the decoder"; return false; } // it would go to malloc
     int err = 0;
     stb_vorbis* v = stb_vorbis_open_memory(st.bytes, (int)st.size, &err, &work);
     if (!v) { *why = err == VORBIS_outofmem ? "the decoder needs more memory" : "not an Ogg Vorbis file"; return false; }

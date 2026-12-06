@@ -56,6 +56,7 @@ void fail_font(Engine& e, AssetState_& s, Handle h, FontAsset& f, AssetError err
 FontFace* face_for(Engine& e, AssetState_& s, const char* path, u64 user) {
     for (FontFace* f : s.faces) if (!strcmp(f->path.c_str(), path)) { ++f->refs; return f; }
     FontFace* f = alloc_items<FontFace>(s.general, 1);
+    if (!f) { KV_WARN("asset", "font file '%s': no memory for its record", path); return nullptr; }
     *f = FontFace{};
     f->path.set(path, s.general);
     f->refs = 1;
@@ -89,6 +90,11 @@ bool face_take(AssetState_& s, FontFace& f, u8* data, usize size) {
     f.data = data;
     f.size = size;
     stbtt_fontinfo* info = alloc_items<stbtt_fontinfo>(s.general, 1);
+    if (!info) {
+        f.failed = true;
+        KV_WARN("asset", "font file '%s': no memory for its record", f.path.c_str());
+        return false;
+    }
     *info = stbtt_fontinfo{};
     if (!stbtt_InitFont(info, data, stbtt_GetFontOffsetForIndex(data, 0))) {
         free_items(s.general, info, 1);
@@ -498,6 +504,7 @@ void asset_set_font_fallback(Engine& e, Span<const char* const> paths) {
         if (!p || s->fallback.len == KV_FONT_MAX_FALLBACK) continue;
         usize n = strlen(p) + 1;
         char* c = (char*)alloc_in(s->general, n, 1);
+        if (!c) { KV_WARN("asset", "font fallback '%s': no memory for its name; left out", p); continue; }
         memcpy(c, p, n);
         s->fallback.push(c);
     }
@@ -551,6 +558,7 @@ Handle font_load(Engine& e, AssetState_& st, const char* path, const FontDesc& d
     // What is made at load, merged: sorted by first, overlapping and adjacent ranges joined.
     MemScope scope;
     FontRange* merged = (FontRange*)alloc_in(mem_scratch(), sizeof(FontRange) * (desc.ranges.len ? desc.ranges.len : 1));
+    if (!merged) { KV_ERROR("asset", "font '%s': no memory for its ranges", path); return Handle{}; }
     u32 nr = 0;
     for (const FontRange& rg : desc.ranges)
         if (rg.first <= rg.last && rg.last <= 0x10FFFF) merged[nr++] = rg;
@@ -588,6 +596,7 @@ Handle font_load(Engine& e, AssetState_& st, const char* path, const FontDesc& d
     f.state = AssetState::Pending;
     if (m) {
         f.ranges = (FontRange*)alloc_in(s->general, sizeof(FontRange) * m);
+        if (!f.ranges) { KV_ERROR("asset", "font '%s': no memory for its ranges", path); f.path.free(); f.key.free(); return Handle{}; }
         memcpy(f.ranges, merged, sizeof(FontRange) * m);
         f.range_count = m;
     }
@@ -595,6 +604,13 @@ Handle font_load(Engine& e, AssetState_& st, const char* path, const FontDesc& d
     if (h.is_null()) { free_in(s->general, f.ranges, sizeof(FontRange) * m); f.path.free(); f.key.free(); return Handle{}; }
     FontAsset* rec = s->fonts.get(h);
     FontStrike* strike = alloc_items<FontStrike>(s->general, 1);
+    if (!strike) {
+        KV_ERROR("asset", "font '%s': no memory for its strike", path);
+        free_in(s->general, rec->ranges, sizeof(FontRange) * rec->range_count);
+        rec->path.free(); rec->key.free();
+        s->fonts.destroy(h);
+        return Handle{};
+    }
     *strike = FontStrike{};
     strike->alloc = s->general;
     strike->drawn = &s->font_pages;
@@ -603,9 +619,18 @@ Handle font_load(Engine& e, AssetState_& st, const char* path, const FontDesc& d
     strike->blocks.alloc = s->general;
     strike->pages.alloc = s->general;
     os_mutex_init(&strike->lock);
-    strike->faces[strike->face_count++] = face_for(e, *s, path, h.bits);
-    for (u32 i = 0; i < nf; ++i) strike->faces[strike->face_count++] = face_for(e, *s, fallback[i], h.bits);
     rec->strike = strike;
+    FontFace* first = face_for(e, *s, path, h.bits);
+    if (!first) { // face_for said why
+        free_strike(e, *s, *rec);
+        free_in(s->general, rec->ranges, sizeof(FontRange) * rec->range_count);
+        rec->path.free(); rec->key.free();
+        s->fonts.destroy(h);
+        return Handle{};
+    }
+    strike->faces[strike->face_count++] = first;
+    for (u32 i = 0; i < nf; ++i)
+        if (FontFace* ff = face_for(e, *s, fallback[i], h.bits)) strike->faces[strike->face_count++] = ff; // a refused one is left out
     // The first page now, so the font's texture is valid from load on.
     if (FontPage* p = new_page(*strike, key.c_str())) { rec->texture = p->texture; rec->material = p->material; }
     rec->atlas_width = rec->atlas_height = KV_FONT_PAGE;

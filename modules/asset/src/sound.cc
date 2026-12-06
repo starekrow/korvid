@@ -84,6 +84,7 @@ bool sound_decode_ogg(const void* bytes, usize size, Allocator* alloc, SoundAsse
     stb_vorbis_alloc work;
     work.alloc_buffer_length_in_bytes = 512 * 1024;
     work.alloc_buffer = (char*)alloc_in(mem_scratch(), (usize)work.alloc_buffer_length_in_bytes);
+    if (!work.alloc_buffer) { *error = "out of memory"; return false; } // the decoder would go to malloc
     int err = 0;
     stb_vorbis* v = stb_vorbis_open_memory((const unsigned char*)bytes, (int)size, &err, &work);
     if (!v) { *error = err == VORBIS_outofmem ? "vorbis decoder needs more working memory" : "not an Ogg Vorbis file"; return false; }
