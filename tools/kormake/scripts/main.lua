@@ -278,9 +278,12 @@ local function run(cmd, words, opts)
     if seen.address and seen.thread then util.fail("--sanitize: address and thread cannot be in one build (the compilers refuse it); build each on its own") end
     opts.sanitize = list
   end
-  local c = collect.run(collect.discover(opts.dir or kfs.cwd()))
+  -- The stale check before the modules are read: a binary older than its scripts refuses a
+  -- field they added ("unknown field"), and the warning says why.
+  local found = collect.discover(opts.dir or kfs.cwd())
+  if found then stale_check(found.root) end
+  local c = collect.run(found)
   local root = c.root_dir
-  stale_check(root)
   -- The words: one target at most, the rest names.
   local target, names = nil, {}
   for _, w in ipairs(words) do

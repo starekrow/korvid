@@ -44,7 +44,8 @@ machine far more than any one suite does.
   The check is a wall-clock bound: the longest of 181 frames while dragging through
   50,000 rows must fit a 120 Hz refresh. A loaded machine can miss that. Checked in
   dev and ship builds only (`virtual_test.cc`).
-  Seen again at macos-dev, Dec 5, in a full run.
+  Seen again at macos-dev, Dec 5, in a full run; and at linux-dev, Dec 6, in a full run
+  (11.67 ms the longest, 0.26 ms on average; three runs alone passed).
 - **`krome_tests`' `placed: timers`**, macos-dev, Dec 5, with every suite run at once. Its
   scene was not ready and settled within 230 frames (`placed_test.cc:282`), and the timer
   checks after it failed with it. Three runs alone passed. A guess, not checked: the scene's
