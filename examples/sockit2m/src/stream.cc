@@ -128,8 +128,13 @@ bool StreamJob::begin(StreamMode m, u32 conns, f64 seconds, IoQueue* queue) {
         if (made < n || servers.len < n) time_sleep(0.0002);
     }
     if (made < n || servers.len < n) { KV_ERROR("sockit2m", "stream: %u of %u connected, %u taken", made, n, servers.len); return false; }
-    chunk = (u8*)mem_alloc(g_opt.chunk_kb * 1024);
-    if (mode == StreamMode::Lines) for (Client& c : clients) c.sent_at = (f64*)mem_alloc(sizeof(f64) * 4096);
+    chunk = (u8*)mem_alloc((usize)g_opt.chunk_kb * 1024);
+    if (!chunk) { KV_ERROR("sockit2m", "stream: no memory for a %u KB chunk", g_opt.chunk_kb); return false; }
+    if (mode == StreamMode::Lines)
+        for (Client& c : clients) {
+            c.sent_at = (f64*)mem_alloc(sizeof(f64) * 4096);
+            if (!c.sent_at) { KV_ERROR("sockit2m", "stream: no memory for the line times"); return false; }
+        }
     t0 = time_now();
     until = t0 + seconds;
     t_split = t0 + seconds / 2.0;

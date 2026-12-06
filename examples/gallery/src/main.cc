@@ -1385,6 +1385,7 @@ View3 scene_level3(Gallery& g) {
     IoBytes file;
     if (!read_tree(g, path, &file)) { KV_ERROR("gallery", "level '%s' would not read", path); ++g.failed; return v; }
     u8* bytes = (u8*)alloc_in(mem_general(), file.size + 16, 16); // the reader wants them 16-aligned
+    if (!bytes) { KV_ERROR("gallery", "level '%s': no memory for a copy of it", path); file.free(); ++g.failed; return v; }
     memcpy(bytes, file.data, file.size);
     LokView lok;
     const char* why = "";

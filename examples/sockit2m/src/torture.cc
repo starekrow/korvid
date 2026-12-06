@@ -68,6 +68,7 @@ void file_path(char* out, usize cap, u32 i) { format(out, cap, "%s/f%04u.bin", g
 bool write_working_set(f64* mb_per_s) {
     usize size = (usize)g_opt.size_kb * 1024;
     u8* buf = (u8*)mem_alloc(size);
+    if (!buf) { KV_ERROR("sockit2m", "no memory for a %u KB file", g_opt.size_kb); return false; }
     f64 t0 = time_now();
     for (u32 i = 0; i < g_opt.files; ++i) {
         pattern_fill(buf, i, 0, (u32)size);
@@ -161,7 +162,8 @@ bool SockJob::begin(u32 conns, bool line_mode, f64 seconds, Allocator* a) {
     alloc = a;
     n = conns > 64 ? 64 : conns;
     if (!listener.open(0)) return false;
-    chunk = (u8*)alloc_in(alloc ? alloc : mem_general(), g_opt.chunk_kb * 1024);
+    chunk = (u8*)alloc_in(alloc ? alloc : mem_general(), (usize)g_opt.chunk_kb * 1024);
+    if (!chunk) { KV_ERROR("sockit2m", "no memory for a %u KB chunk", g_opt.chunk_kb); return false; }
     for (u32 i = 0; i < n; ++i) {
         clients[i] = Client{};
         clients[i].sock.out.alloc = alloc;

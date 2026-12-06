@@ -728,6 +728,7 @@ void hero_ready(Engine& e, Game& g) {
     if (hand == kAnim3None || finger == kAnim3None) { KV_WARN("warren", "the hero has no right hand: no sword"); g.sword_parts = 0; return; }
     MemScope scope;
     Placement3* rest = arena_push_n<Placement3>(*scope.arena, m.nodes.len);
+    if (!rest) { KV_WARN("warren", "no memory to find the hero's hand: no sword"); g.sword_parts = 0; return; }
     anim3_rest(m, rest);
     Placement3 j = anim3_model_space(m, rest, hand);
     point3 knuckle = anim3_model_space(m, rest, finger).position;
@@ -1017,6 +1018,7 @@ Handle fitted(Engine& e, Handle loaded, f32 scale, bool loop) {
     if (!fx || !fx->emitters.len) return Handle{};
     MemScope scope;
     Emitter3Desc* em = arena_push_n<Emitter3Desc>(*scope.arena, fx->emitters.len);
+    if (!em) return Handle{}; // no memory for the copy: as if the sample were not in
     for (u32 i = 0; i < fx->emitters.len; ++i) {
         Emitter3Desc& d = em[i];
         d = fx->emitters[i];
