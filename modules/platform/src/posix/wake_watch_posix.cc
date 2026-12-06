@@ -140,6 +140,7 @@ bool wake_watch_readable(Handle h) {
 
 WakeWatch* wake_watch_create(PlatformState& s) {
     WakeWatch* w = mem_push<WakeWatch>();
+    if (!w) { KV_ERROR("platform", "the socket watch has no memory"); return nullptr; }
     w->s = &s;
     os_mutex_init(&w->lock);
     if (pipe(w->ctl) != 0) {

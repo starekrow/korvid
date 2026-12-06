@@ -639,6 +639,11 @@ bool NetWaker::open(i32* err) {
         if (wake == INVALID_SOCKET) return false;
     }
     Port* p = mem_push<Port>();
+    if (!p) {
+        if (port) CloseHandle(port);
+        if (wake != INVALID_SOCKET) closesocket(wake);
+        return os_fail(err, ENOMEM);
+    }
     p->port = port;
     p->notify = notify;
     p->wake = wake;

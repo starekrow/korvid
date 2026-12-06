@@ -351,6 +351,7 @@ void end_set(SettingsStore* s, Entry* e) {
 SettingsStore* settings_open_dir(const char* dir, i32* err) {
     if (!dir || !dir[0] || !io_make_dirs(dir)) { if (err) *err = ENOENT; return nullptr; }
     SettingsStore* s = mem_push<SettingsStore>();
+    if (!s) { if (err) *err = ENOMEM; return nullptr; }
     usize n = strlen(dir);
     s->dir.set(dir);
     if (!n || dir[n - 1] != '/') s->dir.append('/');

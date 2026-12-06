@@ -129,6 +129,7 @@ char* fsev_canonical(const char* dir) {
     usize len = strlen(path);
     while (len > 1 && path[len - 1] == '/') --len;
     char* copy = (char*)mem_alloc(len + 1);
+    if (!copy) return nullptr;
     memcpy(copy, path, len);
     copy[len] = 0;
     return copy;
@@ -176,6 +177,7 @@ bool fs_native_add(FsNative* n, u32 root, const char* dir) {
     char* canon = fsev_canonical(dir);
     if (!canon) return false;
     FsevRoot* r = mem_push<FsevRoot>();
+    if (!r) { mem_free(canon); return false; }
     r->id = root;
     r->dir = canon;
     r->dir_len = (u32)strlen(canon);

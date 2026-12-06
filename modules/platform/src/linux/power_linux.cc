@@ -376,6 +376,7 @@ using power_linux::how_name;
 
 OsPower* os_power_start(PowerWakeFn wake, void* user, char* why, u32 cap) {
     OsPower* p = mem_push<OsPower>();
+    if (!p) { format(why, cap, "no memory for it"); return nullptr; }
     p->wake = wake;
     p->wake_user = user;
     power_linux::app_name(p->app, sizeof p->app);

@@ -137,8 +137,9 @@ void run(void* arg) {
 
 } // namespace power_macos
 
-OsPower* os_power_start(PowerWakeFn wake, void* user, char*, u32) {
+OsPower* os_power_start(PowerWakeFn wake, void* user, char* why, u32 cap) {
     OsPower* p = mem_push<OsPower>();
+    if (!p) { format(why, cap, "no memory for it"); return nullptr; }
     os_mutex_init(&p->lock);
     os_event_init(&p->started);
     p->wake = wake;

@@ -229,6 +229,7 @@ bool FsWatcher::open(FsWatchBackend backend, f64 poll_interval, f64 remote_inter
     bool native = backend != FsWatchBackend::Poll && fs_watch_has_native();
     if (backend == FsWatchBackend::Native && !native) { if (err) *err = ENOTSUP; return false; }
     FsWatchState* s = mem_push<FsWatchState>();
+    if (!s) { if (err) *err = ENOMEM; return false; }
     s->native   = native;
     s->asked    = backend;
     s->interval = poll_interval;

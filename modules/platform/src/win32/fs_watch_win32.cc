@@ -298,9 +298,11 @@ bool fs_native_add(FsNative* n, u32 root, const char* dir) {
     usize len = strlen(dir);
     while (len > 1 && (dir[len - 1] == '/' || dir[len - 1] == '\\')) --len;
     FsWinRoot* r = mem_push<FsWinRoot>();
+    if (!r) return false;
     r->id  = root;
     r->owner = n;
     r->dir = (char*)mem_alloc(len + 1);
+    if (!r->dir) { mem_free(r); return false; }
     memcpy(r->dir, dir, len);
     r->dir[len] = 0;
     wchar_t wdir[KV_WIDE_PATH_MAX];

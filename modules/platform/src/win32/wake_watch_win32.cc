@@ -140,6 +140,7 @@ ExitWait* exit_wait_start(WakeWatch& w, Handle fd) {
     i64 v = os_handle_value(fd, OsKind::Process);
     if (v < 0) return nullptr;
     ExitWait* x = mem_push<ExitWait>();
+    if (!x) { KV_ERROR("platform", "a child's exit cannot be watched (no memory); it is asked about again soon"); return nullptr; }
     x->w = &w;
     HANDLE self = GetCurrentProcess();
     if (!DuplicateHandle(self, (HANDLE)(intptr_t)v, self, &x->dup, SYNCHRONIZE, FALSE, 0) ||
@@ -194,6 +195,11 @@ WakeWatch* wake_watch_create(PlatformState& s) {
         return nullptr;
     }
     WakeWatch* w = mem_push<WakeWatch>();
+    if (!w) {
+        KV_ERROR("platform", "the socket watch has no memory");
+        WSACleanup();
+        return nullptr;
+    }
     w->s = &s;
     w->ctl = self_socket();
     if (w->ctl == INVALID_SOCKET) {

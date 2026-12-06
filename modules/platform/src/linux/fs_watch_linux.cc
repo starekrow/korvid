@@ -144,6 +144,7 @@ FsNative* fs_native_create() {
     int fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
     if (fd < 0) return nullptr;
     FsNative* n = mem_push<FsNative>();
+    if (!n) { close(fd); return nullptr; }
     n->fd = fd;
     return n;
 }
