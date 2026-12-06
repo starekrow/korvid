@@ -278,7 +278,8 @@ bool rw_verify_sort(const RenderWorld& w, const u32* readback, u32 rows, const f
     u32 visible_rows = 0, bad = 0, seen_total = 0, in_use = 0;
     MemScope scope;
     u8* seen = arena_push_n<u8>(*scope.arena, rows ? rows : 1);
-    memset(seen, 0, rows);
+    if (seen) memset(seen, 0, rows);
+    else KV_WARN(tag, "sort check: no memory to look for rows listed twice; not looked for");
     for (u32 i = 0; i < rows; ++i) if (bucket_of[i] != 0xFFFFFFFFu) ++visible_rows;
     u32 expect_start = 0;
     for (u32 b = 0; b < kBucketCount; ++b) {
@@ -300,7 +301,7 @@ bool rw_verify_sort(const RenderWorld& w, const u32* readback, u32 rows, const f
             else if (kv::fabs(ka - kb) <= 1e-3f * (1.0f + kv::fabs(ka))) ordered = true; // a near tie: either order
             else ordered = ka < kb;
             if (!ordered) { if (bad++ < 8) KV_ERROR(tag, "sort check: bucket %u entry %u row %u (key %g) after row %u (key %g)", b, k, row, kb, prev, ka); }
-            if (seen[row]++) { if (bad++ < 8) KV_ERROR(tag, "sort check: row %u listed twice", row); }
+            if (seen && seen[row]++) { if (bad++ < 8) KV_ERROR(tag, "sort check: row %u listed twice", row); }
             prev = row;
             ++seen_total;
         }

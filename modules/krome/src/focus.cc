@@ -143,6 +143,7 @@ bool krome_focus_tab(KromeModule& s, bool back) {
     if (t->root == KROME_NONE) return true;
     MemScope scope;
     u32* list = (u32*)alloc_in(mem_scratch(), sizeof(u32) * k_max_focusable, alignof(u32));
+    if (!list) return true; // no memory to list them: the focus stays
     u32 n = 0;
     collect(*t, t->root, list, &n);
     if (!n) return true;
@@ -221,6 +222,7 @@ void krome_focus_owned(KromeModule& s, const KromeTarget& owner, i32 delta) {
     if (!o || o->tree.root == KROME_NONE) return;
     MemScope scope;
     u32* list = (u32*)alloc_in(mem_scratch(), sizeof(u32) * k_max_focusable, alignof(u32));
+    if (!list) return; // no memory to list them: the focus stays
     u32 n = 0;
     collect(o->tree, o->tree.root, list, &n);
     if (!n) return;

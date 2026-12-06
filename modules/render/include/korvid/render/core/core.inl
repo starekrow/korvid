@@ -675,13 +675,14 @@ bool rc_write_screenshot(Renderer* r) {
     r->shot_recorded = false;
     const u8* px = (const u8*)rb_buffer_ptr(r->shot_buffer);
     if (!px) return false;
+    MemScope scope;
+    u8* row = arena_push_n<u8>(*scope.arena, (usize)r->shot_width * 3);
+    if (!row) { KV_ERROR(KV_RB_NAME, "screenshot '%s': no memory for a row", r->shot_path.c_str()); rb_buffer_retire(r, r->shot_buffer); return false; }
     IoFileWriter f;
     if (!f.open(r->shot_path.c_str())) { KV_ERROR(KV_RB_NAME, "cannot write screenshot '%s'", r->shot_path.c_str()); rb_buffer_retire(r, r->shot_buffer); return false; }
     f.print("P6\n%u %u\n255\n", r->shot_width, r->shot_height);
     usize pitch = r->shot_pitch ? r->shot_pitch : (usize)r->shot_width * 4;
     bool bgra = !r->shot_rgba;
-    MemScope scope;
-    u8* row = arena_push_n<u8>(*scope.arena, r->shot_width * 3);
     for (u32 y = 0; y < r->shot_height; ++y) {
         const u8* src = px + (usize)y * pitch;
         for (u32 x = 0; x < r->shot_width; ++x, src += 4) {

@@ -307,6 +307,7 @@ void ensure_white(Engine& e, SpuiState_& s) {
     constexpr u32 kIris = 256;
     MemScope scope;
     u8* px = (u8*)alloc_in(mem_scratch(), kIris * kIris * 4);
+    if (!px) { KV_WARN("sprite_ui", "no memory for the iris texture: an iris wipe draws without its disc"); return; }
     for (u32 y = 0; y < kIris; ++y)
         for (u32 x = 0; x < kIris; ++x) {
             f32 dx = ((f32)x + 0.5f) / (f32)kIris - 0.5f, dy = ((f32)y + 0.5f) / (f32)kIris - 0.5f;

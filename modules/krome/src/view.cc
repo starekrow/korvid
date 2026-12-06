@@ -842,8 +842,9 @@ void paint_edit(Paint& p, const KromeNode& n, u32 node, const KromeLook& l, rect
     MemScope scope;
     u32 comp = focused ? (u32)strlen(f.composing) : 0;
     u32 caret = focused ? f.buf.caret : 0;
-    if (comp) {
-        char* shown = (char*)alloc_in(mem_scratch(), len + comp + 1, 1);
+    char* shown = comp ? (char*)alloc_in(mem_scratch(), len + comp + 1, 1) : nullptr;
+    if (comp && !shown) comp = 0; // no memory for the copy: drawn without the composition this frame
+    if (shown) {
         memcpy(shown, text, caret);
         memcpy(shown + caret, f.composing, comp);
         memcpy(shown + caret + comp, text + caret, len - caret);

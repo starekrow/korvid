@@ -118,6 +118,7 @@ const KimbFile* load(CheckCtx& c, const char* path) {
         size = read.size;
     }
     KimbFile* f = arena_push<KimbFile>(*c.arena);
+    if (!f) c.errs->add(name, 0, 0, "out of memory checking the skin");
     bool ok = f && kimb_read(data, size, &c.arena->a, *f, *c.errs, name);
     read.free();
     if (!ok) return nullptr;
