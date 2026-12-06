@@ -273,7 +273,7 @@ bool job_step(HttpFiles& f, HttpJob& j) {
         j.state = HttpJobState::Done;
         return true;
     }
-    if (j.abort_req || (j.keep_req && (!j.todo.len || !j.opened))) { // a keep writes what was put first
+    if (j.abort_req || (j.keep_req && j.opened && !j.todo.len)) { // a keep opens the part and writes what was put first
         // The request ended without its file: the part removed (or, a cut that may be
         // resumed, kept with its record) before the completion is posted, so a request for
         // the same path made after it never loses its own part.
