@@ -449,6 +449,15 @@ void poke(HttpFiles& f) {
     os_cond_signal(&f.cond);
 }
 
+// A job's record, or null (logged): each caller fails its exchange on null, as for a file
+// thread that would not start.
+HttpJob* job_new(HttpFiles* f) {
+    HttpJob* j = mem_new<HttpJob>();
+    if (!j) { KV_ERROR("http", "no memory for a file job"); return nullptr; }
+    j->f = f;
+    return j;
+}
+
 HttpJob* job_add(HttpFiles* f, HttpJob* j) {
     os_mutex_lock(&f->lock);
     if (!f->started) {
@@ -464,7 +473,8 @@ HttpJob* job_add(HttpFiles* f, HttpJob* j) {
 } // namespace
 
 HttpFiles* http_files_make(IoQueue* q) {
-    HttpFiles* f = new (mem_alloc(sizeof(HttpFiles))) HttpFiles{};
+    HttpFiles* f = mem_new<HttpFiles>();
+    if (!f) return nullptr;
     f->q = q;
     os_mutex_init(&f->lock);
     os_cond_init(&f->cond);
@@ -495,8 +505,8 @@ void http_files_free(HttpFiles* f) {
 }
 
 HttpJob* http_job_sink(HttpFiles* f, const char* path, bool sync, const u8* expect, u64 from, const char* url, const char* validator, u64 total) {
-    HttpJob* j = new (mem_alloc(sizeof(HttpJob))) HttpJob{};
-    j->f = f;
+    HttpJob* j = job_new(f);
+    if (!j) return nullptr;
     j->sink = true;
     j->path.set(path);
     j->sync = sync;
@@ -511,8 +521,8 @@ HttpJob* http_job_sink(HttpFiles* f, const char* path, bool sync, const u8* expe
 }
 
 HttpJob* http_job_probe(HttpFiles* f, const char* path, const char* url) {
-    HttpJob* j = new (mem_alloc(sizeof(HttpJob))) HttpJob{};
-    j->f = f;
+    HttpJob* j = job_new(f);
+    if (!j) return nullptr;
     j->probe = true;
     j->path.set(path);
     j->url.set(url);
@@ -520,8 +530,8 @@ HttpJob* http_job_probe(HttpFiles* f, const char* path, const char* url) {
 }
 
 HttpJob* http_job_forget(HttpFiles* f, const char* path) {
-    HttpJob* j = new (mem_alloc(sizeof(HttpJob))) HttpJob{};
-    j->f = f;
+    HttpJob* j = job_new(f);
+    if (!j) return nullptr;
     j->forget = true;
     j->path.set(path);
     return job_add(f, j);
@@ -542,8 +552,8 @@ void http_job_keep(HttpJob* j) {
 }
 
 HttpJob* http_job_body(HttpFiles* f, const char* path) {
-    HttpJob* j = new (mem_alloc(sizeof(HttpJob))) HttpJob{};
-    j->f = f;
+    HttpJob* j = job_new(f);
+    if (!j) return nullptr;
     j->path.set(path);
     return job_add(f, j);
 }

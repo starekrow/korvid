@@ -215,7 +215,14 @@ bool body_once(HttpBody::Kind k) { return k == HttpBody::Conn || k == HttpBody::
 // ---- the state ------------------------------------------------------------------------------
 
 struct HttpEx;
-struct HttpDone;
+
+struct HttpDone {
+    Handle    h;
+    IoStatus  status;
+    i32       err;
+    IoBytes   bytes;
+    IoStream* made;     // a connection handed over (a 101, a CONNECT's 2xx), with the guest's holder reference
+};
 
 // A connection of the pool's: the exchange on it, or idle until `idle_until`.
 struct HttpConn {
@@ -295,21 +302,13 @@ struct HttpEx {
     Array<HttpHeader> hop_hdrs;     // the caller's and the range's, for the head
     IoStream*     made = nullptr;   // the connection, handed over: the completion's
     bool          parked = false;  // ended, its completion held until the file thread has removed the part
-    HttpDone*     park = nullptr;
+    HttpDone      park{};          // its completion while parked: held here, so parking cannot be refused
     bool          got_byte = false;
     f64           began = 0, wait_from = 0, connected = 0, sent_at = 0, first_at = 0, head_at_t = 0, progress_at = 0;
     f64           rate_from = 0;
     u64           rate_bytes = 0;
     f64           due = -1.0;   // the nearest time a limit of its ends it
     NetConnInfo   info;
-};
-
-struct HttpDone {
-    Handle    h;
-    IoStatus  status;
-    i32       err;
-    IoBytes   bytes;
-    IoStream* made;     // a connection handed over (a 101, a CONNECT's 2xx), with the guest's holder reference
 };
 
 // A connection handed over and never adopted: closed, as its holder.
@@ -472,7 +471,7 @@ void ex_sink_free(HttpState& s, HttpEx& x) {
 }
 
 void ex_free(HttpState& s, HttpEx* x) {
-    if (x->park) { if (x->park->bytes.data) x->park->bytes.free(); mem_free(x->park); }
+    if (x->park.bytes.data) x->park.bytes.free();
     if (x->pjob) http_job_drop(x->pjob);
     if (x->made) io_stream_hold_close(x->made);
     x->hop_hdrs.free();
@@ -520,8 +519,7 @@ void ex_finish(HttpState& s, HttpEx& x, IoStatus status, i32 err, IoBytes bytes)
             }
             http_job_keep(x.sjob);
         }
-        x.park = (HttpDone*)mem_alloc(sizeof(HttpDone));
-        *x.park = d;
+        x.park = d;
         x.parked = true;
     } else {
         s.finished.push(d);
@@ -674,7 +672,7 @@ bool ex_hop_start(HttpState& s, HttpEx& x, f64 t) {
     x.bkind = x.ch.body ? r.body_kind : HttpBody::None;
     if (x.bkind == HttpBody::File && !x.bopen) {
         if (!x.bjob) x.bjob = http_job_body(s.files, r.body_path);
-        if (!x.bjob) return ex_fail(s, x, HttpStage::Send, Err::NoMemory, "the file thread could not be started", t);
+        if (!x.bjob) return ex_fail(s, x, HttpStage::Send, Err::NoMemory, "no file job: no memory, or no file thread (logged)", t);
         x.phase = XOpen;
         return true;
     }
@@ -725,9 +723,16 @@ i32 ex_acquire(HttpState& s, HttpEx& x, f64 t) {
         if (!tls.server_name && x.direct && (r.connect_host || r.connect_to.family != NetFamily::None) && !x.url.host_addr) tls.server_name = x.url.host;
         c.tls = &tls;
     }
+    // The record first: refused after the connect, there would be a connection to undo.
+    HttpConn* pc = mem_new<HttpConn>();
+    if (!pc) { ex_fail(s, x, HttpStage::Connect, Err::NoMemory, "no memory for the connection", t); return -1; }
     NetGuestConn* gc = net_guest_connect(*s.q, s.guest, c);
-    if (!gc) { ex_fail(s, x, HttpStage::Connect, Err::Invalid, "the connect could not be asked", t); return -1; }
-    HttpConn* pc = new (mem_alloc(sizeof(HttpConn))) HttpConn{};
+    if (!gc) {
+        pc->~HttpConn();
+        mem_free(pc);
+        ex_fail(s, x, HttpStage::Connect, Err::Invalid, "the connect could not be asked", t);
+        return -1;
+    }
     pc->gc = gc;
     format(pc->key, sizeof pc->key, "%s", x.key);
     format(pc->host, sizeof pc->host, "%s", x.url.host);
@@ -833,7 +838,7 @@ bool ex_pick(HttpState& s, HttpEx& x, f64 t) {
             }
             x.resumed = from != 0;
             x.sjob = http_job_sink(s.files, r.sink.path, r.sink.sync, r.has_sha ? r.sha : nullptr, from, r.url, validator, total);
-            if (!x.sjob) return ex_fail(s, x, HttpStage::Sink, Err::NoMemory, "the file thread could not be started", t);
+            if (!x.sjob) return ex_fail(s, x, HttpStage::Sink, Err::NoMemory, "no file job: no memory, or no file thread (logged)", t);
         }
     }
     x.x.ext = x.smode != SMemory;
@@ -1179,7 +1184,7 @@ bool ex_whole(HttpState& s, HttpEx& x, f64 t) {
         x.saved = HttpResume{};
         ex_sink_free(s, x);
         x.pjob = http_job_forget(s.files, r.sink.path);
-        if (!x.pjob) return ex_fail(s, x, HttpStage::Sink, Err::NoMemory, "the file thread could not be started", t);
+        if (!x.pjob) return ex_fail(s, x, HttpStage::Sink, Err::NoMemory, "no file job: no memory, or no file thread (logged)", t);
         x.phase = XProbe;
         return true;
     }
@@ -1214,7 +1219,7 @@ bool ex_step(HttpState& s, HttpEx& x, f64 t) {
         x.probed = true;
         if (r.sink.kind == HttpSink::File && r.sink.resume && !has_header(x, "Range")) {
             x.pjob = http_job_probe(s.files, r.sink.path, r.url);
-            if (!x.pjob) return ex_fail(s, x, HttpStage::Sink, Err::NoMemory, "the file thread could not be started", t);
+            if (!x.pjob) return ex_fail(s, x, HttpStage::Sink, Err::NoMemory, "no file job: no memory, or no file thread (logged)", t);
             x.phase = XProbe;
         }
     }
@@ -1406,9 +1411,8 @@ void http_sweep(HttpState& s) {
         if (!x->ended) { ++i; continue; }
         if (x->parked) {
             if (!job_over(x->sjob)) { ++i; continue; } // the file thread wakes the guest when it is
-            s.finished.push(*x->park);
-            mem_free(x->park);
-            x->park = nullptr;
+            s.finished.push(x->park);
+            x->park = HttpDone{};
             x->parked = false;
         }
         ex_free(s, s.live[i]);
@@ -1439,7 +1443,19 @@ void http_guest_pass(void* user, f64 t) {
     s.closes.clear();
     os_mutex_unlock(&s.lock);
     for (HttpCopy* c : s.taken) {
-        HttpEx* x = new (mem_alloc(sizeof(HttpEx))) HttpEx{};
+        HttpEx* x = mem_new<HttpEx>();
+        if (!x) { // the request fails as any exchange that ends early: its completion, its streams told
+            KV_ERROR("http", "%s: no memory for the exchange", c->url);
+            if (c->sh && c->sh->chunks) io_stream_fail(c->sh->chunks, Err::NoMemory);
+            if (c->sh && c->sh->pieces) io_stream_fail(c->sh->pieces, Err::NoMemory);
+            HttpDone d{};
+            d.h = c->h;
+            d.status = IoStatus::Failed;
+            d.err = Err::NoMemory;
+            s.finished.push(d);
+            free_copy(c);
+            continue;
+        }
         x->rq = c;
         x->sh = c->sh;
         x->began = t;
@@ -1650,7 +1666,8 @@ bool http_attach(IoQueue& q, Allocator* storage, const HttpConfig& config) {
     HttpAttached* slot = nullptr;
     for (HttpAttached& a : g_https) if (!a.q) { slot = &a; break; }
     if (!slot) return false;
-    HttpState* s = new (mem_alloc(sizeof(HttpState))) HttpState{};
+    HttpState* s = mem_new<HttpState>();
+    if (!s) { KV_ERROR("http", "http_attach: no memory for its state"); return false; }
     s->q = &q;
     s->storage = storage;
     s->caps = config.caps;
@@ -1668,6 +1685,13 @@ bool http_attach(IoQueue& q, Allocator* storage, const HttpConfig& config) {
     s->shares.alloc = storage;
     os_mutex_init(&s->lock);
     s->files = http_files_make(&q);
+    if (!s->files) {
+        KV_ERROR("http", "http_attach: no memory for its files");
+        os_mutex_destroy(&s->lock);
+        s->~HttpState();
+        mem_free(s);
+        return false;
+    }
     NetGuest g;
     g.name = "http";
     g.user = s;
@@ -1727,7 +1751,12 @@ Handle http_request(IoQueue& q, const HttpRequest& req) {
     req_pack(fill, req, s->caps, &c);
     c->size = measure.at;
     // What both threads hold: the streams a Chunks sink and a Pieces body go through.
-    HttpShared* sh = new (mem_alloc(sizeof(HttpShared))) HttpShared{};
+    HttpShared* sh = mem_new<HttpShared>();
+    if (!sh) {
+        KV_ERROR("http", "%s: no memory for the request", req.url);
+        mem_free(c);
+        return Handle{};
+    }
     bool streams_ok = true;
     if (req.sink.kind == HttpSink::Chunks) {
         sh->chunks = io_stream_make(req.sink.limit, 16, &s->ops, s, nullptr);
