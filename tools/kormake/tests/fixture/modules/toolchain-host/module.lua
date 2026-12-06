@@ -38,4 +38,6 @@ module "toolchain.host" {
     missing = { dir = "packages/missing", fetch = "Fetch it into packages/missing." },
   },
   bindings  = { gfx = "gfx-soft" },
+  -- What kormake run starts a module's own .py with (tests/run.sh writes the fake).
+  runners   = { py = { "%{root}/fake-python", "-u" } },
 }

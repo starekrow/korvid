@@ -510,8 +510,10 @@ stands as written.
 - `runtime` on a module: files copied beside the programs that link it. That is how
   `korvid.py` and `hello_python.py` get next to the library, and it stands in for the
   language rules proposed above. A `.py` is edited in `src/` and staged by a build.
-- No `output = "app"`, no `kormake run`, no `language = "python"`: the game is a shared
-  library with a script beside it, started with `python3`.
+- No `output = "app"`, no `language = "python"`: the game is a shared library with a
+  script beside it, started with `python3`. `kormake run` starts it: the toolchain's
+  `runners` (`{ py = { "python3" } }`) name the command for a module's own runtime file
+  by its extension, in place of `run` on a language module.
 
 **What the engine learned.** On Linux, when the engine is in a shared library the program
 is the library: `libhello_python.so` finds `hello_python.assets` and `shaders/` beside

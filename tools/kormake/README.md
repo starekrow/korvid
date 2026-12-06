@@ -95,12 +95,16 @@ in any order, except that the command has to be the first word.
   prints the chain of instances that pulled MODULE into the graph.
 
 **run**
-: Builds and runs the game or app (a module with `output = "exe"`) whose directory you
-  are in, for this machine: `cd examples/warren && kormake run`. CONFIG is `debug`, `dev`
+: Builds and runs the game or app whose directory you are in, for this machine: a module
+  with `output = "exe"`, or a game in another language, which the toolchain's `runners`
+  start. Such a game is a module with a file of its own in `runtime` whose extension has a
+  runner (`runners = { py = { "python3" } }` in `toolchain-linux`); run gives the staged
+  file to the runner's command, so `examples/hello_python` runs as `python3
+  build/linux-dev/pic/bin/hello_python.py`. A module with two such files is an error. `cd examples/warren && kormake run`. CONFIG is `debug`, `dev`
   or `ship` (or `host-<config>`), and `dev` without one, whatever target the
   `korvid.config` names; a target of another platform is an error. A NAME runs that
   module instead; a directory that holds several executables (`examples/`) asks for one.
-  In a module that is not an executable (a library), run says so and stops. kormake's own
+  In a module that is neither (a library), run says so and stops. kormake's own
   words and options (`--sanitize`, `--no-unity`, `-C DIR`) come before `--`; every word
   after it is the program's:
 
@@ -476,7 +480,7 @@ and Ninja). For a toolchain that serves several platforms there are also `per_pl
 `ndk` (the Android NDK version the `android` probe finds) and `os_min`, along with
 `package` (`"app"`, `"iosapp"` or `"apk"`), `test_runner` and `test_jobs`. A toolchain
 whose applications are libraries the OS loads (Android) says so with `app_module`,
-`app_file` and `app_ldflags`, and packages them with `abi`, `build_tools` and `target_api`. One that links a library for a host program to load (a module's `output = "shared"`) names it with `shared_file` (`"lib%s.so"`), gives what it and its closure compile with besides the toolchain's flags in `shared_cxxflags` (`"-fPIC"`), and has a `shared` rule. `modules/toolchain-linux/module.lua` is the plain case.
+`app_file` and `app_ldflags`, and packages them with `abi`, `build_tools` and `target_api`. One that links a library for a host program to load (a module's `output = "shared"`) names it with `shared_file` (`"lib%s.so"`), gives what it and its closure compile with besides the toolchain's flags in `shared_cxxflags` (`"-fPIC"`), and has a `shared` rule. `runners` says what `kormake run` starts a game in another language with: by the extension of a file in the module's own `runtime`, the command that file is given to (`{ py = { "python3" } }`; `%{root}` in it is the project's root). `modules/toolchain-linux/module.lua` is the plain case.
 Another module that sets one of these is an error, as is a `per_platform` section that
 sets anything else.
 

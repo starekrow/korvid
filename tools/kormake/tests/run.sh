@@ -262,6 +262,22 @@ if [ "$host" != windows ]; then
   run run ship --no-unity -- --demo
   cwd=$root
   run run game
+  # A game in another language: a module whose own runtime file has a runner in the
+  # toolchain (runners.py), started as the runner's words, the staged file and the
+  # words after --. Two such files are one too many; a .lua has no runner.
+  mkdir -p "$root/samples/pygame/src"
+  : >"$root/samples/pygame/src/pygame.py"; : >"$root/samples/pygame/src/other.py"; : >"$root/samples/pygame/src/helper.lua"
+  printf 'module "pygame" { output = "headers", runtime = { "src/helper.lua", "src/pygame.py" } }\n' >"$root/samples/pygame/module.lua"
+  printf '#!/bin/sh\necho "fake python: $*"\nexit 5\n' >"$root/fake-python"
+  chmod +x "$root/fake-python"
+  cwd=$root/samples/pygame
+  run run -- --demo "a b"
+  printf 'module "pygame" { output = "headers", runtime = { "src/pygame.py", "src/other.py" } }\n' >"$root/samples/pygame/module.lua"
+  run run
+  printf 'module "pygame" { output = "headers", runtime = { "src/helper.lua" } }\n' >"$root/samples/pygame/module.lua"
+  run run
+  cwd=$root
+  rm -rf "$root/samples/pygame" "$root/fake-python"
   shim "$lt/home/kvbinlink" nosuch
   shim "$lt/home/kvbinlink" packer x
   # Outside any tree: the next program of the name on PATH, or nothing.

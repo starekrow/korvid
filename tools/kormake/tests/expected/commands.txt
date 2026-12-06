@@ -72,7 +72,7 @@ kormake: run: no game or app here: kormake run [debug|dev|ship] [-- ARGS] runs t
 $ kormake run base
 kormake: {root}/build/{host}-dev/build.ninja (10 instances)
 kormake: host tools for {host}-dev: compiler (-lpkg), packer (no system libraries), stamp (no system libraries)
-kormake: run: base is not a game or app (its output is lib, not an executable): kormake run [debug|dev|ship] [-- ARGS] runs the game or app whose directory you are in (examples/warren), or the one it names
+kormake: run: base is not a game or app (its output is lib, not an executable, and no runtime file of it has a runner in toolchain.host's runners): kormake run [debug|dev|ship] [-- ARGS] runs the game or app whose directory you are in (examples/warren), or the one it names
 [exit 1]
 
 $ kormake run tool.lua
@@ -90,7 +90,7 @@ kormake: exec: kormake exec SCRIPT.lua [ARGS...]
 $ kormake run
 kormake: {root}/build/{host}-dev/build.ninja (10 instances)
 kormake: host tools for {host}-dev: compiler (-lpkg), packer (no system libraries), stamp (no system libraries)
-kormake: run: base is not a game or app (its output is lib, not an executable): kormake run [debug|dev|ship] [-- ARGS] runs the game or app whose directory you are in (examples/warren), or the one it names
+kormake: run: base is not a game or app (its output is lib, not an executable, and no runtime file of it has a runner in toolchain.host's runners): kormake run [debug|dev|ship] [-- ARGS] runs the game or app whose directory you are in (examples/warren), or the one it names
 [exit 1]
 
 $ kormake run cross-dev

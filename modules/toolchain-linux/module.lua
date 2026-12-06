@@ -41,6 +41,9 @@ module "toolchain.linux" {
   -- calls within the library bound to it (a function here is not one a host may replace).
   shared_file     = "lib%s.so",
   shared_cxxflags = { "-fPIC", "-fno-semantic-interposition" },
+  -- What `kormake run` starts a game in another language with: a module's own runtime
+  -- file of this extension (examples/hello_python's .py), staged beside its library.
+  runners = { py = { "python3" } },
   -- Code-generation profiles a module asks for by name (`codegen`). fast: the CPU renderer's
   -- kernels and the games' generated shaders. No -ffp-contract=fast (arm64 always has FMA, and
   -- contraction would make the pictures differ by platform) and never -ffast-math (its

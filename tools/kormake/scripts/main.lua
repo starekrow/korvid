@@ -201,18 +201,41 @@ local function stale_check(root)
   end
 end
 
--- `kormake run [CONFIG] [NAME] [-- ARGS]`: the game or app (an executable module) that the
--- current directory, or the name, means: built by Ninja for this machine, then run from
--- the current directory with ARGS. A directory of several modules means its one
--- executable, if it has one.
+-- What run starts for an instance: its executable, or the file of its own `runtime` that
+-- the toolchain has a runner for (runners, by extension: a Python game's .py, beside the
+-- library Python loads), as the runner's words and the file. Nil when it is neither.
+local function run_command(c, g, build, inst)
+  if inst.module.fields.output == "exe" then return { util.native(util.join(build, inst.prefix .. "bin/" .. inst.exe_file)) } end
+  local runners = g.toolchain.fields.runners or {}
+  local found, which = nil, {}
+  for _, rel in ipairs(util.as_list(inst.module.fields.runtime or {})) do
+    local runner = runners[rel:match("%.([^./\\]+)$") or ""]
+    if runner then found = { runner, rel }; which[#which + 1] = rel end
+  end
+  if #which > 1 then
+    util.fail("run: %s has %d runtime files kormake could start (%s): it starts one", inst.module.name, #which, table.concat(which, ", "))
+  end
+  if not found then return nil end
+  local words = {}
+  for _, w in ipairs(util.as_list(found[1])) do words[#words + 1] = (w:gsub("%%{root}", (c.root_dir:gsub("%%", "%%%%")))) end
+  words[#words + 1] = util.native(util.join(build, inst.prefix .. "bin/" .. util.basename(found[2])))
+  return words
+end
+
+-- `kormake run [CONFIG] [NAME] [-- ARGS]`: the game or app that the current directory, or
+-- the name, means: an executable module, or one in another language that the toolchain's
+-- runners start (run_command). Built by Ninja for this machine, then run from the current
+-- directory with ARGS. A directory of several modules means its one such, if it has one.
 local function run_program(c, g, build, ninja, target, selected, from_dir, opts)
   local here = "kormake run [debug|dev|ship] [-- ARGS] runs the game or app whose directory you are in (examples/warren), or the one it names"
   if not selected then util.fail("run: no game or app here: %s", here) end
-  local list = {}
+  local list, cmds = {}, {}
   for _, inst in ipairs(selected) do
-    if inst.module.fields.output == "exe" then list[#list + 1] = inst
+    local cmd = run_command(c, g, build, inst)
+    if cmd then list[#list + 1] = inst; cmds[inst] = cmd
     elseif not from_dir[inst.module] or #selected == 1 then
-      util.fail("run: %s is not a game or app (its output is %s, not an executable): %s", inst.module.name, inst.module.fields.output or "lib", here)
+      util.fail("run: %s is not a game or app (its output is %s, not an executable, and no runtime file of it has a runner in %s's runners): %s",
+        inst.module.name, inst.module.fields.output or "lib", g.toolchain.name, here)
     end
   end
   if #list == 0 then util.fail("run: no game or app here, only libraries: %s", here) end
@@ -225,8 +248,8 @@ local function run_program(c, g, build, ninja, target, selected, from_dir, opts)
   print(string.format("kormake: building %s for %s", inst.module.name, target))
   local rc = util.ninja_exec(build, string.format("%s -C %s %s", ninja, util.shell_quote(build), util.shell_quote(inst.module.name)))
   if rc ~= 0 then return rc end
-  local exe = util.native(util.join(build, inst.prefix .. "bin/" .. inst.exe_file))
-  local words = { util.shell_quote(exe) }
+  local words = {}
+  for _, w in ipairs(cmds[inst]) do words[#words + 1] = util.shell_quote(w) end
   for _, a in ipairs(opts.rest or {}) do words[#words + 1] = util.shell_quote(a) end
   print("kormake: running " .. table.concat(words, " "))
   rc = kfs.exec(table.concat(words, " "))

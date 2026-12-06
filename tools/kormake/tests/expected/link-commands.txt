@@ -91,6 +91,27 @@ kormake: running '{root}/build/{host}-dev/bin/game'
 the fixture's game: ran as {root}/build/{host}-dev/bin/game () with 
 [exit 3]
 
+$ kormake run -- --demo a b
+kormake: {root}/build/{host}-dev/build.ninja (11 instances)
+kormake: host tools for {host}-dev: compiler (-lpkg), packer (no system libraries), stamp (no system libraries)
+kormake: building pygame for {host}-dev
+fake ninja -C {root}/build/{host}-dev pygame
+kormake: running '{root}/fake-python' '-u' '{root}/build/{host}-dev/bin/pygame.py' '--demo' 'a b'
+fake python: -u {root}/build/{host}-dev/bin/pygame.py --demo a b
+[exit 5]
+
+$ kormake run
+kormake: {root}/build/{host}-dev/build.ninja (11 instances)
+kormake: host tools for {host}-dev: compiler (-lpkg), packer (no system libraries), stamp (no system libraries)
+kormake: run: pygame has 2 runtime files kormake could start (src/pygame.py, src/other.py): it starts one
+[exit 1]
+
+$ kormake run
+kormake: {root}/build/{host}-dev/build.ninja (11 instances)
+kormake: host tools for {host}-dev: compiler (-lpkg), packer (no system libraries), stamp (no system libraries)
+kormake: run: pygame is not a game or app (its output is headers, not an executable, and no runtime file of it has a runner in toolchain.host's runners): kormake run [debug|dev|ship] [-- ARGS] runs the game or app whose directory you are in (examples/warren), or the one it names
+[exit 1]
+
 $ {lt}/home/kvbinlink nosuch
   err: nosuch: not published here (engine root {root} publishes kormake, packer, stamp, stamper)
 [exit 127]
