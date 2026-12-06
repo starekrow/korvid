@@ -404,7 +404,7 @@ void platform_clipboard_set(Engine& e, const char* utf8) {
     if (!s) return;
     usize n = utf8 ? strlen(utf8) : 0;
     s->clipboard.clear();
-    if (n) memcpy(s->clipboard.push_n((u32)n), utf8, n);
+    if (n) memcpy(s->clipboard.push_n(n), utf8, n);
     if (s->windows[0].is_open()) s->windows[0].clipboard_set(utf8 ? utf8 : "");
 }
 

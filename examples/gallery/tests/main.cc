@@ -27,7 +27,7 @@ Array<u8> read_all(const char* path) {
     FILE* f = fopen(path, "rb");
     if (!f) return out;
     u8 buf[65536];
-    for (usize n; (n = fread(buf, 1, sizeof buf, f)) > 0;) memcpy(out.push_n((u32)n), buf, n);
+    for (usize n; (n = fread(buf, 1, sizeof buf, f)) > 0;) memcpy(out.push_n(n), buf, n);
     fclose(f);
     return out;
 }

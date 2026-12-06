@@ -96,7 +96,7 @@ void cmd_check(CliContext& ctx, Span<const char* const> args) {
             if (named && !strchr(v, '=')) { ctx.fail("%s: --root takes NAME=DIR", usage); return; }
             // A tree is stored as "=DIR": no name, every use under it by its whole path.
             if (!named) s->roots.push('=');
-            memcpy(s->roots.push_n((u32)strlen(v) + 1), v, strlen(v) + 1);
+            memcpy(s->roots.push_n(strlen(v) + 1), v, strlen(v) + 1);
             ++s->root_count;
             continue;
         }

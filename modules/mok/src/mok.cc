@@ -325,7 +325,7 @@ u32 MokWriter::add_string(const char* s) {
     if (!s) return kMokNone;
     u32 at = strings.len;
     usize n = strlen(s) + 1;
-    memcpy(strings.push_n((u32)n), s, n);
+    memcpy(strings.push_n(n), s, n);
     return at;
 }
 
@@ -370,7 +370,7 @@ void MokWriter::write(Array<u8>& out) const {
         at = align16(at + (usize)kept[i].size);
     }
     MokHeader h{kMokMagic, kMokVersion, n, 0, (u64)at, {0, 0}};
-    u8* dst = out.push_n((u32)at);
+    u8* dst = out.push_n(at);
     memset(dst, 0, at);
     memcpy(dst, &h, sizeof h);
     memcpy(dst + sizeof h, table, n * sizeof(MokSectionEntry));

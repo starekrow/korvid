@@ -33,7 +33,7 @@ bool ask(Engine& e, NetSocket& sock, const char* id, const char* line, Array<cha
         char buf[4096];
         i32 n = sock.read(buf, sizeof buf);
         if (n < 0) return false;
-        if (n > 0) memcpy(got.push_n((u32)n), buf, (usize)n);
+        if (n > 0) memcpy(got.push_n(n), buf, (usize)n);
         else time_sleep(0.002);
         got.push(0);
         --got.len;
@@ -112,7 +112,7 @@ void test_cli_tcp(kv::TestCtx& c) {
         char buf[4096];
         for (i32 n; (n = once.read(buf, sizeof buf)) != 0;) {
             if (n < 0) { ended = true; break; }
-            memcpy(got.push_n((u32)n), buf, (usize)n);
+            memcpy(got.push_n(n), buf, (usize)n);
         }
         if (!ended) time_sleep(0.002);
     }

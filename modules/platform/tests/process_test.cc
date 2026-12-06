@@ -19,8 +19,8 @@ bool run_out(Process& p, Array<char>& out, Array<char>& err, f64 budget = 10.0) 
     char buf[4096];
     while (out_open || err_open || p.running()) {
         bool any = false;
-        if (out_open) { i32 n = p.read_out(buf, sizeof buf); if (n > 0) { memcpy(out.push_n((u32)n), buf, (usize)n); any = true; } else if (n < 0) out_open = false; }
-        if (err_open) { i32 n = p.read_err(buf, sizeof buf); if (n > 0) { memcpy(err.push_n((u32)n), buf, (usize)n); any = true; } else if (n < 0) err_open = false; }
+        if (out_open) { i32 n = p.read_out(buf, sizeof buf); if (n > 0) { memcpy(out.push_n(n), buf, (usize)n); any = true; } else if (n < 0) out_open = false; }
+        if (err_open) { i32 n = p.read_err(buf, sizeof buf); if (n > 0) { memcpy(err.push_n(n), buf, (usize)n); any = true; } else if (n < 0) err_open = false; }
         if (time_now() - start > budget) return false;
         if (!any) time_sleep(0.001);
     }

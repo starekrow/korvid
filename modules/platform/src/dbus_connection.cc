@@ -673,7 +673,7 @@ bool read_line(NetSocket& s, char* line, u32 cap, f64 deadline, Array<u8>& rest)
             line[n++] = buf[i];
             if (n >= 2 && line[n - 2] == '\r' && line[n - 1] == '\n') {
                 line[n - 2] = 0;
-                if (i + 1 < k) memcpy(rest.push_n((u32)(k - i - 1)), buf + i + 1, (u32)(k - i - 1));
+                if (i + 1 < k) memcpy(rest.push_n((k - i - 1)), buf + i + 1, (u32)(k - i - 1));
                 return true;
             }
         }

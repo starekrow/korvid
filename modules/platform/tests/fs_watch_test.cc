@@ -27,7 +27,7 @@ struct Heard {
             char line[1100];
             int n = snprintf(line, sizeof line, "%s %s", fs_event_kind_name(e.kind), e.path);
             at.push(text.len);
-            memcpy(text.push_n((u32)n + 1), line, (usize)n + 1);
+            memcpy(text.push_n(n + 1), line, (usize)n + 1);
         }
     }
     i32 find(const char* line) const {

@@ -38,7 +38,7 @@ bool append_wide(Array<wchar_t>& out, const char* s, usize len) {
     if (len == 0) return true;
     int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s, (int)len, nullptr, 0);
     if (n <= 0) return false;
-    wchar_t* at = out.push_n((u32)n);
+    wchar_t* at = out.push_n(n);
     MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s, (int)len, at, n);
     return true;
 }
@@ -96,7 +96,7 @@ bool make_env(Span<const char* const> extra, Array<wchar_t>& block) {
         for (const wchar_t* p = parent; p && *p; p += wcslen(p) + 1) {
             if (overridden(p, names, starts)) continue;
             usize len = wcslen(p) + 1;
-            memcpy(block.push_n((u32)len), p, len * sizeof(wchar_t));
+            memcpy(block.push_n(len), p, len * sizeof(wchar_t));
         }
         if (parent) FreeEnvironmentStringsW(parent);
         if (values.len) memcpy(block.push_n(values.len), values.data, values.len * sizeof(wchar_t));

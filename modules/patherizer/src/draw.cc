@@ -461,7 +461,7 @@ void draw_nodes(Draw& d, u32 first, u32 end, const PathTransform& parent);
 bool make_mask(Draw& d, u32 clip, const PathTransform& t) {
     usize px = (usize)d.w * d.h;
     d.mask.clear();
-    u16* m = d.mask.push_n((u32)px);
+    u16* m = d.mask.push_n(px);
     if (!m) return false;
     memset(m, 0, px * sizeof(u16));
     const PathNode& g = d.s.nodes[clip];

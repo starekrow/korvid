@@ -484,7 +484,7 @@ Run cook(Bench& b, bool progress) {
     f64 next = r.start + 5.0;
     while (out_open || err_open || p.running()) {
         bool any = false;
-        if (out_open) { i32 n = p.read_out(buf, sizeof buf); if (n > 0) { memcpy(text.push_n((u32)n), buf, (usize)n); any = true; } else if (n < 0) out_open = false; }
+        if (out_open) { i32 n = p.read_out(buf, sizeof buf); if (n > 0) { memcpy(text.push_n(n), buf, (usize)n); any = true; } else if (n < 0) out_open = false; }
         if (err_open) { i32 n = p.read_err(buf, sizeof buf); if (n > 0) { fwrite(buf, 1, (usize)n, stderr); any = true; } else if (n < 0) err_open = false; }
         f64 now = time_now();
         if (progress && now >= next) {
@@ -550,7 +550,7 @@ WatchRun watch(Bench& b, File& saved) {
     char buf[4096];
     auto read_all = [&] {
         i32 n;
-        while ((n = p.read_out(buf, sizeof buf)) > 0) memcpy(text.push_n((u32)n), buf, (usize)n);
+        while ((n = p.read_out(buf, sizeof buf)) > 0) memcpy(text.push_n(n), buf, (usize)n);
         while ((n = p.read_err(buf, sizeof buf)) > 0) fwrite(buf, 1, (usize)n, stderr);
     };
     for (;;) {

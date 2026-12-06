@@ -109,7 +109,7 @@ void round_draw(Round& rd, HostWindow& win) {
         }
         KV_INFO("window", "drew the round picture at %ux%u px, %s", f.width, f.height, f.alpha ? "with alpha" : "opaque");
         rd.kept.clear();
-        if (f.rotates) memcpy(rd.kept.push_n((u32)(f.pitch * f.height)), f.pixels, (usize)f.pitch * f.height);
+        if (f.rotates) memcpy(rd.kept.push_n((f.pitch * f.height)), f.pixels, (usize)f.pitch * f.height);
         rd.drawn_w = f.width;
         rd.drawn_h = f.height;
     } else if (f.rotates && rd.kept.len == f.pitch * f.height) {

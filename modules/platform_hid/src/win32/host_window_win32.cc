@@ -153,7 +153,7 @@ void post_compose(const wchar_t* s, int n, int caret, int sel_from, int sel_len)
     os_mutex_lock(&g_q.mu);
     m.a = g_q.texts.len;
     m.b = (u32)len;
-    if (len) WideCharToMultiByte(CP_UTF8, 0, s, n, g_q.texts.push_n((u32)len), len, nullptr, nullptr);
+    if (len) WideCharToMultiByte(CP_UTF8, 0, s, n, g_q.texts.push_n(len), len, nullptr, nullptr);
     m.c = (u32)bytes(sel_len > 0 ? sel_from : caret);
     m.d = sel_len > 0 ? (u32)bytes(sel_from + sel_len) - m.c : 0;
     g_q.queue.push(m);
@@ -765,7 +765,7 @@ bool HostWindow::clipboard_get(Array<char>& out) {
             int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, nullptr, 0, nullptr, nullptr); // with the terminator
             if (n > 1) {
                 u32 at = out.len;
-                char* p = out.push_n((u32)n);
+                char* p = out.push_n(n);
                 WideCharToMultiByte(CP_UTF8, 0, w, -1, p, n, nullptr, nullptr);
                 u32 k = 0;
                 for (u32 i = 0; i + 1 < (u32)n; ++i)

@@ -428,7 +428,7 @@ bool os_dir_list(const char* dir, bool sizes, void (*fn)(void* user, const OsDir
         if (e.is_link) {
             Array<char> path;
             usize dl = strlen(dir), nl = strlen(name);
-            char* p = path.push_n((u32)(dl + nl + 2));
+            char* p = path.push_n((dl + nl + 2));
             memcpy(p, dir, dl);
             p[dl] = '/';
             memcpy(p + dl + 1, name, nl + 1);

@@ -771,7 +771,7 @@ bool HostWindow::clipboard_get(Array<char>& out) {
     char* t = SDL_GetClipboardText();
     if (!t) return false;
     usize n = strlen(t);
-    if (n) memcpy(out.push_n((u32)n), t, n);
+    if (n) memcpy(out.push_n(n), t, n);
     SDL_free(t);
     return n > 0;
 }

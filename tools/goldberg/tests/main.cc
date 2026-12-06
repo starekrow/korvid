@@ -49,7 +49,7 @@ struct Tree {
         snprintf(p, sizeof p, "%s/%s", dir.c_str(), rel);
         IoBytes b;
         text.len = 0;
-        if (io_read_file(p, &b)) { memcpy(text.push_n((u32)b.size), b.data, b.size); b.free(); }
+        if (io_read_file(p, &b)) { memcpy(text.push_n(b.size), b.data, b.size); b.free(); }
         text.push(0);
         return text.data;
     }
@@ -76,8 +76,8 @@ int gb_run(const char* const* words, u32 n) {
     f64 start = time_now();
     while (out_open || err_open || p.running()) {
         bool any = false;
-        if (out_open) { i32 r = p.read_out(buf, sizeof buf); if (r > 0) { memcpy(g_out.push_n((u32)r), buf, (usize)r); any = true; } else if (r < 0) out_open = false; }
-        if (err_open) { i32 r = p.read_err(buf, sizeof buf); if (r > 0) { memcpy(g_err.push_n((u32)r), buf, (usize)r); any = true; } else if (r < 0) err_open = false; }
+        if (out_open) { i32 r = p.read_out(buf, sizeof buf); if (r > 0) { memcpy(g_out.push_n(r), buf, (usize)r); any = true; } else if (r < 0) out_open = false; }
+        if (err_open) { i32 r = p.read_err(buf, sizeof buf); if (r > 0) { memcpy(g_err.push_n(r), buf, (usize)r); any = true; } else if (r < 0) err_open = false; }
         if (time_now() - start > 60.0) { p.kill(); break; }
         if (!any) time_sleep(0.001);
     }
@@ -186,7 +186,7 @@ void test_rules(TestCtx& c) {
         IoBytes old;
         KV_CHECK(c, io_read_file(log, &old));
         Array<char> more{};
-        memcpy(more.push_n((u32)old.size), old.data, old.size);
+        memcpy(more.push_n(old.size), old.data, old.size);
         old.free();
         const char* extra =
             "{\"kind\": \"file-changed\", \"root\": 1, \"path\": \"ui/goldberg.berg\"}\n"
@@ -197,7 +197,7 @@ void test_rules(TestCtx& c) {
             "{\"kind\": \"settle\"}\n"
             // The same text again, a different time: hashes decide, and nothing is solved.
             "{\"kind\": \"file-changed\", \"root\": 1, \"path\": \"goldberg.berg\"}\n";
-        memcpy(more.push_n((u32)strlen(extra)), extra, strlen(extra));
+        memcpy(more.push_n(strlen(extra)), extra, strlen(extra));
         char log2[600];
         snprintf(log2, sizeof log2, "%s/log2.jsonl", t.dir.c_str());
         KV_CHECK(c, io_write_file(log2, more.data, more.len));
@@ -834,10 +834,10 @@ void test_colliders(TestCtx& c) {
         const char* at = strstr(k_colliders_gltf, from);
         if (!at) return "";
         usize head = (usize)(at - k_colliders_gltf);
-        memcpy(text.push_n((u32)head), k_colliders_gltf, head);
-        memcpy(text.push_n((u32)strlen(to)), to, strlen(to));
+        memcpy(text.push_n(head), k_colliders_gltf, head);
+        memcpy(text.push_n(strlen(to)), to, strlen(to));
         const char* rest = at + strlen(from);
-        memcpy(text.push_n((u32)strlen(rest) + 1), rest, strlen(rest) + 1);
+        memcpy(text.push_n(strlen(rest) + 1), rest, strlen(rest) + 1);
         return (const char*)text.data;
     };
     t.put("assets/level/colliders.gltf", with("\"layer\":\"prop\"", "\"layer\":\"porp\""));
@@ -950,16 +950,16 @@ void test_level(TestCtx& c) {
     auto edit = [&](std::initializer_list<const char*> pairs) {
         static Array<char> text, next;
         text.len = 0;
-        memcpy(text.push_n((u32)sizeof k_colliders_gltf), k_colliders_gltf, sizeof k_colliders_gltf);
+        memcpy(text.push_n(sizeof k_colliders_gltf), k_colliders_gltf, sizeof k_colliders_gltf);
         for (const char* const* p = pairs.begin(); p + 1 < pairs.end(); p += 2) {
             const char* at = strstr(text.data, p[0]);
             if (!at) return "";
             next.len = 0;
             usize head = (usize)(at - text.data);
-            memcpy(next.push_n((u32)head), text.data, head);
-            memcpy(next.push_n((u32)strlen(p[1])), p[1], strlen(p[1]));
+            memcpy(next.push_n(head), text.data, head);
+            memcpy(next.push_n(strlen(p[1])), p[1], strlen(p[1]));
             const char* rest = at + strlen(p[0]);
-            memcpy(next.push_n((u32)strlen(rest) + 1), rest, strlen(rest) + 1);
+            memcpy(next.push_n(strlen(rest) + 1), rest, strlen(rest) + 1);
             Array<char> swap = text; text = next; next = swap;
         }
         return (const char*)text.data;
@@ -1234,8 +1234,8 @@ struct Running {
     }
     void pump() {
         char buf[4096];
-        for (;;) { i32 r = p.read_out(buf, sizeof buf); if (r <= 0) break; if (out.len) --out.len; memcpy(out.push_n((u32)r), buf, (usize)r); out.push(0); }
-        for (;;) { i32 r = p.read_err(buf, sizeof buf); if (r <= 0) break; if (err.len) --err.len; memcpy(err.push_n((u32)r), buf, (usize)r); err.push(0); }
+        for (;;) { i32 r = p.read_out(buf, sizeof buf); if (r <= 0) break; if (out.len) --out.len; memcpy(out.push_n(r), buf, (usize)r); out.push(0); }
+        for (;;) { i32 r = p.read_err(buf, sizeof buf); if (r <= 0) break; if (err.len) --err.len; memcpy(err.push_n(r), buf, (usize)r); err.push(0); }
     }
     const char* text() { pump(); return out.len ? out.data : ""; }
     // The port the tool's CLI is on, as it says once started with --cli-port 0. 0 if it
@@ -1287,7 +1287,7 @@ bool ask(Running& r, u16 port, const char* line) {
         char buf[4096];
         i32 n = sock.read(buf, sizeof buf);
         if (n < 0) break;
-        if (n > 0) memcpy(g_out.push_n((u32)n), buf, (usize)n);
+        if (n > 0) memcpy(g_out.push_n(n), buf, (usize)n);
         else time_sleep(0.002);
         // The last line says how it went.
         if (g_out.len && g_out.data[g_out.len - 1] == '\n') {
@@ -1432,7 +1432,7 @@ void test_programs(TestCtx& c) {
         return eventually(w, [&] {
             sock.flush();
             char buf[1024];
-            for (i32 n; (n = sock.read(buf, sizeof buf)) > 0;) { if (heard.len) --heard.len; memcpy(heard.push_n((u32)n), buf, (usize)n); heard.push(0); }
+            for (i32 n; (n = sock.read(buf, sizeof buf)) > 0;) { if (heard.len) --heard.len; memcpy(heard.push_n(n), buf, (usize)n); heard.push(0); }
             return heard.len && has(heard.data, want);
         });
     };

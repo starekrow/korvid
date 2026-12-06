@@ -415,7 +415,7 @@ bool against_reference(TestCtx& c, const char* name, u32 size, const Picture& go
     Array<u8> bytes;
     bytes.alloc = mem_general();
     u8 buf[65536];
-    for (usize n; (n = fread(buf, 1, sizeof buf, f)) > 0;) memcpy(bytes.push_n((u32)n), buf, n);
+    for (usize n; (n = fread(buf, 1, sizeof buf, f)) > 0;) memcpy(bytes.push_n(n), buf, n);
     fclose(f);
     PngImage ref;
     const char* why = "";
@@ -798,7 +798,7 @@ int truth(const char* name, u32 size) {
     Array<u8> bytes;
     bytes.alloc = mem_general();
     u8 buf[65536];
-    for (usize n; (n = fread(buf, 1, sizeof buf, f)) > 0;) memcpy(bytes.push_n((u32)n), buf, n);
+    for (usize n; (n = fread(buf, 1, sizeof buf, f)) > 0;) memcpy(bytes.push_n(n), buf, n);
     fclose(f);
     PngImage ref;
     const char* why = "";

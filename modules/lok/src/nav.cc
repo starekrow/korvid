@@ -29,7 +29,7 @@ void nok_write(NokHeader header, const u8* tile, usize tile_size, Array<u8>& out
     header.file_size = total;
     header.tile_offset = at;
     header.tile_size = tile_size;
-    u8* dst = out.push_n((u32)total);
+    u8* dst = out.push_n(total);
     memset(dst, 0, total);
     memcpy(dst, &header, sizeof header);
     memcpy(dst + at, tile, tile_size);

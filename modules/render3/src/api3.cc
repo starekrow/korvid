@@ -144,7 +144,7 @@ void renderer3_views(Renderer* r, Span<const View3> views) {
 void renderer3_debug_lines(Renderer* r, Span<const DebugLine3> lines) {
     RenderWorld3* w = world_of(r);
     if (!w || !lines.len) return;
-    DebugLine3* dst = w->debug_lines.push_n((u32)lines.len);
+    DebugLine3* dst = w->debug_lines.push_n(lines.len);
     for (u32 i = 0; i < (u32)lines.len; ++i) dst[i] = lines[i];
 }
 #endif

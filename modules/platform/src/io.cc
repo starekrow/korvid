@@ -840,7 +840,7 @@ static bool find_folded(IoMount& m, const char* rel, PathBuf& full) {
             os_dir_each(dir.c_str(), [](void* user, const char* name) {
                 Array<char>& names = *(Array<char>*)user;
                 usize k = strlen(name) + 1;
-                memcpy(names.push_n((u32)k), name, k);
+                memcpy(names.push_n(k), name, k);
             }, &d->names);
             d->mtime_ns = st.mtime_ns;
             timespec now{};
@@ -2059,7 +2059,7 @@ struct TreeList {
             if (utf8_fold_equal(text.data + items[*got].at, own.c_str())) return false; // a newer mount has it
         }
         TreeItem it{text.len, IoDirEntry{}};
-        memcpy(text.push_n((u32)n + 1), own.c_str(), n + 1);
+        memcpy(text.push_n(n + 1), own.c_str(), n + 1);
         it.e.st = st;
         it.e.hidden = name[0] == '.';
         it.e.utf8 = utf8_valid(own.c_str(), n);
@@ -2183,7 +2183,7 @@ struct TreeWalk {
 bool tree_walk_one(void* user, const IoDirEntry& e) {
     TreeWalk& w = *(TreeWalk*)user;
     usize n = strlen(e.name);
-    if (e.st.kind == IoKind::Dir) { memcpy(w.dirs.push_n((u32)n + 1), e.name, n + 1); return true; }
+    if (e.st.kind == IoKind::Dir) { memcpy(w.dirs.push_n(n + 1), e.name, n + 1); return true; }
     if (e.st.kind != IoKind::File) return true;
     ++w.count;
     u32 base = w.rel.len();

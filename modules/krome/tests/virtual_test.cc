@@ -115,7 +115,7 @@ u32 count_texts(const KromeTree& t, const char* want) {
 // The model's list as the owner would hand it: rows [from, from + n), "track <row + 1>".
 void give_rows(Engine& e, Name scn, u32 from, u32 n, u32 renamed = ~0u) {
     Array<char> j{};
-    auto put = [&](const char* text) { usize l = strlen(text); memcpy(j.push_n((u32)l), text, l); };
+    auto put = [&](const char* text) { usize l = strlen(text); memcpy(j.push_n(l), text, l); };
     put("[");
     char item[64];
     for (u32 i = 0; i < n; ++i) {

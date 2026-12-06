@@ -54,7 +54,7 @@ bool fake_line(Fake& f, char* line, u32 cap) {
         char buf[512];
         i32 k = f.sock.read(buf, sizeof buf, 5.0);
         if (k <= 0) return false;
-        memcpy(f.in.push_n((u32)k), buf, (u32)k);
+        memcpy(f.in.push_n(k), buf, (u32)k);
     }
 }
 
@@ -71,7 +71,7 @@ bool fake_message(Fake& f, DbusMessage* m) {
         char buf[4096];
         i32 k = f.sock.read(buf, sizeof buf, 5.0);
         if (k <= 0) return false;
-        memcpy(f.in.push_n((u32)k), buf, (u32)k);
+        memcpy(f.in.push_n(k), buf, (u32)k);
     }
 }
 

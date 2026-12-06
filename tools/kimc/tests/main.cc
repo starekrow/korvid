@@ -41,7 +41,7 @@ bool read(const char* rel) {
     IoBytes b;
     g_file.len = 0;
     if (!io_read_file(path(rel), &b)) return false;
-    if (b.size) memcpy(g_file.push_n((u32)b.size), b.data, b.size);
+    if (b.size) memcpy(g_file.push_n(b.size), b.data, b.size);
     b.free();
     return true;
 }
@@ -64,8 +64,8 @@ int run_words(const char* const* words, u32 n) {
     f64 start = time_now();
     while (out_open || err_open || p.running()) {
         bool any = false;
-        if (out_open) { i32 r = p.read_out(buf, sizeof buf); if (r > 0) { memcpy(g_out.push_n((u32)r), buf, (usize)r); any = true; } else if (r < 0) out_open = false; }
-        if (err_open) { i32 r = p.read_err(buf, sizeof buf); if (r > 0) { memcpy(g_err.push_n((u32)r), buf, (usize)r); any = true; } else if (r < 0) err_open = false; }
+        if (out_open) { i32 r = p.read_out(buf, sizeof buf); if (r > 0) { memcpy(g_out.push_n(r), buf, (usize)r); any = true; } else if (r < 0) out_open = false; }
+        if (err_open) { i32 r = p.read_err(buf, sizeof buf); if (r > 0) { memcpy(g_err.push_n(r), buf, (usize)r); any = true; } else if (r < 0) err_open = false; }
         if (time_now() - start > 60.0) { p.kill(); break; }
         if (!any) time_sleep(0.001);
     }

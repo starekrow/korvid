@@ -351,7 +351,7 @@ void test_round_trips(TestCtx& c) {
     // whole comes back as it went in.
     Array<char> big{};
     big.alloc = mem_scratch();
-    auto add = [&](const char* s) { usize n = strlen(s); memcpy(big.push_n((u32)n), s, n); };
+    auto add = [&](const char* s) { usize n = strlen(s); memcpy(big.push_n(n), s, n); };
     add("[");
     for (u32 i = 0; i < 2000; ++i) {
         char row[200];

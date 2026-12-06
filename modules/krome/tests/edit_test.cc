@@ -184,7 +184,7 @@ void test_edit(kv::TestCtx& c) {
         for (u32 i = 0; i < 1000; ++i) {
             char line[64];
             i32 n = format(line, sizeof line, "line %u of the notes, written out at length\n", i);
-            memcpy(big.push_n((u32)n), line, (usize)n);
+            memcpy(big.push_n(n), line, (usize)n);
         }
         big.push(0);
         if (fa) {

@@ -72,7 +72,7 @@ void ktex_make(const u8* rgba, u32 width, u32 height, KtexFormat format, bool mi
         h = h > 1 ? h / 2 : 1;
     }
     usize start = out.len;
-    u8* dst = out.push_n((u32)at);
+    u8* dst = out.push_n(at);
     memset(dst, 0, at);
     KtexHeader hd{kKtexMagic, kKtexVersion, width, height, levels, (u32)format, {0, 0}};
     memcpy(dst, &hd, sizeof hd);

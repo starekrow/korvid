@@ -48,7 +48,7 @@ struct Goldberg {
     bool take() {
         if (!os_handle_open(sock.fd)) { Handle fd = l.accept(); if (fd.is_null()) return false; sock.adopt(fd); }
         char buf[512];
-        for (i32 n; (n = sock.read(buf, sizeof buf)) > 0;) { if (heard.len) --heard.len; memcpy(heard.push_n((u32)n), buf, (usize)n); heard.push(0); }
+        for (i32 n; (n = sock.read(buf, sizeof buf)) > 0;) { if (heard.len) --heard.len; memcpy(heard.push_n(n), buf, (usize)n); heard.push(0); }
         sock.flush();
         return true;
     }

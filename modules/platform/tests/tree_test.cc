@@ -26,13 +26,13 @@ bool seen_one(void* user, const IoDirEntry& e) {
     char line[200];
     i32 n = format(line, sizeof line, "%s %c %llu;", e.name, e.st.kind == IoKind::Dir ? 'd' : 'f',
                    (unsigned long long)(e.st.kind == IoKind::File ? e.st.size : 0));
-    memcpy(((Seen*)user)->text.push_n((u32)n), line, (usize)n);
+    memcpy(((Seen*)user)->text.push_n(n), line, (usize)n);
     return true;
 }
 bool walked_one(void* user, const char* rel, const IoStat& st) {
     char line[300];
     i32 n = format(line, sizeof line, "%s %llu;", rel, (unsigned long long)st.size);
-    memcpy(((Seen*)user)->text.push_n((u32)n), line, (usize)n);
+    memcpy(((Seen*)user)->text.push_n(n), line, (usize)n);
     return true;
 }
 bool same(Seen& a, Seen& b) {

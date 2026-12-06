@@ -326,7 +326,7 @@ void Static3Writer::write(Array<u8>& out) const {
     layout_of(h, ~(usize)0 >> 1, &l);
     h.size = l.size;
     usize old = out.len, start = align16(old);
-    out.push_n((u32)(start - old + l.size));
+    out.push_n((start - old + l.size));
     memset(out.data + old, 0, start - old + l.size);
     u8* dst = out.data + start;
     memcpy(dst, &h, sizeof h);

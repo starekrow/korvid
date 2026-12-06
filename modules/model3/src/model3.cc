@@ -193,7 +193,7 @@ bool model3_build(Renderer* r, const u8* bytes, usize size, Model3ReadFn read, v
         const char* ex = v.str(n.extras);
         extras_at.push(out.strings.len);
         usize len = strlen(ex) + 1;
-        memcpy(out.strings.push_n((u32)len), ex, len);
+        memcpy(out.strings.push_n(len), ex, len);
         out.nodes.push(nd);
     }
     for (u32 i = 0; i < out.nodes.len; ++i) out.nodes[i].extras = out.strings.data + extras_at[i];

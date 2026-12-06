@@ -40,7 +40,7 @@ u32 EokBuilder::str(const char* s) {
         at += (u32)m + 1;
     }
     u32 at = strings.len;
-    char* dst = strings.push_n((u32)n + 1);
+    char* dst = strings.push_n(n + 1);
     memcpy(dst, s, n + 1);
     return at;
 }
@@ -55,7 +55,7 @@ void eok_write(EokBuilder& b, const char* name, Array<u8>& out) {
     h.file_size = sizeof(EokHeader) + (u64)b.emitters.len * sizeof(EokEmitter) + b.strings.len;
     h.name = name_at;
     out.clear();
-    u8* dst = out.push_n((u32)h.file_size);
+    u8* dst = out.push_n(h.file_size);
     memcpy(dst, &h, sizeof h);
     if (b.emitters.len) memcpy(dst + sizeof h, b.emitters.data, (usize)b.emitters.len * sizeof(EokEmitter));
     if (b.strings.len) memcpy(dst + sizeof h + (usize)b.emitters.len * sizeof(EokEmitter), b.strings.data, b.strings.len);

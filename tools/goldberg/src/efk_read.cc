@@ -151,7 +151,7 @@ bool efk_fcurve(EfkR& r, EfkFCurve* c) {
     if (!efk_need(r, (usize)count * 4)) return false;
     c->first_key = r.fx->keys.len;
     c->key_count = (u32)count;
-    f32* k = r.fx->keys.push_n((u32)count);
+    f32* k = r.fx->keys.push_n(count);
     return efk_f32s(r, k, (u32)count);
 }
 
@@ -1057,7 +1057,7 @@ bool efk_node(EfkR& r, u32 parent, u32 index_in_parent) {
     if (!efk_need(r, (usize)count * 8)) return false; // the runtime's CanReadElements(count, 8)
     n.first_child = r.fx->children.len;
     n.child_count = (u32)count;
-    r.fx->children.push_n((u32)count);
+    r.fx->children.push_n(count);
     r.fx->nodes[self] = n;
     for (i32 i = 0; i < count; i++) {
         r.fx->children[n.first_child + (u32)i] = r.fx->nodes.len;

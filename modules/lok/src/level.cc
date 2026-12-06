@@ -125,7 +125,7 @@ u32 LokWriter::add_string(const char* s) {
     if (!s) return kLokNone;
     u32 at = strings.len;
     usize n = strlen(s) + 1;
-    memcpy(strings.push_n((u32)n), s, n);
+    memcpy(strings.push_n(n), s, n);
     return at;
 }
 u32 LokWriter::add_model(const char* asset_path) {
@@ -154,7 +154,7 @@ void LokWriter::write(Array<u8>& out) const {
         at = lok_align16(at + (usize)parts[i].size);
     }
     LokHeader h{kLokMagic, kLokVersion, n, 0, (u64)at, agent, first_prop, prop_count};
-    u8* dst = out.push_n((u32)at);
+    u8* dst = out.push_n(at);
     memset(dst, 0, at);
     memcpy(dst, &h, sizeof h);
     memcpy(dst + sizeof h, table, sizeof table);

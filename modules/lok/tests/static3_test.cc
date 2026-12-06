@@ -191,7 +191,7 @@ void test_static3(kv::TestCtx& c) {
     KV_CHECK(c, !static3_read(block, 8, &bad, &why));
     Array<u8> copy;
     copy.alloc = mem_general();
-    copy.push_n((u32)size + 16);
+    copy.push_n(size + 16);
     u8* m = copy.data + (16 - ((usize)copy.data & 15)) % 16;
     memcpy(m, block, size);
     m[4] = 9; // another version

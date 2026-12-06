@@ -207,7 +207,7 @@ void put(DbusWriter& w, char code, T v) {
     DbusWriter::Frame* f = expect(w, code);
     if (!f) return;
     pad(w.bytes, (u32)sizeof(T));
-    memcpy(w.bytes.push_n((u32)sizeof(T)), &v, sizeof(T));
+    memcpy(w.bytes.push_n(sizeof(T)), &v, sizeof(T));
     f->at++;
 }
 
