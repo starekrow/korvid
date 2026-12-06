@@ -1,0 +1,291 @@
+# Events Slice 2 — The dispatcher, with no window
+
+Dec 6, 2026 · not reviewed · not built
+
+## Goal and exit criteria
+
+The second slice of [docs/design/thread-event-refactor.md](../design/thread-event-refactor.md)
+(slice 2 of its eight). A program with no window (a tool, a test, goldberg headless) waits
+in one `epoll_pwait2` on its own thread. It is woken by everything it waits on: what it
+reads, a socket that can take more, a read the ring finished, another thread's
+`platform_wake`. It does not ask again every 4 ms, and no thread polls for it. The wait
+says which handle fired, so the CLI accepts only when its listener stirred. The watch
+thread stays for programs with a window, as it is. Slice 3 decides what the window's wait
+becomes.
+
+Linux only, Android built. Windows and macOS keep today's wait (slice 8). No public type
+changes but `IoQueue`, which gains a handle to wait on, and one new call,
+`platform_stirred`. No game's behaviour changes: every demo hashes as it did.
+
+It is done when:
+
+- goldberg headless, idle under `wake-numbers.sh`, wakes its main thread less than 10
+  times a second. Today it wakes 496 (EV11).
+- A program with no window starts no watch thread. Its `platform_wait` is one
+  `epoll_pwait2` holding every handle every owner watches, with no limit of 64 (EV12,
+  EV17).
+- `platform_wake` from another thread ends that wait by an eventfd. A second wake before
+  the wait returns makes no syscall. With no window, `platform_wait` uses no `OsEvent` on
+  Linux (EV13).
+- A deadline under a millisecond is kept to the microsecond where the kernel has
+  `epoll_pwait2` (5.11). Older kernels round it up (EV14).
+- A socket with output queued is woken when the kernel takes more, not asked about every
+  `kPlatformSoon` (EV15).
+- A tool reading cold files through the ring makes no `clock_nanosleep` while a read is in
+  flight, and runs no more ticks than today (EV16).
+- In goldberg headless, a CLI line every 10 ms costs main fewer than 10 syscalls. Today it
+  costs 34.3, 16.1 of them `accept4`. A line wakes all threads fewer than 3 times; today
+  it wakes them 5.1 times (EV18).
+- A program with a window measures as it does today in EV1's table, near enough to say so
+  (W1).
+
+## What the code has
+
+Checked Dec 6 on `thread-event-refactor` (fb0a2521). Linux 7.0, glibc 2.43.
+
+| ID | Where | What is there now |
+|---|---|---|
+| EV11 | goldberg `goldberg.cc` (2008, 2100, 2150, 2221) | Headless, `pump` calls `engine_want_ticks` every tick, and a tick that found nothing sleeps `time_sleep(0.002)`. The window's mode already has `goldberg_wake`, a watched waker that states the watcher, the listener, the program sockets, the UI child, the queue and a time. Headless never adds it. Measured with no display: 496 main wakeups a second idle |
+| EV12 | platform `module.cc` (181, 187, 196) | `wait_body` asks the window's waiter. With no waiter, or when the waiter answers -1, it calls `os_event_wait(&s->wait_event, left)`. Every handle is the watch thread's: it polls them and calls `platform_wake` |
+| EV13 | platform `module.cc` (238, 244) | `platform_wake_state` sets `woken`, then calls `os_event_set`, then the waiter's wake under `wait_lock`. Each wake does all three, even when `woken` was already set. Slice 1 moved "no `os_event_set` while a waiter is set" here (its Decided 5) |
+| EV14 | `wake_watch_posix.cc` (57), `os_event` | The watch thread's `poll` takes no time. `os_event_wait` keeps to `kPlatformSoon` and finer. Nothing waits by `epoll` |
+| EV15 | platform `watch.cc` (41, 176) | A stated socket with `out.len`, or a standing one with `kOsQueued`, makes the wait `soon` (4 ms). The watch thread watches for reading only |
+| EV16 | platform `watch.cc` (66), `io_uring.cc` (29, 72), tool `tool.cc` (273, 290) | A read queued or in flight makes the wait `soon`. The ring's `fd` is private to `io_uring.cc`, and nothing waits on it. The tool's loop sleeps 0.1 ms and pumps again while a read is out (slice 1's Decided 3). kpack over 64 cold 1 MB files: 10 ticks, 0.35 s, main makes 115 to 136 `clock_nanosleep` and 15 to 20 `io_uring_enter` |
+| EV17 | `wake_watch_posix.cc` (29), `watch.cc` (80) | 64 handles at most, every owner's together. Past that, `soon` |
+| EV18 | cli `module.cc` (314, 375) | The listener is watched. Every pass then tries `accept` on both families' sockets, whether or not either fired. `wake_watch_readable` exists but costs a `poll` of its own |
+| EV19 | `tools/wake-numbers.sh` | With no display it runs goldberg headless. It cannot run a program with a window with no display, or measure a cold read |
+
+Measured on fb0a2521, linux-dev, Ryzen 7 7840U, governor powersave. The no-window run was
+`env -u WAYLAND_DISPLAY -u DISPLAY tools/wake-numbers.sh`:
+
+| goldberg headless | now |
+|---|---|
+| threads | 51 |
+| main's wakeups a second, idle | 496 |
+| round trip every 10 ms, p50 / p90 / p99 | 1.14 / 2.00 / 2.29 ms |
+| round trip back to back, p50 | 2.11 ms |
+| wakeups a line, main | 5.10 |
+| main's syscalls a line | 34.3: `accept4` 16.1, `read` 8.1, `recvfrom` 5.0, `clock_nanosleep` 4.0 |
+
+The 2 ms sleep explains it. The back-to-back round trip is the sleep plus a tick. The
+`accept4`s are two listeners tried on each of about eight passes a line.
+
+## What is built
+
+### goldberg headless waits (EV11)
+
+This comes first, and it needs no dispatcher. Headless adds `goldberg_wake` as the window
+does, and `pump` stops calling `engine_want_ticks`. A tick that has more to do says so
+with `ctx.more()`, as the windowed tick does now. A tick that found nothing returns, with
+no sleep. The proportional sleep for a session's `share` stays; that is pacing, not
+waiting.
+
+It is measured under today's wait (the watch thread and `os_event`) before EV12 lands.
+That way the dispatcher's own share of the gain shows on its own. Expected: idle drops
+from 496 wakeups a second to the heartbeat's. A line costs the watch thread's two hops,
+as a windowed program's does.
+
+### The dispatcher (EV12, EV17)
+
+`PlatformState` gains an epoll descriptor, made at `platform` startup on Linux and
+Android. Which side holds the registrations is decided by `platform_set_waiter`:
+
+- **No waiter set**: the dispatcher. `platform_wake_set` (members and stated watches
+  alike) turns each owner's list into `epoll_ctl` adds, mods and dels. Each handle carries
+  its interest and a reference count, since two owners may watch the same handle.
+- **A waiter set**: the watch thread, as today.
+
+When the waiter is set or cleared, every owner's list is handed to the other side. In
+practice this happens once, at `platform_hid`'s startup, before most owners have stated
+anything. A test covers it anyway.
+
+The registration is level-triggered and stays put. A handle that fired is reported by
+every wait until someone reads it. On the loop's own thread that is what the watch
+thread's rearm (`wait_returns`) works hard to get. The rearm stamp is the watch thread's
+alone.
+
+The 64-handle limit goes for the dispatcher. `PlatformWatch` keeps its 64 a statement,
+one owner's. The members' total has no limit but the process's descriptors.
+`members_push` builds its list in a growing array, not a fixed `Handle list[64]`.
+
+`wait_body` with no waiter becomes:
+
+```
+if woken (exchange to false): return Wake
+n = epoll_pwait2(ep, events, kMax, &timeout, nullptr)
+for each event: the eventfd -> drained, Wake; any other -> stirred[h] = true
+return n ? (woken or a handle stirred) : Time
+```
+
+A handle that stirred is counted as `woken` in `PlatformWaits`, as the watch thread's
+`platform_wake` is today, so the loop's last line reads the same.
+
+When a waiter is set and answers -1 (the window is closed), the platform waits on the
+dispatcher's descriptor too. It then holds only the eventfd, since the handles are the
+watch thread's, and the watch thread's `platform_wake` ends it.
+
+### The wake (EV13)
+
+`platform_wake_state` becomes: `if (!exchange(woken, true))`, then write the eventfd,
+then call the waiter's wake. A wake that finds `woken` already set does nothing: the wait
+it is meant to end will see the flag before it sleeps, or has already been ended. With
+no waiter, nothing else changes. With one, the waiter's wake is called as today.
+
+On Linux the `OsEvent` goes from `PlatformState`; the eventfd takes its place in both
+paths. The item slice 1 moved here (no `os_event_set` while a window's waiter is set) is
+settled by that. There is no `os_event_set` left to skip, and the eventfd write is
+skipped whenever `woken` was already set. Other OSes keep the event (slice 8).
+
+### Time to the microsecond (EV14)
+
+`epoll_pwait2` takes a `timespec`. It came in Linux 5.11; glibc's wrapper came in 2.35,
+and bionic has none before API 35. It is called by `syscall(__NR_epoll_pwait2, ...)`.
+The first `ENOSYS` sets a flag, and from then on `epoll_wait` is used with the time
+rounded up to a whole millisecond. A wait is never cut short. `kPlatformSoon` and the
+frame loop's deadlines are then late by under a millisecond on old kernels. That is what
+`os_event_wait` gives today on Android's older devices.
+
+### Write interest (EV15)
+
+`PlatformWatch::add(const NetSocket&)` with `out.len` asks for the socket's writability,
+not `soon`. `PlatformWatch` gains a parallel `u8 want[64]` (read, write, or both).
+`platform_wake_set` takes it, and `wake_watch_set` takes it too. The watch thread's
+`poll` then sets `POLLOUT` where asked, so windowed programs gain write interest as well.
+
+A standing socket's interest follows its `kOsQueued` flag. `platform_members_soon` already
+reads the flag each idle. It becomes `platform_members_interest`, which modifies the
+registration when the flag changed since the last look and no longer answers `soon` for
+it. A pipe on Windows still answers `soon` (slice 8).
+
+### The ring's descriptor (EV16)
+
+`IoQueue` gains `Handle wake_handle()`: the ring's descriptor (a new `OsKind::Ring`),
+or no handle under the sync backend and on Android, which has no ring. The descriptor
+reads as ready while completions wait in the CQ. `PlatformWatch::add(IoQueue&)` adds it
+while `in_flight` and no longer says `soon` for it. A read still `queued` (the ring was
+full when the pump handed reads over) is still `soon`, as is a queue with no workers.
+
+The tool's loop loses its 0.1 ms sleep while a read is in flight (slice 1's EV6). It
+calls `platform_idle_time` and `platform_wait` like any idle pass, and the ring's
+descriptor ends the wait. `demand_frame` makes the same change. Where the queue gives no
+handle, the loop waits `soon`. That is 4 ms where today's sleep is 0.1 ms, but only under
+`--io sync` and on Android, where reads complete on task workers that wake the loop
+themselves.
+
+### Which handle stirred (EV18)
+
+```cpp
+// Whether `h` was reported ready by the wait that ended last: true when it was, and true
+// when the platform cannot tell (a window's wait, an OS with no dispatcher), so a caller
+// that skips work on false never misses any. Loop's thread.
+bool platform_stirred(Engine& e, Handle h);
+```
+
+It reads the `stirred` table the dispatcher fills. The table is cleared when the next
+wait begins. On a pass that did not follow a wait (continuous pacing, or a tick that
+asked for more) it answers true. The CLI calls `platform_stirred` on each listener
+socket before it accepts on it, and goldberg's listener does the same.
+
+### The measurement (EV19)
+
+`wake-numbers.sh` gains `--headless`. It runs goldberg headless with no display whether
+or not there is one, so the no-window numbers can be taken on a desktop. It also gains
+`--reads DIR`: kpack over a directory under `build/` (not tmpfs), each file evicted first
+with `dd iflag=nocache count=0`. It prints ticks, wall time, and main's `clock_nanosleep`
+and `io_uring_enter`. Both are run before EV11 and after each milestone, and the tables
+go into Status.
+
+## Out of scope
+
+- **The window.** A program with a window keeps the watch thread and SDL's wait. What it
+  gains here is write interest and EV18's answer (always true for it). Slice 3.
+- **The watch thread polling the dispatcher's descriptor**, so windowed programs also lose
+  the 64-handle limit. This is a question for review (1), not a plan.
+- **The ring off the main thread**, and the open and the size as ring operations: slice 4.
+- **The net thread on the dispatcher**: slice 5. Its `ppoll` (slice 1's EV10) stays.
+- **The CLI, asset_live and goldberg on streams; D-Bus and power with no thread of their
+  own**: slice 6. Each keeps its thread and its watch here.
+- **DNS and http's files on the task workers**: slice 7.
+- **goldberg's task cancel (`Process::wait(0.05)`), `run_done`'s 2 ms and
+  `Process::wait`'s 1 ms with no exit handle.** Each waits on its own, off the loop's wait.
+  They belong with the streams of slice 6.
+- **Windows and macOS**: IOCP and kqueue, slice 8. `PlatformWatch::want` and
+  `platform_stirred` are written for them (true, as today's `soon`), not built.
+- **Android's and iOS's `wake`**: still the ports' catch-up. Android builds the
+  dispatcher, but its game thread always has a waiter.
+
+## Requirements
+
+| ID | Requirement | Priority |
+|---|---|---|
+| EV19 | `wake-numbers.sh --headless` and `--reads`; the baseline on fb0a2521 in Status | P0 |
+| EV11 | goldberg headless on `goldberg_wake`; no `engine_want_ticks` and no 2 ms sleep in its pump | P0 |
+| EV12 | An epoll descriptor per platform; with no waiter set, every handle is registered there and `platform_wait` is `epoll_pwait2`; registrations move when the waiter is set or cleared | P0 |
+| EV13 | An eventfd in place of the `OsEvent` on Linux; no write when `woken` was already set | P0 |
+| EV17 | No limit of 64 on the dispatcher's handles; `members_push` with no fixed list | P0 |
+| W1 | Every game's demo hashes and render-gate's pictures as they were; `kormake test` as it was; a windowed program's EV1 table as it was | P0 |
+| EV16 | `IoQueue::wake_handle`; the ring's descriptor in the wait while reads are in flight; the tool's 0.1 ms sleep gone | P1 |
+| EV15 | `PlatformWatch` with read and write interest, kept by the dispatcher and the watch thread; a standing socket's interest following `kOsQueued` | P1 |
+| EV18 | `platform_stirred`; the CLI and goldberg accept only on a stirred listener | P1 |
+| EV14 | `epoll_pwait2` by syscall, with `epoll_wait` rounded up on `ENOSYS` | P1 |
+| R14 | platform's module page and quick reference change with `module.h` and `io.h`; the record's slice 2 entry links here; `tools/doccheck.sh` reports nothing new | P0 |
+
+## Milestones
+
+1. **The measurement and goldberg** (EV19, EV11). `--headless` and `--reads` first, and
+   the baseline. Then goldberg's waker, measured under today's wait.
+2. **The dispatcher and its wake** (EV12, EV13, EV17, EV14). One change: the epoll, the
+   eventfd, the move at `platform_set_waiter`, the timespec. Tests in `platform_tests`:
+   - a wake from another thread;
+   - two wakes and one return;
+   - a pipe written while the wait is under way;
+   - 200 handles;
+   - the waiter set and cleared with owners registered;
+   - a handle closed while it is registered (epoll drops a closed descriptor only when
+     every copy is closed; the member is deleted from the set before `os_handle_close`
+     returns).
+3. **Write interest** (EV15). A socket whose peer stops reading until the kernel's buffer
+   fills, then reads: one wake, not one each 4 ms. The same test under a window's waiter,
+   for the watch thread's `POLLOUT`.
+4. **The ring** (EV16). `wake-numbers.sh --reads` before and after. The tool's ticks
+   for the same work must not rise.
+5. **Which handle stirred** (EV18). `platform_stirred`, the CLI, goldberg's listener.
+   `wake-numbers.sh --headless` and the windowed run at the end, both tables in Status.
+
+**Verification.** `kormake test` on linux-debug, linux-dev and linux-ship after every
+milestone. platform, cli, net and http under `--sanitize thread` after milestones 2, 3
+and 5. `kormake test platform androidemu-debug` after milestone 2. The epoll path must
+build there, though Android's loop always has a waiter. `tools/determinism-check.sh` and
+`tools/render-gate.sh` after milestones 2 and 4. Milestone 2 touches every program's
+wait; milestone 4 touches the tool's and the frame loop's. The `epoll_wait` fallback is
+tested by forcing the flag, since no kernel here lacks `epoll_pwait2`.
+
+## To decide at review
+
+1. **Does the watch thread poll the dispatcher's descriptor?** If it does, a windowed
+   program registers everything with the dispatcher as well. The watch thread polls that
+   one descriptor (and nothing else), and its `platform_wake` ends SDL's wait as now. That
+   removes the 64-handle limit, the fixed `poll` set and `wait_returns` for every program,
+   and leaves one registration path, not two. It costs a hop for every event that
+   level-triggering turns into a busy thread: the watch thread must stop polling after it
+   fires until the loop has waited, which is today's rearm on one descriptor. Recommended:
+   yes, as a sixth milestone, if milestone 2 lands cleanly. Otherwise slice 3 does it with
+   the window's wait.
+2. **One epoll per platform, or per thread that waits?** Per platform is what one loop
+   needs, and every program has one loop today. The net thread gets its own in slice 5.
+   Recommended: per platform, with the descriptor a member of `PlatformState` so a second
+   loop has somewhere to put its own.
+3. **Is goldberg headless's milestone this slice's or its own?** It needs no dispatcher
+   and is most of the headless gain (496 to about 4 idle). It could land first as a small
+   change by itself. Recommended: keep it as milestone 1 here, measured apart, so the
+   slice's numbers say what each part bought.
+4. **What `platform_stirred` says for a handle the loop never waited on.** True (the
+   conservative answer, as written), or false, to catch a caller asking about something it
+   never watched. Recommended: true, with a dev-build warning once per handle.
+5. **`OsKind::Ring`, or the ring's descriptor as `OsKind::Notify`?** It behaves like
+   inotify's (readable means "ask me") but is no notifier. Recommended: a new kind, since
+   `wake_watch_takes` and the fd-to-kind checks read better with it.
+
+## Status
+
+Not started.

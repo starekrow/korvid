@@ -278,6 +278,7 @@ Each is a change that stands alone and is measured with `ticker` and the CLI lin
 2. **The dispatcher, with no window** (tools, tests, goldberg headless): epoll under
    `platform_wait`, the eventfd, write interest, the ring's descriptor. The watch thread
    stays for programs with a window.
+   ([Events Slice 2](../PRDs/Events-Slice-2-PRD.md), not yet reviewed.)
 3. **The window in it** (way 1 above), or the record of why not. With it, one pump a pass
    (Events slice 1's EV5, moved here): the frame body's second pump under a shown window,
    and SDL's own two inside its wait.
