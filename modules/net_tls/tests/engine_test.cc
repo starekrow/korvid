@@ -11,11 +11,27 @@
 #include "korvid/core/log.h"
 #include "korvid/core/test.h"
 #include "korvid/core/time.h"
+#include <stdlib.h>
 #include <string.h>
 
 namespace {
 
+// What /net/tls says of this OS's backend: its name, then its own words.
+#if defined(_WIN32)
+constexpr const char* kBackendWords = "backend    schannel, SChannel, Windows";
+#else
+constexpr const char* kBackendWords = "backend    openssl, OpenSSL 3";
+#endif
+
 using namespace kv;
+
+// The version a handshake here comes to: TLS 1.3, or 1.2 where SChannel is told to stop at it
+// (KV_NET_TLS13=0, Windows 10's path tested on 11: Decided 8).
+bool tls12_only() {
+    const char* v = getenv("KV_NET_TLS13");
+    return v && v[0] == '0' && net_tls_os() && !strcmp(net_tls_os()->name, "schannel");
+}
+const char* tls_words() { return tls12_only() ? "1.2" : "1.3"; }
 
 struct Lines { char text[8192]; usize len = 0; };
 void take_line(void* user, const char* line) {
@@ -46,7 +62,7 @@ void test_tls_engine(TestCtx& c) {
     const ModuleDesc* const list[] = {&platform_module, &net_module, &net_tls_module};
     Engine e;
     KV_CHECK(c, engine_init(e, list));
-    KV_CHECK(c, net_tls_backend_name() && !strcmp(net_tls_backend_name(), "openssl")); // the module's startup
+    KV_CHECK(c, net_tls_backend_name() && !strcmp(net_tls_backend_name(), net_tls_os()->name)); // the module's startup
     const f64 dt = e.clock.tick_dt;
     auto frame = [&] { platform_pump(e); engine_frame(e, dt); };
     IoQueue& q = *platform_io(e);
@@ -93,10 +109,14 @@ void test_tls_engine(TestCtx& c) {
         cx.sink = take_line;
         cx.user = &out;
         m->list(cx, "", list_line, &out);
-        KV_CHECK(c, strstr(out.text, "tls  openssl") != nullptr);
+        char want[64];
+        format(want, sizeof want, "tls  %s", net_tls_os()->name);
+        KV_CHECK(c, strstr(out.text, want) != nullptr);
         out = Lines{};
         m->list(cx, "conns/", list_line, &out);
-        KV_CHECK(c, strstr(out.text, "tls1.3 TLS_") && strstr(out.text, " kv/1"));
+        char said[32];
+        format(said, sizeof said, "tls%s TLS_", tls_words());
+        KV_CHECK(c, strstr(out.text, said) && strstr(out.text, " kv/1"));
         KV_INFO("test", "ls /net/conns:\n%s", out.text);
         out = Lines{};
         m->list(cx, "listeners/", list_line, &out);
@@ -105,11 +125,12 @@ void test_tls_engine(TestCtx& c) {
         char node[48];
         format(node, sizeof node, "conns/%u", done.made.index());
         out = Lines{};
-        KV_CHECK(c, m->describe(cx, node) && strstr(out.text, "  tls      1.3 TLS_") && strstr(out.text, "alpn kv/1") &&
+        format(said, sizeof said, "  tls      %s TLS_", tls_words());
+        KV_CHECK(c, m->describe(cx, node) && strstr(out.text, said) && strstr(out.text, "alpn kv/1") &&
                     strstr(out.text, "  name     localhost") && strstr(out.text, "certificate sha256 "));
         KV_INFO("test", "print /net/%s:\n%s", node, out.text);
         out = Lines{};
-        KV_CHECK(c, m->describe(cx, "tls") && strstr(out.text, "backend    openssl, OpenSSL 3") && strstr(out.text, "contexts   2 held"));
+        KV_CHECK(c, m->describe(cx, "tls") && strstr(out.text, kBackendWords) && strstr(out.text, "contexts   2 held"));
         KV_INFO("test", "print /net/tls:\n%s", out.text);
         out = Lines{};
         KV_CHECK(c, m->describe(cx, "stats") && strstr(out.text, "tls        2 handshakes, 0 failed") && strstr(out.text, ", 0 of them off the net thread"));

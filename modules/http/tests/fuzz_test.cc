@@ -16,7 +16,11 @@
 #include "korvid/inflate/inflate.h"
 #include <ctype.h>
 #include <stdio.h>
+#if defined(_WIN32)
+#define strcasecmp _stricmp
+#else
 #include <strings.h>
+#endif
 
 namespace {
 

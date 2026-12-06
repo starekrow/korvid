@@ -1614,7 +1614,7 @@ bool cook_image_rgba(const u8* data, usize size, const char* what, u32* w, u32* 
     PngImage img;
     if (!decode_image(data, size, what, img, o)) return false;
     usize n = (usize)img.width * img.height * 4;
-    memcpy(out.push_n(n), img.rgba, n);
+    memcpy(out.push_n((u32)n), img.rgba, n);
     *w = img.width;
     *h = img.height;
     free_in(mem_general(), img.rgba, n);

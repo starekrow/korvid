@@ -18,11 +18,22 @@
 #include "korvid/core/os_thread.h"
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
+#if !defined(_WIN32)
+#include <unistd.h> // _exit; stdlib.h has it on Windows
+#endif
 
 namespace {
 
 using namespace kv;
+
+// The version a handshake here comes to: TLS 1.3, or 1.2 where SChannel is told to stop at it
+// (KV_NET_TLS13=0, Windows 10's path tested on 11: Decided 8).
+bool tls12_only() {
+    const char* v = getenv("KV_NET_TLS13");
+    return v && v[0] == '0' && net_tls_os() && !strcmp(net_tls_os()->name, "schannel");
+}
+u16 tls_want() { return tls12_only() ? 0x0303 : 0x0304; }
+const char* tls_words() { return tls12_only() ? "1.2" : "1.3"; }
 
 // A watchdog: where the main thread is, and when it last moved. A run that stops moving for
 // 20 s says where it stopped and what the net threads were doing, and exits: a hang with
@@ -152,10 +163,33 @@ bool reads_end(IoQueue& q, Handle s, f64 seconds = 5.0) {
 
 u8 pattern(u64 at) { return (u8)((at * 131) ^ (at >> 9) ^ 0x3c); }
 
+// The roots a test's client gives: the test root. On Windows the intermediate beside it, as
+// an intermediate (it is not self-signed: no trust of its own): a listener there sends the
+// chain Windows' own stores build, never the PKCS#12's, so server-chain.p12's listener sends
+// its leaf alone and the client completes the chain itself.
+struct TestRoots {
+    Data  root{"root.pem"};
+#if defined(_WIN32)
+    Data  inter{"inter.pem"};
+    u8*   both = nullptr;
+    u32   len = 0;
+    TestRoots() {
+        len = (u32)(root.b.size + inter.b.size);
+        both = (u8*)mem_alloc(len);
+        memcpy(both, root.b.data, root.b.size);
+        memcpy(both + root.b.size, inter.b.data, inter.b.size);
+    }
+    ~TestRoots() { mem_free(both); }
+    Span<const u8> span() const { return Span<const u8>(both, len); }
+#else
+    Span<const u8> span() const { return root.span(); }
+#endif
+};
+
 // The trust a test's client has: the test root alone.
 struct OnlyRoot {
-    Data   root{"root.pem"};
-    NetTls tls;
+    TestRoots root;
+    NetTls    tls;
     OnlyRoot() { tls.trust = NetTrust::Only; tls.roots = root.span(); }
 };
 
@@ -176,14 +210,16 @@ void both_ends(Env& e) {
         KV_CHECK(c, next_for(e.q, &owner, &arrived) && arrived.status == IoStatus::Done);
         Handle a = done.made, b = arrived.made;
         NetConnInfo ci, si;
-        KV_CHECK(c, net_conn_info(e.q, a, &ci) && ci.tls_version == 0x0304 && !strncmp(ci.cipher, "TLS_", 4));
+        KV_CHECK(c, net_conn_info(e.q, a, &ci) && ci.tls_version == tls_want() && !strncmp(ci.cipher, "TLS_", 4));
         u8 zero[32] = {};
         KV_CHECK(c, memcmp(ci.peer_sha256, zero, 32) != 0);
-        KV_CHECK(c, net_conn_info(e.q, b, &si) && si.tls_version == 0x0304 && !memcmp(si.peer_sha256, zero, 32)); // no client certificate
+        KV_CHECK(c, net_conn_info(e.q, b, &si) && si.tls_version == tls_want() && !memcmp(si.peer_sha256, zero, 32)); // no client certificate
         KV_CHECK(c, !strcmp(ci.server_name, strcmp(host, "localhost") ? "" : "localhost"));
         char desc[200];
         kv_handle_describe(a.bits, desc, sizeof desc);
-        KV_CHECK(c, strstr(desc, "net tls1.3 ") != nullptr);
+        char tls_said[16];
+        format(tls_said, sizeof tls_said, "net tls%s ", tls_words());
+        KV_CHECK(c, strstr(desc, tls_said) != nullptr);
         KV_INFO("test", "%s: %s: %s %s, the handshake %.1f ms", e.name, host, desc, ci.cipher, ci.handshake_seconds * 1000.0);
 
         const u32 total = 1 << 20;
@@ -300,7 +336,21 @@ void failures(Env& e) {
             KV_ERROR("test", "%s: %s at %s: %s, wanted %s", e.name, k.p12, k.host, os_error_name(done.error), os_error_name(k.want));
         pump_for(e.q, 0.05);
         net_listener_info(e.q, l, &li);
-        KV_CHECK(c, li.handshakes_failed == 1 && li.accepted == 0 && !next_for(e.q, &owner, &x, 0.05));
+        if (tls12_only()) {
+            // SChannel's client has the server's certificate in TLS 1.2 only once its handshake
+            // is done, the listener's too: the listener accepted, and the client's alert ends
+            // that stream.
+            KV_CHECK(c, li.handshakes_failed == 0 && li.accepted == 1 && next_for(e.q, &owner, &x, 0.5) && x.status == IoStatus::Done);
+            if (x.status == IoStatus::Done) {
+                u8 b;
+                bool end = false;
+                read_n(e.q, x.made, &b, 1, 2.0, &end);
+                KV_CHECK(c, end);
+                e.q.close(x.made);
+            }
+        } else {
+            KV_CHECK(c, li.handshakes_failed == 1 && li.accepted == 0 && !next_for(e.q, &owner, &x, 0.05));
+        }
         net_close_listener(e.q, l);
     }
 
@@ -381,9 +431,10 @@ void trust_and_identity(Env& e) {
     Handle l = listen_tls(e, "server-chain.p12", &owner, &li);
 
     // SystemAnd: the system's roots and the test's. Without the test's, the system's alone.
+    TestRoots test_roots;
     NetTls and_root;
     and_root.trust = NetTrust::SystemAnd;
-    and_root.roots = root.span();
+    and_root.roots = test_roots.span();
     IoCompletion done = connect_tls(e, "localhost", li.port, and_root);
     KV_CHECK(c, made_and_closed(e, done, &owner));
     NetTls and_nothing;
@@ -625,7 +676,7 @@ void splice_both_ways(Env& e) {
         KV_CHECK(c, !h2.is_null() && !h3.is_null());
         KV_CHECK(c, round_trip(e, &echo, dd.made, 1 << 20));
         NetConnInfo yi;
-        KV_CHECK(c, net_conn_info(e.q, yd.made, &yi) && yi.tls_version == 0x0304 && echo.taken == 1);
+        KV_CHECK(c, net_conn_info(e.q, yd.made, &yi) && yi.tls_version == tls_want() && echo.taken == 1);
         e.q.shut_write(dd.made);
         until = time_now() + 5.0;
         bool end = false;
@@ -701,7 +752,7 @@ void twin(Env& e) {
     KV_CHECK(c, net_connect_now("localhost", echo.port, &s, 5.0, &err, &trust.tls));
     NetConnInfo info;
     s.conn_info(&info);
-    KV_CHECK(c, s.tls && info.tls_version == 0x0304 && !strcmp(info.server_name, "localhost") && info.handshake_seconds > 0.0);
+    KV_CHECK(c, s.tls && info.tls_version == tls_want() && !strcmp(info.server_name, "localhost") && info.handshake_seconds > 0.0);
     u8 out[16384], in[16384];
     bool same = true;
     // 1,000 rounds: the twin writes from this thread while the net thread runs the echo's
@@ -983,9 +1034,16 @@ void refusals(Env& e) {
     static const u8 pin[33] = {};
     pinned.pins = Span<const u8>(pin, 33);
     KV_CHECK(c, connect_tls(e, "127.0.0.1", 9, pinned).error == Err::Invalid);
-    NetTls stored; // Linux holds no identities
+    NetTls stored;
     stored.identity.stored = "0123456789abcdef";
-    KV_CHECK(c, connect_tls(e, "127.0.0.1", 9, stored).error == Err::NotSupported);
+#if defined(_WIN32)
+    // A thumbprint is SHA-1's 40 hex digits; one the user's MY store does not hold is not found.
+    KV_CHECK(c, connect_tls(e, "127.0.0.1", 9, stored).error == Err::Invalid);
+    stored.identity.stored = "00112233445566778899aabbccddeeff00112233";
+    KV_CHECK(c, connect_tls(e, "127.0.0.1", 9, stored).error == Err::NotFound);
+#else
+    KV_CHECK(c, connect_tls(e, "127.0.0.1", 9, stored).error == Err::NotSupported); // Linux holds no identities
+#endif
     NetTls client_bad; // a client's identity the password does not open
     client_bad.identity.pkcs12 = id.span();
     client_bad.identity.password = "not it";
@@ -1035,11 +1093,17 @@ void run(TestCtx& c, NetBackend backend) {
 
 void test_tls(TestCtx& c) {
     c.begin("net_tls");
-    if (!net_tls_os()) { KV_INFO("test", "net_tls: no backend on this OS yet (SChannel is net slice 3's milestone 6)"); return; }
+    if (!net_tls_os()) { KV_INFO("test", "net_tls: no backend on this OS yet"); return; }
+#if defined(_WIN32)
+    KV_CHECK(c, !strcmp(net_tls_os()->name, "schannel"));
+#else
     KV_CHECK(c, !strcmp(net_tls_os()->name, "openssl"));
+#endif
     net_tls_use(net_tls_os());
 
     // The library missing: NoTls at the completion, and a log line naming it. Then found.
+    // Linux's alone: SChannel is the OS's, and is always there.
+#if !defined(_WIN32)
     {
         net_tls_library_names("libssl-not-here.so.3", "libcrypto-not-here.so.3");
         IoQueue q;
@@ -1053,6 +1117,7 @@ void test_tls(TestCtx& c) {
         q.free();
         net_tls_library_names(nullptr, nullptr);
     }
+#endif
 
     // What a context costs (M5): the system's roots read the first time and again, the test
     // root alone, a listener's identity. Logged; made on the net thread in use, once each.

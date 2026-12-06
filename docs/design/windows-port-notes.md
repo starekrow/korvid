@@ -170,6 +170,15 @@ net slices 1 and 2 were first built here (Net Slice 2's Status).
     that number may share: `net_wait_many` empties the port before each wait.
   - The key cannot be changed without removing the registration and waiting to be told
     it is gone. The socket's number as the key needs no change.
+  - **A socket keeps its first port for life.** Found Dec 5 with `net`'s handshake thread
+    (Net Slice 3, Decided 9), which waits on a connection's socket with a waker of its own
+    and hands it back to the net thread's: the net thread's registration was then
+    `WSAEINVAL` ("a socket could not be waited on in a waker's port"), and the connect
+    hung. A removal (`SOCK_NOTIFY_OP_REMOVE`) was tried: with no entries back the call
+    said `WSAEINVAL`, and with room for them the removal's completion never came. So a
+    waker whose sockets move to another (`NetWaker::shares_sockets`, set before `open`)
+    waits with `select`, its wake the UDP socket; the handshake thread's is one. The net
+    thread, where a socket spends its life, keeps the port.
   - A posted completion (`PostQueuedCompletionStatus`) comes out with the sockets': the
     wake. A wait that ends by time returns `WAIT_TIMEOUT`.
 - **A wait's time is the system's tick.** 50 ms asked returns after about 62.

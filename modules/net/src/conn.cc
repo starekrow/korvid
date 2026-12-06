@@ -132,7 +132,7 @@ bool settle(NetState& s, Array<NetDone>& out, NetConn& c, f64 t) {
     if (!c.nodelay) c.sock.set_nodelay(false);
     c.info.peer = c.sock.peer;
     c.info.local = c.sock.local;
-    c.info.connect_seconds = t - c.started;
+    c.info.connect_seconds = t - c.started - c.info.lookup_seconds; // the connect's own: the lookup is said apart
     count(&s.stats.conns_open, 1);
     if (c.tls_ctx) {
         // The handshake next, its session started at its first step (hs_step), on the
@@ -672,6 +672,7 @@ void hs_main(void* arg) {
 bool hs_give(NetState& s, NetConn* c) {
     if (!s.hs_started) {
         i32 err = 0;
+        s.hs_waker.shares_sockets = true; // the net thread waits on each before and after (Windows: one port a socket)
         if (!s.hs_waker.open(&err) || !os_thread_start(&s.hs_thread, hs_main, &s)) {
             KV_WARN("net", "the handshake thread would not start (%s): handshakes run on the net thread", os_error_text(err ? err : (i32)Err::Io));
             s.hs_waker.close();

@@ -90,7 +90,7 @@ Checked Dec 5 on `network` (e8508c42).
 | H17 | net `mount.cc` | `/net/conns`, `/net/listeners`, `/net/tls`, `/net/stats` |
 | H18 | — | No `--net-log` ([Net Slice 2](Net-Slice-2-PRD.md): "comes with HTTP") |
 | H20 | net_peer `peer.h` | `Expect` compares exact bytes: a request whose headers the test does not spell out byte for byte cannot be expected. `net_peer_every_split` runs a script at every cut of one `Send` |
-| — | net_tls | OpenSSL on Linux only. SChannel is slice 3's milestone 6, not built: `https` on Windows waits for it |
+| — | net_tls | OpenSSL on Linux; SChannel on Windows (slice 3's milestone 6, built Dec 5) |
 | — | core `sha256.h`, `base64.h`, `json.h` | A streaming hash; base64 for Basic; a JSON reader for what comes back |
 | — | idna | `idna_from_utf8`: the host of a URL goes through it once, as a connect's name does |
 
@@ -785,9 +785,8 @@ Ship sizes with them: `http`, what the seam adds to `net`, what the window adds 
 - **HTTP over a local socket** (slice 7's, when something asks: Docker's API is one).
 - **Apple and Android**: plain `http` works wherever `net` does; `https` there is slice
   5's.
-- **Windows**: `http` is written to build there, and `https` waits for SChannel (slice
-  3's milestone 6). The OS's proxy setting and a run of every test on Windows are a
-  catch-up after that milestone, as slice 2's was.
+- **Windows**: built and tested Dec 5, `https` by SChannel (see Status). The OS's proxy
+  setting waits for milestone 6, proxies, which is not built on any OS.
 - **Moving anything onto it.** `asset_live`, a crash uploader and a patcher are users,
   each with its own record.
 
@@ -1245,3 +1244,17 @@ H15's `http_get_now`): built on Linux, Dec 5.**
   connection's record (the pool's own allocator, out of ASan's sight); the loop now
   stops there. At dev, `cli_tests` crashed once (signal 11) in the run before that fix
   and passed 92 times after, alone and twelve at a time; it uses no lent stream.
+
+**Windows (milestone 8's tests; the proxy setting waits for milestone 6): Dec 5**, in the
+Windows catch-up (branch `windows-catchup-dec5`), with slice 3's milestone 6.
+
+- **Every test**: `http_tests` 1,185 checks on windows-debug and windows-dev, 1,199 on
+  windows-ship, `https` through SChannel; `net_tests` 1,135 and `idna_tests` 81 in all
+  three. The Windows root in `kormake.lua` now names `idna`, `net`, `net_peer`, `net_tls`
+  and `http`, so `kormake test` and `check` run them there; before, `net` was built for
+  sockit2m and its tests were not run.
+- **The one change**: `fuzz_test.cc` takes `_stricmp` for `strcasecmp` (no `strings.h` in
+  MSVC). `IoFileWriter::open_append` builds and its tests pass, so milestone 5's "does not
+  build here" no longer holds.
+- **Not done**: the OS's proxy setting (`WinHttpGetIEProxyConfigForCurrentUser`), with
+  milestone 6.

@@ -107,7 +107,7 @@ void abi_modules_reset() {
 
 extern "C" {
 
-const kv_module* kv_module_build(const kv_module_desc* given) {
+KV_API const kv_module* kv_module_build(const kv_module_desc* given) {
     if (!given || !given->name || !given->name[0]) { KV_ERROR("abi", "kv_module_build: a module needs a name"); return nullptr; }
     kv_module_desc d = {};
     memcpy(&d, given, given->struct_size && given->struct_size < sizeof d ? given->struct_size : sizeof d);
@@ -218,7 +218,7 @@ const kv_module* kv_module_build(const kv_module_desc* given) {
     return abi_module(&m->desc);
 }
 
-void kv_module_free(const kv_module* module) {
+KV_API void kv_module_free(const kv_module* module) {
     if (!module) return;
     CModule* m = (CModule*)(void*)module;
     if (m->magic != k_cm_magic) { KV_ERROR("abi", "kv_module_free: not a module kv_module_build made"); return; }
@@ -228,12 +228,12 @@ void kv_module_free(const kv_module* module) {
     arena_destroy(ar);
 }
 
-const char* kv_module_name(const kv_module* module) { return module ? ((const ModuleDesc*)module)->name : ""; }
+KV_API const char* kv_module_name(const kv_module* module) { return module ? ((const ModuleDesc*)module)->name : ""; }
 
-void  kv_module_set_state(kv_module_instance* self, void* state) { abi_instance(self).set_state((AbiState*)state); }
-void* kv_module_state(kv_module_instance* self) { return abi_instance(self).state; }
+KV_API void  kv_module_set_state(kv_module_instance* self, void* state) { abi_instance(self).set_state((AbiState*)state); }
+KV_API void* kv_module_state(kv_module_instance* self) { return abi_instance(self).state; }
 
-void* kv_module_arena_alloc(kv_module_instance* self, uint64_t size, uint32_t align) {
+KV_API void* kv_module_arena_alloc(kv_module_instance* self, uint64_t size, uint32_t align) {
     Arena& ar = abi_instance(self).arena;
     if (!ar.base) { KV_ERROR("abi", "kv_module_arena_alloc: module '%s' reserved no arena", abi_instance(self).desc->name); return nullptr; }
     void* p = arena_alloc(ar, (usize)size, align ? align : KV_MEM_DEFAULT_ALIGN);
@@ -241,7 +241,7 @@ void* kv_module_arena_alloc(kv_module_instance* self, uint64_t size, uint32_t al
     return p;
 }
 
-bool kv_module_publish(kv_engine* engine, kv_module_instance* self, const char* name, void* data, uint64_t size) {
+KV_API bool kv_module_publish(kv_engine* engine, kv_module_instance* self, const char* name, void* data, uint64_t size) {
     return engine_publish_sized(abi_engine(engine), abi_instance(self), name, data, type_key<AbiState>(), (usize)size, true);
 }
 

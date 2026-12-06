@@ -26,7 +26,7 @@ void cf_release(void*) {
 
 extern "C" {
 
-void kv_frameloop_config_init(kv_frameloop_config* out) {
+KV_API void kv_frameloop_config_init(kv_frameloop_config* out) {
     FrameLoopConfig d;
     memset(out, 0, sizeof *out);
     out->struct_size    = sizeof *out;
@@ -43,7 +43,7 @@ void kv_frameloop_config_init(kv_frameloop_config* out) {
     out->sprite_rows    = d.sprite_rows;
 }
 
-int32_t kv_frameloop_main(int32_t argc, char** argv, const kv_frameloop_config* config, const kv_module* const* modules, uint32_t count) {
+KV_API int32_t kv_frameloop_main(int32_t argc, char** argv, const kv_frameloop_config* config, const kv_module* const* modules, uint32_t count) {
     kv_frameloop_config c;
     kv_frameloop_config_init(&c);
     if (config) memcpy(&c, config, config->struct_size && config->struct_size < sizeof c ? config->struct_size : sizeof c);
@@ -83,6 +83,6 @@ constinit const kv_abi_table k_cf_table = {
 
 } // namespace
 
-extern "C" const kv_abi_table* kv_abi_frameloop(void) { return &k_cf_table; }
+extern "C" KV_API const kv_abi_table* kv_abi_frameloop(void) { return &k_cf_table; }
 
 } // namespace kv

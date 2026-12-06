@@ -36,15 +36,15 @@ const EventTypeDesc* ce_event_sized(const Engine& e, u32 id, u32 size, const cha
 
 extern "C" {
 
-uint32_t kv_abi_version(void) { return KV_ABI_VERSION; }
+KV_API uint32_t kv_abi_version(void) { return KV_ABI_VERSION; }
 
-void kv_log(uint8_t level, const char* tag, const char* text) {
+KV_API void kv_log(uint8_t level, const char* tag, const char* text) {
     log_write(level <= KV_LOG_OFF ? (LogLevel)level : LogLevel::Info, tag ? tag : "", "%s", text ? text : "");
 }
 
 // ---- running an engine ---------------------------------------------------------------------
 
-kv_engine* kv_engine_create(const kv_module* const* modules, uint32_t count, const kv_engine_config* config) {
+KV_API kv_engine* kv_engine_create(const kv_module* const* modules, uint32_t count, const kv_engine_config* config) {
     kv_engine_config cfg = {};
     if (config) memcpy(&cfg, config, config->struct_size && config->struct_size < sizeof cfg ? config->struct_size : sizeof cfg);
     Engine* e = (Engine*)mem_alloc_aligned(sizeof(Engine), alignof(Engine));
@@ -61,26 +61,26 @@ kv_engine* kv_engine_create(const kv_module* const* modules, uint32_t count, con
     return (kv_engine*)e;
 }
 
-void kv_engine_destroy(kv_engine* engine) {
+KV_API void kv_engine_destroy(kv_engine* engine) {
     if (!engine) return;
     engine_shutdown(abi_engine(engine));
     mem_free(engine);
 }
 
-uint32_t kv_engine_frame(kv_engine* engine, double frame_dt) { return engine_frame(abi_engine(engine), frame_dt); }
-void     kv_engine_request_quit(kv_engine* engine) { engine_request_quit(abi_engine(engine)); }
-bool     kv_engine_quit_requested(const kv_engine* engine) { return abi_engine(engine).quit_requested; }
-uint64_t kv_engine_tick(const kv_engine* engine) { return abi_engine(engine).clock.tick_count; }
-uint64_t kv_engine_hash_state(const kv_engine* engine) { return engine_hash_state(abi_engine(engine)); }
+KV_API uint32_t kv_engine_frame(kv_engine* engine, double frame_dt) { return engine_frame(abi_engine(engine), frame_dt); }
+KV_API void     kv_engine_request_quit(kv_engine* engine) { engine_request_quit(abi_engine(engine)); }
+KV_API bool     kv_engine_quit_requested(const kv_engine* engine) { return abi_engine(engine).quit_requested; }
+KV_API uint64_t kv_engine_tick(const kv_engine* engine) { return abi_engine(engine).clock.tick_count; }
+KV_API uint64_t kv_engine_hash_state(const kv_engine* engine) { return engine_hash_state(abi_engine(engine)); }
 
 // ---- what it knows, by name ----------------------------------------------------------------
 
-uint32_t kv_engine_ktable_id(const kv_engine* engine, const char* name) { return engine_ktable_id(abi_engine(engine), name); }
-uint32_t kv_engine_component_id(const kv_engine* engine, const char* name) { return engine_component_id(abi_engine(engine), name); }
-uint32_t kv_engine_event_id(const kv_engine* engine, const char* name) { return engine_event_type_id(abi_engine(engine), name); }
-uint32_t kv_engine_component_count(const kv_engine* engine) { return abi_engine(engine).components.len; }
+KV_API uint32_t kv_engine_ktable_id(const kv_engine* engine, const char* name) { return engine_ktable_id(abi_engine(engine), name); }
+KV_API uint32_t kv_engine_component_id(const kv_engine* engine, const char* name) { return engine_component_id(abi_engine(engine), name); }
+KV_API uint32_t kv_engine_event_id(const kv_engine* engine, const char* name) { return engine_event_type_id(abi_engine(engine), name); }
+KV_API uint32_t kv_engine_component_count(const kv_engine* engine) { return abi_engine(engine).components.len; }
 
-bool kv_engine_component_info(const kv_engine* engine, uint32_t component_id, kv_type_info* out) {
+KV_API bool kv_engine_component_info(const kv_engine* engine, uint32_t component_id, kv_type_info* out) {
     const Engine& e = abi_engine(engine);
     if (!component_id || component_id > e.components.len) return false;
     const ComponentDesc& c = *e.components[component_id - 1].desc;
@@ -88,7 +88,7 @@ bool kv_engine_component_info(const kv_engine* engine, uint32_t component_id, kv
     return true;
 }
 
-bool kv_engine_event_info(const kv_engine* engine, uint32_t event_id, kv_type_info* out) {
+KV_API bool kv_engine_event_info(const kv_engine* engine, uint32_t event_id, kv_type_info* out) {
     const EventTypeDesc* d = ce_event(abi_engine(engine), event_id);
     if (!d) return false;
     *out = kv_type_info{d->name, d->size, d->align, (const kv_field_desc*)(const void*)d->fields.data, d->fields.len, d->flags};
@@ -97,13 +97,13 @@ bool kv_engine_event_info(const kv_engine* engine, uint32_t event_id, kv_type_in
 
 // ---- handles ------------------------------------------------------------------------------------
 
-uint32_t kv_handle_index_of(kv_handle handle) { return kv_handle_index(handle); }
-uint32_t kv_handle_gen_of(kv_handle handle) { return kv_handle_gen(handle); }
-uint16_t kv_handle_kind_of(kv_handle handle) { return kv_handle_kind(handle); }
+KV_API uint32_t kv_handle_index_of(kv_handle handle) { return kv_handle_index(handle); }
+KV_API uint32_t kv_handle_gen_of(kv_handle handle) { return kv_handle_gen(handle); }
+KV_API uint16_t kv_handle_kind_of(kv_handle handle) { return kv_handle_kind(handle); }
 
 // ---- entities, outside the schedule ----------------------------------------------------------
 
-kv_handle kv_entity_spawn(kv_engine* engine, uint32_t ktable_id, const kv_component_value* values, uint32_t count) {
+KV_API kv_handle kv_entity_spawn(kv_engine* engine, uint32_t ktable_id, const kv_component_value* values, uint32_t count) {
     KTable* t = engine_ktable(abi_engine(engine), ktable_id);
     if (!t) { KV_ERROR("abi", "kv_entity_spawn: no ktable %u", ktable_id); return 0; }
     for (u32 i = 0; i < count; ++i)
@@ -118,17 +118,17 @@ kv_handle kv_entity_spawn(kv_engine* engine, uint32_t ktable_id, const kv_compon
     return h.bits;
 }
 
-bool kv_entity_destroy(kv_engine* engine, kv_handle entity) {
+KV_API bool kv_entity_destroy(kv_engine* engine, kv_handle entity) {
     KTable* t = engine_ktable_of(abi_engine(engine), Handle{entity});
     return t && t->destroy(Handle{entity});
 }
 
-bool kv_entity_alive(kv_engine* engine, kv_handle entity) {
+KV_API bool kv_entity_alive(kv_engine* engine, kv_handle entity) {
     KTable* t = engine_ktable_of(abi_engine(engine), Handle{entity});
     return t && t->valid(Handle{entity});
 }
 
-void* kv_entity_get(kv_engine* engine, kv_handle entity, uint32_t component_id) {
+KV_API void* kv_entity_get(kv_engine* engine, kv_handle entity, uint32_t component_id) {
     Handle h{entity};
     KTable* t = engine_ktable_of(abi_engine(engine), h);
     Column* c = t && t->valid(h) ? t->column(component_id) : nullptr;
@@ -137,25 +137,25 @@ void* kv_entity_get(kv_engine* engine, kv_handle entity, uint32_t component_id) 
 
 // ---- the tick context --------------------------------------------------------------------------
 
-kv_engine* kv_ctx_engine(kv_tick_context* ctx) { return (kv_engine*)abi_ctx(ctx).engine; }
-double     kv_ctx_dt(const kv_tick_context* ctx) { return abi_ctx(ctx).dt; }
-uint64_t   kv_ctx_tick(const kv_tick_context* ctx) { return abi_ctx(ctx).tick; }
-bool       kv_ctx_paused(const kv_tick_context* ctx) { return abi_ctx(ctx).paused; }
+KV_API kv_engine* kv_ctx_engine(kv_tick_context* ctx) { return (kv_engine*)abi_ctx(ctx).engine; }
+KV_API double     kv_ctx_dt(const kv_tick_context* ctx) { return abi_ctx(ctx).dt; }
+KV_API uint64_t   kv_ctx_tick(const kv_tick_context* ctx) { return abi_ctx(ctx).tick; }
+KV_API bool       kv_ctx_paused(const kv_tick_context* ctx) { return abi_ctx(ctx).paused; }
 
-void* kv_ctx_state(kv_tick_context* ctx) {
+KV_API void* kv_ctx_state(kv_tick_context* ctx) {
     TickContext& c = abi_ctx(ctx);
     return ctx_state_allowed(c, true) ? c.state : nullptr;
 }
 
-const void* kv_ctx_state_const(kv_tick_context* ctx) {
+KV_API const void* kv_ctx_state_const(kv_tick_context* ctx) {
     TickContext& c = abi_ctx(ctx);
     return ctx_state_allowed(c, false) ? c.state : nullptr;
 }
 
-uint32_t kv_ctx_resource_id(kv_tick_context* ctx, const char* name) { return abi_ctx(ctx).resource_id(name); }
-uint32_t kv_ctx_ktable_id(kv_tick_context* ctx, const char* name) { return abi_ctx(ctx).ktable_id(name); }
+KV_API uint32_t kv_ctx_resource_id(kv_tick_context* ctx, const char* name) { return abi_ctx(ctx).resource_id(name); }
+KV_API uint32_t kv_ctx_ktable_id(kv_tick_context* ctx, const char* name) { return abi_ctx(ctx).ktable_id(name); }
 
-bool kv_ctx_column(kv_tick_context* ctx, uint32_t ktable_id, uint32_t component_id, uint32_t size, bool write, kv_rows* out) {
+KV_API bool kv_ctx_column(kv_tick_context* ctx, uint32_t ktable_id, uint32_t component_id, uint32_t size, bool write, kv_rows* out) {
     TickContext& c = abi_ctx(ctx);
     *out = kv_rows{};
     KTable* t = engine_ktable_now(*c.engine, ktable_id);
@@ -173,7 +173,7 @@ bool kv_ctx_column(kv_tick_context* ctx, uint32_t ktable_id, uint32_t component_
     return true;
 }
 
-uint32_t kv_ctx_alive(kv_tick_context* ctx, uint32_t ktable_id, uint8_t* out, uint32_t cap) {
+KV_API uint32_t kv_ctx_alive(kv_tick_context* ctx, uint32_t ktable_id, uint8_t* out, uint32_t cap) {
     KTable* t = ctx_rows(abi_ctx(ctx), ktable_id);
     if (!t) return 0;
     u32 rows = t->rows();
@@ -181,7 +181,7 @@ uint32_t kv_ctx_alive(kv_tick_context* ctx, uint32_t ktable_id, uint8_t* out, ui
     return rows;
 }
 
-uint32_t kv_ctx_handles(kv_tick_context* ctx, uint32_t ktable_id, kv_handle* out, uint32_t cap) {
+KV_API uint32_t kv_ctx_handles(kv_tick_context* ctx, uint32_t ktable_id, kv_handle* out, uint32_t cap) {
     KTable* t = ctx_rows(abi_ctx(ctx), ktable_id);
     if (!t) return 0;
     u32 rows = t->rows();
@@ -189,17 +189,17 @@ uint32_t kv_ctx_handles(kv_tick_context* ctx, uint32_t ktable_id, kv_handle* out
     return rows;
 }
 
-uint32_t kv_ctx_rows(kv_tick_context* ctx, uint32_t ktable_id) {
+KV_API uint32_t kv_ctx_rows(kv_tick_context* ctx, uint32_t ktable_id) {
     KTable* t = ctx_rows(abi_ctx(ctx), ktable_id);
     return t ? t->rows() : 0;
 }
 
-uint32_t kv_ctx_live(kv_tick_context* ctx, uint32_t ktable_id) {
+KV_API uint32_t kv_ctx_live(kv_tick_context* ctx, uint32_t ktable_id) {
     KTable* t = ctx_rows(abi_ctx(ctx), ktable_id);
     return t ? t->live() : 0;
 }
 
-uint32_t kv_ctx_view(kv_tick_context* ctx, const uint32_t* components, uint32_t count, uint32_t* out, uint32_t cap) {
+KV_API uint32_t kv_ctx_view(kv_tick_context* ctx, const uint32_t* components, uint32_t count, uint32_t* out, uint32_t cap) {
     TickContext& c = abi_ctx(ctx);
     u32 found = 0;
     for (u32 i = 0, n = ctx_ktable_count(c); i < n; ++i) {
@@ -213,11 +213,11 @@ uint32_t kv_ctx_view(kv_tick_context* ctx, const uint32_t* components, uint32_t 
     return found;
 }
 
-void* kv_ctx_resource(kv_tick_context* ctx, uint32_t resource_id, bool write) {
+KV_API void* kv_ctx_resource(kv_tick_context* ctx, uint32_t resource_id, bool write) {
     return ctx_resource(abi_ctx(ctx), resource_id, type_key<AbiState>(), write);
 }
 
-bool kv_ctx_emit(kv_tick_context* ctx, uint32_t event_id, const void* event, uint32_t size) {
+KV_API bool kv_ctx_emit(kv_tick_context* ctx, uint32_t event_id, const void* event, uint32_t size) {
     TickContext& c = abi_ctx(ctx);
     if (!ce_event_sized(*c.engine, event_id, size, "kv_ctx_emit")) return false;
     if (!c.writer) return engine_emit(*c.engine, event_id, event);
@@ -226,20 +226,20 @@ bool kv_ctx_emit(kv_tick_context* ctx, uint32_t event_id, const void* event, uin
     return true;
 }
 
-const void* kv_ctx_received(kv_tick_context* ctx, uint32_t event_id, uint32_t* count) {
+KV_API const void* kv_ctx_received(kv_tick_context* ctx, uint32_t event_id, uint32_t* count) {
     *count = 0;
     return ctx_received(abi_ctx(ctx), event_id, count);
 }
 
-uint32_t kv_ctx_schedule_in(kv_tick_context* ctx, uint32_t event_id, const void* event, uint32_t size, uint64_t ticks) {
+KV_API uint32_t kv_ctx_schedule_in(kv_tick_context* ctx, uint32_t event_id, const void* event, uint32_t size, uint64_t ticks) {
     TickContext& c = abi_ctx(ctx);
     if (!ce_event_sized(*c.engine, event_id, size, "kv_ctx_schedule_in")) return 0;
     return ctx_schedule(c, event_id, size, event, c.tick + ticks);
 }
 
-bool kv_ctx_cancel(kv_tick_context* ctx, uint32_t ticket) { return ctx_cancel(abi_ctx(ctx), ticket); }
+KV_API bool kv_ctx_cancel(kv_tick_context* ctx, uint32_t ticket) { return ctx_cancel(abi_ctx(ctx), ticket); }
 
-uint32_t kv_ctx_spawn_later(kv_tick_context* ctx, uint32_t ktable_id, const kv_component_value* values, uint32_t count) {
+KV_API uint32_t kv_ctx_spawn_later(kv_tick_context* ctx, uint32_t ktable_id, const kv_component_value* values, uint32_t count) {
     TickContext& c = abi_ctx(ctx);
     KTable* t = engine_ktable_now(*c.engine, ktable_id);
     if (!t) { KV_ERROR("abi", "kv_ctx_spawn_later: no ktable %u", ktable_id); return 0; }
@@ -251,7 +251,7 @@ uint32_t kv_ctx_spawn_later(kv_tick_context* ctx, uint32_t ktable_id, const kv_c
     return ticket;
 }
 
-void kv_ctx_destroy(kv_tick_context* ctx, kv_handle entity) {
+KV_API void kv_ctx_destroy(kv_tick_context* ctx, kv_handle entity) {
     TickContext& c = abi_ctx(ctx);
     ctx_destroy(c, c.commands, Handle{entity});
 }
@@ -343,6 +343,6 @@ constinit const kv_abi_table k_ce_table = {
 
 } // namespace
 
-extern "C" const kv_abi_table* kv_abi_core(void) { return &k_ce_table; }
+extern "C" KV_API const kv_abi_table* kv_abi_core(void) { return &k_ce_table; }
 
 } // namespace kv

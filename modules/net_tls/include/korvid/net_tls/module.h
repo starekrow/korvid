@@ -13,7 +13,8 @@ namespace kv {
 KV_MODULE_DECLARE(net_tls_module);
 
 // This OS's backend: OpenSSL 3 on Linux, found with dlopen at its first context (net slice
-// 3); null where there is none yet (Windows until milestone 6, Apple and Android until slice 5).
+// 3), and SChannel on Windows (its milestone 6); null where there is none yet (Apple and
+// Android, until slice 5).
 const NetTlsBackend* net_tls_os();
 
 // ---- For tests ---------------------------------------------------------------------------

@@ -40,7 +40,8 @@ root "windows" {
                 "cpukiller", "arcfire", "gallery", "sockit2m", "lua", "script", "goldberg",
                 "truetype", "dejavu", "typeset", "krome", "kromedemo", "kromescreens", "renderer-cpu", "renderer-cpu-raster", "patherizer",
                 "scene3", "render3", "mesh3", "camera3", "debug3", "light3", "mok", "model3", "anim3", "lok", "collision3", "level3",
-                "recast", "detour", "navbake", "nav3", "audio3", "orbit", "warren", "viewer3" },
+                "recast", "detour", "navbake", "nav3", "audio3", "orbit", "warren", "viewer3",
+                "idna", "net", "net_peer", "net_tls", "http", "hello_c", "hello_python" },
   tests     = true,
   platforms = { "windows" },
 }

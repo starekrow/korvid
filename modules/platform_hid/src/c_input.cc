@@ -25,7 +25,7 @@ const InputActions& ci_actions(const kv_actions* a) { return *(const InputAction
 
 extern "C" {
 
-bool kv_input_actions(kv_engine* engine, const kv_action_desc* actions, uint32_t count) {
+KV_API bool kv_input_actions(kv_engine* engine, const kv_action_desc* actions, uint32_t count) {
     InputActionDesc descs[KV_ACTIONS];
     if (count > KV_ACTIONS) { KV_ERROR("abi", "kv_input_actions: %u actions, and there is room for %u", count, KV_ACTIONS); return false; }
     for (u32 i = 0; i < count; ++i)
@@ -33,19 +33,19 @@ bool kv_input_actions(kv_engine* engine, const kv_action_desc* actions, uint32_t
     return input_actions(abi_engine(engine), Span<const InputActionDesc>(descs, count));
 }
 
-const kv_actions* kv_input_actions_get(kv_engine* engine) { return (const kv_actions*)input_actions_get(abi_engine(engine)); }
-const kv_actions* kv_input_ctx_actions(kv_tick_context* ctx) { return (const kv_actions*)abi_ctx(ctx).resource<const InputActions>("input.actions"); }
+KV_API const kv_actions* kv_input_actions_get(kv_engine* engine) { return (const kv_actions*)input_actions_get(abi_engine(engine)); }
+KV_API const kv_actions* kv_input_ctx_actions(kv_tick_context* ctx) { return (const kv_actions*)abi_ctx(ctx).resource<const InputActions>("input.actions"); }
 
-uint32_t kv_action_find(const kv_actions* actions, const char* name) { return actions && name ? ci_actions(actions).find(name) : KV_ACTION_NONE; }
-bool     kv_action_down(const kv_actions* actions, uint32_t id) { return actions && action_down(ci_actions(actions), id); }
-bool     kv_action_pressed(const kv_actions* actions, uint32_t id) { return actions && action_pressed(ci_actions(actions), id); }
-bool     kv_action_released(const kv_actions* actions, uint32_t id) { return actions && action_released(ci_actions(actions), id); }
-void     kv_action_axis(const kv_actions* actions, uint32_t id, kv_vec2* out) {
+KV_API uint32_t kv_action_find(const kv_actions* actions, const char* name) { return actions && name ? ci_actions(actions).find(name) : KV_ACTION_NONE; }
+KV_API bool     kv_action_down(const kv_actions* actions, uint32_t id) { return actions && action_down(ci_actions(actions), id); }
+KV_API bool     kv_action_pressed(const kv_actions* actions, uint32_t id) { return actions && action_pressed(ci_actions(actions), id); }
+KV_API bool     kv_action_released(const kv_actions* actions, uint32_t id) { return actions && action_released(ci_actions(actions), id); }
+KV_API void     kv_action_axis(const kv_actions* actions, uint32_t id, kv_vec2* out) {
     vec2 v = actions ? action_axis(ci_actions(actions), id) : vec2{0, 0};
     *out = kv_vec2{v.x, v.y};
 }
 
-const char* kv_key_name(uint16_t key) { return key_name((Key)key); }
+KV_API const char* kv_key_name(uint16_t key) { return key_name((Key)key); }
 
 } // extern "C"
 
@@ -70,6 +70,6 @@ constinit const kv_abi_table k_ci_table = {
 
 } // namespace
 
-extern "C" const kv_abi_table* kv_abi_platform_hid(void) { return &k_ci_table; }
+extern "C" KV_API const kv_abi_table* kv_abi_platform_hid(void) { return &k_ci_table; }
 
 } // namespace kv

@@ -50,9 +50,10 @@ A timed run presses no keys: steering and the pulse's scheduled event were not e
 in the example itself, only their calls in the tests (`kv_ctx_schedule_in`, `kv_ctx_emit`
 and cancel in core's, the action reads in platform_hid's). `main.c` compiles as
 `-std=c11 -Wall -Wextra -Wpedantic -Wshadow -Werror`, the headers with it.
-Nothing was built for Windows, macOS, iOS or Android: `abi_table.h` leans on `__VA_OPT__`
+Nothing was built for Windows, macOS, iOS or Android then: `abi_table.h` leans on `__VA_OPT__`
 recursion and on class template specializations in constant expressions, and cl has
 disagreed with gcc about `constinit` before (`korvid/core/component.h`, `KV_FIELD`).
+Windows came after, with no change to `abi_table.h` (see "On Windows" below).
 
 The engine changed in three places. In `engine_init` (`modules/core/src/engine.cc`), a
 handler whose event slot is empty and whose `event_name` is set has the type looked up by
@@ -520,6 +521,30 @@ is the library: `libhello_python.so` finds `hello_python.assets` and `shaders/` 
 itself, not beside `python3` (`modules/platform/src/linux/paths_linux.cc`). Other
 platforms still look beside the executable.
 
+**On Windows** (Dec 5, the Windows catch-up). `hello_c` runs on D3D12, and `hello_python`
+under the Store's `python` (3.15.2), both by `kormake run`, in windows-debug,
+dev and ship. What it took:
+
+- **A DLL.** The toolchain's `shared` rule links `/DLL`, `shared_file = "%s.dll"` (no
+  `lib`, as Windows' DLLs have none; `korvid.py` tries `name.dll`, then `libname.dll`).
+  cl's code is position independent already, so `pic/` differs from the executable's
+  objects only by `/DKV_ABI_BUILD`, which makes `KV_API` `__declspec(dllexport)`.
+- **Every archive whole, by name.** Nothing in the link calls the ABI's functions, so
+  the linker drops their objects; `ld`'s `--whole-archive` has a twin in
+  `/WHOLEARCHIVE:lib`, one for each archive (kormake's `shared_whole_archive` toolchain
+  field, as `$whole`). Bare `/WHOLEARCHIVE` takes the system's import libraries whole as
+  well, and they collide (`LNK2005 __NULL_IMPORT_DESCRIPTOR`).
+- **`KV_API` on the definitions too.** The headers declare the functions `KV_API` at
+  global scope; the `.cc` files define them inside `namespace kv { extern "C" { ... } }`.
+  gcc carries the declaration's visibility to the definition, and MSVC does not carry
+  `dllexport` across that: the first DLL exported `kv_abi_list` alone. Every definition
+  in the `c_*.cc` files says `KV_API` itself (82 exports in hello_python's DLL).
+- **The program is the DLL**, as on Linux (`paths_win32.cc`: `GetModuleHandleExW` of the
+  engine's own code, then its file): `hello_python.dll` finds `hello_python.assets`
+  beside itself, not beside `python.exe`.
+- **`runners = { py = { "python" } }`**: Windows has no `python3`, and the Store's
+  `python` alias only offers to install Python where none is.
+
 **Open, from this.**
 
 - Whether a game is the library (as here: one engine per game, holding what its
@@ -581,8 +606,8 @@ from there. Nothing changed in kormake: a module's whole `include/` is on the pa
 - **Typed resources from C.** By field table, or an accessor per module as sketched.
 - **The quick references.** The new headers are not in core's or sprite's README yet;
   `tools/doccheck.sh --module core` lists the ones it sees. Deliberate while this is a sketch.
-- **Other platforms.** Symbol visibility on Windows (`KV_ABI_BUILD`), a static engine
-  inside a host on iOS, where a Python game is not a goal anyway.
+- **Other platforms.** Windows is built (above); a static engine inside a host on iOS,
+  where a Python game is not a goal anyway; macOS's `.dylib` is not tried.
 
 ## Next
 

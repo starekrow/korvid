@@ -41,16 +41,32 @@ module "toolchain.windows" {
     ship  = { cxxflags = { "/O2", "/DNDEBUG" }, cflags = { "/O2", "/DNDEBUG" } },
   },
   ldflags   = { "/INCREMENTAL:NO", "/STACK:8388608", "delayimp.lib", "/DELAYLOAD:shell32.dll",
-                "/DELAYLOAD:ole32.dll", "/DELAYLOAD:ws2_32.dll", "/DELAYLOAD:iphlpapi.dll", "/DELAYLOAD:imm32.dll", "/DELAYLOAD:powrprof.dll", "/IGNORE:4199" },
+                "/DELAYLOAD:ole32.dll", "/DELAYLOAD:ws2_32.dll", "/DELAYLOAD:iphlpapi.dll", "/DELAYLOAD:imm32.dll", "/DELAYLOAD:powrprof.dll", "/DELAYLOAD:secur32.dll",
+                "/DELAYLOAD:crypt32.dll", "/DELAYLOAD:ncrypt.dll", "/IGNORE:4199" },
   rules     = {
     cxx  = { command = '$cxx /nologo /showIncludes $cxxflags $defines $includes /c $in /Fo$out', deps = "msvc" },
     c    = { command = '$cc /nologo /showIncludes $cflags $defines $includes /c $in /Fo$out', deps = "msvc" },
     ar   = { command = "$ar /nologo /OUT:$out $in" },
     link = { command = "$link /nologo /OUT:$out $in $libs $ldflags" },
+    -- A library a host program loads (output = "shared"): a DLL of every archive whole
+    -- (/WHOLEARCHIVE:, each by name: bare, it takes the system's import libraries whole too, and
+    -- they collide), since what calls the C ABI is not in the link to ask for it. What it
+    -- exports is what KV_API marks, __declspec(dllexport) under KV_ABI_BUILD (shared_cxxflags).
+    shared = { command = "$link /nologo /DLL /OUT:$out $in $whole $libs $ldflags" },
   },
   obj_suffix   = ".obj",
   exe_suffix   = ".exe",
   lib_file     = "%s.lib",
+  -- What a shared library and everything in it compile with: its exports marked (kv_api.h).
+  -- cl's code is position independent already. The DLL has no "lib" before its name, as
+  -- Windows' do not; korvid.py looks for either.
+  shared_file     = "%s.dll",
+  shared_cxxflags = { "/DKV_ABI_BUILD" },
+  shared_whole_archive = "/WHOLEARCHIVE:%s",
+  -- What `kormake run` starts a game in another language with: a module's own runtime
+  -- file of this extension, staged beside its library. python.org's installer and the
+  -- Store's both put python on PATH (the Store's alias otherwise only offers to install).
+  runners = { py = { "python" } },
   -- Code-generation profiles a module asks for by name (`codegen`): fast is the CPU renderer's
   -- kernels and the games' generated shaders. Not /fp:fast, which reassociates and would change
   -- the pictures (docs/design/renderer-cpu.md).

@@ -629,6 +629,7 @@ bool NetWaker::open(i32* err) {
         if (notify) KV_INFO("platform", "KV_NET_WAIT=select: a waker is a socket, its wait select");
         notify = nullptr;
     }
+    if (shares_sockets) notify = nullptr; // one port a socket, for good: a waker that shares them selects
     HANDLE port = nullptr;
     SOCKET wake = INVALID_SOCKET;
     if (notify) {

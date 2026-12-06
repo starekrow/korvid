@@ -859,9 +859,19 @@ function M.run(c, g, opts)
   end
   -- A program's link. What is staged for it is order-only: building the program also
   -- builds what it reads, and a changed asset does not relink it.
+  -- A shared library on a toolchain whose linker takes an archive whole by its name
+  -- (shared_whole_archive, "/WHOLEARCHIVE:%s"), not every one at once: the engine's archives
+  -- so named, as $whole for its `shared` rule. Nothing elsewhere.
+  local function whole_archives(inst, li)
+    local spell = inst.module.fields.output == "shared" and flags(inst).tc.fields.shared_whole_archive
+    if not spell then return "" end
+    local each = {}
+    for _, l in ipairs(li.libs) do each[#each + 1] = spell:format(l) end
+    return "\n  whole = " .. table.concat(each, " ")
+  end
   local function link(inst, exe, objs, li, more_ldflags)
-    w(string.format("build %s: %s %s %s%s\n  libs = %s%s%s", util.ninja_escape(exe), rule(inst, inst.module.fields.output == "shared" and "shared" or "link"), util.ninja_paths(objs),
-      util.ninja_paths(li.libs), #li.staged > 0 and (" || " .. util.ninja_paths(li.staged)) or "", li.flags, overrides(inst),
+    w(string.format("build %s: %s %s %s%s\n  libs = %s%s%s%s", util.ninja_escape(exe), rule(inst, inst.module.fields.output == "shared" and "shared" or "link"), util.ninja_paths(objs),
+      util.ninja_paths(li.libs), #li.staged > 0 and (" || " .. util.ninja_paths(li.staged)) or "", li.flags, whole_archives(inst, li), overrides(inst),
       more_ldflags and ("\n  ldflags = " .. flags(inst).ldflags .. " " .. more_ldflags) or ""))
   end
   -- An executable's file under bin/, and the link flags it adds. On a toolchain whose

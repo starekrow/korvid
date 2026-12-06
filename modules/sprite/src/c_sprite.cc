@@ -36,52 +36,52 @@ static_assert((u32)SpriteSpace::Screen == KV_SPRITE_SPACE_SCREEN && (u32)ScreenA
 
 extern "C" {
 
-void kv_transform2_init(kv_transform2* out, float x, float y) { *(Transform2*)out = transform2_at(point2{x, y}); }
-void kv_sprite_init(kv_sprite* out) { *(Sprite*)out = Sprite{}; }
+KV_API void kv_transform2_init(kv_transform2* out, float x, float y) { *(Transform2*)out = transform2_at(point2{x, y}); }
+KV_API void kv_sprite_init(kv_sprite* out) { *(Sprite*)out = Sprite{}; }
 
-kv_handle kv_sprite_create(kv_engine* engine, const kv_transform2* transform, const kv_sprite* sprite) {
+KV_API kv_handle kv_sprite_create(kv_engine* engine, const kv_transform2* transform, const kv_sprite* sprite) {
     SpriteWorld* w = sprite_world(abi_engine(engine));
     return w && transform && sprite ? w->create(*(const Transform2*)transform, *(const Sprite*)sprite).bits : 0;
 }
 
-bool kv_sprite_destroy(kv_engine* engine, kv_handle entity) {
+KV_API bool kv_sprite_destroy(kv_engine* engine, kv_handle entity) {
     SpriteWorld* w = sprite_world(abi_engine(engine));
     return w && w->destroy(Handle{entity});
 }
 
-bool kv_sprite_valid(kv_engine* engine, kv_handle entity) {
+KV_API bool kv_sprite_valid(kv_engine* engine, kv_handle entity) {
     SpriteWorld* w = sprite_world(abi_engine(engine));
     return w && w->valid(Handle{entity});
 }
 
-uint32_t kv_sprite_live(kv_engine* engine) {
+KV_API uint32_t kv_sprite_live(kv_engine* engine) {
     SpriteWorld* w = sprite_world(abi_engine(engine));
     return w ? w->live() : 0;
 }
 
-kv_transform2* kv_sprite_transform(kv_engine* engine, kv_handle entity) {
+KV_API kv_transform2* kv_sprite_transform(kv_engine* engine, kv_handle entity) {
     SpriteWorld* w = sprite_world(abi_engine(engine));
     return w ? (kv_transform2*)w->transform(Handle{entity}) : nullptr;
 }
 
-kv_transform2* kv_sprite_prev_transform(kv_engine* engine, kv_handle entity) {
+KV_API kv_transform2* kv_sprite_prev_transform(kv_engine* engine, kv_handle entity) {
     SpriteWorld* w = sprite_world(abi_engine(engine));
     return w ? (kv_transform2*)w->ktable->prev<Transform2>(Handle{entity}) : nullptr;
 }
 
-kv_sprite* kv_sprite_look(kv_engine* engine, kv_handle entity) {
+KV_API kv_sprite* kv_sprite_look(kv_engine* engine, kv_handle entity) {
     SpriteWorld* w = sprite_world(abi_engine(engine));
     return w ? (kv_sprite*)w->sprite(Handle{entity}) : nullptr;
 }
 
-kv_camera2* kv_sprite_camera(kv_engine* engine) { return (kv_camera2*)sprite_camera(abi_engine(engine)); }
+KV_API kv_camera2* kv_sprite_camera(kv_engine* engine) { return (kv_camera2*)sprite_camera(abi_engine(engine)); }
 
-kv_camera2* kv_sprite_ctx_camera(kv_tick_context* ctx, bool write) {
+KV_API kv_camera2* kv_sprite_ctx_camera(kv_tick_context* ctx, bool write) {
     TickContext& c = abi_ctx(ctx);
     return write ? (kv_camera2*)c.resource<Camera2>("sprite.camera") : (kv_camera2*)c.resource<const Camera2>("sprite.camera");
 }
 
-bool kv_sprite_ctx_layer_set(kv_tick_context* ctx, int32_t layer, float x, float y, bool snap) {
+KV_API bool kv_sprite_ctx_layer_set(kv_tick_context* ctx, int32_t layer, float x, float y, bool snap) {
     SpriteLayers* layers = abi_ctx(ctx).resource<SpriteLayers>("sprite.layers");
     if (!layers || layer < KV_SPRITE_LAYER_MIN || layer > KV_SPRITE_LAYER_MAX) return false;
     layers->set(layer, vec2{x, y}, snap);
@@ -124,6 +124,6 @@ constinit const kv_abi_table k_cs_table = {
 
 } // namespace
 
-extern "C" const kv_abi_table* kv_abi_sprite(void) { return &k_cs_table; }
+extern "C" KV_API const kv_abi_table* kv_abi_sprite(void) { return &k_cs_table; }
 
 } // namespace kv

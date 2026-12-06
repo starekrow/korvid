@@ -21,8 +21,9 @@ them; a context for the code the engine calls; and run(), the frame loop.
 
     kv.run(game, title="hello")
 
-The library is the one named by KORVID_LIB, or lib<script>.so beside the script that was
-run: a game is hello.py and libhello.so in one directory, which is how kormake stages it.
+The library is the one named by KORVID_LIB, or lib<script>.so (on Windows <script>.dll)
+beside the script that was run: a game is hello.py and libhello.so in one directory, which
+is how kormake stages it.
 """
 import ctypes
 import os
@@ -37,6 +38,15 @@ __all__ = ["c", "Module", "Engine", "Context", "run", "log", "handle_index",
 
 # ---- finding and loading the library --------------------------------------------------------
 
+# What kormake names a shared library here: the toolchain's shared_file.
+_NAMES = ["{}.dll", "lib{}.dll"] if sys.platform == "win32" else ["lib{}.so"]
+
+
+def _matches(file, name):
+    head, tail = name.split("{}")
+    return file.startswith(head) and file.endswith(tail) and len(file) > len(head) + len(tail)
+
+
 def _library_path():
     named = os.environ.get("KORVID_LIB")
     if named:
@@ -46,13 +56,14 @@ def _library_path():
     if main:
         stem = os.path.splitext(os.path.basename(main))[0]
         for d in (os.path.dirname(os.path.abspath(main)), here):
-            path = os.path.join(d, "lib" + stem + ".so")
-            if os.path.isfile(path):
-                return path
-    libs = [n for n in sorted(os.listdir(here)) if n.startswith("lib") and n.endswith(".so")]
+            for name in _NAMES:
+                path = os.path.join(d, name.format(stem))
+                if os.path.isfile(path):
+                    return path
+    libs = [n for n in sorted(os.listdir(here)) if any(_matches(n, name) for name in _NAMES)]
     if len(libs) == 1:
         return os.path.join(here, libs[0])
-    raise ImportError("korvid: no engine library: set KORVID_LIB, or put lib<script>.so beside the script")
+    raise ImportError("korvid: no engine library: set KORVID_LIB, or put " + _NAMES[0].format("<script>") + " beside the script")
 
 
 _lib = ctypes.CDLL(_library_path())

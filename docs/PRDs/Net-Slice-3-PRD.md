@@ -1,6 +1,6 @@
 # Net Slice 3 — TLS, on Linux and Windows
 
-Dec 4, 2026 · reviewed Dec 4 (see [Decided](#decided)) · milestones 1 to 5 built on Linux Dec 4; milestone 5's review decided a handshake thread (Decided 9), built Dec 4 (see Status)
+Dec 4, 2026 · reviewed Dec 4 (see [Decided](#decided)) · milestones 1 to 5 built on Linux Dec 4; milestone 5's review decided a handshake thread (Decided 9), built Dec 4; milestone 6, SChannel, built on Windows Dec 5 (see Status)
 
 ## Goal and exit criteria
 
@@ -1036,3 +1036,73 @@ Linux, Dec 4.**
   once); neither links `net`, and both pass alone (3 and 2 runs). `--no-unity` for `net`,
   `net_tls` and sockit2m in all three; `net` and `net_tls` clean under both sanitizers;
   sockit2m's TLS rows in debug, `--quick`, no errors and nothing live at exit.
+
+**Milestone 6, SChannel (W7, W8's Windows half): built on Windows 11, Dec 5**, in the
+Windows catch-up (branch `windows-catchup-dec5`).
+
+- **The backend** (`net_tls/src/windows/schannel.cc`): the seam's `NetTlsBackend` over
+  SSPI, as designed above: `SCH_CREDENTIALS` with `SCH_USE_STRONG_CRYPTO`, manual
+  validation on a client (`CertGetCertificateChain`, an exclusive-root engine for `Only`,
+  the system's then that one for `SystemAnd`, and `CERT_CHAIN_POLICY_SSL` for the name,
+  which reads IP entries for an address too), ALPN by `SECBUFFER_APPLICATION_PROTOCOLS`,
+  `close_notify` by `SCHANNEL_SHUTDOWN`. The peer's certificate is checked as soon as
+  SChannel has it, before this end's next flight, and a refusal goes as an alert in that
+  flight's place. secur32, crypt32 and ncrypt are delay-loaded, so a program that never
+  makes a TLS context does not load them. `/net/tls` says `backend schannel, SChannel,
+  Windows 10.0.26300`.
+- **Changed from the design**:
+  - **A PKCS#12 key is persisted, then deleted.** With `PKCS12_NO_PERSIST_KEY` SChannel
+    refuses the credential at both ends (`SEC_E_NO_CREDENTIALS` for a listener,
+    `0x8009030d` for a client): it reads the key in another process (LSA), which cannot
+    see an ephemeral one. The key is imported to the user's CNG store
+    (`PKCS12_ALWAYS_CNG_KSP`) and deleted (`NCryptDeleteKey`) when the context is freed. A
+    process killed in between leaves a key file in the user's profile.
+  - **A Windows listener sends its leaf alone**, not the chain in its PKCS#12, unless the
+    intermediates are in the machine's stores. So `roots` are split the way OpenSSL's store
+    reads them: self-signed certificates are anchors, the rest are intermediates offered
+    to the chain build. The `Only` and `SystemAnd` tests give `inter.pem` with the root on
+    Windows.
+  - **No certificate from a client under `require_peer`** is answered with
+    `bad_certificate`; SChannel's client reads `certificate_required` (116) as a malformed
+    message.
+- **Windows 10's path** (`KV_NET_TLS13=0`, Decided 8): every test passes under TLS 1.2,
+  with two differences, both SChannel's client and both in the tests:
+  - SChannel's client has the server's certificate only once its handshake is done, after
+    the server's Finished. A server certificate the client refuses is then an accepted
+    stream at the listener, ended by the client's alert, where TLS 1.3 (and OpenSSL's 1.2)
+    refuses it in the handshake. The client's error is the same.
+  - A server's refusal of the client's certificate comes to SChannel's client as a token it
+    cannot read (`SEC_E_INVALID_TOKEN`). After the client's second flight, when the server
+    asked for a certificate (its CertificateRequest, read from the plaintext flight, since
+    SChannel says nothing when the client has none to send) or the client has one, that
+    is `TlsIdentity`.
+- **Found in `net`, every OS**: `connect_seconds` subtracted the lookup twice, so the
+  handshake's time (the rest) came out negative on a connect whose name took a lookup.
+- **Found in `platform`, Windows**: a socket keeps the first completion port that waits on
+  it, for life (`windows-port-notes.md`, Sockets). The handshake thread's waker took the
+  socket first, and the net thread then could not wait on it: the connect hung. That
+  waker now waits with `select` (`NetWaker::shares_sockets`).
+- **Tests**: `net_tls_tests` 9,148 checks on windows-debug, the fault sweep at every byte
+  in the thread's case and every seventh inline; under `KV_NET_TLS13=0` 8,788 the same way
+  (1,440 at a stride of 97). The backend's name and words by OS; the refusal of a stored identity by a
+  malformed thumbprint (`Invalid`) and an absent one (`NotFound`). **Not tested**: a
+  stored identity used, which would import a key into the user's `MY` store.
+- **First context's cost** (windows-debug): the system's roots 2.8 ms the first time and
+  0.13 ms after (Windows keeps the stores open); the test root alone 9.5 ms (an engine of
+  its own); a listener's identity from PKCS#12 17 ms (the key's import to CNG).
+- **By hand** (W8's Windows half; Git for Windows' OpenSSL 3.5.9 and curl 8.23): our client
+  to `openssl s_server -rev -tls1_3`, answered in reverse; `openssl s_client` to our
+  listener in TLS 1.3 and 1.2, the chain checked to the test root and the line echoed;
+  curl (on SChannel itself, with `--ssl-no-revoke`, since the test root has no CRL) to
+  our listener, handshake done and its request echoed back. `example.com:443` live
+  (`KV_NET_LIVE=1`): TLS 1.3 `TLS_AES_256_GCM_SHA384`, handshake 36 ms; under
+  `KV_NET_TLS13=0` TLS 1.2 `TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256`, 60 ms. **Not done**:
+  Linux's client against Windows' listener and back, which needs two machines, and this
+  one is both.
+- **Verified**: every suite on windows-debug, windows-dev and windows-ship (`ninja -k 0`),
+  `net`, `net_tls`, `http` and `idna` among them now (the Windows root names them). Under
+  the load of every suite at once, `platform_hid`'s "a window's own scale" (a window's size
+  waited for) failed in dev twice and ship once, and `platform`'s io tasks and multicast
+  and `goldberg`'s scripts once each; each passes alone. Not tried on Windows: the
+  sanitizers, `--no-unity`, the ten-minute soaks.
+

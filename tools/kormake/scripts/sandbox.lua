@@ -117,6 +117,9 @@ local toolchain_fields = {
   -- ("lib%s.so"), shared_cxxflags are what it and everything it links compile with besides
   -- the toolchain's own ("-fPIC"), and the `shared` rule links it.
   shared_file = true, shared_cxxflags = true,
+  -- How the linker is told to take one archive whole ("/WHOLEARCHIVE:%s"), for a toolchain
+  -- whose `shared` rule names them each ($whole) rather than all at once.
+  shared_whole_archive = true,
   -- What `kormake run` starts a program written in another language with: by the
   -- extension of a file in the module's own `runtime`, the command that file is given to
   -- ({ py = { "python3" } }; "%{root}" in it is the project's root).

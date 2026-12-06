@@ -1,6 +1,8 @@
 // The executable's directory from GetModuleFileNameW; the preference directory under the
 // roaming application data folder (%APPDATA%/org/app/), the same place SDL puts it. Paths
-// come back with '/' separators, as the engine writes them everywhere else.
+// come back with '/' separators, as the engine writes them everywhere else. When the engine
+// is a DLL some other program loaded (a language's interpreter: docs/design/c-abi.md), the
+// program is the DLL, as on Linux: hello.dll finds hello.assets beside it as hello.exe would.
 #include "../os_paths.h"
 #include "korvid/platform/io.h"
 #include "korvid/core/format.h"
@@ -15,11 +17,15 @@ namespace kv {
 
 namespace {
 
-// The executable's path, '/' separated. GetModuleFileNameW's own limit is the OS's: 32,767
-// UTF-16 units, the longest path Windows has.
+// The program's path, '/' separated: the module this code is in, the DLL the engine was
+// loaded as or the executable. GetModuleFileNameW's own limit is the OS's: 32,767 UTF-16
+// units, the longest path Windows has.
 bool exe_path(PathBuf& out) {
     static wchar_t w[32768];
-    DWORD n = GetModuleFileNameW(nullptr, w, (DWORD)(sizeof w / sizeof w[0]));
+    HMODULE here = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)(void*)&exe_path, &here))
+        here = nullptr;
+    DWORD n = GetModuleFileNameW(here, w, (DWORD)(sizeof w / sizeof w[0]));
     if (n == 0 || n >= sizeof w / sizeof w[0]) return false;
     return narrow(w, out, true);
 }
@@ -40,7 +46,8 @@ bool os_exe_name(PathBuf& out) {
     const char* slash = strrchr(path.c_str(), '/');
     const char* name = slash ? slash + 1 : path.c_str();
     usize len = strlen(name);
-    if (len > 4 && (strcmp(name + len - 4, ".exe") == 0 || strcmp(name + len - 4, ".EXE") == 0)) len -= 4;
+    if (len > 4 && (_stricmp(name + len - 4, ".exe") == 0 || _stricmp(name + len - 4, ".dll") == 0)) len -= 4;
+    if (len > 3 && !strncmp(name, "lib", 3) && _stricmp(name + len, ".dll") == 0) { name += 3; len -= 3; } // libhello.dll, a MinGW habit, is hello too
     if (!len) return false;
     out.set(name, len);
     return true;

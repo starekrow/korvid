@@ -25,6 +25,6 @@ constinit const kv_abi_table k_cm_table = {"math", KV_ABI_VERSION, k_cm_fns, KV_
 
 } // namespace
 
-extern "C" const kv_abi_table* kv_abi_math(void) { return &k_cm_table; }
+extern "C" KV_API const kv_abi_table* kv_abi_math(void) { return &k_cm_table; }
 
 } // namespace kv

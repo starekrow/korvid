@@ -451,6 +451,11 @@ struct NetWaker {
                         // on Windows an I/O completion port and its bookkeeping (both ends the same;
                         // Windows 10: a datagram socket on loopback connected to itself)
     i64 write_end = -1;
+    // Set before open: this waker's thread waits on sockets that another waker's thread
+    // waits on too, before or after (net's handshake thread). On Windows its waits are then
+    // select's, not a port's: a socket is bound to the first port that waits on it for the
+    // rest of its life, and refused by any other (WSAEINVAL). Elsewhere it changes nothing.
+    bool shares_sockets = false;
     bool open(i32* err = nullptr);
     void close();
     bool is_open() const { return read_end >= 0; }
