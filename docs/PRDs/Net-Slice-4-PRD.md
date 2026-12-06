@@ -939,12 +939,8 @@ else there was; 9 was changed at the review.
   up in W10, the row moves.
 - **Where a download's part lives** when the destination's directory is read-only but
   the file is not: beside the path is the only place a rename is one step.
-- **`cli_tests` crashed once, cause unknown.** Signal 11 at linux-dev during milestone
-  5's full run (every suite at once, Dec 5), then 92 clean runs, alone and twelve at a
-  time. `cli` uses files and the queue, no lent stream, so milestone 5 is not the first
-  suspect, but something in it, or under it, is unstable. Not chased: a core from the
-  next crash (`ulimit -c unlimited` before `kormake test`) is what it needs. The same
-  run's `goldberg` watch failures are the known port flake of milestone 3.
+- **`cli_tests` crashed once, cause unknown** (milestone 5). Kept in the
+  [known flakes](../flakes.md), with the others this slice saw.
 
 ## Status
 

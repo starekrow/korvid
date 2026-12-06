@@ -36,6 +36,7 @@ the engine is built the way it is, read the [principles](principles.md).
 | why the engine is built this way | [Principles](principles.md) |
 | why one part is the way it is | [Design records](design/) (dated) and [plans](PRDs/) |
 | to write or fix these docs | [DOCSTYLE.md](../DOCSTYLE.md) |
+| tests known to fail now and then | [Known flakes](flakes.md) |
 
 ## Modules
 
