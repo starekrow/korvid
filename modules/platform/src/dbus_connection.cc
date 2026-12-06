@@ -586,7 +586,8 @@ void take_messages(DbusConnection* c) {
 
 void read_some(DbusConnection* c) {
     for (;;) {
-        c->rbuf.reserve(c->rbuf.len + 65536);
+        // Refused with no room left, nothing could be read again: the connection is lost, said.
+        if (!c->rbuf.reserve((usize)c->rbuf.len + 65536) && c->rbuf.cap == c->rbuf.len) { lose(c, "no memory to read from the bus"); return; }
         Handle got[kNetMaxHandles];
         u32 n = 0;
         i32 k = c->sock.read_with(c->rbuf.data + c->rbuf.len, c->rbuf.cap - c->rbuf.len, got, kNetMaxHandles, &n);
