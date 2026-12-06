@@ -92,6 +92,7 @@ bool anim_sheet_parse(const char* text, usize len, u32 image_w, u32 image_h, All
         AnimClipDesc d;
         usize nl = strlen(cv->key);
         char* name = (char*)alloc_in(alloc, nl + 1);
+        if (!name) { *error = "no memory for the sheet"; return false; }
         memcpy(name, cv->key, nl + 1);
         d.name = name;
         d.loop = AnimLoop::Loop;
@@ -107,6 +108,7 @@ bool anim_sheet_parse(const char* text, usize len, u32 image_w, u32 image_h, All
         const JsonValue* evs = json_get(doc, *cv, "events");
         u32 nev = evs && evs->is_array() ? evs->count() : 0;
         AnimKey* keys = alloc_items<AnimKey>(alloc, frames + nev);
+        if (!keys) { *error = "no memory for the sheet"; return false; }
         for (u32 i = 0; i < frames; ++i) {
             AnimKey& k = keys[i];
             k = AnimKey{};
@@ -124,6 +126,7 @@ bool anim_sheet_parse(const char* text, usize len, u32 image_w, u32 image_h, All
             k.event = name_intern(n->str());
         }
         AnimTrackDesc* tracks = alloc_items<AnimTrackDesc>(alloc, nev ? 2 : 1);
+        if (!tracks) { *error = "no memory for the sheet"; return false; }
         tracks[0] = AnimTrackDesc{};
         tracks[0].channel = AnimChannel::Uv;
         tracks[0].keys = Span<const AnimKey>(keys, frames);

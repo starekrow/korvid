@@ -444,6 +444,11 @@ Handle tilemap_spawn(TickContext& ctx, Handle map, const TilemapPlace& place) {
     in.owner = place.owner;
     in.row_count = rows.len;
     in.rows = (Handle*)alloc_in(s->general, sizeof(Handle) * (rows.len ? rows.len : 1));
+    if (!in.rows) {
+        for (Handle r : rows) destroy_row(e, r);
+        rows.free();
+        return Handle{};
+    }
     if (rows.len) memcpy(in.rows, rows.data, sizeof(Handle) * rows.len);
     rows.free();
     Handle h = s->instances.create(in);

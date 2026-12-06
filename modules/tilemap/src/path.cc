@@ -58,6 +58,7 @@ u32 tilemap_path(const TilemapAsset& m, point2 origin, point2 from, point2 to, c
     i32 fx, fy, tx, ty;
     if (!tilemap_cell_of(m, origin, from, &fx, &fy) || !tilemap_cell_of(m, origin, to, &tx, &ty)) return 0;
     if (!walkable(m, tx, ty, q.box)) return 0;
+    if ((u64)m.width * m.height > 0x0FFFFFFFu) return 0; // past what a search's tables can index
     u32 W = m.width, H = m.height, cells = W * H;
     u32 start = (u32)fy * W + (u32)fx, goal = (u32)ty * W + (u32)tx;
     if (start == goal) { out.push(tilemap_cell_center(m, origin, tx, ty)); return 1; }
@@ -66,6 +67,7 @@ u32 tilemap_path(const TilemapAsset& m, point2 origin, point2 from, point2 to, c
     u32* from_cell = alloc_items<u32>(mem_scratch(), cells);
     u8*  shut = (u8*)alloc_in(mem_scratch(), cells);
     Open* heap = alloc_items<Open>(mem_scratch(), cells * 8 + 8);
+    if (!cost || !from_cell || !shut || !heap) return 0; // no memory for the search: no path found
     for (u32 i = 0; i < cells; ++i) { cost[i] = 0xFFFFFFFFu; from_cell[i] = 0xFFFFFFFFu; }
     memset(shut, 0, cells);
     // Octile distance in tenths: 10 straight, 14 diagonal.
