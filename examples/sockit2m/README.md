@@ -47,6 +47,15 @@ links no SDL. This is what a game gets.
 of its own pumped as fast as it can, sockets stepped every iteration. This is what the
 primitives can do. `--compare` prints both in one table with a mode column.
 
+## Another program's CLI
+
+`--to PORT [--every MS] [--count N] [--line TEXT]` runs none of the above. It is the lines
+scenario's client against another program's CLI on 127.0.0.1: one line at a time, each sent
+once the last was answered and `--every` milliseconds (10 by default; 0, back to back) have
+passed since it went, and it prints one line of round trips (least, p50, p90, p99, most,
+mean). The line is one the CLI refuses, so the program does the least a command can make
+it do. `tools/wake-numbers.sh` runs it against `ticker` while it reads ticker's threads.
+
 ## The scenarios
 
 | scenario | what it measures |

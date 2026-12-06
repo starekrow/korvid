@@ -1,0 +1,218 @@
+#!/bin/sh
+# What a wake costs on this machine: a program asleep in platform_wait, idle and then sent a
+# CLI line every 10 ms, read from the outside. The table docs/design/thread-event-refactor.md
+# was written from, taken again by a script so every Events slice can quote it before and
+# after: the program's threads by name and each one's wakeups (voluntary context switches,
+# from /proc) a second idle and a line under load; the round trip of a line (least, p50, p90,
+# p99), spaced and back to back; and, if strace is here, each thread's syscalls a line by
+# name, with main's zero-time polls counted apart. Markdown on stdout.
+#
+#   tools/wake-numbers.sh [build/<platform>-<config>] [program] [--port N] > numbers.md
+#
+# The build is linux-dev unless named; the program is ticker (--hidden --pacing demand), built
+# if it is not. With no display (neither WAYLAND_DISPLAY nor DISPLAY) ticker cannot open its
+# window, and the same is run against goldberg headless, watching ticker's roots: the wait
+# with no window. The client is sockit2m --to (examples/sockit2m/src/remote.cc).
+#
+# Linux only: /proc is what it reads. Takes about 40 seconds, more under strace.
+set -e
+[ "$(uname -s)" = Linux ] || { echo "wake-numbers: Linux only (it reads /proc)" >&2; exit 2; }
+cd "$(dirname "$0")/.."
+
+build=build/linux-dev
+prog=ticker
+port=47311
+while [ $# -gt 0 ]; do
+  case $1 in
+    build/*) build=$1 ;;
+    --port) port=$2; shift ;;
+    -*) echo "usage: tools/wake-numbers.sh [build/<platform>-<config>] [program] [--port N]" >&2; exit 2 ;;
+    *) prog=$1 ;;
+  esac
+  shift
+done
+config=${build##*-}
+kormake=tools/kormake/bin/linux/kormake
+
+headless=
+if [ -z "${WAYLAND_DISPLAY:-}" ] && [ -z "${DISPLAY:-}" ]; then
+  echo "wake-numbers: no display, so goldberg headless (watching $prog's roots) in place of $prog" >&2
+  headless=$prog
+  prog=goldberg
+fi
+for p in "$prog" sockit2m; do
+  [ -x "$build/bin/$p" ] || "$kormake" "$p" "$config" >&2 || { echo "wake-numbers: could not build $p" >&2; exit 2; }
+done
+client="$build/bin/sockit2m"
+
+tmp=$(mktemp -d)
+pid=
+cleanup() { [ -n "$pid" ] && kill "$pid" 2>/dev/null; rm -rf "$tmp"; }
+trap cleanup EXIT INT TERM
+
+# Starts the program, its CLI on `port` when the first argument is "cli", in the background:
+# $pid is the program's own (under strace, strace's child). The rest of the arguments go before it.
+start() {
+  cli=; [ "$1" = cli ] && { cli="--cli-port $port"; shift; }
+  if [ -n "$headless" ]; then
+    # shellcheck disable=SC2086
+    "$@" "$build/bin/goldberg" $cli watch --roots "$build/goldberg/$headless.roots" --out "$tmp/out" >"$tmp/prog.log" 2>&1 &
+  else
+    # shellcheck disable=SC2086
+    "$@" "$build/bin/$prog" --hidden --pacing demand --run-seconds 120 $cli >"$tmp/prog.log" 2>&1 &
+  fi
+  pid=$!
+  if [ $# -gt 0 ]; then # under a tracer: its child is the program
+    i=0; while [ $i -lt 100 ]; do c=$(pgrep -P "$pid" | head -1); [ -n "$c" ] && break; sleep 0.05; i=$((i + 1)); done
+    tracer=$pid; pid=$c
+  fi
+}
+# The program first, so a tracer sees it go and exits with it.
+stop() {
+  main=$pid
+  kill "$pid" 2>/dev/null || true
+  i=0; while kill -0 "$pid" 2>/dev/null && [ $i -lt 100 ]; do sleep 0.05; i=$((i + 1)); done
+  kill -9 "$pid" 2>/dev/null || true
+  wait "${tracer:-$pid}" 2>/dev/null || true
+  pid=; tracer=
+}
+# Each thread: tid, name, voluntary switches; tab-separated, since names hold spaces.
+snapshot() {
+  for t in /proc/"$pid"/task/*; do
+    v=$(sed -n 's/^voluntary_ctxt_switches:[[:space:]]*//p' "$t/status" 2>/dev/null) || continue
+    [ -n "$v" ] && printf '%s\t%s\t%s\n' "${t##*/}" "$(cat "$t/comm" 2>/dev/null)" "$v"
+  done
+}
+# Waits for the CLI to answer, by one line of the client's.
+wait_cli() {
+  i=0
+  until "$client" --to "$port" --count 1 --every 0 >/dev/null 2>&1; do
+    i=$((i + 1)); [ $i -lt 100 ] || { echo "wake-numbers: $prog's CLI never answered on $port" >&2; cat "$tmp/prog.log" >&2; exit 1; }
+    sleep 0.1
+  done
+}
+# Two snapshots, and how each thread changed between them divided by $3: a row a thread-group.
+# $main is the program's pid, which stop() keeps.
+# The main thread (tid = pid) is "main"; the rest are grouped by name with a trailing number
+# taken off ("job 1" … "job 15" are "job", 15 of them), so twenty threads called "ticker" are
+# one row before they have names. A thread born between the two counts from zero.
+wakeups() {
+  awk -F '\t' -v pid="$main" -v per="$3" -v unit="$4" '
+    FNR == NR { before[$1] = $3; next }
+    {
+      name = $1 == pid ? "main" : $2
+      if ($1 != pid) sub(/[ :_-]?[0-9]+$/, "", name)
+      d = $3 - before[$1]
+      n[name]++; w[name] += d; total += d; threads++
+    }
+    END {
+      printf "| thread | count | wakeups %s |\n|---|---:|---:|\n", unit
+      # main first, then the busiest
+      if ("main" in n) printf "| main | 1 | %.2f |\n", w["main"] / per
+      while (1) {
+        best = ""; for (k in n) if (k != "main" && !(k in shown) && (best == "" || w[k] > w[best])) best = k
+        if (best == "") break
+        shown[best] = 1
+        printf "| %s | %d | %.2f |\n", best, n[best], w[best] / per
+      }
+      printf "| **all** | %d | %.2f |\n", threads, total / per
+    }' "$1" "$2"
+}
+
+case $(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null) in "") power=unknown ;; *) power="governor $(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor)" ;; esac
+echo "## Wake numbers"
+echo
+echo "- Machine: $(sed -n 's/^model name[^:]*: //p' /proc/cpuinfo | head -1) ($(nproc) threads)"
+echo "- OS: $(uname -sr), $( [ -n "$headless" ] && echo "no display" || { [ -n "${WAYLAND_DISPLAY:-}" ] && echo "Wayland" || echo "X11"; } )"
+echo "- Power: $power"
+echo "- Program: $( [ -n "$headless" ] && echo "goldberg headless, watching $headless's roots" || echo "$prog --hidden --pacing demand")"
+echo "- Build: ${build#build/}, at $(git rev-parse --short HEAD 2>/dev/null || echo unknown)$(git diff --quiet 2>/dev/null || echo ', with uncommitted changes')"
+echo "- Date: $(date +%Y-%m-%d)"
+echo
+
+# 1. Idle: from 3 s to 7 s after the start.
+start
+sleep 3; snapshot >"$tmp/a"
+sleep 4; snapshot >"$tmp/b"
+stop
+echo "### Idle"
+echo
+echo "$(wc -l <"$tmp/b" | tr -d ' ') threads. Wakeups a second, over 4 s from 3 s after the start."
+echo
+wakeups "$tmp/a" "$tmp/b" 4 "a second"
+echo
+
+# 2. A line every 10 ms, then back to back.
+lines=300
+start cli
+wait_cli
+sleep 1
+snapshot >"$tmp/a"
+spaced=$("$client" --to "$port" --every 10 --count $lines)
+snapshot >"$tmp/b"
+back=$("$client" --to "$port" --every 0 --count 2000)
+stop
+echo "### A CLI line every 10 ms"
+echo
+echo "$lines lines, each sent 10 ms after the last was sent and once it was answered; then 2,000"
+echo "back to back. The round trip is from the client's write to the answer's newline."
+echo
+echo "| round trip, ms | least | p50 | p90 | p99 | most |"
+echo "|---|---:|---:|---:|---:|---:|"
+echo "$spaced" | awk '{ printf "| every 10 ms | %s | %s | %s | %s | %s |\n", $6, $7, $8, $9, $10 }'
+echo "$back" | awk '{ printf "| back to back | %s | %s | %s | %s | %s |\n", $6, $7, $8, $9, $10 }'
+echo
+echo "Wakeups a line, over the $lines spaced lines (the heartbeat's included):"
+echo
+wakeups "$tmp/a" "$tmp/b" $lines "a line"
+echo
+
+# 3. The syscalls: the spaced run again, under strace.
+if command -v strace >/dev/null 2>&1; then
+  start cli strace -f -ttt -o "$tmp/trace"
+  wait_cli
+  sleep 1
+  snapshot >"$tmp/names"
+  t0=$(date +%s.%N)
+  "$client" --to "$port" --every 10 --count $lines >/dev/null
+  t1=$(date +%s.%N)
+  stop
+  echo "### Syscalls a line"
+  echo
+  echo "The spaced run again under \`strace -f -ttt\`, the calls made between the first line's"
+  echo "send and the last one's answer. A zero-time poll is a \`poll\` with a timeout of 0 or a"
+  echo "\`ppoll\` with a zero \`timespec\`: a look that does not wait."
+  echo
+  awk -v t0="$t0" -v t1="$t1" -v pid="$main" -v per=$lines '
+    FNR == NR { split($0, f, "\t"); name[f[1]] = f[1] == pid ? "main" : f[2]; next }
+    $2 + 0 < t0 + 0 || $2 + 0 > t1 + 0 { next }
+    $3 == "<..." { next }                     # the end of a call already counted
+    {
+      call = $3; sub(/\(.*/, "", call)
+      if (call == "" || call ~ /^[-+]/) next  # signals, exits
+      tid = $1; who = tid in name ? name[tid] : "?"
+      if (who != "main") sub(/[ :_-]?[0-9]+$/, "", who)
+      c[who] += 1; k[who, call] += 1; calls[call] = 1
+      if (who == "main" && (($0 ~ /^[0-9]+ +[0-9.]+ poll\(/ && $0 ~ /, 0\)/) || ($0 ~ / ppoll\(/ && $0 ~ /tv_sec=0, tv_nsec=0}/))) zero++
+    }
+    END {
+      printf "| thread | syscalls a line | the most common |\n|---|---:|---|\n"
+      while (1) {                             # main first, then the busiest
+        who = ""; for (x in c) if (!(x in shown) && (who == "" || x == "main" || (who != "main" && c[x] > c[who]))) who = x
+        if (who == "") break
+        shown[who] = 1
+        top = ""
+        for (i = 0; i < 4; i++) {
+          best = ""; for (cl in calls) if (k[who, cl] > 0 && !((who, cl) in used) && (best == "" || k[who, cl] > k[who, best])) best = cl
+          if (best == "") break
+          used[who, best] = 1
+          top = top (top == "" ? "" : ", ") sprintf("%s %.1f", best, k[who, best] / per)
+        }
+        printf "| %s | %.1f | %s |\n", who, c[who] / per, top
+      }
+      printf "\nMain'"'"'s zero-time polls a line: %.1f\n", zero / per
+    }' "$tmp/names" "$tmp/trace"
+  echo
+else
+  echo "(No strace here: the syscalls a line are not counted.)"
+fi

@@ -1,6 +1,6 @@
 # Events Slice 1 — What needs no dispatcher
 
-Dec 6, 2026 · reviewed Dec 6 (see Decided) · not built
+Dec 6, 2026 · reviewed Dec 6 (see Decided) · milestone 1 of 5 built
 
 ## Goal and exit criteria
 
@@ -266,4 +266,29 @@ Dec 6, 2026, by the owner, at review.
 
 ## Status
 
-Not started.
+**Milestone 1, the measurement (EV1): built.** `tools/wake-numbers.sh` and `sockit2m --to`
+(`examples/sockit2m/src/remote.cc`). The baseline, on `main`'s code (2242775f, which
+changes no code since 783a81e8), linux-dev, Ryzen 7 7840U, Wayland, governor powersave:
+
+| | baseline | the record's |
+|---|---|---|
+| threads | 28 | 28 |
+| main's wakeups a second, idle | 4.0 | about 4 |
+| round trip every 10 ms, p50 / p90 / p99 | 0.56 / 0.77 / 1.25 ms | 0.48 / — / 0.87 ms |
+| round trip back to back, p50 | 0.03 ms | 0.06 ms |
+| wakeups a line, all threads | 6.0: main 1.7, the Wayland reader 1.3, the engine's others 3.0 | about 5: main 1.7, watch 2, Wayland reader 1.3 |
+| main's syscalls a line | 28.7, 15.9 of them zero-time polls | about 37, 22 of them `poll` or `ppoll` with no time |
+
+Near enough to say the record holds in its shape and its order. Where it differs:
+
+- The p99 moves from run to run between 0.9 and 1.5 ms on this machine at powersave;
+  p50 between 0.46 and 0.61. Quote p50 and p90 for a change, p99 only with several runs.
+- The engine's other threads wake 3.0 a line where the record has the watch thread's 2:
+  the job worker the trace saw one a line (Out of scope) is the third. Until milestone 2
+  names them they are one row.
+- Main's syscalls are counted here only between the first line's send and the last one's
+  answer, and a call strace splits across two lines once; the record's 37 was counted by
+  hand over a wider window. The script's count is the one later slices compare against.
+
+Back to back is quicker than the record's (0.03 against 0.06 ms): the client is now the
+engine's own, in C++, where the record's was Python.

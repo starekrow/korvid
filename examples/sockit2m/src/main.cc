@@ -20,6 +20,10 @@
 //   sockit2m [--dir PATH] [--files N] [--size KB] [--inflight N] [--conns N]
 //                    [--chunk KB] [--queue KB] [--seconds S] [--tick-hz N] [--budget KB] [--frame-ms N]
 //                    [--quick] [--keep] [--v6] [--direct | --compare] [--only NAME]
+//   sockit2m --to PORT [--every MS] [--count N] [--line TEXT]
+//
+// --to is the lines scenario's twin against another program's CLI (remote.cc), and runs
+// nothing else: no working set, no engine.
 //
 // The working set goes next to the executable unless --dir says otherwise (/tmp is often
 // a tmpfs, which would measure memory, not a disk). Files are left behind with --keep.
@@ -35,6 +39,7 @@
 // the platform's io_idle unit) in the time each frame has left, so the frame stays at its
 // budget while the disk is kept busy.
 #include "korvid/net_tls/module.h"
+#include "remote.h"
 #include "torture.h"
 #include "korvid/sockit2m/module.h"
 #include "korvid/core/atomic.h"
@@ -471,6 +476,21 @@ void run_direct_mode() {
 } // namespace
 
 int main(int argc, char** argv) {
+    RemoteOptions remote;
+    bool to = false;
+    for (int i = 1; i < argc; ++i) {
+        if (strcmp(argv[i], "--to") == 0 && i + 1 < argc) { remote.port = (u16)atoi(argv[++i]); to = true; }
+        else if (strcmp(argv[i], "--every") == 0 && i + 1 < argc) remote.every_ms = atof(argv[++i]);
+        else if (strcmp(argv[i], "--count") == 0 && i + 1 < argc) remote.count = (u32)atoi(argv[++i]);
+        else if (strcmp(argv[i], "--line") == 0 && i + 1 < argc) remote.line = argv[++i];
+    }
+    if (to) {
+        if (!remote.port || !remote.count) { print_err("usage: %s --to PORT [--every MS] [--count N] [--line TEXT]\n", argv[0]); return 2; }
+        int code = run_remote(remote);
+        names_shutdown();
+        mem_shutdown();
+        return code;
+    }
     pattern_init();
     Options& o = g_opt;
     for (int i = 1; i < argc; ++i) {

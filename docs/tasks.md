@@ -166,6 +166,7 @@ the [module catalog](README.md#modules) has everything.
 - **Record a run and replay it exactly:** [frameloop](../modules/frameloop/README.md#using-it), `--record`, `--replay`
 - **Profile a frame:** [frameloop](../modules/frameloop/README.md#using-it), `--profile`, `--prof-report`, `KV_ZONE`
 - **Catch a long frame:** [frameloop](../modules/frameloop/README.md#using-it), `--hitch-ms`
+- **Measure what a wake costs (threads, wakeups, a CLI line's round trip and syscalls):** [Threads and events](design/thread-event-refactor.md#measured-one-socket-event), `tools/wake-numbers.sh`
 - **See where memory went, or cap a module's:** [core](../modules/core/README.md#how-it-works), `mem_report`, `HeapDesc`
 - **Write tests for a module:** [core](../modules/core/README.md#quick-reference), `KV_CHECK`, `kormake test`
 
