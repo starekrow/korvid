@@ -68,14 +68,32 @@ struct Replay {
     u64         hashes_checked = 0;
     // Recording: the hash of a hash tick, taken where a replay compares it (before the sample).
     u64         hash = 0, hash_tick = ~0ull;
+    // Recording, when the heap refused to grow it: it ends at the last whole record, and
+    // what came after is not written. record_at and record_tick are where that is.
+    bool        cut = false;
+    usize       record_at = 0;
+    u64         record_tick = 0;
 };
 Replay g_rep;
 
-void put(const void* p, usize n) {
-    if (g_rep.len + n > g_rep.cap) {
+// Room kept past every record for an end record: a cut recording still ends.
+constexpr usize kEndRoom = 16;
+
+void put(const void* p, usize n, bool end = false) {
+    if (g_rep.cut && !end) return;
+    if (g_rep.len + n + (end ? 0 : kEndRoom) > g_rep.cap) {
         usize cap = g_rep.cap ? g_rep.cap * 2 : 64 * 1024;
-        while (cap < g_rep.len + n) cap *= 2;
+        while (cap < g_rep.len + n + kEndRoom) cap *= 2;
         u8* grown = (u8*)alloc_in(mem_general(), cap, 8);
+        if (!grown) {
+            if (end) return; // nothing was recorded yet: the file ends where its records do
+            KV_ERROR("frameloop", "record: no memory for more than %llu bytes; the recording ends at tick %llu",
+                     (unsigned long long)g_rep.len, (unsigned long long)g_rep.record_tick);
+            g_rep.len = g_rep.record_at;
+            g_rep.last_tick = g_rep.record_tick;
+            g_rep.cut = true;
+            return;
+        }
         if (g_rep.len) memcpy(grown, g_rep.data, g_rep.len);
         free_in(mem_general(), g_rep.data, g_rep.cap);
         g_rep.data = grown;
@@ -86,15 +104,19 @@ void put(const void* p, usize n) {
 }
 
 void put_record(u64 tick, u8 type) {
+    bool end = type == kRecEnd;
+    if (g_rep.cut && !end) return;
+    g_rep.record_at = g_rep.len;
+    g_rep.record_tick = g_rep.last_tick;
     u64 d = tick - g_rep.last_tick;
     g_rep.last_tick = tick;
     do {
         u8 b = (u8)(d & 0x7f);
         d >>= 7;
         if (d) b |= 0x80;
-        put(&b, 1);
+        put(&b, 1, end);
     } while (d);
-    put(&type, 1);
+    put(&type, 1, end);
 }
 
 bool get(void* p, usize n) {
@@ -307,6 +329,7 @@ void replay_on_sim_reset(TickContext&, Span<const SimReset>) {
     if (!g_rep.recording) return;
     g_rep.len = 0;
     g_rep.last_tick = 0;
+    g_rep.cut = false;
     for (ActionValue& v : g_rep.last) v = ActionValue{};
     memset(g_rep.value_count, 0, sizeof g_rep.value_count);
 }
