@@ -1,14 +1,3 @@
-- **Verified** on windows-debug, windows-dev and windows-ship, with the port: `net_tests`
-  395 checks, `cli_tests` 126, all passing (`idna_tests` 81, `idna_small_tests` 26 and
-  `idna_full_tests` 38 passed before it and are not touched by it); `platform_tests` all
-  but 3 of 4,368, the three being `io tree, a watched archive` (engine slice 16:
-  `io_rename` onto a mounted zip is refused on Windows), not this work's. `net_tests` and
-  `platform_tests` six more times each in dev. `--no-unity` builds of `platform` and
-  `net` in dev. sockit2m built in all three; `--quick --compare` in dev: every scenario,
-  0 errors, nothing live at exit. The same again with `KV_NET_WAIT=select`, Windows 10's
-  wait: the three suites in all three configurations with the same results, `net_tests`
-  four more times in dev, sockit2m `--quick --compare` in dev. `net wait many` gained the port's cases: a socket named
-  a hundred times in one wait, and a socket closed unread whose number the next may get.
 # Net Slice 2 — The net thread, on the I/O queue
 
 Dec 3, 2026 · reviewed Dec 3 (see Decided) · milestones 1 to 6 built on Linux; milestone 7 back to review (Decided 8's numbers)
@@ -1013,13 +1002,20 @@ is in `docs/design/windows-port-notes.md` ("Sockets").
   nothing on `::1` 0.6 s (there `::1` has not answered when 127.0.0.1 is started, a
   quarter second in). `test_source_path` takes either separator: cl names an included
   header with backslashes, and the idna suites could not find their data files.
-- **Verified** on windows-debug, windows-dev and windows-ship: `net_tests` 395 checks,
-  `cli_tests` 126, `idna_tests` 81, `idna_small_tests` 26, `idna_full_tests` 38, all
-  passing; `platform_tests` all but 3 of 4,323, the three being `io tree, a watched
-  archive` (engine slice 16: `io_rename` onto a mounted zip is refused on Windows), not
-  this work's. `net_tests` six times in a row and `platform_tests` seven. `--no-unity`
-  builds of `platform` and `net` in dev. sockit2m built in all three; `--quick --compare`
-  in dev: every scenario, 0 errors, nothing live at exit.
+- **Verified** on windows-debug, windows-dev and windows-ship, with the port: `net_tests`
+  395 checks, `cli_tests` 126, `platform_tests` 4,368 (4,354 in ship), all passing
+  (`idna_tests` 81, `idna_small_tests` 26 and `idna_full_tests` 38 passed before the
+  port and are not touched by it). `net_tests` and `platform_tests` six more times each
+  in dev. `--no-unity` builds of `platform` and `net` in dev. sockit2m built in all
+  three; `--quick --compare` in dev: every scenario, 0 errors, nothing live at exit. The
+  same again with `KV_NET_WAIT=select`, Windows 10's wait: the three suites in all three
+  configurations with the same results, `net_tests` four more times in dev, sockit2m
+  `--quick --compare` in dev. `net wait many` gained the port's cases: a socket named a
+  hundred times in one wait, and a socket closed unread whose number the next may get.
+- **`io tree, a watched archive`** (engine slice 16) failed 3 checks on Windows through
+  all of the above, and was not this work's: `MoveFileEx` will not replace a file that
+  is open, and a mounted archive is. `io_rename` now asks by handle with POSIX semantics
+  when it is refused (`docs/design/windows-port-notes.md`), and the suite passes whole.
 - **By hand**: `KV_NET_LIVE=1 net_tests`: `example.com` through Windows' resolver, 4
   addresses in 0.031 s, the first IPv6, and a connect to it on port 80 over IPv6 in
   0.030 s.
