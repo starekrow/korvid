@@ -6,6 +6,7 @@
 #include "korvid/platform_hid/host_window.h"
 #include "korvid/platform/module.h"
 #include "korvid/core/engine.h"
+#include "korvid/core/log.h"
 #include "korvid/core/test.h"
 #include "korvid/core/time.h"
 
@@ -137,7 +138,8 @@ void test_window_scale(kv::TestCtx& c) {
     if (menu) platform_close_window(e, menu);
     // Back to 1, while it is up: half the size, the same logical size.
     KV_CHECK(c, w->set_scale(1) && !w->set_scale(0) && !w->set_scale(9));
-    pump(20);
+    for (f64 until = time_now() + 5.0; !near((f32)w->width(), 275 * k) && time_now() < until;) pump(1); // the OS's resize, waited for
+    pump(10);
     KV_CHECK(c, w->scale() == 1 && near((f32)w->width(), 275 * k) && near((f32)w->width() / w->pixel_scale(), 275));
     // Bounds given once (KR71): a least alone, then held to one size, through 1, 2, 3 and 1.
     // At each the window is its size at that scale, stays it, and is held to it.
@@ -150,8 +152,12 @@ void test_window_scale(kv::TestCtx& c) {
         const u32 steps[] = {2, 1, 2, 3, 1};
         for (u32 n : steps) {
             KV_CHECK(c, w->set_scale(n));
-            shown(20);
+            // Its size at n once the OS has resized it: waited for, not a count of frames,
+            // which a loaded machine (every suite at once) outlasts. Then held for 60 more.
+            f64 until = time_now() + 5.0;
+            do shown(1); while (!sized(n) && time_now() < until);
             bool then = sized(n);
+            if (!then) KV_ERROR("test", "a window's own scale: at %u, %ux%u px after 5 s, wanted %gx%g", n, w->width(), w->height(), 275 * k * (f32)n, 116 * k * (f32)n);
             shown(60);
             KV_CHECK(c, then && sized(n));
             KV_CHECK(c, w->bounds_[0] == bw * n && w->bounds_[1] == bh * n && w->bounds_[2] == (pass ? bw * n : 0) && w->bounds_settle_by_ == 0.0);

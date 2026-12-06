@@ -260,8 +260,11 @@ void limits(TestCtx& c, NetBackend backend, const char* name) {
         }
         pump_for(e, 0.15);
         KV_CHECK(c, connects(e) - before == 2);
+        // The peer serves its connections one at a time, in the order they came, so the order
+        // they finish in is the order they connected in. Time enough for four in turn on a
+        // machine running every suite at once.
         f64 at[4] = {};
-        f64 end = time_now() + 5.0;
+        f64 t0 = time_now(), end = t0 + 15.0;
         u32 left = 4;
         while (left && time_now() < end) {
             e.q.pump();
@@ -278,6 +281,9 @@ void limits(TestCtx& c, NetBackend backend, const char* name) {
             time_sleep(0.0002);
         }
         KV_CHECK(c, !left && at[3] < at[2]); // High before Low, though asked after it
+        if (left || at[3] >= at[2])
+            KV_ERROR("test", "%s: two a host: %u of 4 left; done at %.3f, %.3f, %.3f (Low), %.3f (High) s (0: not done)", name, left,
+                     at[0] ? at[0] - t0 : 0.0, at[1] ? at[1] - t0 : 0.0, at[2] ? at[2] - t0 : 0.0, at[3] ? at[3] - t0 : 0.0);
         KV_CHECK(c, connects(e) - before == 4);
         KV_CHECK(c, peer_done(e, p, 3.0) && p.finish(1.0));
     }

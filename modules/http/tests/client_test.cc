@@ -291,9 +291,10 @@ void times(Env& e) {
 void cancels(Env& e) {
     TestCtx& c = e.c;
     // At each stage: in the inbox, connecting (a silent address), waiting for the response,
-    // in the body. Each completes Cancelled, once.
+    // in the body. Each completes Cancelled, once. The peer holds until the cancel ends the
+    // connection: long enough that a loaded machine's slow setup is not its close first.
     for (u32 stage = 0; stage < 4; ++stage) {
-        NetPeerStep steps[] = {peer_expect_head("GET / HTTP/1.1"), peer_send(stage == 3 ? "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nhalf" : ""), peer_hold(1.0), peer_close()};
+        NetPeerStep steps[] = {peer_expect_head("GET / HTTP/1.1"), peer_send(stage == 3 ? "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nhalf" : ""), peer_hold(10.0), peer_close()};
         NetPeer p;
         KV_CHECK(c, p.start(steps, 4));
         char url[64];

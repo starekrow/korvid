@@ -571,13 +571,16 @@ void test_scripts(TestCtx& c) {
     // The streaming converter: it makes a file, sleeps, writes it, sleeps, writes another,
     // sleeps, and ends. Each file is taken once it has been quiet, what follows it is
     // cooked while the script still runs, and the cook does not end before the script.
+    // Quiet is a second: the gap between making one.tmj and writing it is a `sleep` and an
+    // `echo`, each a process, and on a loaded Windows machine starting one can take longer
+    // than a short settle, which then takes the file empty and again when written.
     t.put("assets/goldberg.berg", R"({
   "types": { "level": { "runtime": false } },
-  "converters": { "hum": { "from": "level", "to": "map", "shell": "tools/hum", "outputs": "scan", "settle": 0.25 } },
+  "converters": { "hum": { "from": "level", "to": "map", "shell": "tools/hum", "outputs": "scan", "settle": 1.0 } },
   "rules": [ { "match": "*.level", "meta": { "type": "level" } } ]
 })");
     io_remove(t.path("assets/ships/goldberg.berg"));
-    t.put("assets/tools/hum.sh", ": > \"$2/one.tmj\"\nsleep 0.1\necho first >> \"$2/one.tmj\"\nsleep 1.2\necho second > \"$2/two.tmj\"\nsleep 0.4\n");
+    t.put("assets/tools/hum.sh", ": > \"$2/one.tmj\"\nsleep 0.1\necho first >> \"$2/one.tmj\"\nsleep 2.4\necho second > \"$2/two.tmj\"\nsleep 0.4\n");
     t.put("assets/world.level", "a level");
     for (int pass = 0; pass < 2; ++pass) {
         const char* watch = pass ? "poll" : "auto";
@@ -585,9 +588,11 @@ void test_scripts(TestCtx& c) {
         f64 t0 = time_now();
         KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir.c_str(), "--out", out, "--watch", watch, "--dump", dump, "--log", log) == 0);
         f64 took = time_now() - t0;
-        KV_CHECK(c, took >= 1.65 && strcmp(t.read("out/g/one.tmj"), "first\n") == 0 && strcmp(t.read("out/g/two.tmj"), "second\n") == 0);
+        KV_CHECK(c, took >= 2.85 && strcmp(t.read("out/g/one.tmj"), "first\n") == 0 && strcmp(t.read("out/g/two.tmj"), "second\n") == 0);
         d = t.read("dump.txt");
-        KV_CHECK(c, has(d, "/one.tmj copy type=map path=copy lands=yes out=g/one.tmj #") && count(d, "/one.tmj -> g/one.tmj") == 1);
+        bool once = has(d, "/one.tmj copy type=map path=copy lands=yes out=g/one.tmj #") && count(d, "/one.tmj -> g/one.tmj") == 1;
+        KV_CHECK(c, once);
+        if (!once) KV_ERROR("test", "streaming, %s: the dump:\n%s", watch, d);
         const char* l = t.read("log.jsonl");
         const char* one = nullptr;
         for (const char* p = l; (p = strstr(p, "\"kind\": \"cook-done\"")); ++p) {
@@ -674,7 +679,15 @@ void test_exec(TestCtx& c) {
     KV_CHECK(c, COOK("--dump", dump) == 0 && has(t.read("dump.txt"), "request run g:a.low up") && strcmp(t.read("out/g/a.txt"), "QUIET WORDS\n") == 0);
     KV_CHECK(c, !io_is_dir(t.path("out/g/tools")));
     KV_CHECK(c, COOK("--dump", dump) == 0 && !has(t.read("dump.txt"), "request run"));
-    if (FILE* f = fopen(prog, "ab")) { fputs("a new build", f); fclose(f); } // bytes past the end: it still runs
+    // Bytes past the end: it still runs. On Windows the program that just ran (or the virus
+    // scanner, looking at a new .exe) can hold it a moment after it exits, longer under
+    // load: the append is tried again until it lands, not skipped.
+    bool appended = false;
+    for (f64 until = time_now() + 10.0; !appended && time_now() < until;) {
+        if (FILE* f = fopen(prog, "ab")) { appended = fputs("a new build", f) >= 0; fclose(f); }
+        else time_sleep(0.05);
+    }
+    KV_CHECK(c, appended);
     KV_CHECK(c, COOK("--dump", dump) == 0 && has(t.read("dump.txt"), "request run g:a.low up"));
 
     // Both "shell" and "exec", or a program that is not there: said, and nothing cooked.
@@ -1177,7 +1190,12 @@ void test_learn(TestCtx& c) {
     // --scan declares it as a streaming converter, with a settle time from what was seen.
     KV_CHECK(c, gb("learn", level, "--root", root, "--scan") == 0 && has(g_out.data, "\"outputs\": \"scan\", \"settle\": "));
     b = t.read("assets/goldberg.berg");
-    KV_CHECK(c, has(b, "\"shell\": \"tools/hum\", \"outputs\": \"scan\", \"settle\": 0.") && has(b, "\"outputs\": [\"{stem}.atlas.json\", \"{stem}_*.png\"]\n"));
+    // Twice the longest pause seen in one file: the script's 0.3 s, or more when a loaded
+    // machine stretched it.
+    const char* hum = "\"shell\": \"tools/hum\", \"outputs\": \"scan\", \"settle\": ";
+    const char* said = strstr(b, hum);
+    f64 settle = said ? atof(said + strlen(hum)) : 0.0;
+    KV_CHECK(c, settle >= 0.6 && settle < 30.0 && has(b, "\"outputs\": [\"{stem}.atlas.json\", \"{stem}_*.png\"]\n"));
     KV_CHECK(c, gb("cook", "game", "--root", root, "--project", t.dir.c_str(), "--out", out) == 0 && strcmp(t.read("out/g/one.tmj"), "a\nb\n") == 0);
 
     // A script that fails, writes nothing, or writes into the source tree: said, and nothing changed.

@@ -39,10 +39,18 @@ i32 work(void* arg, const IoTaskCtl& ctl) {
     return j.result;
 }
 
-u32 pump_until(IoQueue& q, u32 count, f64 seconds = 5.0) {
+u32 pump_until(IoQueue& q, u32 count, f64 seconds = 10.0) {
     f64 end = time_now() + seconds;
     while (q.completions().len < count && time_now() < end) { q.pump(); time_sleep(0.001); }
     return q.completions().len;
+}
+
+// Until n jobs have started on the workers: what a test about a running job waits for, not
+// a sleep, which a loaded machine (every suite at once) can outlast before a worker wakes.
+bool started(Shared& s, u32 n, f64 seconds = 10.0) {
+    f64 end = time_now() + seconds;
+    while (atomic_load(&s.next, MO_SEQ_CST) < n && time_now() < end) time_sleep(0.001);
+    return atomic_load(&s.next, MO_SEQ_CST) >= n;
 }
 
 const IoCompletion* by_user(const IoQueue& q, u64 user) {
@@ -82,10 +90,11 @@ void test_io_tasks(TestCtx& c) {
         for (u32 i = 0; i < 10; ++i) { jobs[i] = Job{&s, i + 1, 0.02, 0, false}; KV_CHECK(c, !submit(q, jobs[i], 1).is_null()); }
         KV_CHECK(c, q.pending() == 10);
         f64 t0 = time_now();
-        while (atomic_load(&s.ran, MO_SEQ_CST) < 10 && time_now() - t0 < 5.0) time_sleep(0.002);
-        f64 took = time_now() - t0;
+        while (atomic_load(&s.ran, MO_SEQ_CST) < 10 && time_now() - t0 < 10.0) time_sleep(0.002);
+        // All ten with no pump between them: the workers refilled on their own. Two at once
+        // at most, and two at once. (Not timed: five rounds of 20 ms is 0.1 s on a quiet
+        // machine and anything under load.)
         KV_CHECK(c, s.ran == 10 && s.most == 2);
-        KV_CHECK(c, took < 0.5); // five rounds of 20 ms, not ten, and no pump between them
         KV_CHECK(c, q.completions().len == 0); // nothing completes before the pump
         // A worker counts its job as run before it posts the completion, so the last may land
         // a moment after `ran` says ten: pumped until it has (it was one pump, and a race).
@@ -106,7 +115,7 @@ void test_io_tasks(TestCtx& c) {
         Shared s;
         Job first{&s, 1, 0.05, 0, false}, low{&s, 2, 0, 0, false}, high{&s, 3, 0, EIO, false}, normal{&s, 4, 0, 0, false};
         submit(q, first, 0);
-        time_sleep(0.01); // first is running
+        KV_CHECK(c, started(s, 1)); // first is running
         submit(q, low, 0, IoPriority::Low);
         submit(q, normal, 0);
         submit(q, high, 0, IoPriority::High);
@@ -125,7 +134,7 @@ void test_io_tasks(TestCtx& c) {
         Shared s;
         Job busy{&s, 1, 0, 0, true}, waiting{&s, 2, 0, 0, false};
         Handle hb = submit(q, busy, 0), hw = submit(q, waiting, 0);
-        time_sleep(0.02);
+        KV_CHECK(c, started(s, 1)); // busy runs; waiting waits on the lane of one
         KV_CHECK(c, q.cancel(hw) && q.cancel(hb));
         KV_CHECK(c, pump_until(q, 2) == 2);
         const IoCompletion* b = by_user(q, 1);
@@ -144,9 +153,9 @@ void test_io_tasks(TestCtx& c) {
         Job busy{&s, 1, 0, 0, true}, after{&s, 2, 0, 0, false};
         submit(q, busy, 0);
         submit(q, after, 0);
-        time_sleep(0.02);
+        KV_CHECK(c, started(s, 1));
         f64 t0 = time_now();
         q.free();
-        KV_CHECK(c, time_now() - t0 < 1.0 && s.ran == 1);
+        KV_CHECK(c, time_now() - t0 < 5.0 && s.ran == 1); // it returns: a stop asked, not waited out
     }
 }

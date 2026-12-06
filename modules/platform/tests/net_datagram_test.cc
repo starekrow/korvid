@@ -8,6 +8,7 @@
 #include "korvid/platform/process.h"
 #include "korvid/core/engine.h"
 #include "korvid/core/format.h"
+#include "korvid/core/log.h"
 #include "korvid/core/os_error.h"
 #include "korvid/core/test.h"
 #include "korvid/core/time.h"
@@ -115,6 +116,26 @@ void exchange(TestCtx& c, NetFamily f) {
     b.close();
 }
 
+// A send the OS takes. "Not now" (a full buffer, counted in `dropped`) and a late refusal
+// (`refused`) are what a datagram socket answers under load, every suite at once: tried
+// again for a while, as a game would send its next. Any other error is a failure at once,
+// and a send not taken in the end says why.
+bool send_taken(NetDatagram& s, const NetAddr& to, const char* text) {
+    u32 n = (u32)strlen(text);
+    f64 end = time_now() + 5.0;
+    for (;;) {
+        u64 dropped = s.dropped, refused = s.refused;
+        if (s.send_to(to, text, n)) return true;
+        bool again = s.dropped != dropped || s.refused != refused;
+        if (!again || time_now() >= end) {
+            KV_ERROR("test", "send of \"%s\" not taken: %s (%llu dropped, %llu refused)", text, again ? "still not now" : os_error_name(s.error),
+                     (unsigned long long)s.dropped, (unsigned long long)s.refused);
+            return false;
+        }
+        time_sleep(0.005);
+    }
+}
+
 void multicast(TestCtx& c, NetFamily f, u32 lo) {
     // A group joined on loopback's interface hears its sender, with no network at all.
     NetAddr group;
@@ -128,16 +149,16 @@ void multicast(TestCtx& c, NetFamily f, u32 lo) {
     NetAddr from;
     // Not joined: a datagram to the group is not this socket's.
     KV_CHECK(c, says.set_multicast(1, true, lo));
-    KV_CHECK(c, says.send_to(group, "early", 5));
+    KV_CHECK(c, send_taken(says, group, "early"));
     KV_CHECK(c, !hears.recv_from(buf, sizeof buf, &n, &from, 0.05));
     KV_CHECK(c, hears.join(group, lo));
-    KV_CHECK(c, says.send_to(group, "found me", 8));
+    KV_CHECK(c, send_taken(says, group, "found me"));
     KV_CHECK(c, hears.recv_from(buf, sizeof buf, &n, &from, 2.0) && n == 8 && !memcmp(buf, "found me", 8));
     KV_CHECK(c, from.family == f && from.port == says.port); // who to answer
     // (Loop-back off is not tested here: on loopback's own interface what is sent comes
     // back whatever the option says. Checked by hand on a real one, net slice 1's Status.)
     // Left: nothing more arrives.
-    KV_CHECK(c, hears.leave(group, lo) && says.send_to(group, "gone", 4));
+    KV_CHECK(c, hears.leave(group, lo) && send_taken(says, group, "gone"));
     KV_CHECK(c, !hears.recv_from(buf, sizeof buf, &n, &from, 0.05));
     KV_CHECK(c, !hears.leave(group, lo)); // not a member: the OS says so
 }
