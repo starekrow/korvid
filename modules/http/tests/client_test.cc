@@ -60,7 +60,7 @@ Ran run_one(Env& e, HttpRequest r, const NetPeerStep* steps, u32 n, f64 seconds 
     r.url = url;
     Handle h = http_request(e.q, r);
     out.came = !h.is_null() && wait_for(e.q, h, &out.c, seconds);
-    out.peer_ok = p.finish(2.0);
+    out.peer_ok = p.finish(2.0, e.q);
     format(out.why, sizeof out.why, "%s", p.why);
     format(out.head, sizeof out.head, "%s", p.head);
     return out;
@@ -256,7 +256,7 @@ void times(Env& e) {
         {"total", peer_send("HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nhalf"), &HttpTimes::total, HttpStage::Body},
     };
     for (const Slow& s : slow) {
-        NetPeerStep steps[] = {peer_expect_head("GET / HTTP/1.1"), s.send, peer_wait(1.5), peer_close()};
+        NetPeerStep steps[] = {peer_expect_head("GET / HTTP/1.1"), s.send, peer_hold(1.5), peer_close()}; // done when the client gives up
         HttpRequest r;
         r.times.*s.field = 0.25;
         f64 t0 = time_now();
@@ -293,7 +293,7 @@ void cancels(Env& e) {
     // At each stage: in the inbox, connecting (a silent address), waiting for the response,
     // in the body. Each completes Cancelled, once.
     for (u32 stage = 0; stage < 4; ++stage) {
-        NetPeerStep steps[] = {peer_expect_head("GET / HTTP/1.1"), peer_send(stage == 3 ? "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nhalf" : ""), peer_wait(1.0), peer_close()};
+        NetPeerStep steps[] = {peer_expect_head("GET / HTTP/1.1"), peer_send(stage == 3 ? "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nhalf" : ""), peer_hold(1.0), peer_close()};
         NetPeer p;
         KV_CHECK(c, p.start(steps, 4));
         char url[64];
@@ -313,11 +313,12 @@ void cancels(Env& e) {
         for (int i = 0; i < 20; ++i) { e.q.pump(); time_sleep(0.001); }
         KV_CHECK(c, e.q.pending(&owner) == 0 && !e.q.take(h, &done));
         net_set_seams(e.q, NetSeams{});
-        p.finish(2.0);
+        if (stage < 2) p.abandon(); // never connected to: nothing to wait for
+        else p.finish(2.0);
     }
     // A drain: three requests at three stages, gone, nothing left on the list.
     {
-        NetPeerStep steps[] = {peer_expect_head("GET / HTTP/1.1"), peer_wait(1.0), peer_close()};
+        NetPeerStep steps[] = {peer_expect_head("GET / HTTP/1.1"), peer_hold(1.0), peer_close()};
         NetPeer p;
         KV_CHECK(c, p.start(steps, 3, NetPeerFaults{}, 1));
         char url[64];
@@ -329,7 +330,7 @@ void cancels(Env& e) {
         http_get(e.q, url, &owner);
         e.q.drain(&owner);
         KV_CHECK(c, e.q.pending(&owner) == 0);
-        p.finish(2.0);
+        p.finish(2.0, e.q);
     }
 }
 
@@ -437,7 +438,7 @@ void run(TestCtx& c, NetBackend backend, const char* name) {
     https(e);
     // A request out at detach: completed Cancelled by the provider's removal.
     {
-        NetPeerStep steps[] = {peer_expect_head("GET / HTTP/1.1"), peer_wait(1.0)};
+        NetPeerStep steps[] = {peer_expect_head("GET / HTTP/1.1"), peer_hold(1.0)};
         NetPeer p;
         KV_CHECK(c, p.start(steps, 2));
         char url[64];
@@ -447,7 +448,7 @@ void run(TestCtx& c, NetBackend backend, const char* name) {
         http_detach(e.q);
         IoCompletion done;
         KV_CHECK(c, e.q.take(h, &done) && done.status == IoStatus::Cancelled);
-        p.finish(2.0);
+        p.finish(2.0, e.q);
     }
     net_detach(e.q);
     e.q.free();

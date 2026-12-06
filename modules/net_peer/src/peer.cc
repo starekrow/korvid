@@ -9,6 +9,7 @@
 #include "korvid/core/memory.h"
 #include "korvid/core/os_error.h"
 #include "korvid/core/time.h"
+#include "korvid/platform/io.h"
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
@@ -322,6 +323,14 @@ struct Run {
             while (time_now() < end && !stopping()) time_sleep(kSlice);
             return true;
         }
+        case NetPeerOp::Hold: {
+            f64 end = time_now() + st.seconds;
+            while (time_now() < end && !stopping()) {
+                if (read(buf, sizeof buf) < 0) return true; // the far end's end, or its failure: what was held for
+                if (past_cut()) return true;
+            }
+            return true;
+        }
         case NetPeerOp::Shut:
             if (!s.shut_write(5.0)) return fail("shut_write failed (%s)", os_error_text(s.error));
             return true;
@@ -400,6 +409,7 @@ NetPeerStep peer_source(u32 size, u64 offset, u32 piece) {
 NetPeerStep peer_sink(u32 expected) { return make(NetPeerOp::Sink, nullptr, expected); }
 NetPeerStep peer_echo(u32 most) { return make(NetPeerOp::Echo, nullptr, most); }
 NetPeerStep peer_wait(f64 seconds) { NetPeerStep st = make(NetPeerOp::Wait); st.seconds = seconds; return st; }
+NetPeerStep peer_hold(f64 most) { NetPeerStep st = make(NetPeerOp::Hold); st.seconds = most; return st; }
 NetPeerStep peer_shut() { return make(NetPeerOp::Shut); }
 NetPeerStep peer_close() { return make(NetPeerOp::Close); }
 NetPeerStep peer_reset() { return make(NetPeerOp::Reset); }
@@ -446,6 +456,21 @@ bool NetPeer::finish(f64 seconds) {
     listener.close();
     if (late && !why[0]) format(why, sizeof why, "the script had not ended after %.1f s", seconds);
     return ok && !late;
+}
+
+bool NetPeer::finish(f64 seconds, IoQueue& q) {
+    if (!running) return false;
+    f64 end = time_now() + seconds;
+    while (!atomic_load(&done, MO_ACQUIRE) && time_now() < end) { q.pump(); time_sleep(0.0005); }
+    return finish(end - time_now() > 0.0 ? end - time_now() : 0.0);
+}
+
+void NetPeer::abandon() {
+    if (!running) return;
+    atomic_store(&stop, 1u, MO_RELAXED);
+    os_thread_join(&thread);
+    running = false;
+    listener.close();
 }
 
 bool net_peer_every_split(NetPeerStep* steps, u32 count, u32 at, const char* bytes,

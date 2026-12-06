@@ -226,7 +226,7 @@ void resend(Env& e) {
         else KV_CHECK(c, b.failed && b.c.error == Err::HttpTruncated && b.f.stage == HttpStage::Head);
         if (k.again ? !b.done : !b.failed) say(e, k.method, b);
         http_pool_close(e.q);
-        p.finish(2.0); // the second connection's second head never comes when resent
+        p.abandon(); // the second connection's second head never comes when resent
         a.c.bytes.free();
         b.c.bytes.free();
     }

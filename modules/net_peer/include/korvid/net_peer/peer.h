@@ -19,6 +19,8 @@
 
 namespace kv {
 
+struct IoQueue;
+
 enum class NetPeerOp : u8 {
     Expect,   // read exactly `size` bytes and compare them with `data`
     Send,     // send `size` bytes of `data` in pieces of `piece` (0: whole), `seconds` apart; or with `split`, two pieces cut there
@@ -38,6 +40,10 @@ enum class NetPeerOp : u8 {
     // An HTTP request's body: `size` bytes, equal to `data` (or the pattern from `offset`
     // when `data` is null); with `piece` 1, chunked, its chunks' data equal to the same.
     ExpectBody,
+    // The connection held until the far end ends it (or fails), `seconds` at most, what
+    // arrives read and dropped: a peer that waits on a client that gives up (a time limit,
+    // a cancel) is done when the client is, not when a Wait would be.
+    Hold,
 };
 
 struct NetPeerStep {
@@ -57,6 +63,7 @@ NetPeerStep peer_source(u32 size, u64 offset = 0, u32 piece = 0);
 NetPeerStep peer_sink(u32 expected = 0);
 NetPeerStep peer_echo(u32 most = 0);
 NetPeerStep peer_wait(f64 seconds);
+NetPeerStep peer_hold(f64 most);
 NetPeerStep peer_shut();
 NetPeerStep peer_close();
 NetPeerStep peer_reset();
@@ -107,6 +114,12 @@ struct NetPeer {
     // Waits for the script to end (`seconds` at most: then it is stopped), and says
     // whether every step went as written. `why` says what did not.
     bool finish(f64 seconds);
+    // The same, the queue pumped while it waits: where the client's connection moves only
+    // when its queue is pumped (an Inline queue), its end reaches the script only so.
+    bool finish(f64 seconds, IoQueue& q);
+    // Ends the script where it is, at once, for a test that has what it needs from it (a
+    // script whose last steps never come, by design). Nothing is said of how it went.
+    void abandon();
 };
 
 // Runs `run(user, steps, count)` once for each place `bytes` can be cut in two (a Send of

@@ -485,7 +485,7 @@ void bodies(Env& e) {
         done.bytes.free();
     }
     {
-        NetPeerStep steps[] = {peer_expect_head("PUT / HTTP/1.1\nContent-Length: 10"), peer_wait(1.0), peer_close()};
+        NetPeerStep steps[] = {peer_expect_head("PUT / HTTP/1.1\nContent-Length: 10"), peer_hold(1.0), peer_close()};
         NetPeer p;
         KV_CHECK(c, p.start(steps, 3));
         char url[64];
@@ -501,7 +501,7 @@ void bodies(Env& e) {
         KV_CHECK(c, wait_for(e.q, h, &done) && done.status == IoStatus::Failed && http_failure(done, &f) && f.stage == HttpStage::Send);
         KV_CHECK(c, !http_send(e.q, h, "x", 1));
         done.bytes.free();
-        p.finish(2.0);
+        p.finish(2.0, e.q);
     }
     // A chunked body to an HTTP/1.0 peer is refused at the call.
     {
@@ -607,7 +607,7 @@ void bodies(Env& e) {
     // Lent: the owner's read says 0 while the request has it; a second request with it and a
     // splice are refused; the owner's close cancels the request.
     {
-        NetPeerStep src_steps[] = {peer_send("abc"), peer_wait(5.0), peer_close()};
+        NetPeerStep src_steps[] = {peer_send("abc"), peer_hold(5.0), peer_close()}; // until the owner closes it
         NetPeer src;
         KV_CHECK(c, src.start(src_steps, 3));
         NetConnectRequest cr;
@@ -653,7 +653,7 @@ void bodies(Env& e) {
         bool peer_ok = p.finish(2.0);
         if (!peer_ok) KV_ERROR("test", "%s: a lent body closed: %s", e.name, p.why);
         KV_CHECK(c, peer_ok);
-        src.finish(1.0);
+        src.finish(1.0, e.q);
     }
     e.q.drain(&e);
 }

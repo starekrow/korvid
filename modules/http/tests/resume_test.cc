@@ -312,7 +312,7 @@ void scenarios(Env& e) {
         KV_CHECK(c, leave_part(e, k, n));
         char wrong[200];
         format(wrong, sizeof wrong, "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-%u/%u\r\nContent-Length: %u\r\n\r\n", n - 1, n, n);
-        NetPeerStep steps[] = {peer_expect_head(ranged), peer_send(wrong), peer_wait(0.5), peer_close()};
+        NetPeerStep steps[] = {peer_expect_head(ranged), peer_send(wrong), peer_hold(0.5), peer_close()};
         Got g = fetch(e, steps, 4, want);
         bool ok = g.status == IoStatus::Failed && g.err == Err::Malformed && size_of(e.part) == ~0ull && size_of(e.rec) == ~0ull && size_of(e.path) == ~0ull;
         if (!ok) say(e, "a 206 from the wrong place", g);
@@ -375,7 +375,7 @@ void scenarios(Env& e) {
     // A cut by the owner's cancel keeps the part too.
     {
         clear(e);
-        NetPeerStep steps[] = {peer_expect_head("GET /x.bin HTTP/1.1"), peer_send(full), peer_source(k), peer_wait(3.0), peer_close()};
+        NetPeerStep steps[] = {peer_expect_head("GET /x.bin HTTP/1.1"), peer_send(full), peer_source(k), peer_hold(3.0), peer_close()};
         NetPeer p;
         KV_CHECK(c, p.start(steps, 5));
         HttpRequest r;
