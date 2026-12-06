@@ -1,6 +1,6 @@
 # Events Slice 2 — The dispatcher, with no window
 
-Dec 6, 2026 · not reviewed · not built
+Dec 6, 2026 · reviewed Dec 6 (see Decided) · not built
 
 ## Goal and exit criteria
 
@@ -10,8 +10,8 @@ in one `epoll_pwait2` on its own thread. It is woken by everything it waits on: 
 reads, a socket that can take more, a read the ring finished, another thread's
 `platform_wake`. It does not ask again every 4 ms, and no thread polls for it. The wait
 says which handle fired, so the CLI accepts only when its listener stirred. The watch
-thread stays for programs with a window, as it is. Slice 3 decides what the window's wait
-becomes.
+thread stays for programs with a window, but polls the dispatcher's one descriptor in
+place of its own set (Decided 1). Slice 3 decides what the window's wait becomes.
 
 Linux only, Android built. Windows and macOS keep today's wait (slice 8). No public type
 changes but `IoQueue`, which gains a handle to wait on, and one new call,
@@ -37,7 +37,7 @@ It is done when:
   costs 34.3, 16.1 of them `accept4`. A line wakes all threads fewer than 3 times; today
   it wakes them 5.1 times (EV18).
 - A program with a window measures as it does today in EV1's table, near enough to say so
-  (W1).
+  (W1). Its watch thread polls one descriptor, and it too has no limit of 64 (EV20).
 
 ## What the code has
 
@@ -183,8 +183,23 @@ bool platform_stirred(Engine& e, Handle h);
 
 It reads the `stirred` table the dispatcher fills. The table is cleared when the next
 wait begins. On a pass that did not follow a wait (continuous pacing, or a tick that
-asked for more) it answers true. The CLI calls `platform_stirred` on each listener
+asked for more) it answers true. For a handle the loop never waited on it answers true,
+and a dev build warns once per handle (Decided 4). The CLI calls `platform_stirred` on each listener
 socket before it accepts on it, and goldberg's listener does the same.
+
+### The watch thread on the dispatcher (EV20)
+
+A program with a window registers every handle with the dispatcher too, as one with no
+window does. The watch thread's `poll` set shrinks to two entries: the dispatcher's
+descriptor and its own poke. When the descriptor fires, the thread calls `platform_wake`
+and leaves it out of its next `poll` until a wait has returned since. This is today's
+`wait_returns` rearm, kept for one descriptor, since the registration is level-triggered
+and the thread does not drain it. The loop, after its wait, calls `epoll_pwait2` with no
+time to fill `stirred`. That makes `platform_stirred` exact under a window as well.
+
+`wake_watch_set`, its 64 entries and its per-owner lists go. `platform_wake_set` has one
+path. `platform_set_waiter` no longer moves registrations; it starts or stops the watch
+thread.
 
 ### The measurement (EV19)
 
@@ -197,10 +212,8 @@ go into Status.
 
 ## Out of scope
 
-- **The window.** A program with a window keeps the watch thread and SDL's wait. What it
-  gains here is write interest and EV18's answer (always true for it). Slice 3.
-- **The watch thread polling the dispatcher's descriptor**, so windowed programs also lose
-  the 64-handle limit. This is a question for review (1), not a plan.
+- **The window's wait.** A program with a window keeps SDL's wait, and the watch thread
+  to end it (EV20). Slice 3.
 - **The ring off the main thread**, and the open and the size as ring operations: slice 4.
 - **The net thread on the dispatcher**: slice 5. Its `ppoll` (slice 1's EV10) stays.
 - **The CLI, asset_live and goldberg on streams; D-Bus and power with no thread of their
@@ -228,6 +241,7 @@ go into Status.
 | EV15 | `PlatformWatch` with read and write interest, kept by the dispatcher and the watch thread; a standing socket's interest following `kOsQueued` | P1 |
 | EV18 | `platform_stirred`; the CLI and goldberg accept only on a stirred listener | P1 |
 | EV14 | `epoll_pwait2` by syscall, with `epoll_wait` rounded up on `ENOSYS` | P1 |
+| EV20 | The watch thread polls the dispatcher's descriptor, rearmed after a wait has returned; `wake_watch_set`'s own set and its 64 go; `platform_stirred` exact under a window | P1 |
 | R14 | platform's module page and quick reference change with `module.h` and `io.h`; the record's slice 2 entry links here; `tools/doccheck.sh` reports nothing new | P0 |
 
 ## Milestones
@@ -250,41 +264,37 @@ go into Status.
 4. **The ring** (EV16). `wake-numbers.sh --reads` before and after. The tool's ticks
    for the same work must not rise.
 5. **Which handle stirred** (EV18). `platform_stirred`, the CLI, goldberg's listener.
+6. **The watch thread on the dispatcher** (EV20). The windowed run of `wake-numbers.sh`
+   before and after: the watch thread's two hops a line stay, and nothing else may rise.
    `wake-numbers.sh --headless` and the windowed run at the end, both tables in Status.
+   If milestone 2 did not land cleanly, this moves to slice 3 (Decided 1).
 
 **Verification.** `kormake test` on linux-debug, linux-dev and linux-ship after every
 milestone. platform, cli, net and http under `--sanitize thread` after milestones 2, 3
-and 5. `kormake test platform androidemu-debug` after milestone 2. The epoll path must
+5 and 6. `kormake test platform androidemu-debug` after milestone 2. The epoll path must
 build there, though Android's loop always has a waiter. `tools/determinism-check.sh` and
-`tools/render-gate.sh` after milestones 2 and 4. Milestone 2 touches every program's
-wait; milestone 4 touches the tool's and the frame loop's. The `epoll_wait` fallback is
+`tools/render-gate.sh` after milestones 2, 4 and 6. Milestone 2 touches every program's
+wait, milestone 4 the tool's and the frame loop's, milestone 6 the window's. The `epoll_wait` fallback is
 tested by forcing the flag, since no kernel here lacks `epoll_pwait2`.
 
-## To decide at review
+## Decided
 
-1. **Does the watch thread poll the dispatcher's descriptor?** If it does, a windowed
-   program registers everything with the dispatcher as well. The watch thread polls that
-   one descriptor (and nothing else), and its `platform_wake` ends SDL's wait as now. That
-   removes the 64-handle limit, the fixed `poll` set and `wait_returns` for every program,
-   and leaves one registration path, not two. It costs a hop for every event that
-   level-triggering turns into a busy thread: the watch thread must stop polling after it
-   fires until the loop has waited, which is today's rearm on one descriptor. Recommended:
-   yes, as a sixth milestone, if milestone 2 lands cleanly. Otherwise slice 3 does it with
-   the window's wait.
-2. **One epoll per platform, or per thread that waits?** Per platform is what one loop
-   needs, and every program has one loop today. The net thread gets its own in slice 5.
-   Recommended: per platform, with the descriptor a member of `PlatformState` so a second
-   loop has somewhere to put its own.
-3. **Is goldberg headless's milestone this slice's or its own?** It needs no dispatcher
-   and is most of the headless gain (496 to about 4 idle). It could land first as a small
-   change by itself. Recommended: keep it as milestone 1 here, measured apart, so the
-   slice's numbers say what each part bought.
-4. **What `platform_stirred` says for a handle the loop never waited on.** True (the
-   conservative answer, as written), or false, to catch a caller asking about something it
-   never watched. Recommended: true, with a dev-build warning once per handle.
-5. **`OsKind::Ring`, or the ring's descriptor as `OsKind::Notify`?** It behaves like
-   inotify's (readable means "ask me") but is no notifier. Recommended: a new kind, since
-   `wake_watch_takes` and the fd-to-kind checks read better with it.
+Dec 6, 2026, by the owner, at review. Each question took the recommendation.
+
+1. **The watch thread polls the dispatcher's descriptor**, as milestone 6. A program with
+   a window then registers every handle with the dispatcher as well. The watch thread
+   polls that one descriptor and nothing else. After it fires it does not poll again
+   until the loop has waited (today's rearm, on one descriptor). Its `platform_wake` ends
+   SDL's wait as now. Every program loses the 64-handle limit and the fixed `poll` set,
+   and there is one registration path. If milestone 2 does not land cleanly, this moves
+   to slice 3 with the window's wait.
+2. **One epoll per platform.** The descriptor is a member of `PlatformState`, so a second
+   loop has somewhere to put its own. The net thread gets its own in slice 5.
+3. **goldberg's change stays as milestone 1 here**, measured apart, so the slice's
+   numbers say what each part bought.
+4. **`platform_stirred` answers true for a handle the loop never waited on**, and a dev
+   build warns once per handle.
+5. **The ring's descriptor is a new `OsKind::Ring`.**
 
 ## Status
 
