@@ -75,8 +75,8 @@ root "ios" {
 
 -- Android is slice 8 (docs/PRDs/Engine-Slice-8-PRD.md): a phone's arm64 (`android`) and the
 -- emulator's x86-64 (`androidemu`), native as iOS is: the modules the iOS root holds, with
--- their tests, which run inside the running emulator (kormake test androidemu-dev). net_tls
--- builds with no backend here yet: TLS on Android is net slice 5 (docs/design/net.md).
+-- their tests, which run inside the running emulator (kormake test androidemu-dev). TLS is
+-- the platform's SSLEngine over JNI (net_tls, net slice 5).
 root "android" {
   modules   = { "lua", "tool", "core", "math", "inflate", "image", "pack", "xml", "platform", "cli", "save", "bulletml",
                 "platform_hid", "window",

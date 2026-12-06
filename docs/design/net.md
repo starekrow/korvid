@@ -356,6 +356,16 @@ each distribution's root store itself); GnuTLS or NSS (less often installed than
 no better otherwise); the kernel's kTLS (records only, the handshake still needs a
 library).
 
+**Android.** `SSLEngine` driven over JNI from C++, with no Java of the engine's own: the
+app's VM, or in a program under adb's shell one the first context makes. The checks are
+the engine's, in the handshake. A listener reads the client's hello itself first, to
+refuse an ALPN offer with nothing in common (Conscrypt would leave ALPN out) and a server
+name that is not ASCII (Conscrypt hands it to JNI unchecked, which CheckJNI aborts on).
+What cannot be made the same: **no half-close**, since the engine answers a peer's close
+with its own; a close ends both ways, and a write after it fails `Err::Pipe`.
+`NetTrust::None` (it would need a Java class) and a stored identity (`KeyChain` wants an
+activity) fail `NotSupported`. Built Dec 6, 2026 ([Android notes](android-port-notes.md#tls-the-sslengine-over-jni)).
+
 **What a caller says**, and nothing more:
 
 ```cpp
@@ -557,7 +567,7 @@ reason it must go through events rather than reading a connection from a sim sys
 3. **TLS** on Linux and Windows, client and server, trust options, pins, mutual TLS.
 4. **HTTP**: the client, sinks, the pool, redirects, encodings, resume, proxies.
 5. **TLS on Apple and Android**, as a catch-up slice of its own; each is a different
-   backend shape (Network.framework's ownership, JNI).
+   backend shape (Network.framework's ownership, JNI). Android's built Dec 6, 2026.
 6. **Reachability**, then WebSocket.
 7. **Local sockets** (platform, net): `local` on `net_connect` and `net_listen`, `Name`
    and `Native`, the lock and the stale file, the peer's user checked, the blocking twin,

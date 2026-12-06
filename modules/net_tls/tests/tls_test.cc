@@ -258,11 +258,24 @@ void both_ends(Env& e) {
 
         e.q.shut_write(a); // close_notify: b's end, and b still answers
         KV_CHECK(c, reads_end(e.q, b));
+#if defined(__ANDROID__)
+        // Not on Android: Conscrypt's engine answers a peer's close with its own, so a close
+        // ends both ways (docs/design/net.md, TLS). a reads that end in order; b's answer
+        // has nobody to read it, Err::Pipe.
+        KV_CHECK(c, e.q.write(b, "late", 4));
+        KV_CHECK(c, reads_end(e.q, a));
+        IoStreamInfo bi{};
+        f64 wait_until = time_now() + 2.0;
+        while (e.q.stream_info(b, &bi) && !bi.error && time_now() < wait_until) { e.q.pump(); time_sleep(0.0005); }
+        KV_CHECK(c, bi.error == Err::Pipe);
+        e.q.close(b);
+#else
         KV_CHECK(c, e.q.write(b, "late", 4));
         u8 four[4];
         KV_CHECK(c, read_n(e.q, a, four, 4) == 4 && !memcmp(four, "late", 4));
         e.q.close(b); // what is queued, then close_notify: a's end, and no error
         KV_CHECK(c, reads_end(e.q, a));
+#endif
         IoStreamInfo after;
         KV_CHECK(c, e.q.stream_info(a, &after) && after.error == 0);
         e.q.close(a);
@@ -1042,7 +1055,7 @@ void refusals(Env& e) {
     stored.identity.stored = "00112233445566778899aabbccddeeff00112233";
     KV_CHECK(c, connect_tls(e, "127.0.0.1", 9, stored).error == Err::NotFound);
 #else
-    KV_CHECK(c, connect_tls(e, "127.0.0.1", 9, stored).error == Err::NotSupported); // Linux holds no identities
+    KV_CHECK(c, connect_tls(e, "127.0.0.1", 9, stored).error == Err::NotSupported); // Linux holds no identities; Android's are an activity's
 #endif
     NetTls client_bad; // a client's identity the password does not open
     client_bad.identity.pkcs12 = id.span();
@@ -1096,14 +1109,16 @@ void test_tls(TestCtx& c) {
     if (!net_tls_os()) { KV_INFO("test", "net_tls: no backend on this OS yet"); return; }
 #if defined(_WIN32)
     KV_CHECK(c, !strcmp(net_tls_os()->name, "schannel"));
+#elif defined(__ANDROID__)
+    KV_CHECK(c, !strcmp(net_tls_os()->name, "sslengine"));
 #else
     KV_CHECK(c, !strcmp(net_tls_os()->name, "openssl"));
 #endif
     net_tls_use(net_tls_os());
 
     // The library missing: NoTls at the completion, and a log line naming it. Then found.
-    // Linux's alone: SChannel is the OS's, and is always there.
-#if !defined(_WIN32)
+    // Linux's alone: SChannel and the SSLEngine are the OS's, and always there.
+#if !defined(_WIN32) && !defined(__ANDROID__)
     {
         net_tls_library_names("libssl-not-here.so.3", "libcrypto-not-here.so.3");
         IoQueue q;

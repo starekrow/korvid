@@ -647,9 +647,8 @@ What ran:
 
 Net slices 1, 2 and 4 (addresses, connections on the I/O queue, HTTP) on Android, as on
 macOS: the posix halves met bionic and compiled unchanged. `getifaddrs` is bionic's since
-API 24, under the toolchain's 33 (net slice 1's open question). TLS on Android is net slice
-5 (`SSLEngine` over JNI, `docs/design/net.md`): `net_tls_tests` builds and says it has no
-backend here yet, so `http` is plain http.
+API 24, under the toolchain's 33 (net slice 1's open question). TLS came after, the same
+day: [below](#tls-the-sslengine-over-jni).
 
 - **The root** names idna, net, net_peer, net_tls and http, so their tests run in
   `kormake test androidemu-dev`; idna's and net's already ran there, brought in by others.
@@ -730,4 +729,91 @@ time, 60 fps after.
   packaged ticker with `net` in its deps for the run. Whether a debug or dev package should
   ask for it is open.
 - **iOS's `HostWindow::wait`** is the same 4 ms sleep, and `wake` does nothing.
-- **TLS** (net slice 5), a live connection from an app, and a device.
+- **A device.** TLS since: [below](#tls-the-sslengine-over-jni).
+
+## TLS: the SSLEngine over JNI
+
+Dec 6, 2026: net slice 5's Android half (`docs/design/net.md`, TLS), in the emulator as
+above. `modules/net_tls/src/android/sslengine.cc` is a third filter behind net's TLS seam,
+beside OpenSSL's and SChannel's: `javax.net.ssl.SSLEngine` (Conscrypt, BoringSSL inside),
+called from C++ through method IDs cached at the first context. Nothing of Java is built or
+shipped; every class is the system's, found by name.
+
+- **The Java VM.** An app has one before the game's main runs, and
+  `JNI_GetCreatedJavaVMs` (libnativehelper, opened at the first context) finds it: 1 ms. A
+  test under adb's shell has none, and the first context makes one with libnativehelper's
+  `JniInvocationCreate` and `JniInvocationInit`, then `JNI_CreateJavaVM` (about 200 ms).
+  It does that on a thread of its own that then parks, since the thread that makes a VM
+  may not leave it. A thread that steps a session is attached as a daemon the first time
+  and detached by a pthread key's destructor when it ends. Outside ship, the VM made here
+  runs with CheckJNI, as a debuggable app's does.
+- **The filter.** wrap and unwrap over four direct `ByteBuffer`s on the session's own
+  memory: ciphertext in (a record and more), ciphertext out (a record), plaintext in (a
+  record's), plaintext out (the holder's, a record's at a time). Nothing is wrapped while a
+  record waits for net's `cout`, and nothing is unwrapped while a record's plaintext waits
+  for the holder, so the stream's limits hold as with OpenSSL.
+- **The checks are the engine's**, made in the handshake, so a refusal is an alert to the
+  peer: the chain against a `TrustManagerFactory` over a `KeyStore` (null for the system's,
+  which in an app is its network security config; the caller's PEM roots for `Only`;
+  AndroidCAStore's 149 copied in beside them for `SystemAnd`), and the name by endpoint
+  identification `HTTPS`. An address is given to the engine as `inet_ntop` writes it,
+  since the verifier compares the certificate's IP entries as text (`::1`, not Java's
+  `0:0:0:0:0:0:0:1`). The failure is named by the exception chain:
+  `CertificateExpiredException` and `NotYetValid`, the hostname verifier's words,
+  `CertPathValidatorException`, and BoringSSL's alert names for a peer that refused our
+  certificate. Pins are checked once the handshake is up, against the chain
+  `X509TrustManagerExtensions` verifies again. An identity is a `PKCS12` `KeyStore` under
+  a `KeyManagerFactory`.
+- **A listener reads the client's hello itself** before the engine begins, for two
+  reasons:
+  - **ALPN.** Conscrypt answers an offer with nothing in common by leaving ALPN out, where
+    OpenSSL and SChannel refuse. The listener's first that the client offers is the one
+    protocol the engine is given, and none in common is refused here with
+    no_application_protocol.
+  - **The server name.** Conscrypt hands the client's SNI bytes to `NewStringUTF`
+    unchecked. Under CheckJNI that aborts the process ("input is not valid Modified
+    UTF-8"): a debuggable app's listener could be killed by one hello. The fault tests'
+    flips found it in the first CheckJNI run. A name that is not ASCII is refused
+    (decode_error) before the engine sees it, as is a hello that does not parse or does
+    not fit its first record. A real client's hello is a few hundred bytes to two
+    thousand.
+
+What cannot be made the same, said in `net.md` and the module's README:
+
+- **No half-close.** The engine answers the peer's close_notify with its own and takes no
+  more data (the unwrap says CLOSED and NEED_WRAP, the next wrap emits close_notify and
+  consumes nothing). TLS 1.3 encrypts its alerts, so the filter cannot hold the peer's
+  close back from it. A close ends both ways on Android: the reader gets the end in
+  order, and a write after it fails `Err::Pipe` instead of going nowhere. `tls_test`'s
+  half-close case checks exactly that on Android. In the fault tests, a cut that delays
+  the client's writes past the listener's close now and then ends `Pipe` (3 of about
+  6,300).
+- **`NetTrust::None`** needs a trust manager that takes anything, which is a Java class
+  of its own: refused `NotSupported` in dev and debug, with the advice to give the dev
+  server's root as `Only`.
+- **`NetIdentity::stored`** (a `KeyChain` alias) is asked through an activity, which net
+  does not have: `NotSupported`.
+
+What ran:
+
+- `net_tls_tests` in the emulator, on the thread and inline: 8,508 checks, under CheckJNI
+  too. That covers both ends by name and by each address, 1 MB each way through 16 KiB
+  queues, every certificate that must fail by its name, SystemAnd, pins, mutual TLS,
+  ALPN, splice both ways, 600 echo rounds, the blocking twin's 1,000, and every cut and
+  flip of a handshake and three records each way (none wrong, none stalled past its
+  deadline). The first context with the system's roots costs about 210 ms, the VM's
+  making included; the test root alone 0.4 ms; a listener's identity 12 to 19 ms.
+- `http_tests`: 1,185 checks, its https cases among them.
+- `KV_NET_LIVE=1`: example.com:443 with the system's roots, TLS 1.3, `HTTP/1.1 200`.
+- From an app: a scratch app (removed after) made the same request from a thread of its
+  own in the activity's VM (debuggable, so CheckJNI on), then again with a pin none of
+  example.com's four certificates has: 200, then `TlsPin`, and nothing in ART's log.
+- sockit2m's tls scenarios in the emulator (8 streams, 64 KB chunks, 2 s): bulk echo 118
+  MB/s each way, by splice 120, 545 handshakes/s with ECDSA P-256 and 521 with RSA 2048, a
+  stream beside bursts of 64 handshakes at 107% of its speed alone. The net thread's
+  longest pass, 258 ms, is the first context making the VM, which only a program under
+  adb's shell does.
+- Linux after: every suite (76 test targets), net_tls's 15,360 checks among them.
+
+Not run: a device.
+

@@ -2,11 +2,11 @@
 
 TLS for [net](../net/README.md)'s connections: the OS's own, behind the queue's stream, so
 a holder reads and writes plaintext exactly as on a plain connection. OpenSSL 3 on Linux,
-found with `dlopen` at the first TLS connection and never linked; SChannel on Windows.
-Planned in [Net Slice 3](../../docs/PRDs/Net-Slice-3-PRD.md). **Built on Linux and
-Windows**: the system's roots, a caller's own or both, pins, a client's and a listener's
-identity, a listener that requires one, ALPN, and every check named when it fails. On any
-other OS a request with `tls` fails `Err::NoTls`.
+found with `dlopen` at the first TLS connection and never linked; SChannel on Windows;
+`SSLEngine` over JNI on Android. Planned in [Net Slice 3](../../docs/PRDs/Net-Slice-3-PRD.md)
+and slice 5. **Built on Linux, Windows and Android**: the system's roots, a caller's own or
+both, pins, a client's and a listener's identity, a listener that requires one, ALPN, and
+every check named when it fails. On macOS and iOS a request with `tls` fails `Err::NoTls`.
 
 ## How it works
 
@@ -32,6 +32,20 @@ cannot use a key that is not stored; a process killed in between leaves it there
 listener sends its leaf alone unless the intermediates are in the machine's stores, so
 give a chain's intermediates in `roots`. TLS 1.3 on Windows 11; Windows 10 stops at 1.2
 (`KV_NET_TLS13=0` takes that path on 11, to test it).
+
+**Android: the platform's `SSLEngine`, over JNI** (`src/android/sslengine.cc`). Conscrypt,
+which is BoringSSL inside, driven from C++ through method IDs cached at the first context;
+no Java is built or shipped. The VM is the app's (`JNI_GetCreatedJavaVMs`). A program under
+adb's shell, a test, has none, and the first context makes one (about 200 ms) on a thread
+that then parks. Outside ship that VM runs with CheckJNI. Each thread that steps a session
+is attached the first time and detached as it ends. The filter is wrap and unwrap over
+direct buffers on the session's own memory, a record at a time each way. The chain and the
+name are checked by the engine in the handshake: a `TrustManagerFactory` over the system's
+store (an app's network security config), the caller's roots, or both copied into one;
+endpoint identification for the name. A listener reads the client's hello before the
+engine does: for ALPN, and to refuse a server name that is not ASCII, which Conscrypt
+would pass to JNI unchecked (a debuggable app's CheckJNI aborts on it). What Android does
+otherwise is below.
 
 `net` holds the seam: `NetTls` on a connect or a listen, a copy of it made at the request,
 the handshake as a state of the connection, and a filter between the socket and the
@@ -133,6 +147,12 @@ Everything a caller names (`NetTls`, `NetTrust`, `NetIdentity`) is in
   (`KV_FUZZ_SECONDS`) puts random cuts and flips under random sessions; no byte other than
   what was sent has ever arrived. A flip in a record's length can leave both ends waiting:
   the connect's deadline ends a handshake, and a stream waits as TCP would.
+- **On Android a close ends both ways.** The `SSLEngine` answers the peer's close_notify
+  with its own and takes no more: the reader gets the end in order, and a write after it
+  fails `Err::Pipe`. A protocol that ends its request by shutting its side does not work
+  over TLS there. `NetTrust::None` would need a Java class of its own and fails
+  `NotSupported`: give a dev server's root as `Only`. So does `NetIdentity::stored`, since
+  Android's `KeyChain` is asked through an activity.
 - **A blocking `NetStream` with TLS makes its own context** at the connect and frees it at
   the close; the queue's connections share one per configuration.
 - **Revocation is not checked yet**, on any OS (Net Slice 3, Decided 3). A check beside
@@ -143,7 +163,7 @@ Everything a caller names (`NetTls`, `NetTrust`, `NetIdentity`) is in
 
 - **The connection, the handshake's place in it, the copy of `NetTls`**: `net`.
 - **HTTP**: [http](../http/README.md), which names this module for `https`.
-- **TLS on macOS, iOS and Android**: net slice 5.
+- **TLS on macOS and iOS**: net slice 5.
 
 ## Seen in
 

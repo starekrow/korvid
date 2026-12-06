@@ -19,6 +19,8 @@ namespace {
 // What /net/tls says of this OS's backend: its name, then its own words.
 #if defined(_WIN32)
 constexpr const char* kBackendWords = "backend    schannel, SChannel, Windows";
+#elif defined(__ANDROID__)
+constexpr const char* kBackendWords = "backend    sslengine, SSLEngine (Conscrypt)";
 #else
 constexpr const char* kBackendWords = "backend    openssl, OpenSSL 3";
 #endif
