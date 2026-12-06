@@ -264,6 +264,7 @@ bool build_strike(AssetState_& s, FontAsset& f, const char** why) {
     for (const FontRange& r : k_default_ranges) wanted += r.last - r.first + 1;
     int* cps = (int*)alloc_in(mem_scratch(), sizeof(int) * wanted);
     int* gis = (int*)alloc_in(mem_scratch(), sizeof(int) * wanted);
+    if (!cps || !gis) { *why = "no memory for its glyph table"; return false; }
     u32 n = 0;
     for (const FontRange& r : k_default_ranges)
         for (u32 cp = r.first; cp <= r.last; ++cp)
@@ -272,9 +273,11 @@ bool build_strike(AssetState_& s, FontAsset& f, const char** why) {
     Array<KernPair> pairs;
     pairs.alloc = mem_scratch();
     if (int len = stbtt_GetKerningTableLength(info)) {
+        // Sized by the font's table: a refusal draws it unkerned.
         stbtt_kerningentry* table = (stbtt_kerningentry*)alloc_in(mem_scratch(), sizeof(stbtt_kerningentry) * (usize)len);
-        len = stbtt_GetKerningTable(info, table, len);
         GlyphAt* by_glyph = (GlyphAt*)alloc_in(mem_scratch(), sizeof(GlyphAt) * (n ? n : 1));
+        if (!table || !by_glyph) { KV_WARN("asset", "font: no memory for its %d kerning pairs; drawn unkerned", len); len = 0; n = 0; }
+        else len = stbtt_GetKerningTable(info, table, len);
         for (u32 i = 0; i < n; ++i) by_glyph[i] = GlyphAt{gis[i], i};
         kv::sort(by_glyph, n, sizeof(GlyphAt), compare_glyph_at);
         for (int k = 0; k < len; ++k) {
@@ -297,8 +300,16 @@ bool build_strike(AssetState_& s, FontAsset& f, const char** why) {
         for (u32 i = 0; i < pairs.len; ++i) if (!m || pairs[m - 1].key != pairs[i].key) pairs[m++] = pairs[i];
         f.kern_pairs  = (u64*)alloc_in(s.general, sizeof(u64) * m);
         f.kern_values = (f32*)alloc_in(s.general, sizeof(f32) * m);
-        for (u32 i = 0; i < m; ++i) { f.kern_pairs[i] = pairs[i].key; f.kern_values[i] = pairs[i].value; }
-        f.kern_count = m;
+        if (f.kern_pairs && f.kern_values) {
+            for (u32 i = 0; i < m; ++i) { f.kern_pairs[i] = pairs[i].key; f.kern_values[i] = pairs[i].value; }
+            f.kern_count = m;
+        } else {
+            KV_WARN("asset", "font: no memory for its %u kerning pairs; drawn unkerned", m);
+            free_in(s.general, f.kern_pairs, sizeof(u64) * m);
+            free_in(s.general, f.kern_values, sizeof(f32) * m);
+            f.kern_pairs = nullptr;
+            f.kern_values = nullptr;
+        }
     }
     // What was asked for at load.
     os_mutex_lock(&st.lock);

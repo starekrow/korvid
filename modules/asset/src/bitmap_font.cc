@@ -167,13 +167,24 @@ bool make(AssetState_& s, FontAsset& f, const u8* data, usize size, const char**
     make_linear();
     usize bytes = (usize)side * side * 4;
     b.page = (u8*)alloc_in(s.general, bytes, 16);
+    f.codepoints = (u32*)alloc_in(s.general, sizeof(u32) * b.char_count);
+    f.glyphs = alloc_items<Glyph>(s.general, b.char_count);
+    if (!b.page || !f.codepoints || !f.glyphs) {
+        free_in(s.general, b.page, bytes);
+        free_in(s.general, f.codepoints, sizeof(u32) * b.char_count);
+        if (f.glyphs) free_items(s.general, f.glyphs, b.char_count);
+        b.page = nullptr;
+        f.codepoints = nullptr;
+        f.glyphs = nullptr;
+        free_in(s.general, img.rgba, (usize)img.width * img.height * 4);
+        *why = "no memory for its page";
+        return false;
+    }
     b.side = side;
     for (usize i = 0; i < bytes; i += 4) { b.page[i] = b.page[i + 1] = b.page[i + 2] = 255; b.page[i + 3] = 0; }
     // The glyphs, by code point (a character named twice: its first cell).
     f32 k = f.px / (f32)b.cell_h;
     f32 inv = 1.0f / (f32)side;
-    f.codepoints = (u32*)alloc_in(s.general, sizeof(u32) * b.char_count);
-    f.glyphs = alloc_items<Glyph>(s.general, b.char_count);
     u32 n = 0;
     for (u32 i = 0; i < b.char_count; ++i) {
         u32 cp = b.chars[i];
