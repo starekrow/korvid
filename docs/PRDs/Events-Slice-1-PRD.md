@@ -1,6 +1,6 @@
 # Events Slice 1 — What needs no dispatcher
 
-Dec 6, 2026 · not reviewed · not built
+Dec 6, 2026 · reviewed Dec 6 (see Decided) · not built
 
 ## Goal and exit criteria
 
@@ -250,17 +250,19 @@ milestone 5, since it is the one that touches the frame loop. `wake-numbers.sh` 
 and after, both tables in Status. The Win32 and Apple halves of EV2 are written, not
 built.
 
-## To decide at review
+## Decided
 
-1. **Is the name a required argument of `os_thread_start`**, breaking 33 calls, or an
-   `os_thread_name` each thread calls for itself? Written here as required.
-2. **After `http_provider_stop`'s 5 s, leak or free?** Written here as leak, with a count.
-3. **Does EV6's 0.1 ms sleep stay until slice 2**, or does the tool loop wait in
-   `io_uring_enter` for one completion with `kPlatformSoon` as its bound? The second is
-   closer to right and is thrown away a slice later.
-4. **The client for EV1**: a scenario of `sockit2m`'s, as written, or a tool of its own?
-5. **What the record listed for this slice and this PRD moves** (the CLI's accept, the
-   event's set, Android's and iOS's wake): agreed, or back in?
+Dec 6, 2026, by the owner, at review.
+
+1. **The name is a required argument of `os_thread_start`.** All 33 calls change. A
+   thread the engine did not start names itself with `os_thread_name`.
+2. **After `http_provider_stop`'s 5 s, what the net thread may still hold is leaked**,
+   with a count in the warning, not freed.
+3. **EV6's 0.1 ms sleep stays until slice 2** puts the ring's descriptor in the wait. No
+   wait in `io_uring_enter` in between.
+4. **The client for EV1 is a scenario of `sockit2m`'s**, for now.
+5. **Three things the record listed for this slice move**, as Out of scope says: the CLI's
+   accept and the event's set to slice 2, Android's and iOS's wake to the ports' catch-up.
 
 ## Status
 
