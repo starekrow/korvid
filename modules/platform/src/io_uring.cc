@@ -75,6 +75,7 @@ IoRing* io_ring_create(u32 entries) {
         return nullptr;
     }
     IoRing* r = alloc_items<IoRing>(mem_general());
+    if (!r) { close(fd); KV_WARN("io", "no memory for the io_uring: synchronous reads"); return nullptr; }
     *r = IoRing{};
     r->fd      = fd;
     r->entries = p.sq_entries;

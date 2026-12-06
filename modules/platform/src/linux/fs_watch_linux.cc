@@ -177,6 +177,7 @@ bool fs_native_add(FsNative* n, u32 root, const char* dir) {
     usize len = strlen(dir);
     while (len > 1 && dir[len - 1] == '/') --len;
     char* copy = (char*)mem_alloc(len + 1);
+    if (!copy) { KV_WARN("platform", "fs_watch: no memory to watch '%s'", dir); return false; }
     memcpy(copy, dir, len);
     copy[len] = 0;
     n->roots.push(FsInoRoot{root, copy});

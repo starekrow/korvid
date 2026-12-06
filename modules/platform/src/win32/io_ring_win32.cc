@@ -105,6 +105,7 @@ IoRing* io_ring_create(u32 entries) {
     HRESULT hr = a.create(kRingVersionWrites, flags, entries, cq, &h);
     if (FAILED(hr)) { KV_INFO("io", "CreateIoRing failed (%#lx): synchronous reads", (unsigned long)hr); return nullptr; }
     IoRing* r = alloc_items<IoRing>(mem_general());
+    if (!r) { a.close(h); KV_WARN("io", "no memory for the I/O ring: synchronous reads"); return nullptr; }
     *r = IoRing{};
     r->handle  = h;
     r->entries = entries;

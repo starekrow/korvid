@@ -148,9 +148,10 @@ bool IoQueue::start_tasks(u32 workers) {
     IoTasks* t = (IoTasks*)mem_alloc(sizeof(IoTasks));
     if (!t) return false;
     *t = IoTasks{};
+    t->workers = (IoWorker*)mem_alloc(sizeof(IoWorker) * workers);
+    if (!t->workers) { KV_ERROR("io", "no memory for %u task workers", workers); mem_free(t); return false; }
     os_mutex_init(&t->lock);
     os_cond_init(&t->work);
-    t->workers = (IoWorker*)mem_alloc(sizeof(IoWorker) * workers);
     for (u32 i = 0; i < workers; ++i) t->workers[i] = IoWorker{};
     t->wake = wake_fn;
     t->wake_user = wake_user;

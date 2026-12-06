@@ -98,13 +98,14 @@ void ring_push(IoRing* r, Handle fd, void* buf, u32 len, u64 offset, u64 user, b
 IoRing* io_ring_create(u32 entries) {
     if (!entries) return nullptr;
     IoRing* r = alloc_items<IoRing>(mem_general());
+    if (!r) { KV_WARN("io", "no memory for the ring: synchronous reads"); return nullptr; }
     *r = IoRing{};
     r->entries = entries;
     r->ops = alloc_items<RingOp>(mem_general(), entries);
     r->pending = alloc_items<u32>(mem_general(), entries);
     r->submitted = alloc_items<u32>(mem_general(), entries);
     r->completions = alloc_items<RingCompletion>(mem_general(), entries);
-    if (!r->ops || !r->pending || !r->submitted || !r->completions) { io_ring_destroy(r); return nullptr; }
+    if (!r->ops || !r->pending || !r->submitted || !r->completions) { KV_WARN("io", "no memory for the ring: synchronous reads"); io_ring_destroy(r); return nullptr; }
     for (u32 i = 0; i < entries; ++i) r->ops[i].next_free = i + 1 < entries ? i + 1 : kNoOp;
     r->free_head = 0;
     for (u32 i = 0; i < kWorkers; ++i) {

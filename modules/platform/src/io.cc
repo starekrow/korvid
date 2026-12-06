@@ -338,7 +338,7 @@ void perform_sync(IoQueue& q, Handle h, IoCompletion& out) {
     os_file_close(f);
     if (!data || got != len) {
         free_in(a, data, len + 1);
-        complete_failed(q, h, *e, out, EIO);
+        complete_failed(q, h, *e, out, data ? EIO : ENOMEM);
         return;
     }
     out.status = IoStatus::Done;
@@ -527,8 +527,14 @@ i32 io_stat_errno(const char* path, IoStat* out) {
 bool IoQueue::init(Allocator* storage, u32 max_in_flight, IoBackend backend) {
     entries = mem_push<Pool<IoEntry>>();
     mounts  = mem_push<Array<IoMount>>();
-    queued.alloc = completed.alloc = mounts->alloc = storage;
     owned   = mem_push<Array<IoOwned>>();
+    if (!entries || !mounts || !owned) {
+        KV_ERROR("io", "no memory for the queue");
+        mem_free(entries); mem_free(mounts); mem_free(owned);
+        entries = nullptr; mounts = nullptr; owned = nullptr;
+        return false;
+    }
+    queued.alloc = completed.alloc = mounts->alloc = storage;
     owned->alloc = storage;
     kv_handle_kind_desc desc{};
     desc.name     = "platform.io";
