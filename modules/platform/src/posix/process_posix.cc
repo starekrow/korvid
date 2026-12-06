@@ -96,10 +96,12 @@ i32 proc_read(Handle& fd, void* buf, u32 cap) {
 
 // The parent's environment with `extra` laid over it, as one allocation: the pointer
 // table, then the new strings. Built before the fork, since the child may not allocate.
+// Null when the heap refuses it.
 char** proc_env(Span<const char* const> extra) {
     u32 base = 0;
     while (environ && environ[base]) ++base;
-    char** out = (char**)mem_alloc(sizeof(char*) * (base + extra.len + 1));
+    char** out = (char**)mem_alloc(sizeof(char*) * ((usize)base + extra.len + 1));
+    if (!out) return nullptr;
     u32 n = 0;
     for (u32 i = 0; i < base; ++i) {
         const char* eq = strchr(environ[i], '=');
@@ -145,10 +147,17 @@ bool Process::spawn(const ProcessDesc& desc, i32* err) {
         proc_close(out[0]); proc_close(out[1]); proc_close(err_pipe[0]); proc_close(err_pipe[1]);
         return os_fail(err, e);
     }
-    char** argv = (char**)mem_alloc(sizeof(char*) * (words.len + 1));
+    char** argv = (char**)mem_alloc(sizeof(char*) * ((usize)words.len + 1));
+    char** envp = argv ? proc_env(desc.env) : nullptr;
+    if (!argv || !envp) {
+        mem_free(argv);
+        format(error, sizeof error, "no memory for its arguments and environment");
+        proc_close(out[0]); proc_close(out[1]); proc_close(err_pipe[0]); proc_close(err_pipe[1]);
+        proc_close(fail[0]); proc_close(fail[1]);
+        return os_fail(err, ENOMEM);
+    }
     for (u32 i = 0; i < words.len; ++i) argv[i] = (char*)words.data[i];
     argv[words.len] = nullptr;
-    char** envp = proc_env(desc.env);
 
 #if KV_PROC_SPAWN
     posix_spawn_file_actions_t acts;

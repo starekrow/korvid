@@ -32,6 +32,7 @@ struct TouchpadModule {
     TouchpadState  state;
     TouchpadScreen screen;
     bool   enabled = false;
+    bool   said_no_memory = false; // for its textures: tried again each frame, said once
     bool   mouse   = false;    // the left button is a finger
     bool   mouse_was_down = false;
     i32    slot = -1;          // the pad slot it fills
@@ -55,6 +56,11 @@ void make_textures(Engine& e, TouchpadModule& s) {
     MemScope scope;
     u8* ring = (u8*)alloc_in(mem_scratch(), kTexture * kTexture * 4);
     u8* disc = (u8*)alloc_in(mem_scratch(), kTexture * kTexture * 4);
+    if (!ring || !disc) {
+        if (!s.said_no_memory) KV_WARN("touchpad", "no memory to draw the controls; tried again each frame");
+        s.said_no_memory = true;
+        return;
+    }
     for (u32 y = 0; y < kTexture; ++y)
         for (u32 x = 0; x < kTexture; ++x) {
             f32 dx = ((f32)x + 0.5f) / (f32)kTexture - 0.5f, dy = ((f32)y + 0.5f) / (f32)kTexture - 0.5f;

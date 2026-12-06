@@ -588,6 +588,7 @@ Handle io_stream_adopt(IoQueue& q, IoStream* s, const void* owner) {
     if (!s || !q.entries) return Handle{};
     if (!q.streams) {
         q.streams = mem_push<Pool<IoStreamSlot>>();
+        if (!q.streams) return Handle{};
         kv_handle_kind_desc desc{};
         desc.name     = "platform.stream";
         desc.type_key = type_key<IoStreamSlot>();
