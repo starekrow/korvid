@@ -167,6 +167,7 @@ void exit_wait_end(ExitWait* x) {
 } // namespace
 
 bool wake_watch_supported() { return true; }
+bool wake_watch_writes() { return false; } // WSAPoll's POLLWRNORM: Events slice 8
 // WSAPoll takes sockets and nothing else: a pipe's or a console's handle is not one. A
 // child's exit is a wait of the thread pool's (exit_wait_start).
 bool wake_watch_takes(OsKind k) { return k == OsKind::Socket || k == OsKind::Process; }
@@ -230,7 +231,10 @@ void wake_watch_destroy(WakeWatch* w) {
     WSACleanup();
 }
 
-bool wake_watch_set(WakeWatch* w, const void* owner, const Handle* fds, u32 n) {
+// `wants` is never more than read here: wake_watch_writes is false, and PlatformWatch says
+// soon for a socket with output queued (WSAPoll's POLLWRNORM: Events slice 8).
+bool wake_watch_set(WakeWatch* w, const void* owner, const Handle* fds, const u8* wants, u32 n) {
+    (void)wants;
     bool changed = false, fits = true;
     ExitWait* ended[kMaxWatched];
     u32 ended_count = 0;

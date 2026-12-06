@@ -18,20 +18,29 @@ void platform_wake_state(PlatformState& s);
 // be read. False where the thread's sets pass 64 handles or the thread cannot be had. A handle of a kind this OS cannot watch
 // (platform_watches_kind) is an error, logged with its kind: left out, the rest watched,
 // and the answer false. PlatformWatch::add asks first, so it never gives one.
-bool platform_wake_set(Engine& e, const void* owner, const Handle* handles, u32 n);
+bool platform_wake_set(Engine& e, const void* owner, const Handle* handles, const u8* wants, u32 n);
 // Whether a handle of this kind can be watched here: a socket everywhere; a pipe or a
 // notify descriptor on POSIX only (Windows' watch is WSAPoll, which takes sockets).
 bool platform_watches_kind(Engine& e, OsKind kind);
-// Standing members (watch.cc): those closed since are let go, and true if one asks to be
-// looked at again soon: a kind the thread cannot watch, or a socket with output queued.
-// platform_idle_time asks before each wait.
-bool platform_members_soon(Engine& e, PlatformState& s);
+// Whether a socket can be watched for room to write (kPlatformWrite) here, by the dispatcher
+// and the watch thread alike: Linux and Android. Elsewhere a socket with output queued is
+// asked about soon.
+bool platform_watches_write(Engine& e);
+// Standing members (watch.cc): those closed since are let go; a socket whose kOsQueued flag
+// changed since its owner's last push is pushed again, asking for room to write or no
+// longer; and true if one asks to be looked at again soon: a kind the thread cannot watch,
+// or a socket with output queued where the OS cannot watch for room. platform_idle_time
+// asks before each wait.
+bool platform_members_interest(Engine& e, PlatformState& s);
 // The waiter was set or cleared (platform_set_waiter): every owner's handles leave the side
 // that held them (the dispatcher when `from_watch` is false, the watch thread when true) and
 // go to the other. In practice once, at platform_hid's startup.
 void platform_members_move(Engine& e, PlatformState& s, bool from_watch);
 
 bool       wake_watch_supported();
+// Whether the thread takes kPlatformWrite: poll's POLLOUT. Not on Apple's kevent path nor
+// Windows' (written for, not built: Events slice 8).
+bool       wake_watch_writes();
 // Whether a handle of this kind can be watched here: wake_watch_set is given only those.
 bool       wake_watch_takes(OsKind k);
 // Whether the handle has something to read now, asked of the OS without waiting: data, a
@@ -42,7 +51,8 @@ bool       wake_watch_readable(Handle h);
 // Null when the OS cannot watch. The thread starts at the first socket given.
 WakeWatch* wake_watch_create(PlatformState& s);
 void       wake_watch_destroy(WakeWatch* w); // stops and joins the thread
-bool       wake_watch_set(WakeWatch* w, const void* owner, const Handle* fds, u32 n);
+// `wants`: each handle's interest (kPlatformRead, kPlatformWrite); null for read alone.
+bool       wake_watch_set(WakeWatch* w, const void* owner, const Handle* fds, const u8* wants, u32 n);
 // Watches again what woke the thread before the wait numbered `returned` returned (the
 // platform's wait_returns now): a pass has run since, and read it. What fired after (in
 // the pass, or in this very wait) stays out till the wait after: rearming it unread would

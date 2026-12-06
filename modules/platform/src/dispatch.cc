@@ -35,8 +35,8 @@ struct Dispatch {
     // (any thread) takes a closed handle out. `always`: refused by the epoll for being always
     // ready (EPERM: a regular file, /dev/null), reported by every wait instead. `gone`: closed,
     // out of the epoll already, held only till its owners let it go.
-    struct Reg { Handle h; i64 fd; u32 refs; bool always; bool gone; };
-    struct Use { const void* owner; Handle h; };
+    struct Reg { Handle h; i64 fd; u32 refs; u8 want; bool always; bool gone; };
+    struct Use { const void* owner; Handle h; u8 want; };
     OsMutex     lock;
     Array<Reg>  regs;
     Array<Use>  uses;
@@ -78,18 +78,39 @@ void released(Handle h, i64 os) {
     pthread_mutex_unlock(&g_live_lock);
 }
 
+u32 events_for(Handle h, u8 want) {
+    u32 ev = 0;
+    if (want & kPlatformRead) ev |= EPOLLIN;
+    if (want & kPlatformWrite) ev |= EPOLLOUT;
+    if (os_handle_kind(h) == OsKind::Process) ev |= EPOLLONESHOT; // heard once: it stays readable for good
+    return ev;
+}
+
+// What the owners of `r` want between them, given to the epoll if it changed.
+void rewant(Dispatch& d, Dispatch::Reg& r) {
+    u8 want = 0;
+    for (const Dispatch::Use& u : d.uses) if (u.h == r.h) want |= u.want;
+    if (!want || want == r.want) return;
+    r.want = want;
+    if (r.gone || r.always) return;
+    epoll_event ev{};
+    ev.events   = events_for(r.h, want);
+    ev.data.u64 = r.h.bits;
+    epoll_ctl(d.ep, EPOLL_CTL_MOD, (int)r.fd, &ev);
+}
+
 // One more owner of `h`; added to the epoll if it is the first. False if the epoll refused
 // it for a reason other than its being closed or always ready.
-bool ref(Dispatch& d, Handle h) {
+bool ref(Dispatch& d, Handle h, u8 want) {
     if (Dispatch::Reg* r = find(d, h)) { ++r->refs; return true; }
     // Flagged before its value is read: a close from here on calls the hook, which waits
     // for this lock and then takes it out.
     os_handle_set_flag(h, kOsDispatched, true);
     i64 fd = os_handle_value(h);
     if (fd < 0) return true; // closed meanwhile: nothing to hold
-    Dispatch::Reg reg{h, fd, 1, false, false};
+    Dispatch::Reg reg{h, fd, 1, want, false, false};
     epoll_event ev{};
-    ev.events   = EPOLLIN | (os_handle_kind(h) == OsKind::Process ? EPOLLONESHOT : 0u);
+    ev.events   = events_for(h, want);
     ev.data.u64 = h.bits;
     if (epoll_ctl(d.ep, EPOLL_CTL_ADD, (int)fd, &ev) != 0) {
         int why = errno;
@@ -113,7 +134,8 @@ bool ref(Dispatch& d, Handle h) {
 // One fewer owner of `h`; out of the epoll with the last.
 void unref(Dispatch& d, Handle h) {
     Dispatch::Reg* r = find(d, h);
-    if (!r || --r->refs) return;
+    if (!r) return;
+    if (--r->refs) { rewant(d, *r); return; }
     if (!r->gone) {
         if (r->always) --d.always;
         else epoll_ctl(d.ep, EPOLL_CTL_DEL, (int)r->fd, nullptr);
@@ -174,28 +196,37 @@ void dispatch_destroy(Dispatch* d) {
     mem_free(d);
 }
 
-bool dispatch_set(Dispatch* d, const void* owner, const Handle* handles, u32 n) {
+bool dispatch_set(Dispatch* d, const void* owner, const Handle* handles, const u8* wants, u32 n) {
     bool ok = true;
     os_mutex_lock(&d->lock);
-    // What the owner no longer gives goes.
+    // What the owner no longer gives goes; what it still gives takes what it wants now
+    // (joined over the handle's places in the list, should it be there twice).
     for (u32 i = 0; i < d->uses.len;) {
-        Dispatch::Use u = d->uses.data[i];
+        Dispatch::Use& u = d->uses.data[i];
         bool kept = false;
+        u8 want = 0;
         if (u.owner == owner)
-            for (u32 k = 0; k < n && !kept; ++k) kept = handles[k] == u.h;
-        if (u.owner != owner || kept) { ++i; continue; }
-        unref(*d, u.h);
+            for (u32 k = 0; k < n; ++k)
+                if (handles[k] == u.h) { kept = true; want |= wants ? wants[k] : kPlatformRead; }
+        if (u.owner != owner) { ++i; continue; }
+        if (kept) { u.want = want; ++i; continue; }
+        Handle h = u.h;
         d->uses.data[i] = d->uses.data[--d->uses.len];
+        unref(*d, h);
     }
     // What it gives that it did not, once each.
     for (u32 k = 0; k < n; ++k) {
         if (!os_handle_open(handles[k])) continue;
+        u8 want = wants ? wants[k] : kPlatformRead;
         bool have = false;
         for (const Dispatch::Use& u : d->uses) if (u.owner == owner && u.h == handles[k]) { have = true; break; }
         if (have) continue;
-        if (!ref(*d, handles[k])) { ok = false; continue; }
-        d->uses.push(Dispatch::Use{owner, handles[k]});
+        if (!ref(*d, handles[k], want)) { ok = false; continue; }
+        d->uses.push(Dispatch::Use{owner, handles[k], want});
     }
+    // Every handle it gives: what its owners want between them.
+    for (u32 k = 0; k < n; ++k)
+        if (Dispatch::Reg* r = find(*d, handles[k])) rewant(*d, *r);
     os_mutex_unlock(&d->lock);
     return ok;
 }
@@ -261,6 +292,14 @@ u32 dispatch_held(Dispatch* d) {
 
 void dispatch_force_ms(bool on) { atomic_store(&g_force_ms, on ? 1u : 0u, MO_RELAXED); }
 
+u8 dispatch_want(Dispatch* d, Handle h) {
+    os_mutex_lock(&d->lock);
+    Dispatch::Reg* r = find(*d, h);
+    u8 w = r && !r->gone ? r->want : 0;
+    os_mutex_unlock(&d->lock);
+    return w;
+}
+
 } // namespace kv
 
 #else // no dispatcher here: the platform waits on its event, its handles the watch thread's (slice 8)
@@ -268,11 +307,12 @@ void dispatch_force_ms(bool on) { atomic_store(&g_force_ms, on ? 1u : 0u, MO_REL
 namespace kv {
 Dispatch*          dispatch_create(Allocator*) { return nullptr; }
 void               dispatch_destroy(Dispatch*) {}
-bool               dispatch_set(Dispatch*, const void*, const Handle*, u32) { return false; }
+bool               dispatch_set(Dispatch*, const void*, const Handle*, const u8*, u32) { return false; }
 void               dispatch_wake(Dispatch*) {}
 u32                dispatch_wait(Dispatch*, f64, bool*) { return 0; }
 Span<const Handle> dispatch_stirred(Dispatch*) { return Span<const Handle>(); }
 u32                dispatch_held(Dispatch*) { return 0; }
+u8                 dispatch_want(Dispatch*, Handle) { return 0; }
 void               dispatch_force_ms(bool) {}
 } // namespace kv
 

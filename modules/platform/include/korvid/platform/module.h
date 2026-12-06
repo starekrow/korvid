@@ -105,7 +105,10 @@ PlatformWaits platform_waits(Engine& e);
 //
 // and the loop sleeps until one of them has something. How each is watched is the
 // platform's business, not the owner's:
-//   a socket, a listener   the platform's watching thread (poll; WSAPoll on Windows)
+//   a socket, a listener   the dispatcher's epoll with no window (Linux, Android); else the
+//                          platform's watching thread (poll; WSAPoll on Windows). A socket
+//                          with output queued: also for room to write, where the OS can
+//                          (Linux, Android); elsewhere asked again soon
 //   an FsWatcher           inotify's descriptor on that thread, or the OS's own call
 //                          (ReadDirectoryChangesW, FSEvents); a polled root, by its next walk
 //   a Process's pipes      that thread where a pipe can be polled (POSIX); elsewhere asked
@@ -116,11 +119,13 @@ PlatformWaits platform_waits(Engine& e);
 //                          flight are asked for again soon (the pump collects them)
 //   a time                 engine_want_wake_at
 // What cannot be watched on an OS is asked again soon instead: the owner's code is the
-// same, and only how promptly it hears differs. The platform watches every owner's
-// handles from one thread, started when the first is given, at most 64 in all; past that,
-// soon. A handle that woke the loop is watched again at the first platform_wait to start
-// after a wait has returned since it fired, so a pass has run that should have read it;
-// one nobody drains wakes each wait, not the thread for ever.
+// same, and only how promptly it hears differs. With no window on Linux and Android every
+// owner's handles are in one epoll, waited on by platform_wait itself, with no limit; a
+// handle nobody drains ends each wait. Under a window, and elsewhere, the platform watches
+// them from one thread, started when the first is given, at most 64 in all; past that,
+// soon. There a handle that woke the loop is watched again at the first platform_wait to
+// start after a wait has returned since it fired, so a pass has run that should have read
+// it; one nobody drains wakes each wait, not the thread for ever.
 struct NetListener;
 struct NetSocket;
 struct NetDatagram;
@@ -129,11 +134,17 @@ struct Process;
 // How long "soon" is: one pass of a loop that polls, 250 a second. The wait keeps to it on
 // every OS (os_event_wait).
 constexpr f64 kPlatformSoon = 0.004;
+// What a watched handle wakes the loop for (PlatformWatch::want): something to read (or
+// accept, or an end, or a child's exit), and room to write.
+constexpr u8 kPlatformRead  = 1;
+constexpr u8 kPlatformWrite = 2;
 
 struct PlatformWatch {
     explicit PlatformWatch(Engine& e) : engine(&e) {}
     void add(const NetListener& l);  // a connection waiting to be accepted
-    void add(const NetSocket& s);    // bytes to read; and soon, while what was written is still queued
+    // Bytes to read; and while what was written is still queued, room for it (Linux,
+    // Android), or soon where the OS cannot say.
+    void add(const NetSocket& s);
     void add(const NetDatagram& d);  // a datagram to receive, on either family
     void add(FsWatcher& w);          // news for its poll(): sets the watcher's wake, and takes its due()
     // Output to read on either pipe, a pipe's end, and the child's exit, where the OS gives a
@@ -151,6 +162,7 @@ struct PlatformWatch {
 
     Engine* engine;
     Handle handles[64];
+    u8      want[64];                // for each handle: kPlatformRead, kPlatformWrite, or both
     u32     count = 0;
     f64     due   = 0.0;             // the earliest time asked for; 0: none
 };

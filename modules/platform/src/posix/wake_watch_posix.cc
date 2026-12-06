@@ -34,7 +34,8 @@ struct WakeWatch {
     OsMutex  lock;
     // `once`: a child's exit, which happens once and stays readable after: heard once, never rearmed.
     // `fired_at`: the platform's wait_returns when it last fired (wake_watch_rearm).
-    struct Entry { const void* owner; Handle fd; bool armed; bool once; u64 fired_at; };
+    // `want`: kPlatformRead, kPlatformWrite (POLLOUT; not on Apple's kevent path).
+    struct Entry { const void* owner; Handle fd; bool armed; bool once; u8 want; u64 fired_at; };
     Entry    list[kMaxWatched];
     u32      count = 0;
     bool     fired = false; // something is left out of the poll that a rearm may put back
@@ -66,7 +67,10 @@ void watch_main(void* arg) {
                 // What the handle names now: one closed since it was stated is stale, and left out,
                 // where its number would have been polled for whatever has it next.
                 i64 v = os_handle_value(w.list[i].fd);
-                if (v >= 0) fds[n++] = {(int)v, POLLIN, 0};
+                if (v < 0) continue;
+                // Two owners giving one handle: one pollfd each, both disarmed when it fires.
+                short ev = (short)(((w.list[i].want & kPlatformRead) ? POLLIN : 0) | ((w.list[i].want & kPlatformWrite) ? POLLOUT : 0));
+                fds[n++] = {(int)v, ev, 0};
             }
         os_mutex_unlock(&w.lock);
 #if defined(__APPLE__)
@@ -129,6 +133,11 @@ void watch_main(void* arg) {
 } // namespace
 
 bool wake_watch_supported() { return true; }
+#if defined(__APPLE__)
+bool wake_watch_writes() { return false; } // kevent's EVFILT_WRITE: written for in slice 8
+#else
+bool wake_watch_writes() { return true; }
+#endif
 // poll takes whatever is a descriptor that becomes readable, a child's exit (a pidfd, a
 // kqueue) among them; a file on a disk always is, so never.
 bool wake_watch_takes(OsKind k) { return k == OsKind::Socket || k == OsKind::Pipe || k == OsKind::Notify || k == OsKind::Process; }
@@ -174,15 +183,18 @@ void wake_watch_destroy(WakeWatch* w) {
     mem_free(w);
 }
 
-bool wake_watch_set(WakeWatch* w, const void* owner, const Handle* fds, u32 n) {
+bool wake_watch_set(WakeWatch* w, const void* owner, const Handle* fds, const u8* wants, u32 n) {
     bool changed = false, fits = true;
     os_mutex_lock(&w->lock);
-    // The owner's sockets no longer given go; those still given keep whether they are armed.
+    // The owner's sockets no longer given go; those still given keep whether they are armed,
+    // and take what they are wanted for now.
     for (u32 i = 0; i < w->count;) {
         WakeWatch::Entry& e = w->list[i];
         bool kept = false;
+        u8 want = 0;
         if (e.owner == owner)
-            for (u32 k = 0; k < n; ++k) if (fds[k] == e.fd) kept = true;
+            for (u32 k = 0; k < n; ++k) if (fds[k] == e.fd) { kept = true; want |= wants ? wants[k] : kPlatformRead; }
+        if (kept && want != e.want) { e.want = want; changed = true; }
         if (e.owner != owner || kept) { ++i; continue; }
         e = w->list[--w->count];
         changed = true;
@@ -193,7 +205,7 @@ bool wake_watch_set(WakeWatch* w, const void* owner, const Handle* fds, u32 n) {
         for (u32 i = 0; i < w->count; ++i) if (w->list[i].owner == owner && w->list[i].fd == fds[k]) have = true;
         if (have) continue;
         if (w->count == kMaxWatched) { fits = false; continue; }
-        w->list[w->count++] = WakeWatch::Entry{owner, fds[k], true, os_handle_kind(fds[k]) == OsKind::Process, 0};
+        w->list[w->count++] = WakeWatch::Entry{owner, fds[k], true, os_handle_kind(fds[k]) == OsKind::Process, wants ? wants[k] : kPlatformRead, 0};
         changed = true;
     }
     bool start = !w->running && w->count;

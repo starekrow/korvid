@@ -22,11 +22,13 @@ struct Dispatch;
 Dispatch* dispatch_create(Allocator* alloc);
 void      dispatch_destroy(Dispatch* d);
 // What `owner` is watched for now, replacing what it said before; none (n 0) forgets it.
-// Each handle is held once however many owners give it, and leaves the epoll when the
+// `wants`: each handle's interest (kPlatformRead, kPlatformWrite), null for read alone.
+// Each handle is held once however many owners give it, for what they want between them
+// (a change is an EPOLL_CTL_MOD), and leaves the epoll when the
 // last lets it go, or when it is closed (os_handle_release takes it out first, on any
 // thread). A handle the epoll refuses for being always ready (a regular file, /dev/null
 // on stdin) is reported by every wait, as poll would. False if one could not be added.
-bool      dispatch_set(Dispatch* d, const void* owner, const Handle* handles, u32 n);
+bool      dispatch_set(Dispatch* d, const void* owner, const Handle* handles, const u8* wants, u32 n);
 // Ends the wait under way, or the next one: the eventfd written. Any thread. The caller
 // writes once for each wake its own flag did not already hold.
 void      dispatch_wake(Dispatch* d);
@@ -40,6 +42,8 @@ u32       dispatch_wait(Dispatch* d, f64 seconds, bool* woke);
 Span<const Handle> dispatch_stirred(Dispatch* d);
 // The handles held now (each once), for a test.
 u32       dispatch_held(Dispatch* d);
+// What the epoll is asked about `h` for (kPlatformRead, kPlatformWrite); 0 if not held. A test's.
+u8        dispatch_want(Dispatch* d, Handle h);
 // The epoll_wait fallback, forced (a test: no kernel here lacks epoll_pwait2). Process-wide.
 void      dispatch_force_ms(bool on);
 

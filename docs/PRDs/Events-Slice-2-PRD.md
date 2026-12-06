@@ -380,4 +380,33 @@ androidemu-debug`; `tools/determinism-check.sh`: ok. `tools/render-gate.sh linux
 53 of 53 pictures within tolerance, sort checks and validation clean, the one failure the
 missing baseline, as in slice 1.
 
-Milestone 3 is next.
+**Milestone 3, write interest (EV15): built.**
+
+`PlatformWatch` gains `u8 want[64]` (`kPlatformRead`, `kPlatformWrite`, in `module.h`).
+`add(const NetSocket&)` with `out.len` asks for room to write, joined to the read on the
+same handle, and asks for `soon` only where the OS cannot say (`platform_watches_write`:
+Linux and Android; `wake_watch_writes` is false on Apple's kevent path and Windows', as the
+PRD has them, slice 8). `platform_wake_set`, `dispatch_set` and `wake_watch_set` take the
+wants. The dispatcher holds a handle for what its owners want between them, and an
+`EPOLL_CTL_MOD` when that changes; the watch thread polls `POLLOUT` where asked.
+
+`platform_members_soon` is `platform_members_interest`. A standing socket's member
+remembers the `kOsQueued` its owner's last push saw; when the flag has changed, the owner
+is pushed again, asking for room or no longer, and no socket answers `soon` where the OS
+can say. One thing this asks of a loop: the interest follows the queue when
+`platform_idle_time` looks, so a loop calls it before every wait. The frame loop and the
+tool's do. A standing socket that emptied, waited on with no look between, is writable at
+once and every wait returns: the first draft of the test did that, 408,536 wakes in 0.3 s.
+
+`platform_tests`' new "platform write interest", with no window and under a window's
+watch thread, stated and standing: a socket filled until the kernel takes nothing for
+20 ms, its peer stalled for 0.3 s, then reading it all. Polled, the stall would be 75
+looks. Heard, it is none, or one where the kernel made room by itself (the peer's side
+compacts its queue and opens its window, in about one run in four): each such wake was
+used, the flush after it taking bytes. Then one wake when the peer reads. The existing
+checks that said `soon` for a queued socket say the write interest on Linux.
+
+`kormake test` on linux-debug, linux-dev and linux-ship; platform, cli, net and http under
+`--sanitize thread`: ok.
+
+Milestone 4 is next.

@@ -40,10 +40,15 @@ struct PlatformState {
     // What each owner is watched for (watch.cc): what it stated last (platform_watch), and
     // what stands until it closes or the owner takes it back (platform_watch_add). The
     // thread is given the two together.
-    struct WatchMember { const void* owner; Handle h; bool standing; };
+    // `want`: kPlatformRead and kPlatformWrite, as stated (a standing member reads, and its
+    // socket's room to write is asked for by its kOsQueued flag). `queued`: that flag as the
+    // owner's last push saw it.
+    struct WatchMember { const void* owner; Handle h; bool standing; u8 want; bool queued; };
     Array<WatchMember> members;
     Array<Handle> push_list;   // members_push's, kept for the next
+    Array<u8>     push_wants;
     Array<Handle> taken_list;  // platform_wake_set's, kept for the next
+    Array<u8>     taken_wants;
     // Alerts (alert.h): the sources the last Input phase saw on entities, which the waker
     // states for a waiting loop; the waker is added when the first is seen.
     Array<Handle> alert_sources;

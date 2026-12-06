@@ -39,6 +39,7 @@ bool platform_startup(Engine&, ModuleInstance& self) {
     s->alert_sources.alloc = &self.general;
     s->members.alloc = &self.general;
     s->push_list.alloc = s->taken_list.alloc = &self.general;
+    s->push_wants.alloc = s->taken_wants.alloc = &self.general;
 #if KV_PLATFORM_DISPATCH
     s->dispatch = dispatch_create(&self.general);
     if (!s->dispatch) return false;
@@ -101,6 +102,8 @@ void platform_shutdown(Engine& e, ModuleInstance& self) {
     s->members.free(); // what owners left watched: the thread that watched it is gone
     s->push_list.free();
     s->taken_list.free();
+    s->push_wants.free();
+    s->taken_wants.free();
     dispatch_destroy(s->dispatch); // what it held, let go with the epoll
     s->dispatch = nullptr;
     settings_close(s->settings); // what was set, written
@@ -250,7 +253,7 @@ f64 platform_idle_time(Engine& e, f64 most) {
         // A request queued or on the ring moves only when the pump runs; a completion not
         // yet taken is somebody's to take on the next pass. Tasks wake the loop themselves.
         if (s->io.queued.len || s->io.in_flight || s->io.completed_count()) ask = true;
-        if (s->members.len && platform_members_soon(e, *s)) ask = true; // standing members the thread cannot hear
+        if (s->members.len && platform_members_interest(e, *s)) ask = true; // standing members that cannot be heard
 
     }
     if (ask && wait > kPlatformSoon) wait = kPlatformSoon;
@@ -290,14 +293,20 @@ void platform_set_waiter(Engine& e, const PlatformWaiter* w) {
 
 bool platform_watches_kind(Engine&, OsKind kind) { return wake_watch_supported() && wake_watch_takes(kind); }
 
-bool platform_wake_set(Engine& e, const void* owner, const Handle* handles, u32 n) {
+// Where the watch thread can, so can the dispatcher: the two hand the same lists back and forth.
+bool platform_watches_write(Engine&) { return wake_watch_supported() && wake_watch_writes(); }
+
+bool platform_wake_set(Engine& e, const void* owner, const Handle* handles, const u8* wants, u32 n) {
     PlatformState* s = state(e);
     if (!s || !wake_watch_supported()) return false;
     // Only what this OS can watch is held. A handle of another kind is the caller's
     // mistake (platform_watches_kind says beforehand): named, left out, and the answer
     // false, so the owner asks to be woken by the clock as it would with no watch.
     Array<Handle>& taken = s->taken_list;
+    Array<u8>& taken_wants = s->taken_wants;
     taken.clear();
+    taken_wants.clear();
+    bool writes = wake_watch_writes();
     bool all = true;
     for (u32 i = 0; i < n; ++i) {
         if (!os_handle_open(handles[i])) continue;
@@ -307,17 +316,21 @@ bool platform_wake_set(Engine& e, const void* owner, const Handle* handles, u32 
             all = false;
             continue;
         }
+        u8 w = wants ? wants[i] : kPlatformRead;
+        if (!writes) w &= (u8)~kPlatformWrite; // never asked for here (PlatformWatch says soon): kept from the OS that cannot
+        if (!w) continue;
         taken.push(handles[i]);
+        taken_wants.push(w);
     }
     // No window: the dispatcher, with no limit but the process's descriptors.
-    if (s->dispatch && !s->waiter.wait) return dispatch_set(s->dispatch, owner, taken.data, taken.len) && all;
+    if (s->dispatch && !s->waiter.wait) return dispatch_set(s->dispatch, owner, taken.data, taken_wants.data, taken.len) && all;
     // A window's (or no dispatcher here): the watch thread, 64 in every owner's sets together.
     if (!s->watch) {
         if (!taken.len) return all; // nothing to forget, and no thread for nothing
         s->watch = wake_watch_create(*s);
         if (!s->watch) return false;
     }
-    return wake_watch_set(s->watch, owner, taken.data, taken.len) && all;
+    return wake_watch_set(s->watch, owner, taken.data, taken_wants.data, taken.len) && all;
 }
 
 PlatformWaits platform_waits(Engine& e) {

@@ -24,14 +24,26 @@ void PlatformWatch::at(f64 when) {
 
 void PlatformWatch::soon() { at(time_now() + kPlatformSoon); }
 
+namespace {
+// `h` for `w`, its interest joined to what it has if it is there already. False if it could
+// not be watched (soon has been asked instead).
+bool add_want(PlatformWatch& pw, Handle h, u8 w) {
+    for (u32 i = 0; i < pw.count; ++i)
+        if (pw.handles[i] == h) { pw.want[i] |= w; return true; }
+    if (!platform_watches_kind(*pw.engine, os_handle_kind(h)) || pw.count == KV_COUNTOF(pw.handles)) { pw.soon(); return false; }
+    pw.handles[pw.count] = h;
+    pw.want[pw.count++] = w;
+    return true;
+}
+} // namespace
+
 void PlatformWatch::add(Handle h) {
     if (!os_handle_open(h)) return;
     if (os_handle_kind(h) == OsKind::File) {
         KV_ERROR("platform", "PlatformWatch: a file's handle wakes nothing (a file on a disk can always be read); it is not watched");
         return;
     }
-    if (!platform_watches_kind(*engine, os_handle_kind(h)) || count == KV_COUNTOF(handles)) { soon(); return; }
-    handles[count++] = h;
+    add_want(*this, h, kPlatformRead);
 }
 
 void PlatformWatch::add(const NetListener& l) { add(l.fds[0]); add(l.fds[1]); } // a socket for each family
@@ -41,7 +53,9 @@ void PlatformWatch::add(const NetDatagram& d) { add(d.fds[0]); add(d.fds[1]); } 
 void PlatformWatch::add(const NetSocket& s) {
     if (!s.is_open()) return;
     if (!s.ended) add(s.fd); // after the peer's end nothing more arrives, and the end itself would wake every wait
-    if (s.out.len) soon(); // nothing readable says the kernel will take more: flush again shortly
+    if (!s.out.len) return;
+    // Queued: woken when the kernel takes more, where the OS can say; else flushed again shortly.
+    if (!platform_watches_write(*engine) || !add_want(*this, s.fd, kPlatformWrite)) soon();
 }
 
 void PlatformWatch::add(FsWatcher& w) {
@@ -75,20 +89,31 @@ namespace {
 PlatformState* members_of(Engine& e) { return engine_module_state_as<PlatformState>(e, "platform"); }
 
 // Gives the dispatcher (or the thread) what `owner` is watched for now: what it stated and
-// what stands, each handle once. A standing handle of a kind this OS cannot watch (a pipe
-// on Windows) is not held: platform_members_soon asks about it instead. False as
+// what stands, each handle once with the interests joined. A standing socket asks for room
+// to write while its kOsQueued flag is up (where the OS can say), and remembers what it saw
+// for platform_members_interest. A standing handle of a kind this OS cannot watch (a pipe
+// on Windows) is not held: platform_members_interest asks about it instead. False as
 // platform_wake_set.
 bool members_push(Engine& e, PlatformState& s, const void* owner) {
     Array<Handle>& list = s.push_list;
+    Array<u8>& wants = s.push_wants;
     list.clear();
-    for (const PlatformState::WatchMember& m : s.members) {
+    wants.clear();
+    bool writes = platform_watches_write(e);
+    for (PlatformState::WatchMember& m : s.members) {
         if (m.owner != owner || !os_handle_open(m.h)) continue;
         if (m.standing && !platform_watches_kind(e, os_handle_kind(m.h))) continue;
-        bool have = false;
-        for (Handle h : list) if (h == m.h) { have = true; break; }
-        if (!have) list.push(m.h);
+        u8 w = m.want;
+        if (m.standing && os_handle_kind(m.h) == OsKind::Socket) {
+            m.queued = os_handle_flag(m.h, kOsQueued);
+            if (m.queued && writes) w |= kPlatformWrite;
+        }
+        u32 at = list.len;
+        for (u32 i = 0; i < list.len; ++i) if (list.data[i] == m.h) { at = i; break; }
+        if (at == list.len) { list.push(m.h); wants.push(w); }
+        else wants.data[at] |= w;
     }
-    return platform_wake_set(e, owner, list.data, list.len);
+    return platform_wake_set(e, owner, list.data, wants.data, list.len);
 }
 
 // Takes out `owner`'s members that `drop` says go; true if any did.
@@ -110,7 +135,7 @@ void member_add(Engine& e, const void* owner, Handle h) {
     PlatformState* s = members_of(e);
     if (!s || !os_handle_open(h)) return;
     for (const PlatformState::WatchMember& m : s->members) if (m.owner == owner && m.h == h && m.standing) return;
-    s->members.push(PlatformState::WatchMember{owner, h, true});
+    s->members.push(PlatformState::WatchMember{owner, h, true, kPlatformRead, false});
     if (!members_push(e, *s, owner)) engine_want_wake_at(e, time_now() + kPlatformSoon);
 }
 
@@ -129,7 +154,7 @@ void platform_watch(Engine& e, const void* owner, const PlatformWatch& w) {
     if (s) {
         // What it stated before goes; what stands stays.
         members_drop(*s, owner, [](const PlatformState::WatchMember& m) { return !m.standing; });
-        for (u32 i = 0; i < w.count; ++i) s->members.push(PlatformState::WatchMember{owner, w.handles[i], false});
+        for (u32 i = 0; i < w.count; ++i) s->members.push(PlatformState::WatchMember{owner, w.handles[i], false, w.want[i], false});
         taken = members_push(e, *s, owner);
     }
     // They could not all be held (under a window, 64 in every owner's sets together, or no
@@ -143,7 +168,7 @@ void platform_watch(Engine& e, const void* owner, const PlatformWatch& w) {
 
 void platform_unwatch(Engine& e, const void* owner) {
     if (PlatformState* s = members_of(e)) members_drop(*s, owner, [](const PlatformState::WatchMember&) { return true; });
-    platform_wake_set(e, owner, nullptr, 0);
+    platform_wake_set(e, owner, nullptr, nullptr, 0);
 }
 
 void platform_watch_add(Engine& e, const void* owner, Handle h) { member_add(e, owner, h); }
@@ -172,19 +197,21 @@ void platform_members_move(Engine& e, PlatformState& s, bool from_watch) {
         bool seen = false;
         for (u32 j = 0; j < i && !seen; ++j) seen = s.members.data[j].owner == owner;
         if (seen) continue;
-        if (from_watch) { if (s.watch) wake_watch_set(s.watch, owner, nullptr, 0); }
-        else dispatch_set(s.dispatch, owner, nullptr, 0);
+        if (from_watch) { if (s.watch) wake_watch_set(s.watch, owner, nullptr, nullptr, 0); }
+        else dispatch_set(s.dispatch, owner, nullptr, nullptr, 0);
         if (!members_push(e, s, owner)) engine_want_wake_at(e, time_now() + kPlatformSoon);
     }
 }
 
 void platform_members_tend(Engine& e) {
     PlatformState* s = members_of(e);
-    if (s && s->members.len) (void)platform_members_soon(e, *s); // the letting-go; the answer is an idle wait's
+    if (s && s->members.len) (void)platform_members_interest(e, *s); // the letting-go and the interests; the answer is an idle wait's
 }
 
-bool platform_members_soon(Engine& e, PlatformState& s) {
+bool platform_members_interest(Engine& e, PlatformState& s) {
     bool soon = false;
+    bool writes = platform_watches_write(e);
+    const void* repush = nullptr; // an owner whose standing socket's queue filled or emptied since its last push
     for (u32 i = 0; i < s.members.len;) {
         const PlatformState::WatchMember m = s.members.data[i];
         if (!m.standing) { ++i; continue; }
@@ -196,10 +223,18 @@ bool platform_members_soon(Engine& e, PlatformState& s) {
             continue;
         }
         OsKind kind = os_handle_kind(m.h);
-        if (!platform_watches_kind(e, kind)) soon = true;                               // a pipe on Windows
-        else if (kind == OsKind::Socket && os_handle_flag(m.h, kOsQueued)) soon = true; // output still to send
+        if (!platform_watches_kind(e, kind)) soon = true; // a pipe on Windows
+        else if (kind == OsKind::Socket) {
+            bool queued = os_handle_flag(m.h, kOsQueued);
+            if (queued && !writes) soon = true;                   // output still to send, and no way to hear room for it
+            else if (writes && queued != m.queued) {              // room to write asked for, or no longer
+                if (repush && repush != m.owner) members_push(e, s, repush);
+                repush = m.owner;
+            }
+        }
         ++i;
     }
+    if (repush) members_push(e, s, repush);
     return soon;
 }
 

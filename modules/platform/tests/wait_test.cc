@@ -188,12 +188,15 @@ void test_wait(kv::TestCtx& c) {
         client.flush();
         KV_CHECK(c, platform_wait(e, 5.0) == PlatformWoken::Wake);
         KV_CHECK(c, server.read(buf, sizeof buf) > 0);
-        // What is written and not yet sent is asked about soon: nothing readable would say.
+        // What is written and not yet sent: watched for room to write where the OS can say
+        // (Linux, Android), else asked about soon, since nothing readable would say.
+        const bool writes = platform_watches_write(e);
         server.write_str("queued");
         {
             PlatformWatch pw(e);
             pw.add(server);
-            KV_CHECK(c, pw.count == 1 && pw.due > 0.0);
+            if (writes) KV_CHECK(c, pw.count == 1 && pw.want[0] == (kPlatformRead | kPlatformWrite) && pw.due == 0.0);
+            else KV_CHECK(c, pw.count == 1 && pw.due > 0.0);
         }
         server.flush();
         // The peer's end read: nothing more will arrive, and the end itself stays readable
@@ -214,7 +217,8 @@ void test_wait(kv::TestCtx& c) {
             answerer.write_str("answer");
             PlatformWatch again(e);
             again.add(answerer);
-            KV_CHECK(c, again.count == 0 && again.due > 0.0);
+            if (writes) KV_CHECK(c, again.count == 1 && again.want[0] == kPlatformWrite && again.due == 0.0);
+            else KV_CHECK(c, again.count == 0 && again.due > 0.0);
             asker.close();
             answerer.close();
         }
@@ -317,10 +321,21 @@ void test_wait(kv::TestCtx& c) {
             KV_CHECK(c, platform_wait(e, 5.0) == PlatformWoken::Wake);
             KV_CHECK(c, server.read(buf, sizeof buf) == 1);
             KV_CHECK(c, platform_idle_time(e, 1.0) > kPlatformSoon);
-            server.write_str("queued");     // the kernel takes it at the flush; until then, soon
-            KV_CHECK(c, platform_idle_time(e, 1.0) <= kPlatformSoon);
-            server.flush();
-            KV_CHECK(c, server.pending() == 0 && platform_idle_time(e, 1.0) > kPlatformSoon);
+            server.write_str("queued");     // the kernel takes it at the flush; until then, room for it (or soon)
+            if (writes) {
+                KV_CHECK(c, platform_idle_time(e, 1.0) > kPlatformSoon);
+                PlatformState* ps = engine_module_state_as<PlatformState>(e, "platform");
+                if (ps->dispatch) KV_CHECK(c, dispatch_want(ps->dispatch, server.fd) == (kPlatformRead | kPlatformWrite));
+                KV_CHECK(c, platform_wait(e, 5.0) == PlatformWoken::Wake); // room at once: the kernel's buffer is empty
+                server.flush();
+                KV_CHECK(c, server.pending() == 0 && platform_idle_time(e, 1.0) > kPlatformSoon);
+                if (ps->dispatch) KV_CHECK(c, dispatch_want(ps->dispatch, server.fd) == kPlatformRead);
+                KV_CHECK(c, platform_wait(e, 0.05) == PlatformWoken::Time);
+            } else {
+                KV_CHECK(c, platform_idle_time(e, 1.0) <= kPlatformSoon);
+                server.flush();
+                KV_CHECK(c, server.pending() == 0 && platform_idle_time(e, 1.0) > kPlatformSoon);
+            }
             platform_watch_remove(e, &stands, server); // taken back: what arrives wakes nothing
             client.write_str("u");
             client.flush();
@@ -421,6 +436,140 @@ void write_later(void* arg) {
 }
 } // namespace
 #endif
+
+#if !defined(_WIN32)
+namespace {
+// Reads `want` bytes from `sock`, starting after `after` seconds: a peer that stops reading
+// until the sender's kernel buffer has filled, then reads it all.
+struct SlowReader { kv::NetSocket* sock; kv::f64 after; kv::u64 want; kv::u64 got; };
+void read_later(void* arg) {
+    SlowReader& r = *(SlowReader*)arg;
+    kv::time_sleep(r.after);
+    static char buf[65536];
+    kv::f64 until = kv::time_now() + 20.0;
+    while (r.got < r.want && kv::time_now() < until) {
+        kv::i32 n = r.sock->read(buf, sizeof buf, 0.5);
+        if (n > 0) r.got += (kv::u64)n;
+        else if (n < 0) break;
+    }
+}
+
+// A socket whose peer does not read, its kernel buffer full: no wake while the peer stalls,
+// not one each 4 ms; one when the peer reads and the kernel takes more. Stated and standing.
+void full_buffer(kv::TestCtx& c, kv::Engine& e, const char* under) {
+    using namespace kv;
+    NetListener l;
+    NetSocket client, server;
+    KV_CHECK(c, l.open(0) && net_connect_local(l.port, &client));
+    for (u32 i = 0; i < 200 && !os_handle_open(server.fd); ++i) {
+        Handle fd = l.accept();
+        if (os_handle_open(fd)) server.adopt(fd); else time_sleep(0.005);
+    }
+    KV_CHECK(c, os_handle_open(server.fd));
+    server.out_limit = 64u << 20;
+    static u8 chunk[65536];
+    u64 sent = 0;
+    // Full, and settled: the kernel grows a socket's buffers for a while after the first
+    // refusal (autotuning), and room it makes is room to write. Topped up until 20 ms go by
+    // in which it takes nothing.
+    auto fill = [&]() {
+        for (u32 round = 0; round < 100; ++round) {
+            for (u32 i = 0; i < 1000 && server.pending() == 0; ++i) {
+                KV_CHECK(c, server.write(chunk, sizeof chunk));
+                sent += sizeof chunk;
+                server.flush();
+            }
+            time_sleep(0.02);
+            u32 was = server.pending();
+            server.flush();
+            if (server.pending() == was && was > 0) return;
+        }
+        KV_CHECK(c, !"the kernel's buffer never settled");
+    };
+    fill();
+    u64 consumed = 0; // what the client has read so far
+    for (int standing = 0; standing < 2; ++standing) {
+        int owner = 0;
+        if (standing) platform_watch_add(e, &owner, server);
+        else {
+            PlatformWatch pw(e);
+            pw.add(server);
+            KV_CHECK(c, pw.count == 1 && pw.want[0] == (kPlatformRead | kPlatformWrite) && pw.due == 0.0);
+            platform_watch(e, &owner, pw);
+        }
+        KV_CHECK(c, platform_idle_time(e, 1.0) > kPlatformSoon);
+        // The peer stalls for 0.3 s. Polled every 4 ms that would be 75 looks; heard, it is
+        // none, or a few where the kernel made room by itself (the peer's side compacts its
+        // queue and opens its window): each of those a wake the flush after it used.
+        u32 wakes = 0, idle_wakes = 0;
+        // Each wait after platform_idle_time, as a loop's is: that is where a standing socket's
+        // interest follows its queue.
+        for (f64 until = time_now() + 0.3; time_now() < until;) {
+            if (platform_wait(e, platform_idle_time(e, until - time_now())) != PlatformWoken::Wake) continue;
+            ++wakes;
+            u32 was = server.pending();
+            server.flush();
+            if (server.pending() == was) ++idle_wakes;
+        }
+        KV_INFO("test", "write interest %s, %s: %u wakes in a 0.3 s stall, %u of them for nothing, %u bytes still queued", under,
+                standing ? "standing" : "stated", wakes, idle_wakes, server.pending());
+        KV_CHECK(c, wakes <= 3 && idle_wakes == 0);
+        // The kernel may have taken what was left: queued again, so the reader frees room.
+        for (u32 i = 0; i < 1000 && server.pending() == 0; ++i) {
+            KV_CHECK(c, server.write(chunk, sizeof chunk));
+            sent += sizeof chunk;
+            server.flush();
+        }
+        // The peer reads all of it, from 50 ms on: the kernel takes more, and the wait ends.
+        SlowReader rd{&client, 0.05, 0, 0};
+        rd.want = sent - consumed; // everything written so far
+        OsThread th;
+        KV_CHECK(c, os_thread_start(&th, read_later, &rd, "test"));
+        KV_CHECK(c, platform_wait(e, platform_idle_time(e, 5.0)) == PlatformWoken::Wake);
+        // The rest, a wake at a time.
+        for (u32 i = 0; i < 5000 && server.pending(); ++i) {
+            server.flush();
+            if (server.pending()) platform_wait(e, platform_idle_time(e, 1.0));
+        }
+        KV_CHECK(c, server.pending() == 0);
+        os_thread_join(&th);
+        consumed += rd.got;
+        KV_CHECK(c, consumed == sent);
+        platform_unwatch(e, &owner);
+        if (standing) break;
+        fill(); // full again, for the standing round
+    }
+    KV_INFO("test", "write interest %s: %llu KB through a stalled peer", under, (unsigned long long)(sent >> 10));
+    server.close();
+    client.close();
+    l.close();
+}
+} // namespace
+#endif
+
+// Write interest (Events slice 2, EV15): a socket with output queued is woken when the
+// kernel takes more, under the dispatcher and under a window's watch thread.
+void test_write_interest(kv::TestCtx& c) {
+    using namespace kv;
+    c.begin("platform write interest");
+#if defined(_WIN32) || defined(__APPLE__)
+    KV_INFO("test", "not here: this OS asks again soon for a socket with output queued (slice 8)");
+#else
+    const ModuleDesc* const list[] = {&platform_module};
+    Engine e;
+    KV_CHECK(c, engine_init(e, list));
+    KV_CHECK(c, platform_watches_write(e));
+    full_buffer(c, e, "with no window");
+    FakeWindow win;
+    os_event_init(&win.ev);
+    PlatformWaiter fake = win.waiter();
+    platform_set_waiter(e, &fake);
+    full_buffer(c, e, "under a window's watch thread");
+    platform_set_waiter(e, nullptr);
+    os_event_destroy(&win.ev);
+    engine_shutdown(e);
+#endif
+}
 
 // The dispatcher (Events slice 2, EV12 to EV14, EV17): with no window, every handle in one
 // epoll on the loop's own thread, no watch thread, and platform_wake by an eventfd.
