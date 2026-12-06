@@ -35,28 +35,32 @@ struct Parse {
     }
 };
 
+// Null when the arena refuses: every caller fails the parse (the map is past its arena).
 const char* dup(Allocator* a, const char* s) {
     if (!s) s = "";
     usize n = strlen(s);
     char* d = (char*)alloc_in(a, n + 1);
+    if (!d) return nullptr;
     memcpy(d, s, n + 1);
     return d;
 }
 
-// Grows a record array by one (the old storage stays in the arena: it is never freed).
+// Grows a record array by one (the old storage stays in the arena: it is never freed). Null
+// when the arena refuses, with the array as it was.
 template <class T>
-T& append(Allocator* a, T*& arr, u32& count) {
+T* append(Allocator* a, T*& arr, u32& count) {
     // Capacity is the next power of two at or above count: no separate field to keep.
     u32 cap = 1;
     while (cap < count) cap <<= 1;
     if (count == 0 || count == cap) {
         u32 ncap = count ? cap * 2 : 4;
         T* n = (T*)alloc_in(a, sizeof(T) * ncap, alignof(T) > 8 ? alignof(T) : 8);
+        if (!n) return nullptr;
         if (count) memcpy((void*)n, arr, sizeof(T) * count);
         arr = n;
     }
-    T& t = arr[count++];
-    memset((void*)&t, 0, sizeof t);
+    T* t = &arr[count++];
+    memset((void*)t, 0, sizeof *t);
     return t;
 }
 
@@ -88,10 +92,13 @@ bool parse_props(Parse& p, TilemapAsset& m, const JsonValue* list, MapRange* out
     for (const JsonValue* it = json_first(*p.doc, *list); it; it = json_next(*p.doc, *it)) {
         const char* type = json_string(json_get(*p.doc, *it, "type"), "string");
         const JsonValue* value = json_get(*p.doc, *it, "value");
-        MapProperty& pr = append(p.a, m.props, m.prop_count);
+        MapProperty* prp = append(p.a, m.props, m.prop_count);
+        if (!prp) return p.fail("no memory for the map: past its arena");
+        MapProperty& pr = *prp;
         pr.name = dup(p.a, json_string(json_get(*p.doc, *it, "name"), ""));
+        if (!pr.name) return p.fail("no memory for the map: past its arena");
         pr.str = "";
-        if (!strcmp(type, "string") || !strcmp(type, "file")) { pr.type = !strcmp(type, "file") ? MapPropType::File : MapPropType::String; pr.str = dup(p.a, json_string(value, "")); }
+        if (!strcmp(type, "string") || !strcmp(type, "file")) { pr.type = !strcmp(type, "file") ? MapPropType::File : MapPropType::String; pr.str = dup(p.a, json_string(value, "")); if (!pr.str) return p.fail("no memory for the map: past its arena"); }
         else if (!strcmp(type, "int"))    { pr.type = MapPropType::Int; pr.num = json_number(value, 0); }
         else if (!strcmp(type, "float"))  { pr.type = MapPropType::Float; pr.num = json_number(value, 0); }
         else if (!strcmp(type, "bool"))   { pr.type = MapPropType::Bool; pr.num = json_bool(value, false) ? 1 : 0; }
@@ -117,9 +124,12 @@ i32 b64(char c) {
     return -1;
 }
 
-// Decodes base64 (whitespace skipped) into a new buffer; false on a bad character.
+// Decodes base64 (whitespace skipped) into a new buffer; false on a bad character, or when
+// the allocator refuses the buffer (*out is null only then).
 bool base64_decode(Allocator* a, const char* s, usize n, u8** out, usize* out_len) {
     u8* d = (u8*)alloc_in(a, n / 4 * 3 + 3);
+    *out = d;
+    if (!d) return false;
     usize at = 0;
     u32 acc = 0, bits = 0;
     for (usize i = 0; i < n; ++i) {
@@ -142,6 +152,7 @@ struct GroupState { vec2 offset; f32 opacity; color tint; bool visible; };
 bool parse_tile_data(Parse& p, const JsonValue& layer, MapLayer& l) {
     usize cells = (usize)l.width * l.height;
     u32* gids = (u32*)alloc_in(p.a, sizeof(u32) * (cells ? cells : 1));
+    if (!gids) return p.fail("layer '%s': no memory for its %llu cells", l.name, (unsigned long long)cells);
     l.gids = gids;
     const JsonValue* data = json_get(*p.doc, layer, "data");
     if (json_get(*p.doc, layer, "chunks")) return p.fail("layer '%s': infinite maps (chunks) are not supported", l.name);
@@ -159,11 +170,12 @@ bool parse_tile_data(Parse& p, const JsonValue& layer, MapLayer& l) {
     MemScope scope;
     u8* raw = nullptr;
     usize raw_len = 0;
-    if (!base64_decode(mem_scratch(), data->str(), data->len(), &raw, &raw_len)) return p.fail("layer '%s': bad base64", l.name);
+    if (!base64_decode(mem_scratch(), data->str(), data->len(), &raw, &raw_len)) return p.fail(raw ? "layer '%s': bad base64" : "layer '%s': no memory to decode its base64", l.name);
     const u8* bytes = raw;
     usize len = raw_len;
     if (comp[0]) {
         u8* out = (u8*)alloc_in(mem_scratch(), cells * 4 + 1);
+        if (!out) return p.fail("layer '%s': no memory to inflate its cells", l.name);
         InflateOut r;
         if (!strcmp(comp, "zlib")) r = inflate_zlib(raw, raw_len, out, cells * 4);
         else if (!strcmp(comp, "gzip")) r = inflate_gzip(raw, raw_len, out, cells * 4);
@@ -179,11 +191,14 @@ bool parse_tile_data(Parse& p, const JsonValue& layer, MapLayer& l) {
 
 bool parse_object(Parse& p, TilemapAsset& m, const JsonValue& o, u32 layer) {
     if (json_get(*p.doc, o, "template")) return p.fail("object %u uses a template, which is not supported", (u32)json_number(json_get(*p.doc, o, "id"), 0));
-    MapObject& ob = append(p.a, m.objects, m.object_count);
+    MapObject* obp = append(p.a, m.objects, m.object_count);
+    if (!obp) return p.fail("no memory for the map: past its arena");
+    MapObject& ob = *obp;
     ob.id       = (u32)json_number(json_get(*p.doc, o, "id"), 0);
     ob.name     = dup(p.a, json_string(json_get(*p.doc, o, "name"), ""));
     const char* cls = json_string(json_get(*p.doc, o, "class"), nullptr);
     ob.cls      = dup(p.a, cls ? cls : json_string(json_get(*p.doc, o, "type"), ""));
+    if (!ob.name || !ob.cls) return p.fail("no memory for the map: past its arena");
     ob.x        = num(json_get(*p.doc, o, "x"));
     ob.y        = num(json_get(*p.doc, o, "y"));
     ob.width    = num(json_get(*p.doc, o, "width"));
@@ -216,8 +231,11 @@ bool parse_layers(Parse& p, TilemapAsset& m, const JsonValue& list, const GroupS
             continue;
         }
         u32 index = m.layer_count;
-        MapLayer& l = append(p.a, m.layers, m.layer_count);
+        MapLayer* lp = append(p.a, m.layers, m.layer_count);
+        if (!lp) return p.fail("no memory for the map: past its arena");
+        MapLayer& l = *lp;
         l.name    = dup(p.a, json_string(json_get(*p.doc, *lv, "name"), ""));
+        if (!l.name) return p.fail("no memory for the map: past its arena");
         l.id      = (u32)json_number(json_get(*p.doc, *lv, "id"), 0);
         l.visible = here.visible;
         l.opacity = here.opacity;
@@ -265,7 +283,9 @@ bool parse_tileset_body(Parse& p, TilemapAsset& m, u32 index, const JsonValue& t
     const JsonValue* tiles = json_get(*p.doc, ts, "tiles");
     for (const JsonValue* t = tiles && tiles->is_array() ? json_first(*p.doc, *tiles) : nullptr; t; t = json_next(*p.doc, *t)) {
         u32 at = m.tile_count;
-        MapTile& tile = append(p.a, m.tiles, m.tile_count);
+        MapTile* tilep = append(p.a, m.tiles, m.tile_count);
+        if (!tilep) return p.fail("no memory for the map: past its arena");
+        MapTile& tile = *tilep;
         tile.local = (u32)json_number(json_get(*p.doc, *t, "id"), 0);
         MapRange tp;
         if (!parse_props(p, m, json_get(*p.doc, *t, "properties"), &tp)) return false;
@@ -278,8 +298,9 @@ bool parse_tileset_body(Parse& p, TilemapAsset& m, u32 index, const JsonValue& t
             for (const JsonValue* o = objs && objs->is_array() ? json_first(*p.doc, *objs) : nullptr; o; o = json_next(*p.doc, *o)) {
                 if (json_bool(json_get(*p.doc, *o, "point"), false) || json_bool(json_get(*p.doc, *o, "ellipse"), false) ||
                     json_get(*p.doc, *o, "polygon") || json_get(*p.doc, *o, "polyline")) continue;
-                rect2& r = append(p.a, m.rects, m.rect_count);
-                r = rect2{num(json_get(*p.doc, *o, "x")), num(json_get(*p.doc, *o, "y")), num(json_get(*p.doc, *o, "width")), num(json_get(*p.doc, *o, "height"))};
+                rect2* r = append(p.a, m.rects, m.rect_count);
+                if (!r) return p.fail("no memory for the map: past its arena");
+                *r = rect2{num(json_get(*p.doc, *o, "x")), num(json_get(*p.doc, *o, "y")), num(json_get(*p.doc, *o, "width")), num(json_get(*p.doc, *o, "height"))};
                 ++rects.count;
             }
         }
@@ -287,7 +308,9 @@ bool parse_tileset_body(Parse& p, TilemapAsset& m, u32 index, const JsonValue& t
         MapRange frames{m.frame_count, 0};
         if (const JsonValue* anim = json_get(*p.doc, *t, "animation")) {
             for (const JsonValue* f = anim->is_array() ? json_first(*p.doc, *anim) : nullptr; f; f = json_next(*p.doc, *f)) {
-                MapFrame& fr = append(p.a, m.frames, m.frame_count);
+                MapFrame* frp = append(p.a, m.frames, m.frame_count);
+                if (!frp) return p.fail("no memory for the map: past its arena");
+                MapFrame& fr = *frp;
                 fr.local   = (u32)json_number(json_get(*p.doc, *f, "tileid"), 0);
                 fr.seconds = num(json_get(*p.doc, *f, "duration"), 100.0f) / 1000.0f;
                 ++frames.count;
@@ -299,6 +322,7 @@ bool parse_tileset_body(Parse& p, TilemapAsset& m, u32 index, const JsonValue& t
     MapTileset& t = m.tilesets[index];
     if (!t.name || !t.name[0] || t.image == nullptr) t.name = dup(p.a, json_string(json_get(*p.doc, ts, "name"), ""));
     t.image    = dup(p.a, resolved.c_str());
+    if (!t.name || !t.image) return p.fail("no memory for the map: past its arena");
     t.count    = (u32)json_number(json_get(*p.doc, ts, "tilecount"), 0);
     t.columns  = (u32)json_number(json_get(*p.doc, ts, "columns"), 0);
     t.tile_w   = (u32)json_number(json_get(*p.doc, ts, "tilewidth"), 0);
@@ -352,13 +376,16 @@ bool tilemap_parse_map(const char* json, usize len, const char* base, Allocator*
     const JsonValue* tilesets = json_get(doc, root, "tilesets");
     for (const JsonValue* ts = tilesets && tilesets->is_array() ? json_first(doc, *tilesets) : nullptr; ts; ts = json_next(doc, *ts)) {
         u32 index = m.tileset_count;
-        MapTileset& t = append(alloc, m.tilesets, m.tileset_count);
+        MapTileset* tp = append(alloc, m.tilesets, m.tileset_count);
+        if (!tp) return p.fail("no memory for the map: past its arena");
+        MapTileset& t = *tp;
         t.first_gid = (u32)json_number(json_get(doc, *ts, "firstgid"), 1);
         if (const char* src = json_string(json_get(doc, *ts, "source"), nullptr)) {
             LocalPath resolved;
             if (!tilemap_resolve(base, src, resolved)) return p.fail("tileset '%s' is outside the asset root", src);
             if (strstr(src, ".tsx")) return p.fail("tileset '%s' is TSX (XML); export it as JSON (.tsj)", src);
             m.tilesets[index].name = dup(alloc, resolved.c_str()); // filled by tilemap_parse_tileset once read
+            if (!m.tilesets[index].name) return p.fail("no memory for the map: past its arena");
             m.tilesets[index].image = nullptr;
         } else if (!parse_tileset_body(p, m, index, *ts)) {
             return false;
@@ -455,9 +482,10 @@ bool tilemap_solid(const TilemapAsset& m, i32 x, i32 y) {
 
 // Built once the tilesets are known: whole solid cells, and the rectangles of tile shapes
 // and solid objects in map pixels.
-void tilemap_build_solids(TilemapAsset& m, Allocator* a) {
+bool tilemap_build_solids(TilemapAsset& m, Allocator* a) {
     usize cells = (usize)m.width * m.height;
     m.solid = (u8*)alloc_in(a, cells ? cells : 1);
+    if (!m.solid) return false;
     memset(m.solid, 0, cells ? cells : 1);
     m.solid_rect_count = 0;
     m.solid_rects = nullptr;
@@ -478,13 +506,17 @@ void tilemap_build_solids(TilemapAsset& m, Allocator* a) {
                         rect2 r = m.rects[t->rects.first + q];
                         if (o.gid & KV_TILE_FLIP_H) r.x = (f32)ts->tile_w - r.x - r.w;
                         if (o.gid & KV_TILE_FLIP_V) r.y = (f32)ts->tile_h - r.y - r.h;
-                        append(a, m.solid_rects, m.solid_rect_count) = rect2{o.x + r.x * sx, top + r.y * sy, r.w * sx, r.h * sy};
+                        rect2* s = append(a, m.solid_rects, m.solid_rect_count);
+                        if (!s) return false;
+                        *s = rect2{o.x + r.x * sx, top + r.y * sy, r.w * sx, r.h * sy};
                     }
                     continue;
                 }
                 if (!prop_bool(m, o.props, "solid")) continue;
                 rect2 r = o.gid ? rect2{o.x, o.y - o.height, o.width, o.height} : rect2{o.x, o.y, o.width, o.height};
-                append(a, m.solid_rects, m.solid_rect_count) = r;
+                rect2* s = append(a, m.solid_rects, m.solid_rect_count);
+                if (!s) return false;
+                *s = r;
             }
             continue;
         }
@@ -510,10 +542,13 @@ void tilemap_build_solids(TilemapAsset& m, Allocator* a) {
                     f32 w = (gid & KV_TILE_FLIP_D) ? th : tw, h = (gid & KV_TILE_FLIP_D) ? tw : th;
                     if (gid & KV_TILE_FLIP_H) r.x = w - r.x - r.w;
                     if (gid & KV_TILE_FLIP_V) r.y = h - r.y - r.h;
-                    append(a, m.solid_rects, m.solid_rect_count) = rect2{left + r.x, top + r.y, r.w, r.h};
+                    rect2* s = append(a, m.solid_rects, m.solid_rect_count);
+                    if (!s) return false;
+                    *s = rect2{left + r.x, top + r.y, r.w, r.h};
                 }
             }
     }
+    return true;
 }
 
 } // namespace kv

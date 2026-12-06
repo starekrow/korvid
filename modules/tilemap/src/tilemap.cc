@@ -221,7 +221,7 @@ void advance(Engine& e, TilemapState& s, Handle h, TilemapAsset& m) {
                 m.tilesets[i].material = renderer_material_create(r, md);
             }
         }
-        tilemap_build_solids(m, &arena->a);
+        if (!tilemap_build_solids(m, &arena->a)) { fail_map(e, s, h, m, AssetError::Parse, "no memory for its collision: past its arena"); return; }
         make_tile_clips(e, m);
         // The files are parsed: their bytes can go.
         Deps* d = deps_of(m);

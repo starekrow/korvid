@@ -4,6 +4,6 @@
 
 namespace kv {
 
-void tilemap_build_solids(TilemapAsset& m, Allocator* a);
+bool tilemap_build_solids(TilemapAsset& m, Allocator* a); // false: the arena refused
 
 } // namespace kv
