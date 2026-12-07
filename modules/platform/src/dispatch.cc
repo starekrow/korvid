@@ -13,7 +13,6 @@
 #if KV_PLATFORM_DISPATCH
 
 #include <errno.h>
-#include <new>
 #include <pthread.h>
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
@@ -173,7 +172,11 @@ Dispatch* dispatch_create(Allocator* alloc) {
         pthread_mutex_unlock(&g_live_lock);
         return fail("64 dispatchers at once: no more");
     }
-    Dispatch* d = new (mem_alloc(sizeof(Dispatch))) Dispatch{};
+    Dispatch* d = mem_push<Dispatch>();
+    if (!d) {
+        pthread_mutex_unlock(&g_live_lock);
+        return fail("no memory");
+    }
     d->alloc = alloc;
     d->ep = ep;
     d->outer = outer;
@@ -202,7 +205,6 @@ void dispatch_destroy(Dispatch* d) {
     d->uses.free();
     d->stirred.free();
     os_mutex_destroy(&d->lock);
-    d->~Dispatch();
     mem_free(d);
 }
 
