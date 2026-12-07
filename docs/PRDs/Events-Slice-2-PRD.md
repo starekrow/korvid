@@ -505,7 +505,7 @@ to here.
 `--sanitize thread`: ok.
 
 **Milestone 6, the watch thread on the dispatcher (EV20): built, with the epolls nested.
-One number is not clearly met.**
+One number is not clearly met, and the owner accepted it.**
 
 The first try hit a problem the PRD missed. The eventfd sat in the epoll the watch thread
 would poll. Under a window, `platform_wake` writes it, nothing on the window's path reads
@@ -569,7 +569,8 @@ thread's `poll`, did not move. A small program measured that alone at 5 to 20 µ
 the wake's own noise. The spread is in the middle hop: the thread's `platform_wake`, SDL's
 wake (a `sendmsg` on the Wayland socket), and main's `ppoll` waking. That code is the
 same in both builds. Probably noise in the compositor's round trip, but not proven, so the
-exit criterion "nothing else may rise" is not clearly met for this one number.
+exit criterion "nothing else may rise" is not clearly met for this one number. The owner
+accepted it as the compositor's noise (Dec 6).
 
 With `--headless` (three runs): idle 4.25 wakeups a second; a line 1.00 wakeups and 9.1
 syscalls (`read` 4.0, `epoll_pwait2` 2.0, `recvfrom` 2.0, `sendto` 1.0); p50 0.17 to 0.27
