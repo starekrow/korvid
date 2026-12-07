@@ -42,7 +42,8 @@ void wake_later(void* arg) {
 }
 
 // A window's wait, as a test has one: an event the waiter's wake sets. Under it the watch
-// thread holds the handles, as under platform_hid's.
+// thread polls the dispatcher's inner epoll (or, with no dispatcher, holds the handles), as
+// under platform_hid's.
 struct FakeWindow {
     kv::OsEvent ev;
     static int wait(void* user, kv::f64 seconds) { kv::os_event_wait(&((FakeWindow*)user)->ev, seconds); return 0; }
@@ -372,8 +373,9 @@ void test_watch_reused_number(kv::TestCtx& c) {
     Engine e;
     KV_CHECK(c, engine_init(e, list));
     PlatformState* s = engine_module_state_as<PlatformState>(e, "platform");
-    // Under a window's waiter: the watch thread is what this tests (the dispatcher's own
-    // case is test_dispatch's, a handle closed while it is held).
+    // Under a window's waiter: the watch thread is what this tests. Where there is a
+    // dispatcher it polls only the inner epoll, which the closed pipe leaves before its close
+    // returns (test_dispatch's case): nothing makes it return at all.
     FakeWindow win;
     os_event_init(&win.ev);
     PlatformWaiter fake = win.waiter();
@@ -390,6 +392,12 @@ void test_watch_reused_number(kv::TestCtx& c) {
     u64 before = wake_watch_passes(s->watch);
 
     // Closed under the poll, and its number taken by a new pipe's read end, with a byte in it.
+    // Where the thread polls the dispatcher's epoll, nothing holds the old pipe's file once
+    // it is closed: a copy keeps its read end open, so the byte below has a reader.
+#if KV_PLATFORM_DISPATCH
+    int copy = dup(p[0]);
+    KV_CHECK(c, copy >= 0);
+#endif
     close((int)os_handle_release(h));
     int q[2] = {-1, -1}, spare[16][2];
     u32 spares = 0;
@@ -404,7 +412,11 @@ void test_watch_reused_number(kv::TestCtx& c) {
     u64 during = wake_watch_passes(s->watch) - before;
     KV_INFO("test", "the watch thread made %llu passes in 50 ms with its member's number readable under another pipe",
             (unsigned long long)during);
+#if KV_PLATFORM_DISPATCH
+    KV_CHECK(c, during == 0); // the epoll it polls lost the pipe before the close: nothing there stirred
+#else
     KV_CHECK(c, during >= 1 && during <= 2); // it returned, built its set without the closed member, and slept
+#endif
 
     // The loop waits again: the closed member is let go, and nothing polls the number after.
     KV_CHECK(c, platform_wait(e, 0.05) == PlatformWoken::Time);
@@ -416,6 +428,9 @@ void test_watch_reused_number(kv::TestCtx& c) {
     platform_unwatch(e, &owner);
     platform_set_waiter(e, nullptr);
     os_event_destroy(&win.ev);
+#if KV_PLATFORM_DISPATCH
+    close(copy);
+#endif
     if (q[0] >= 0) close(q[0]);
     if (q[1] >= 0) close(q[1]);
     close(p[1]);
@@ -661,22 +676,77 @@ void test_dispatch(kv::TestCtx& c) {
     }
     KV_CHECK(c, platform_wait(e, 0.05) == PlatformWoken::Time);
 
-    // The waiter set and cleared with an owner registered: the watch thread holds it under
-    // the window, the dispatcher again after.
+    // The waiter set and cleared with an owner registered (EV20): the dispatcher holds it
+    // throughout; under the window the watch thread polls the inner epoll's one descriptor,
+    // and goes when the window does.
     {
         FakeWindow win;
         os_event_init(&win.ev);
         PlatformWaiter fake = win.waiter();
         platform_set_waiter(e, &fake);
-        KV_CHECK(c, dispatch_held(s->dispatch) == 0 && s->watch);
+        KV_CHECK(c, dispatch_held(s->dispatch) == 1 && s->watch);
         KV_CHECK(c, write(p[1], "a", 1) == 1);
         KV_CHECK(c, platform_wait(e, 5.0) == PlatformWoken::Wake); // the watch thread's platform_wake
+        platform_pump(e);
+        KV_CHECK(c, platform_stirred(e, h));                       // told exactly under the window too: a look into the inner
         KV_CHECK(c, read(p[0], buf, sizeof buf) == 1);
+        platform_pump(e);
+        KV_CHECK(c, !platform_stirred(e, h));
         KV_CHECK(c, platform_wait(e, 0.05) == PlatformWoken::Time);
         platform_wake(e);                                          // the window's wake, as before
         KV_CHECK(c, platform_wait(e, 5.0) == PlatformWoken::Wake);
+        // The eventfd is not in what the thread polls: a wake taken by the window's wait
+        // leaves it written, and the thread sleeps through that, not spinning on it.
+        time_sleep(0.01);
+        u64 before = wake_watch_passes(s->watch);
+        KV_CHECK(c, platform_wait(e, 0.05) == PlatformWoken::Time);
+        time_sleep(0.02);
+        KV_CHECK(c, wake_watch_passes(s->watch) - before <= 1);
+        // More than the thread's 64: under the window, as without it.
+        {
+            constexpr u32 kN = 100;
+            int ends[kN][2];
+            Handle hs[kN];
+            u32 made = 0;
+            int many = 0;
+            for (; made < kN && pipe(ends[made]) == 0; ++made) hs[made] = os_handle_make(OsKind::Pipe, ends[made][0], "test pipe");
+            KV_CHECK(c, made == kN);
+            for (u32 i = 0; i < made; ++i) platform_watch_add(e, &many, hs[i]);
+            KV_CHECK(c, dispatch_held(s->dispatch) == made + 1);
+            KV_CHECK(c, platform_idle_time(e, 1.0) > kPlatformSoon);
+            KV_CHECK(c, write(ends[91][1], "m", 1) == 1);
+            KV_CHECK(c, platform_wait(e, 5.0) == PlatformWoken::Wake);
+            platform_pump(e);
+            KV_CHECK(c, platform_stirred(e, hs[91]) && !platform_stirred(e, hs[90]) && !platform_stirred(e, h));
+            KV_CHECK(c, read(ends[91][0], buf, sizeof buf) == 1);
+            KV_CHECK(c, platform_wait(e, 0.05) == PlatformWoken::Time);
+            platform_unwatch(e, &many);
+            for (u32 i = 0; i < made; ++i) { close((int)os_handle_release(hs[i])); close(ends[i][1]); }
+            KV_CHECK(c, dispatch_held(s->dispatch) == 1);
+        }
+        // A window's wait that answers -1 (closed): the dispatcher's outer epoll, which hears
+        // the eventfd and, through the inner, the handles.
+        {
+            PlatformWaiter closed = fake;
+            closed.wait = [](void*, f64) { return -1; };
+            platform_set_waiter(e, &closed);
+            KV_CHECK(c, platform_wait(e, 0.05) == PlatformWoken::Time);
+            platform_wake(e);
+            KV_CHECK(c, platform_wait(e, 5.0) == PlatformWoken::Wake);
+            KV_CHECK(c, write(p[1], "w", 1) == 1);
+            KV_CHECK(c, platform_wait(e, 5.0) == PlatformWoken::Wake && dispatch_stirred(s->dispatch).len == 1 && dispatch_stirred(s->dispatch)[0] == h);
+            platform_pump(e);
+            KV_CHECK(c, platform_stirred(e, h));
+            KV_CHECK(c, read(p[0], buf, sizeof buf) == 1);
+            // The watch thread is still polling the inner epoll, and its platform_wake for
+            // the same byte may come after the outer wait took it: one wake more, at most.
+            PlatformWoken after = platform_wait(e, 0.05);
+            if (after == PlatformWoken::Wake) after = platform_wait(e, 0.05);
+            KV_CHECK(c, after == PlatformWoken::Time);
+            platform_set_waiter(e, &fake);
+        }
         platform_set_waiter(e, nullptr);
-        KV_CHECK(c, dispatch_held(s->dispatch) == 1);
+        KV_CHECK(c, dispatch_held(s->dispatch) == 1 && !s->watch);
         KV_CHECK(c, write(p[1], "b", 1) == 1);
         KV_CHECK(c, platform_wait(e, 5.0) == PlatformWoken::Wake);
         KV_CHECK(c, read(p[0], buf, sizeof buf) == 1);

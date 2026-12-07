@@ -29,8 +29,11 @@ namespace kv {
 
 struct Dispatch {
     Allocator* alloc = nullptr;
-    int ep  = -1;
-    int efd = -1;
+    int ep    = -1;      // the inner epoll: the handles, and the eventfd while there is no window
+    int outer = -1;      // the outer: the eventfd and the inner
+    int efd   = -1;
+    Handle inner_handle; // ep as a handle, for the watch thread (dispatch_handle)
+    bool window = false; // dispatch_window's
     // What the epoll holds, under `lock`: the loop's thread changes it, and os_handle_release
     // (any thread) takes a closed handle out. `always`: refused by the epoll for being always
     // ready (EPERM: a regular file, /dev/null), reported by every wait instead. `gone`: closed,
@@ -47,6 +50,7 @@ struct Dispatch {
 namespace {
 
 constexpr int kEvents = 64; // a wait takes this many at most; the rest are the next wait's, level-triggered
+constexpr u64 kInner  = 1;  // the outer's event for the inner epoll (the eventfd's is 0, the null handle)
 
 // Every live dispatcher, for os_handle_release's hook. Its lock is taken before any
 // dispatcher's own, never after.
@@ -147,30 +151,34 @@ void unref(Dispatch& d, Handle h) {
 
 Dispatch* dispatch_create(Allocator* alloc) {
     int ep = epoll_create1(EPOLL_CLOEXEC);
-    if (ep < 0) { KV_ERROR("platform", "no epoll for the dispatcher (%d)", errno); return nullptr; }
+    int outer = epoll_create1(EPOLL_CLOEXEC);
     int efd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
-    if (efd < 0) { KV_ERROR("platform", "no eventfd for the dispatcher (%d)", errno); close(ep); return nullptr; }
+    auto fail = [&](const char* what) -> Dispatch* {
+        KV_ERROR("platform", "the dispatcher: %s (%d)", what, errno);
+        if (efd >= 0) close(efd);
+        if (outer >= 0) close(outer);
+        if (ep >= 0) close(ep);
+        return nullptr;
+    };
+    if (ep < 0 || outer < 0) return fail("no epoll");
+    if (efd < 0) return fail("no eventfd");
     epoll_event ev{};
     ev.events   = EPOLLIN;
     ev.data.u64 = 0; // the null handle: the wake
-    if (epoll_ctl(ep, EPOLL_CTL_ADD, efd, &ev) != 0) {
-        KV_ERROR("platform", "the dispatcher's eventfd could not be watched (%d)", errno);
-        close(efd);
-        close(ep);
-        return nullptr;
-    }
+    if (epoll_ctl(ep, EPOLL_CTL_ADD, efd, &ev) != 0 || epoll_ctl(outer, EPOLL_CTL_ADD, efd, &ev) != 0) return fail("the eventfd could not be watched");
+    ev.data.u64 = kInner;
+    if (epoll_ctl(outer, EPOLL_CTL_ADD, ep, &ev) != 0) return fail("the inner epoll could not be nested");
     pthread_mutex_lock(&g_live_lock);
     if (g_live_n == KV_COUNTOF(g_live)) {
         pthread_mutex_unlock(&g_live_lock);
-        KV_ERROR("platform", "%u dispatchers at once: no more", (u32)KV_COUNTOF(g_live));
-        close(efd);
-        close(ep);
-        return nullptr;
+        return fail("64 dispatchers at once: no more");
     }
     Dispatch* d = new (mem_alloc(sizeof(Dispatch))) Dispatch{};
     d->alloc = alloc;
     d->ep = ep;
+    d->outer = outer;
     d->efd = efd;
+    d->inner_handle = os_handle_make(OsKind::Notify, ep, "the dispatcher's epoll");
     d->regs.alloc = d->uses.alloc = alloc;
     d->stirred.alloc = alloc;
     os_mutex_init(&d->lock);
@@ -186,7 +194,9 @@ void dispatch_destroy(Dispatch* d) {
     for (u32 i = 0; i < g_live_n; ++i)
         if (g_live[i] == d) { g_live[i] = g_live[--g_live_n]; break; }
     pthread_mutex_unlock(&g_live_lock);
+    os_handle_release(d->inner_handle);
     close(d->efd);
+    close(d->outer);
     close(d->ep); // what it held goes with it
     d->regs.free();
     d->uses.free();
@@ -237,19 +247,17 @@ void dispatch_wake(Dispatch* d) {
     (void)r;
 }
 
-u32 dispatch_wait(Dispatch* d, f64 seconds, bool* woke) {
-    d->stirred.clear();
-    if (seconds < 0.0) seconds = 0.0;
-    if (seconds > 86400.0) seconds = 86400.0;
-    if (d->always) seconds = 0.0; // an always-ready handle: a look, as poll gave
-    epoll_event ev[kEvents];
+namespace {
+// One wait on `ep`: epoll_pwait2, or epoll_wait rounded up on a kernel before 5.11. The
+// events in `ev`, their count returned (0 on EINTR: the caller's loop asks again).
+int wait_on(int ep, epoll_event* ev, f64 seconds) {
     int n = -1;
     if (!atomic_load(&g_force_ms, MO_RELAXED) && !atomic_load(&g_no_pwait2, MO_RELAXED)) {
         struct timespec ts;
         ts.tv_sec  = (time_t)seconds;
         ts.tv_nsec = (long)((seconds - (f64)ts.tv_sec) * 1e9);
         if (ts.tv_nsec > 999999999L) ts.tv_nsec = 999999999L;
-        n = (int)syscall(__NR_epoll_pwait2, d->ep, ev, kEvents, &ts, nullptr, 0);
+        n = (int)syscall(__NR_epoll_pwait2, ep, ev, kEvents, &ts, nullptr, 0);
         if (n < 0 && errno == ENOSYS) atomic_store(&g_no_pwait2, 1u, MO_RELAXED); // the kernel is before 5.11: milliseconds from now on
         else goto got;
     }
@@ -258,20 +266,42 @@ u32 dispatch_wait(Dispatch* d, f64 seconds, bool* woke) {
         f64 ms = seconds * 1000.0;
         int whole = (int)ms;
         if ((f64)whole < ms) ++whole;
-        n = epoll_wait(d->ep, ev, kEvents, whole);
+        n = epoll_wait(ep, ev, kEvents, whole);
     }
 got:
-    if (n < 0) n = 0; // EINTR: the caller's loop asks again for what is left
+    return n < 0 ? 0 : n;
+}
+
+// The events of a wait on the inner, or on the outer: the eventfd drained, the inner
+// looked into when the outer says it has something, each handle to `stirred`.
+void take(Dispatch& d, const epoll_event* ev, int n, bool* woke) {
     for (int i = 0; i < n; ++i) {
         if (ev[i].data.u64 == 0) {
             u64 count;
-            ssize_t r = read(d->efd, &count, sizeof count); // drained: the next wake writes again
+            ssize_t r = read(d.efd, &count, sizeof count); // drained: the next wake writes again
             (void)r;
             *woke = true;
             continue;
         }
-        d->stirred.push(Handle{ev[i].data.u64});
+        if (ev[i].data.u64 == kInner) {
+            epoll_event inner[kEvents];
+            take(d, inner, wait_on(d.ep, inner, 0.0), woke);
+            continue;
+        }
+        d.stirred.push(Handle{ev[i].data.u64});
     }
+}
+} // namespace
+
+u32 dispatch_wait(Dispatch* d, f64 seconds, bool* woke) {
+    d->stirred.clear();
+    if (seconds < 0.0) seconds = 0.0;
+    if (seconds > 86400.0) seconds = 86400.0;
+    if (d->always) seconds = 0.0; // an always-ready handle: a look, as poll gave
+    epoll_event ev[kEvents];
+    // With no window, the inner: the eventfd is in it. Under one, the outer, which has the
+    // eventfd the inner no longer does.
+    take(*d, ev, wait_on(d->window ? d->outer : d->ep, ev, seconds), woke);
     if (d->always) {
         os_mutex_lock(&d->lock);
         for (const Dispatch::Reg& r : d->regs) if (r.always && !r.gone) d->stirred.push(r.h);
@@ -281,6 +311,32 @@ got:
 }
 
 Span<const Handle> dispatch_stirred(Dispatch* d) { return d->stirred.span(); }
+
+u32 dispatch_look(Dispatch* d) {
+    d->stirred.clear();
+    epoll_event ev[kEvents];
+    bool woke = false;
+    take(*d, ev, wait_on(d->ep, ev, 0.0), &woke);
+    if (d->always) {
+        os_mutex_lock(&d->lock);
+        for (const Dispatch::Reg& r : d->regs) if (r.always && !r.gone) d->stirred.push(r.h);
+        os_mutex_unlock(&d->lock);
+    }
+    return d->stirred.len;
+}
+
+void dispatch_window(Dispatch* d, bool on) {
+    if (on == d->window) return;
+    d->window = on;
+    epoll_event ev{};
+    ev.events   = EPOLLIN;
+    ev.data.u64 = 0;
+    // Out of the inner under a window, so the inner's descriptor is readable only when a
+    // handle is: the watch thread polls it, and a wake is the waiter's to carry.
+    epoll_ctl(d->ep, on ? EPOLL_CTL_DEL : EPOLL_CTL_ADD, d->efd, on ? nullptr : &ev);
+}
+
+Handle dispatch_handle(Dispatch* d) { return d->inner_handle; }
 
 u32 dispatch_held(Dispatch* d) {
     os_mutex_lock(&d->lock);
@@ -311,6 +367,9 @@ bool               dispatch_set(Dispatch*, const void*, const Handle*, const u8*
 void               dispatch_wake(Dispatch*) {}
 u32                dispatch_wait(Dispatch*, f64, bool*) { return 0; }
 Span<const Handle> dispatch_stirred(Dispatch*) { return Span<const Handle>(); }
+u32                dispatch_look(Dispatch*) { return 0; }
+void               dispatch_window(Dispatch*, bool) {}
+Handle             dispatch_handle(Dispatch*) { return Handle{}; }
 u32                dispatch_held(Dispatch*) { return 0; }
 u8                 dispatch_want(Dispatch*, Handle) { return 0; }
 void               dispatch_force_ms(bool) {}

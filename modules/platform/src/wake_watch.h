@@ -32,10 +32,6 @@ bool platform_watches_write(Engine& e);
 // or a socket with output queued where the OS cannot watch for room. platform_idle_time
 // asks before each wait.
 bool platform_members_interest(Engine& e, PlatformState& s);
-// The waiter was set or cleared (platform_set_waiter): every owner's handles leave the side
-// that held them (the dispatcher when `from_watch` is false, the watch thread when true) and
-// go to the other. In practice once, at platform_hid's startup.
-void platform_members_move(Engine& e, PlatformState& s, bool from_watch);
 
 bool       wake_watch_supported();
 // Whether the thread takes kPlatformWrite: poll's POLLOUT. Not on Apple's kevent path nor

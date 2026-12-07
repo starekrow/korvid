@@ -31,11 +31,11 @@ struct PlatformState {
 #if !KV_PLATFORM_DISPATCH
     OsEvent wait_event;
 #endif
-    // The epoll every owner's handles are in while no window's waiter is set, and whose
-    // eventfd platform_wake writes. Made at startup; null where the OS has none.
+    // The epolls every owner's handles are in, window or none, and whose eventfd
+    // platform_wake writes. Made at startup; null where the OS has none.
     Dispatch* dispatch = nullptr;
-    // platform_wake_set's thread and its sockets, once one is given while a window's waiter
-    // is set (or always, where there is no dispatcher).
+    // The watch thread: while a window's waiter is set, polling the dispatcher's inner epoll
+    // alone; where there is no dispatcher, platform_wake_set's handles, once one is given.
     struct WakeWatch* watch = nullptr;
     // What each owner is watched for (watch.cc): what it stated last (platform_watch), and
     // what stands until it closes or the owner takes it back (platform_watch_add). The

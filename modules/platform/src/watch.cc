@@ -198,18 +198,6 @@ void platform_watch_remove(Engine& e, const void* owner, const Process& p) {
     member_remove(e, owner, p.process);
 }
 
-void platform_members_move(Engine& e, PlatformState& s, bool from_watch) {
-    for (u32 i = 0; i < s.members.len; ++i) {
-        const void* owner = s.members.data[i].owner;
-        bool seen = false;
-        for (u32 j = 0; j < i && !seen; ++j) seen = s.members.data[j].owner == owner;
-        if (seen) continue;
-        if (from_watch) { if (s.watch) wake_watch_set(s.watch, owner, nullptr, nullptr, 0); }
-        else dispatch_set(s.dispatch, owner, nullptr, nullptr, 0);
-        if (!members_push(e, s, owner)) engine_want_wake_at(e, time_now() + kPlatformSoon);
-    }
-}
-
 void platform_members_tend(Engine& e) {
     PlatformState* s = members_of(e);
     if (s && s->members.len) (void)platform_members_interest(e, *s); // the letting-go and the interests; the answer is an idle wait's

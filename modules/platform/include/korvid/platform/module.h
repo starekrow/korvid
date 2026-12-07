@@ -91,10 +91,11 @@ void platform_set_waiter(Engine& e, const PlatformWaiter* w);
 // What ended the waits so far: for a loop's last line, and a measurement.
 PlatformWaits platform_waits(Engine& e);
 // Whether `h` was reported ready by the wait that ended last: true when it was, and true
-// when the platform cannot tell (a window's wait, an OS with no dispatcher), so a caller
-// that skips work on false never misses any. On a pass that did not follow a wait
-// (continuous pacing, a tick that asked for more, an idle pass's wakers: not the first
-// platform_pump since it), the dispatcher is asked once, with no time, for that pass. True
+// when the platform cannot tell (an OS with no dispatcher), so a caller that skips work on
+// false never misses any. On a pass that did not follow the dispatcher's own wait (a
+// window's wait, continuous pacing, a tick that asked for more, an idle pass's wakers: not
+// the first platform_pump since it), the dispatcher is asked once, with no time, for that
+// pass. True
 // for a handle the loop never waited on (a dev build warns, once a handle). False for a
 // handle that is not open. Loop's thread.
 //
@@ -115,7 +116,7 @@ bool platform_stirred(Engine& e, Handle h);
 //
 // and the loop sleeps until one of them has something. How each is watched is the
 // platform's business, not the owner's:
-//   a socket, a listener   the dispatcher's epoll with no window (Linux, Android); else the
+//   a socket, a listener   the dispatcher's epoll (Linux, Android); elsewhere the
 //                          platform's watching thread (poll; WSAPoll on Windows). A socket
 //                          with output queued: also for room to write, where the OS can
 //                          (Linux, Android); elsewhere asked again soon
@@ -131,13 +132,14 @@ bool platform_stirred(Engine& e, Handle h);
 //                          soon (the pump collects them)
 //   a time                 engine_want_wake_at
 // What cannot be watched on an OS is asked again soon instead: the owner's code is the
-// same, and only how promptly it hears differs. With no window on Linux and Android every
-// owner's handles are in one epoll, waited on by platform_wait itself, with no limit; a
-// handle nobody drains ends each wait. Under a window, and elsewhere, the platform watches
-// them from one thread, started when the first is given, at most 64 in all; past that,
-// soon. There a handle that woke the loop is watched again at the first platform_wait to
-// start after a wait has returned since it fired, so a pass has run that should have read
-// it; one nobody drains wakes each wait, not the thread for ever.
+// same, and only how promptly it hears differs. On Linux and Android every owner's handles
+// are in one epoll, with no limit; a handle nobody drains ends each wait. With no window
+// platform_wait waits on it itself; under one, a thread polls that epoll's one descriptor
+// and wakes the window's wait. Elsewhere the platform watches the handles from that thread,
+// started when the first is given, at most 64 in all; past that, soon. The thread watches
+// what woke the loop again at the first platform_wait to start after a wait has returned
+// since it fired, so a pass has run that should have read it; one nobody drains wakes each
+// wait, not the thread for ever.
 struct NetListener;
 struct NetSocket;
 struct NetDatagram;
@@ -200,8 +202,8 @@ void platform_unwatch(Engine& e, const void* owner);
 // Closing a thing ends its membership: its handle goes stale and is let go before the next
 // wait, so a closed socket's place is free for another. What the platform cannot watch on
 // an OS (a pipe on Windows) and a socket with output still queued are asked about again
-// in kPlatformSoon, as a stated watch's are. Members share the 64 handles of every owner's
-// sets. A stated watch (platform_watch) is for an owner whose set is worked out afresh
+// in kPlatformSoon, as a stated watch's are. Where there is no dispatcher, members share
+// the 64 handles of every owner's sets. A stated watch (platform_watch) is for an owner whose set is worked out afresh
 // each pass, or that wants a time (PlatformWatch::at); an owner may have both. Loop's thread.
 void platform_watch_add(Engine& e, const void* owner, const NetListener& l);
 void platform_watch_add(Engine& e, const void* owner, const NetSocket& s);

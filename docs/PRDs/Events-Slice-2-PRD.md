@@ -1,6 +1,6 @@
 # Events Slice 2 — The dispatcher, with no window
 
-Dec 6, 2026 · reviewed Dec 6 (see Decided) · milestones 1 to 5 built; 6 waits on a question (see Status)
+Dec 6, 2026 · reviewed Dec 6 (see Decided) · milestones 1 to 6 built (see Status)
 
 ## Goal and exit criteria
 
@@ -504,23 +504,80 @@ to here.
 `kormake test` on linux-debug, linux-dev and linux-ship; platform, cli, net and http under
 `--sanitize thread`: ok.
 
-**Milestone 6, the watch thread on the dispatcher (EV20): not started, a question first.**
+**Milestone 6, the watch thread on the dispatcher (EV20): built, with the epolls nested.
+One number is not clearly met.**
 
-The eventfd is in the epoll the watch thread would poll. Under a window, `platform_wake`
-writes the eventfd as well as calling the waiter's wake, and nothing on the window's path
-reads it: the epoll's descriptor stays readable, the thread fires after every rearm, and
-its `platform_wake` ends SDL's wait at once. A loop that never sleeps. Three ways out, none
-in the PRD:
+The first try hit a problem the PRD missed. The eventfd sat in the epoll the watch thread
+would poll. Under a window, `platform_wake` writes it, nothing on the window's path reads
+it, and the thread would fire after every rearm: a loop that never sleeps. The owner chose
+to nest the epolls. The dispatcher now has two. The inner holds the handles, and the outer
+holds the inner and the eventfd. With no window, the eventfd is in the inner too and the
+loop waits there, so headless costs no extra syscall. Under a window, `dispatch_window`
+takes the eventfd out of the inner. The watch thread polls the inner's descriptor
+(`dispatch_handle`, an `OsKind::Notify`), which is readable only when a handle is. A
+window's waiter that answers -1 (closed) waits on the outer. The thread's rearm is
+unchanged, on one descriptor.
 
-1. The watch thread drains the eventfd when it is all that fired. That races the loop's
-   own epoll wait when the window's waiter answers -1 (closed): the thread can take the
-   write the loop was waiting for, and the loop sleeps its time out. A lost wake.
-2. The eventfd in an epoll of its own, nested: the dispatcher's epoll holds the handles
-   alone, and the wait with no window is on a second epoll holding the eventfd and the
-   first. The watch thread polls the first only. One more descriptor, no race.
-3. Under a window, `platform_wake` does not write the eventfd, and a waiter that answers -1
-   waits on the event it had (or a second eventfd). Two wake paths again, which is what
-   EV13 took away.
+`platform_wake_set` has one path on Linux: the dispatcher, window or none.
+`platform_set_waiter` no longer moves anything. It takes the eventfd out or puts it back,
+and starts or stops the thread. `platform_members_move` is gone. `platform_stirred` is
+exact under a window: a pass that did not follow the dispatcher's own wait looks into the
+inner with no time (`dispatch_look`). One change from the PRD: `wake_watch_set`, its 64
+and its per-owner lists stay, because Apple and Windows have no dispatcher until slice 8.
+On Linux they hold one descriptor.
 
-The second is likely right, but it changes milestone 2's shape, so it is the owner's call.
-The windowed `wake-numbers.sh` run before and after is not taken either.
+`platform_tests`, "platform dispatcher": under a window the dispatcher still holds the
+handle and the thread exists, and after the window it is gone. A pipe written wakes the
+window's wait, and `platform_stirred` says which handle. After a wake taken by the
+window's wait, the thread makes at most one pass in 20 ms (no spin on the eventfd). A
+hundred pipes under the window are exact. A waiter that answers -1 is woken by
+`platform_wake` and by a pipe through the outer. That waiter can see one wake more: the
+thread still polls the inner, and its `platform_wake` for a byte may land after the outer
+wait took it. That is harmless, and the check allows it. "platform watch, a number given
+out again" now expects no pass at all: the closed pipe leaves the epoll before its close
+returns. The test keeps a copy of the read end, since nothing else holds the old pipe now
+and the write would raise SIGPIPE.
+
+Windowed (ticker, Wayland), at milestone 5's commit and after:
+
+| ticker windowed | before | after |
+|---|---:|---:|
+| idle wakeups a second, main / all | 4.0 / 8.0 | 4.0 / 8.0 |
+| round trip every 10 ms, p50 | 0.42 to 0.71 ms (7 runs) | 0.50 to 0.65 ms (8 runs) |
+| round trip back to back, p50 | 0.030 to 0.031 ms | 0.024 to 0.025 ms |
+| wakeups a line: main, watch, all | 1.76, 2.01, 6.02 | 1.41 to 1.72, 2.00, 6.02 to 6.03 |
+| main's syscalls a line | 28.7: `ppoll` 10.0, `poll` 9.0, `futex` 3.5, `accept4` 2.0 | 27.5 to 27.6: `ppoll` 10.0, `poll` 9.0, `futex` 3.2, `recvfrom` 2.0 |
+| watch's syscalls a line | 6.0 | 6.0 |
+| main's zero-time polls a line | 15.9 | 16.8 to 16.9 |
+
+The watch thread's two hops a line stay. Main's `accept4`s are gone. One look into the
+inner takes their place, which is the 0.9 more zero-time polls. The Wayland cursor
+thread's wakeups a line move between 1.25 and 1.61 from run to run in either build.
+
+The spaced round trip's p50 is higher after: medians of the runs 0.44 against 0.57 ms,
+the ranges overlapping. `perf record --switch-events`, both builds interleaved, splits a
+line into hops:
+
+| hop, p50 ms | before (3 runs) | after (4 runs) |
+|---|---|---|
+| the client blocks, to the watch thread running | 0.028 to 0.031 | 0.029 to 0.031 |
+| the watch thread, to main running | 0.18 to 0.20 | 0.16 to 0.28 |
+| main running, to the answer | 0.21 to 0.24 | 0.21 to 0.23 |
+
+The hop the nesting touches, a socket's readiness passing through the inner epoll to the
+thread's `poll`, did not move. A small program measured that alone at 5 to 20 µs, under
+the wake's own noise. The spread is in the middle hop: the thread's `platform_wake`, SDL's
+wake (a `sendmsg` on the Wayland socket), and main's `ppoll` waking. That code is the
+same in both builds. Probably noise in the compositor's round trip, but not proven, so the
+exit criterion "nothing else may rise" is not clearly met for this one number.
+
+With `--headless` (three runs): idle 4.25 wakeups a second; a line 1.00 wakeups and 9.1
+syscalls (`read` 4.0, `epoll_pwait2` 2.0, `recvfrom` 2.0, `sendto` 1.0); p50 0.17 to 0.27
+ms spaced, 0.014 to 0.015 ms back to back. The same as milestone 5.
+
+`kormake test` on linux-dev, linux-debug and linux-ship; platform, cli, net and http under
+`--sanitize thread`; `kormake test platform androidemu-debug`;
+`tools/determinism-check.sh`: ok, after the -1 waiter's check was fixed. That check failed
+once on linux-debug and linux-ship before the fix; after it, platform passed three times
+in each config. `tools/render-gate.sh linux vulkan`: as before, the one failure the
+missing baseline.

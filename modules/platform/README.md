@@ -11,7 +11,8 @@ frame loop in a game and by the `tool` module in a tool. The module's own thread
 few and never call a caller's code but to wake it: the queue's task workers once
 `start_tasks` asks for them, the ring's workers where the OS has no ring of its own
 (Apple, Android), one thread watching what a waiting loop is woken by while a window waits
-(and always, where there is no dispatcher), and the settings store's writer.
+(on Linux and Android, only the dispatcher's epoll; elsewhere every handle, and always),
+and the settings store's writer.
 
 **One shape for all of it.** What the OS opened is a `Handle`, the engine's own, as an
 entity or a texture is: it knows what kind of thing it names, describes itself
@@ -252,8 +253,8 @@ a whole millisecond); elsewhere a condition, timed. `platform_wake` may be calle
 thread, not a signal handler; a wake that arrives before the wait begins ends it at once,
 and a second wake before the wait has returned costs nothing. A frame loop with nothing to do waits here between passes
 (`frameloop`); `platform_waits(e)` counts what ended them, and `platform_stirred(e, h)`
-says whether a handle was among what the wait reported: the CLI accepts only when its
-listener was.
+says whether a handle was among what the wait reported (after a window's wait, a look with
+no time into the dispatcher): the CLI accepts only when its listener was.
 
 **What wakes it.** One way to say it, whatever the thing is, handed over in one of two
 ways. A **standing watch**: each thing added once, watched until it closes, with no waker
@@ -276,15 +277,17 @@ w.at(next_retry);
 platform_watch(e, &me, w);        // platform_unwatch(e, &me) at shutdown
 ```
 
-An owner may have both. How each is heard is the platform's business. With no window on
-Linux and Android, every handle goes to the dispatcher's epoll, held once however many
-owners give it, level-triggered: a socket nobody drains ends each wait until it is read.
-Under a window (and on the other OSes) a socket or a listener goes to one thread of the
-platform's, started at the first handle and blocked in `poll` (`WSAPoll` on Windows), which
-calls `platform_wake` when one can be read and leaves it out till the next `platform_wait`,
-by when the pass it woke has read it: a socket nobody drains wakes each wait, not the
-thread for ever. Setting or clearing the window's waiter hands every owner's handles to
-the other side. An `FsWatcher` gives inotify's descriptor, or has the OS call
+An owner may have both. How each is heard is the platform's business. On Linux and
+Android every handle goes to the dispatcher's epoll, held once however many owners give
+it, level-triggered: a socket nobody drains ends each wait until it is read. The epolls are
+two, nested: the inner holds the handles, the outer the inner and the eventfd. With no
+window the eventfd is in the inner too and the loop waits there. Under a window the
+eventfd leaves the inner, and one thread of the platform's polls the inner's descriptor,
+readable only when a handle is, and calls `platform_wake`; the window's wake is the
+waiter's own. On the other OSes that thread holds the handles themselves (`poll`, `WSAPoll`
+on Windows), started at the first. Either way it leaves what fired out till the next
+`platform_wait`, by when the pass it woke has read it: a socket nobody drains wakes each
+wait, not the thread for ever. An `FsWatcher` gives inotify's descriptor, or has the OS call
 (`ReadDirectoryChangesW`, FSEvents), and a polled root gives the time of its next walk. A
 `Process`'s pipes are watched where a pipe can be (POSIX), and its exit wherever the OS
 gives a handle for it: a pidfd (Linux from 5.3, Android) or a kqueue (Apple), a one-shot
@@ -300,8 +303,8 @@ only) are asked about again in
 `kPlatformSoon` (4 ms) instead: the owner's code is the same on every OS, and only how
 promptly it hears differs. The wait keeps to the time asked for on every OS (an
 `OsEvent`, a high-resolution timer on Windows), so soon is 250 times a second. The
-dispatcher holds as many handles as the process has descriptors; the watch thread holds 64
-in all, and past that, soon. A handle knows its kind (`os_handle_kind`), so the wrong one
+dispatcher holds as many handles as the process has descriptors, window or none; where
+there is none the watch thread holds 64 in all, and past that, soon. A handle knows its kind (`os_handle_kind`), so the wrong one
 cannot be watched by mistake: a file's is refused with an error line. A handle closed
 while it is watched is stale, and left out: it leaves the dispatcher's epoll before its
 descriptor closes, its number is never polled for whatever has it next, and a standing
@@ -627,7 +630,7 @@ Header `korvid/platform/module.h`:
 | `platform_wake(engine)` | function | ends the wait under way or the next; any thread |
 | `platform_set_waiter(engine, w)`, `PlatformWaiter` | function, record | the window's `wait(user, seconds)` (1 early, 0 the time, -1 cannot now) and `wake(user)`; null clears |
 | `platform_waits(engine)`, `PlatformWaits` | function, record | `waits`, and of them ended by the `window`, `woken`, `timed` |
-| `platform_stirred(engine, h)` | function | whether the last wait reported `h` ready, so a caller skips an `accept` or a read that would find nothing: exact with the dispatcher (a pass not after a wait asks it once, with no time); true where it cannot tell (a window's wait, another OS) and for a handle not waited on (a dev build warns) |
+| `platform_stirred(engine, h)` | function | whether the last wait reported `h` ready, so a caller skips an `accept` or a read that would find nothing: exact with the dispatcher, window or none (a pass not after its own wait asks it once, with no time); true where it cannot tell (another OS) and for a handle not waited on (a dev build warns) |
 | `platform_watch_add(engine, owner, thing)`, `platform_watch_remove(engine, owner, thing)` | functions | a standing watch: a listener, a socket, a datagram socket, a `Process` (pipes and exit) or a `Handle`, watched till it closes, no waker |
 | `platform_members_tend(engine)` | function | lets go of standing members that closed, as an idle wait does: once a pass for a loop that never idles (continuous pacing) |
 | `PlatformWatch`, `platform_watch(engine, owner, w)`, `platform_unwatch(engine, owner)` | record, functions | what an owner's waiting loop is woken by: `add` a listener, a socket, an `FsWatcher`, a `Process`, an `IoQueue` or a `Handle`, `at(when)`, `soon()`; each handle's `want` is `kPlatformRead`, `kPlatformWrite` or both (a socket with output queued asks for room to write on Linux and Android); replaces what the owner stated (its standing members stay); `platform_unwatch` forgets both; what this OS cannot watch is asked again in `kPlatformSoon` |

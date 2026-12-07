@@ -198,7 +198,8 @@ void platform_pump_remove(Engine& e, PlatformPumpFn fn, void* user) {
 
 namespace {
 PlatformWoken wait_body(PlatformState* s, f64 seconds) {
-    // Which handles stirred is known when the dispatcher is the wait: no window's waiter.
+    // Which handles stirred is known when the dispatcher is the wait. Under a window's
+    // wait it is not: platform_stirred looks into the inner epoll when asked.
     s->stirred.clear();
     s->stirred_known = s->dispatch && !s->waiter.wait;
     // A wake that came before the wait began ends it at once. What woke it has not been
@@ -212,8 +213,8 @@ PlatformWoken wait_body(PlatformState* s, f64 seconds) {
         // No window to wait on: the dispatcher (or the event), till woken, a handle stirs, or
         // the time is up. A wake already taken leaves its write in the eventfd (or its set
         // in the event): that ends one wait early, and the loop waits out the rest. With a
-        // window's waiter set (one that answered -1: closed) the handles are the watch
-        // thread's, and the epoll holds only the eventfd, which its wake writes.
+        // window's waiter set (one that answered -1: closed) the dispatcher waits on its
+        // outer epoll, which has the eventfd and the inner, and so the handles too.
         f64 until = time_now() + seconds;
         for (;;) {
             if (atomic_load(&s->woken, MO_ACQUIRE)) break;
@@ -315,15 +316,26 @@ void platform_set_waiter(Engine& e, const PlatformWaiter* w) {
     os_mutex_lock(&s->wait_lock);
     s->waiter = w ? *w : PlatformWaiter{};
     os_mutex_unlock(&s->wait_lock);
-    // Who holds the handles changes with the waiter: the watch thread under a window, the
-    // dispatcher without. Every owner's list is handed to the other side.
+    // The dispatcher holds every handle, window or none. Under a window the eventfd leaves
+    // its inner epoll, and the watch thread polls that epoll's one descriptor, waking the
+    // window's wait when a handle is ready; with none, the thread goes.
     bool now = s->waiter.wait != nullptr;
-    if (s->dispatch && was != now) platform_members_move(e, *s, was);
+    if (!s->dispatch || was == now) return;
+    dispatch_window(s->dispatch, now);
+    if (now) {
+        if (!s->watch) s->watch = wake_watch_create(*s);
+        Handle inner = dispatch_handle(s->dispatch);
+        if (!s->watch || !wake_watch_set(s->watch, s, &inner, nullptr, 1))
+            KV_ERROR("platform", "the watch thread could not be made: a handle that stirs under the window wakes nothing");
+    } else {
+        wake_watch_destroy(s->watch);
+        s->watch = nullptr;
+    }
 }
 
 bool platform_watches_kind(Engine&, OsKind kind) { return wake_watch_supported() && wake_watch_takes(kind); }
 
-// Where the watch thread can, so can the dispatcher: the two hand the same lists back and forth.
+// Where the watch thread can, so can the dispatcher (Linux: both are there).
 bool platform_watches_write(Engine&) { return wake_watch_supported() && wake_watch_writes(); }
 
 bool platform_wake_set(Engine& e, const void* owner, const Handle* handles, const u8* wants, u32 n) {
@@ -352,9 +364,9 @@ bool platform_wake_set(Engine& e, const void* owner, const Handle* handles, cons
         taken.push(handles[i]);
         taken_wants.push(w);
     }
-    // No window: the dispatcher, with no limit but the process's descriptors.
-    if (s->dispatch && !s->waiter.wait) return dispatch_set(s->dispatch, owner, taken.data, taken_wants.data, taken.len) && all;
-    // A window's (or no dispatcher here): the watch thread, 64 in every owner's sets together.
+    // The dispatcher, window or none, with no limit but the process's descriptors.
+    if (s->dispatch) return dispatch_set(s->dispatch, owner, taken.data, taken_wants.data, taken.len) && all;
+    // No dispatcher here: the watch thread, 64 in every owner's sets together.
     if (!s->watch) {
         if (!taken.len) return all; // nothing to forget, and no thread for nothing
         s->watch = wake_watch_create(*s);
@@ -366,20 +378,19 @@ bool platform_wake_set(Engine& e, const void* owner, const Handle* handles, cons
 bool platform_stirred(Engine& e, Handle h) {
     if (!os_handle_open(h)) return false;
     PlatformState* s = state(e);
-    if (!s || !s->dispatch || s->waiter.wait) return true; // a window's wait, or no dispatcher: cannot tell
-    if (s->passes != s->stirred_passes + 1) {
-        // Not the pass after a wait (a tick that asked for more, an idle pass's wakers before
-        // its wait): the dispatcher is looked at once, with no time, for this pass. One
-        // syscall in place of whatever the caller would have tried. An eventfd write it takes
-        // belongs to a wake whose flag the next wait still sees.
+    if (!s || !s->dispatch) return true; // no dispatcher: cannot tell
+    if (!s->stirred_known || s->passes != s->stirred_passes + 1) {
+        // Not the pass after the dispatcher's wait (a window's wait, a tick that asked for
+        // more, an idle pass's wakers before its wait): its inner epoll is looked into once,
+        // with no time, for this pass. One syscall in place of whatever the caller would
+        // have tried. An eventfd write it takes (with no window) belongs to a wake whose
+        // flag the next wait still sees.
         s->stirred.clear();
-        bool woke = false;
-        if (dispatch_wait(s->dispatch, 0.0, &woke))
+        if (dispatch_look(s->dispatch))
             for (Handle x : dispatch_stirred(s->dispatch)) s->stirred.push(x);
         s->stirred_known = true;
         s->stirred_passes = s->passes - 1;
     }
-    if (!s->stirred_known) return true;
     for (Handle x : s->stirred) if (x == h) return true;
     if (!dispatch_want(s->dispatch, h)) {
         // Never waited on: nothing would have said. True, so the caller looks.
