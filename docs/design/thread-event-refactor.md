@@ -282,6 +282,7 @@ Each is a change that stands alone and is measured with `ticker` and the CLI lin
 3. **The window in it** (way 1 above), or the record of why not. With it, one pump a pass
    (Events slice 1's EV5, moved here): the frame body's second pump under a shown window,
    and SDL's own two inside its wait.
+   ([Events Slice 3](../PRDs/Events-Slice-3-PRD.md), with a probe of the open question first.)
 4. **The ring off the main thread**: `IOSQE_ASYNC`, the open and size as ring operations.
 5. **The net thread on the dispatcher**; the handshake thread's sockets with it.
 6. **One socket stack**: the CLI, asset_live, goldberg on streams; D-Bus and power on a
