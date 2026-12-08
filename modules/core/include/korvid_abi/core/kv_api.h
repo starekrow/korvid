@@ -14,6 +14,13 @@
  * library: nothing is generated per header and nothing is typed twice. The tables are
  * made by the compiler from the declarations themselves (korvid/core/abi_table.h), so a
  * row can't disagree with the function it describes.
+ *
+ * What a C type does not say, the table's notes do (kv_abi_param, and the same three
+ * members of kv_abi_field): a parameter's name, which way a pointer's data goes, which
+ * sibling counts what it points at, which constants an integer holds one of, and whether
+ * the engine keeps the pointer. A binding passes a list where C takes a pointer and a
+ * count, returns what C writes through a pointer, and takes "sim" for KV_PHASE_SIM, with
+ * no line of its own about any one function.
  */
 #pragma once
 #include <stdbool.h>
@@ -22,7 +29,7 @@
 
 /* Bumped when a function's signature or a record's layout changes; adding a function,
  * a constant, or a field at the end of a record that carries its own size does not. */
-#define KV_ABI_VERSION 1
+#define KV_ABI_VERSION 2 /* 2: notes (kv_abi_param; kv_abi_fn, kv_abi_field and kv_abi_const grew) */
 
 /* Marks what a shared library built from the engine exports. */
 #if defined(_WIN32)
@@ -79,16 +86,50 @@ struct kv_abi_type {
     const kv_abi_type* pointee; /* Pointer, Array */
     const kv_abi_sig*  sig;     /* Function */
 };
+
+/* Which way a pointer's data goes. Out: the function writes it and reads nothing that was
+ * there, so a binding can make the thing pointed at and hand it back as a result. */
+enum { KV_ABI_DIR_IN, KV_ABI_DIR_OUT, KV_ABI_DIR_INOUT };
+/* What else is true of a parameter, a return value or a member. */
+enum {
+    KV_ABI_FLAG_NULLABLE = 1,  /* a pointer: null is taken (a parameter) or may come back (a return). One
+                                * without it is never null. Not said of members: a record's zeros are its defaults */
+    KV_ABI_FLAG_KEPT     = 2,  /* a pointer the engine goes on using after the call (for a member: after the
+                                * call the record was passed to): the caller keeps what it points at alive.
+                                * Without it the engine has copied what it needs by the time the call returns */
+    KV_ABI_FLAG_BITS     = 4,  /* with `of`: any of the group's constants, or'd together, or none */
+    KV_ABI_FLAG_BYTES    = 8,  /* with `len`: the sibling holds the size in bytes of the one thing pointed at,
+                                * not a count of elements */
+    KV_ABI_FLAG_TOTAL    = 16, /* an Out array with `len`: the function returns how many there are in all,
+                                * whatever the capacity was, and takes null with a capacity of 0 to be asked */
+    KV_ABI_FLAG_INIT     = 32, /* an Out record: the function is how that record gets its defaults */
+};
+/* What a parameter's, a return value's or a member's type leaves unsaid. All zero says:
+ * taken as it is, and if a pointer, to one thing, never null, read during the call only. */
+typedef struct kv_abi_param {
+    const char* name;  /* as the header spells it; null for a return value */
+    uint8_t     dir;   /* KV_ABI_DIR_*: for a pointer */
+    uint8_t     flags; /* KV_ABI_FLAG_* */
+    const char* len;   /* a pointer to several: the name of the parameter that counts them (their
+                        * capacity, for an Out array). For a return value, the Out parameter that does */
+    const char* of;    /* an integer that holds one of a group of constants: the group ("KV_PHASE") */
+} kv_abi_param;
 /* One exported function: the symbol to look up, and how to call it. */
 typedef struct kv_abi_fn {
-    const char*       name;
-    const kv_abi_sig* sig;
+    const char*         name;
+    const kv_abi_sig*   sig;
+    const kv_abi_param* params; /* sig->argc of them, in order */
+    const kv_abi_param* ret;    /* the return value's */
 } kv_abi_fn;
-/* One member of a record. */
+/* One member of a record. `flags`, `len` and `of` are kv_abi_param's, `len` naming another
+ * member. */
 typedef struct kv_abi_field {
     const char*        name;
     const kv_abi_type* type;
     uint32_t           offset; /* bytes from the start of the record */
+    uint8_t            flags;
+    const char*        len;
+    const char*        of;
 } kv_abi_field;
 /* One struct that crosses the ABI by value or by pointer. */
 typedef struct kv_abi_record {
@@ -103,6 +144,9 @@ typedef struct kv_abi_record {
 typedef struct kv_abi_const {
     const char* name;
     int64_t     value;
+    const char* group; /* the enumeration it is one of, which its name starts with ("KV_PHASE" for
+                        * KV_PHASE_SIM): what a parameter's or a member's `of` names. Null for a
+                        * constant that stands alone */
 } kv_abi_const;
 /* Everything one module's C headers declare. */
 typedef struct kv_abi_table {

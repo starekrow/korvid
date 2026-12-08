@@ -207,4 +207,47 @@ void test_c_abi(kv::TestCtx& c) {
         KV_CHECK(c, !strcmp(fn.name, "fn") && fn.offset == offsetof(kv_system_desc, fn) && fn.type->kind == KV_ABI_FUNCTION && fn.type->sig->argc == 2);
         KV_CHECK(c, sys->fields[4].type->kind == KV_ABI_POINTER && sys->fields[4].type->pointee->kind == KV_ABI_CHAR); // reads: a string
     }
+
+    // The notes: what the types leave unsaid. A parameter has its name; an Out pointer says
+    // so; a buffer names the parameter that is its capacity and says the count comes back.
+    auto group_exists = [&](const char* g) {
+        for (uint32_t i = 0; i < t->const_count; ++i) if (t->consts[i].group && !strcmp(t->consts[i].group, g)) return true;
+        return false;
+    };
+    if (column) {
+        const kv_abi_param* p = column->params;
+        KV_CHECK(c, p && !strcmp(p[0].name, "ctx") && !strcmp(p[5].name, "out") && p[5].dir == KV_ABI_DIR_OUT && p[4].dir == KV_ABI_DIR_IN);
+        KV_CHECK(c, column->ret == p + 6 && !column->ret->name && !column->ret->flags);
+    }
+    const kv_abi_fn* alive = nullptr, * received = nullptr, * emit = nullptr, * log_fn = nullptr;
+    for (uint32_t i = 0; i < t->fn_count; ++i) {
+        const kv_abi_fn& f = t->fns[i];
+        if (!strcmp(f.name, "kv_ctx_alive")) alive = &f;
+        if (!strcmp(f.name, "kv_ctx_received")) received = &f;
+        if (!strcmp(f.name, "kv_ctx_emit")) emit = &f;
+        if (!strcmp(f.name, "kv_log")) log_fn = &f;
+        // Every function has its notes, a name for each parameter, and a group that exists.
+        KV_CHECK(c, f.params && f.ret == f.params + f.sig->argc && !f.ret->name);
+        for (uint32_t k = 0; k < f.sig->argc; ++k) KV_CHECK(c, f.params[k].name && (!f.params[k].of || group_exists(f.params[k].of)));
+    }
+    KV_CHECK(c, alive && alive->params[2].dir == KV_ABI_DIR_OUT && (alive->params[2].flags & KV_ABI_FLAG_TOTAL) && !strcmp(alive->params[2].len, "cap"));
+    KV_CHECK(c, received && (received->ret->flags & KV_ABI_FLAG_NULLABLE) && !strcmp(received->ret->len, "count") && received->params[2].dir == KV_ABI_DIR_OUT);
+    KV_CHECK(c, emit && (emit->params[2].flags & KV_ABI_FLAG_BYTES) && !strcmp(emit->params[2].len, "size"));
+    KV_CHECK(c, log_fn && !strcmp(log_fn->params[0].of, "KV_LOG"));
+    if (sys) {
+        KV_CHECK(c, !strcmp(sys->fields[1].name, "phase") && !strcmp(sys->fields[1].of, "KV_PHASE") && !sys->fields[1].flags);
+        KV_CHECK(c, (sys->fields[2].flags & KV_ABI_FLAG_KEPT) && (sys->fields[3].flags & KV_ABI_FLAG_KEPT) && !sys->fields[4].flags); // fn, user; reads is copied
+    }
+    for (uint32_t i = 0; i < t->record_count; ++i)
+        for (uint32_t k = 0; k < t->records[i].field_count; ++k) {
+            const kv_abi_field& f = t->records[i].fields[k];
+            KV_CHECK(c, !f.of || group_exists(f.of));
+        }
+    const kv_abi_const* sim = nullptr, * version = nullptr;
+    for (uint32_t i = 0; i < t->const_count; ++i) {
+        if (!strcmp(t->consts[i].name, "KV_PHASE_SIM")) sim = &t->consts[i];
+        if (!strcmp(t->consts[i].name, "KV_ABI_VERSION")) version = &t->consts[i];
+    }
+    KV_CHECK(c, sim && sim->value == KV_PHASE_SIM && !strcmp(sim->group, "KV_PHASE"));
+    KV_CHECK(c, version && version->value == KV_ABI_VERSION && !version->group); // a constant that stands alone
 }

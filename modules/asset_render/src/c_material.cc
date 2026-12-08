@@ -18,6 +18,9 @@ KV_API kv_handle kv_asset_material(kv_engine* engine, kv_handle asset) {
 
 namespace {
 
+KV_ABI_PARAMS(kv_asset_load_material, engine, path);
+KV_ABI_PARAMS(kv_asset_material, engine, asset);
+KV_ABI_PARAMS(kv_abi_asset_render);
 constinit const kv_abi_fn k_cmat_fns[] = {KV_ABI_FN(kv_asset_load_material), KV_ABI_FN(kv_asset_material), KV_ABI_FN(kv_abi_asset_render)};
 constinit const kv_abi_table k_cmat_table = {"asset_render", KV_ABI_VERSION, k_cmat_fns, KV_COUNTOF(k_cmat_fns), nullptr, 0, nullptr, 0};
 

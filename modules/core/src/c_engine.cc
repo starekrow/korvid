@@ -262,35 +262,54 @@ KV_API void kv_ctx_destroy(kv_tick_context* ctx, kv_handle entity) {
 
 namespace {
 
-constinit const kv_abi_field k_ce_field_desc[]     = {KV_ABI_FIELDS(kv_field_desc, name, type, count, offset)};
-constinit const kv_abi_field k_ce_component_desc[] = {KV_ABI_FIELDS(kv_component_desc, name, size, align, fields, field_count, flags)};
-constinit const kv_abi_field k_ce_event_desc[]     = {KV_ABI_FIELDS(kv_event_desc, name, size, align, fields, field_count, flags, defaults)};
-constinit const kv_abi_field k_ce_ktable_desc[]    = {KV_ABI_FIELDS(kv_ktable_desc, name, components, capacity, attachable, cosmetic, still, props, early_reads)};
-constinit const kv_abi_field k_ce_resource_desc[]  = {KV_ABI_FIELDS(kv_resource_desc, name, fields, field_count, cosmetic)};
-constinit const kv_abi_field k_ce_system_desc[]    = {KV_ABI_FIELDS(kv_system_desc, name, phase, fn, user, reads, writes, appends, emits, after, before, state, runs, main_thread)};
-constinit const kv_abi_field k_ce_handler_desc[]   = {KV_ABI_FIELDS(kv_handler_desc, name, event, phase, fn, user, reads, writes, appends, emits, after, before, any_thread)};
-constinit const kv_abi_field k_ce_module_desc[]    = {KV_ABI_FIELDS(kv_module_desc, struct_size, name, events, event_count, components, component_count,
-                                                                   ktables, ktable_count, resources, resource_count, systems, system_count,
-                                                                   handlers, handler_count, startup, shutdown, user, arena_reserve)};
-constinit const kv_abi_field k_ce_engine_config[]  = {KV_ABI_FIELDS(kv_engine_config, struct_size, threads, seed)};
-constinit const kv_abi_field k_ce_type_info[]      = {KV_ABI_FIELDS(kv_type_info, name, size, align, fields, field_count, flags)};
-constinit const kv_abi_field k_ce_component_value[] = {KV_ABI_FIELDS(kv_component_value, component, data, size)};
-constinit const kv_abi_field k_ce_rows[]           = {KV_ABI_FIELDS(kv_rows, data, prev, rows, stride)};
+#define KV_OUT_   .dir = KV_ABI_DIR_OUT
+#define KV_NULL_  .flags = KV_ABI_FLAG_NULLABLE
+#define KV_KEPT_  .flags = KV_ABI_FLAG_KEPT
+#define KV_BYTES_ .flags = KV_ABI_FLAG_BYTES
+#define KV_BITS_  .flags = KV_ABI_FLAG_BITS
 
-// The tables' own records.
-constinit const kv_abi_field k_ce_abi_type[]   = {KV_ABI_FIELDS(kv_abi_type, kind, count, name, pointee, sig)};
-constinit const kv_abi_field k_ce_abi_sig[]    = {KV_ABI_FIELDS(kv_abi_sig, ret, args, argc)};
-constinit const kv_abi_field k_ce_abi_fn[]     = {KV_ABI_FIELDS(kv_abi_fn, name, sig)};
-constinit const kv_abi_field k_ce_abi_field[]  = {KV_ABI_FIELDS(kv_abi_field, name, type, offset)};
-constinit const kv_abi_field k_ce_abi_record[] = {KV_ABI_FIELDS(kv_abi_record, name, size, align, fields, field_count, of)};
-constinit const kv_abi_field k_ce_abi_const[]  = {KV_ABI_FIELDS(kv_abi_const, name, value)};
-constinit const kv_abi_field k_ce_abi_table[]  = {KV_ABI_FIELDS(kv_abi_table, module, version, fns, fn_count, records, record_count, consts, const_count)};
+constexpr kv_abi_field k_ce_field_desc[]     = {KV_ABI_FIELDS(kv_field_desc, name, (type, .of = "KV_FIELD"), count, offset)};
+constexpr kv_abi_field k_ce_component_desc[] = {KV_ABI_FIELDS(kv_component_desc, name, size, align, (fields, .len = "field_count"), field_count,
+                                                             (flags, KV_BITS_, .of = "KV_COMP"))};
+constexpr kv_abi_field k_ce_event_desc[]     = {KV_ABI_FIELDS(kv_event_desc, name, size, align, (fields, .len = "field_count"), field_count,
+                                                             (flags, KV_BITS_, .of = "KV_EVENT"), (defaults, KV_BYTES_, .len = "size"))};
+constexpr kv_abi_field k_ce_ktable_desc[]    = {KV_ABI_FIELDS(kv_ktable_desc, name, components, capacity, attachable, cosmetic, still, props,
+                                                             (early_reads, .of = "KV_EARLY_READS"))};
+constexpr kv_abi_field k_ce_resource_desc[]  = {KV_ABI_FIELDS(kv_resource_desc, name, (fields, .len = "field_count"), field_count, cosmetic)};
+// A function and its `user` are what kv_module_build does not copy: the caller keeps them.
+constexpr kv_abi_field k_ce_system_desc[]    = {KV_ABI_FIELDS(kv_system_desc, name, (phase, .of = "KV_PHASE"), (fn, KV_KEPT_), (user, KV_KEPT_),
+                                                             reads, writes, appends, emits, after, before,
+                                                             (state, .of = "KV_STATE"), (runs, .of = "KV_RUN"), main_thread)};
+constexpr kv_abi_field k_ce_handler_desc[]   = {KV_ABI_FIELDS(kv_handler_desc, name, event, (phase, .of = "KV_PHASE"), (fn, KV_KEPT_), (user, KV_KEPT_),
+                                                             reads, writes, appends, emits, after, before, any_thread)};
+constexpr kv_abi_field k_ce_module_desc[]    = {KV_ABI_FIELDS(kv_module_desc, struct_size, name, (events, .len = "event_count"), event_count,
+                                                             (components, .len = "component_count"), component_count,
+                                                             (ktables, .len = "ktable_count"), ktable_count, (resources, .len = "resource_count"), resource_count,
+                                                             (systems, .len = "system_count"), system_count, (handlers, .len = "handler_count"), handler_count,
+                                                             (startup, KV_KEPT_), (shutdown, KV_KEPT_), (user, KV_KEPT_), arena_reserve)};
+constexpr kv_abi_field k_ce_engine_config[]  = {KV_ABI_FIELDS(kv_engine_config, struct_size, threads, seed)};
+// flags: KV_COMP_* or KV_EVENT_*, by which call filled it in, so no one group to name.
+constexpr kv_abi_field k_ce_type_info[]      = {KV_ABI_FIELDS(kv_type_info, name, size, align, (fields, .len = "field_count"), field_count, flags)};
+constexpr kv_abi_field k_ce_component_value[] = {KV_ABI_FIELDS(kv_component_value, component, (data, KV_BYTES_, .len = "size"), size)};
+constexpr kv_abi_field k_ce_rows[]           = {KV_ABI_FIELDS(kv_rows, data, prev, rows, stride)}; // rows `stride` apart: no array of a type
+
+// The tables' own records. A function's params are counted by its sig's argc, which is
+// no sibling, so they have no `len`.
+constexpr kv_abi_field k_ce_abi_type[]   = {KV_ABI_FIELDS(kv_abi_type, (kind, .of = "KV_ABI"), count, name, pointee, sig)};
+constexpr kv_abi_field k_ce_abi_sig[]    = {KV_ABI_FIELDS(kv_abi_sig, ret, (args, .len = "argc"), argc)};
+constexpr kv_abi_field k_ce_abi_param[]  = {KV_ABI_FIELDS(kv_abi_param, name, (dir, .of = "KV_ABI_DIR"), (flags, KV_BITS_, .of = "KV_ABI_FLAG"), len, of)};
+constexpr kv_abi_field k_ce_abi_fn[]     = {KV_ABI_FIELDS(kv_abi_fn, name, sig, params, ret)};
+constexpr kv_abi_field k_ce_abi_field[]  = {KV_ABI_FIELDS(kv_abi_field, name, type, offset, (flags, KV_BITS_, .of = "KV_ABI_FLAG"), len, of)};
+constexpr kv_abi_field k_ce_abi_record[] = {KV_ABI_FIELDS(kv_abi_record, name, size, align, (fields, .len = "field_count"), field_count, of)};
+constexpr kv_abi_field k_ce_abi_const[]  = {KV_ABI_FIELDS(kv_abi_const, name, value, group)};
+constexpr kv_abi_field k_ce_abi_table[]  = {KV_ABI_FIELDS(kv_abi_table, module, version, (fns, .len = "fn_count"), fn_count,
+                                                         (records, .len = "record_count"), record_count, (consts, .len = "const_count"), const_count)};
 
 constinit const kv_abi_record k_ce_records[] = {
     KV_ABI_RECORD(kv_abi_type, k_ce_abi_type),     KV_ABI_RECORD(kv_abi_sig, k_ce_abi_sig),
-    KV_ABI_RECORD(kv_abi_fn, k_ce_abi_fn),         KV_ABI_RECORD(kv_abi_field, k_ce_abi_field),
-    KV_ABI_RECORD(kv_abi_record, k_ce_abi_record), KV_ABI_RECORD(kv_abi_const, k_ce_abi_const),
-    KV_ABI_RECORD(kv_abi_table, k_ce_abi_table),
+    KV_ABI_RECORD(kv_abi_param, k_ce_abi_param),   KV_ABI_RECORD(kv_abi_fn, k_ce_abi_fn),
+    KV_ABI_RECORD(kv_abi_field, k_ce_abi_field),   KV_ABI_RECORD(kv_abi_record, k_ce_abi_record),
+    KV_ABI_RECORD(kv_abi_const, k_ce_abi_const),   KV_ABI_RECORD(kv_abi_table, k_ce_abi_table),
     KV_ABI_RECORD(kv_field_desc, k_ce_field_desc),         KV_ABI_RECORD(kv_component_desc, k_ce_component_desc),
     KV_ABI_RECORD(kv_event_desc, k_ce_event_desc),         KV_ABI_RECORD(kv_ktable_desc, k_ce_ktable_desc),
     KV_ABI_RECORD(kv_resource_desc, k_ce_resource_desc),   KV_ABI_RECORD(kv_system_desc, k_ce_system_desc),
@@ -298,6 +317,59 @@ constinit const kv_abi_record k_ce_records[] = {
     KV_ABI_RECORD(kv_engine_config, k_ce_engine_config),   KV_ABI_RECORD(kv_type_info, k_ce_type_info),
     KV_ABI_RECORD(kv_component_value, k_ce_component_value), KV_ABI_RECORD(kv_rows, k_ce_rows),
 };
+
+// Every function's parameters by name, and what their types leave unsaid.
+KV_ABI_PARAMS(kv_abi_version);
+KV_ABI_PARAMS(kv_abi_core);
+KV_ABI_PARAMS(kv_log, (level, .of = "KV_LOG"), tag, text);
+KV_ABI_PARAMS_RET(kv_module_build, (KV_NULL_), desc);
+KV_ABI_PARAMS(kv_module_free, module);
+KV_ABI_PARAMS(kv_module_name, module);
+KV_ABI_PARAMS(kv_module_set_state, self, (state, .flags = KV_ABI_FLAG_NULLABLE | KV_ABI_FLAG_KEPT));
+KV_ABI_PARAMS_RET(kv_module_state, (KV_NULL_), self);
+KV_ABI_PARAMS_RET(kv_module_arena_alloc, (KV_NULL_), self, size, align);
+KV_ABI_PARAMS(kv_module_publish, engine, self, name, (data, .flags = KV_ABI_FLAG_KEPT | KV_ABI_FLAG_BYTES, .len = "size"), size);
+KV_ABI_PARAMS_RET(kv_engine_create, (KV_NULL_), (modules, .len = "count"), count, (config, KV_NULL_));
+KV_ABI_PARAMS(kv_engine_destroy, (engine, KV_NULL_));
+KV_ABI_PARAMS(kv_engine_frame, engine, frame_dt);
+KV_ABI_PARAMS(kv_engine_request_quit, engine);
+KV_ABI_PARAMS(kv_engine_quit_requested, engine);
+KV_ABI_PARAMS(kv_engine_tick, engine);
+KV_ABI_PARAMS(kv_engine_hash_state, engine);
+KV_ABI_PARAMS(kv_engine_ktable_id, engine, name);
+KV_ABI_PARAMS(kv_engine_component_id, engine, name);
+KV_ABI_PARAMS(kv_engine_event_id, engine, name);
+KV_ABI_PARAMS(kv_engine_component_info, engine, component_id, (out, KV_OUT_));
+KV_ABI_PARAMS(kv_engine_event_info, engine, event_id, (out, KV_OUT_));
+KV_ABI_PARAMS(kv_engine_component_count, engine);
+KV_ABI_PARAMS(kv_handle_index_of, handle);
+KV_ABI_PARAMS(kv_handle_gen_of, handle);
+KV_ABI_PARAMS(kv_handle_kind_of, handle);
+KV_ABI_PARAMS(kv_entity_spawn, engine, ktable_id, (values, .len = "count"), count);
+KV_ABI_PARAMS(kv_entity_destroy, engine, entity);
+KV_ABI_PARAMS(kv_entity_alive, engine, entity);
+KV_ABI_PARAMS_RET(kv_entity_get, (KV_NULL_), engine, entity, component_id);
+KV_ABI_PARAMS(kv_ctx_engine, ctx);
+KV_ABI_PARAMS(kv_ctx_dt, ctx);
+KV_ABI_PARAMS(kv_ctx_tick, ctx);
+KV_ABI_PARAMS(kv_ctx_paused, ctx);
+KV_ABI_PARAMS_RET(kv_ctx_state, (KV_NULL_), ctx);
+KV_ABI_PARAMS_RET(kv_ctx_state_const, (KV_NULL_), ctx);
+KV_ABI_PARAMS(kv_ctx_resource_id, ctx, name);
+KV_ABI_PARAMS(kv_ctx_ktable_id, ctx, name);
+KV_ABI_PARAMS(kv_ctx_column, ctx, ktable_id, component_id, size, write, (out, KV_OUT_));
+KV_ABI_PARAMS(kv_ctx_alive, ctx, ktable_id, (out, KV_OUT_, .flags = KV_ABI_FLAG_TOTAL, .len = "cap"), cap);
+KV_ABI_PARAMS(kv_ctx_handles, ctx, ktable_id, (out, KV_OUT_, .flags = KV_ABI_FLAG_TOTAL, .len = "cap"), cap);
+KV_ABI_PARAMS(kv_ctx_rows, ctx, ktable_id);
+KV_ABI_PARAMS(kv_ctx_live, ctx, ktable_id);
+KV_ABI_PARAMS(kv_ctx_view, ctx, (components, .len = "count"), count, (out, KV_OUT_, .flags = KV_ABI_FLAG_TOTAL, .len = "cap"), cap);
+KV_ABI_PARAMS_RET(kv_ctx_resource, (KV_NULL_), ctx, resource_id, write);
+KV_ABI_PARAMS(kv_ctx_emit, ctx, event_id, (event, KV_BYTES_, .len = "size"), size);
+KV_ABI_PARAMS_RET(kv_ctx_received, (.flags = KV_ABI_FLAG_NULLABLE, .len = "count"), ctx, event_id, (count, KV_OUT_));
+KV_ABI_PARAMS(kv_ctx_schedule_in, ctx, event_id, (event, KV_BYTES_, .len = "size"), size, ticks);
+KV_ABI_PARAMS(kv_ctx_cancel, ctx, ticket);
+KV_ABI_PARAMS(kv_ctx_spawn_later, ctx, ktable_id, (values, .len = "count"), count);
+KV_ABI_PARAMS(kv_ctx_destroy, ctx, entity);
 
 constinit const kv_abi_fn k_ce_fns[] = {
     KV_ABI_FN(kv_abi_version), KV_ABI_FN(kv_abi_core), KV_ABI_FN(kv_log),
@@ -318,23 +390,28 @@ constinit const kv_abi_fn k_ce_fns[] = {
 
 constinit const kv_abi_const k_ce_consts[] = {
     KV_ABI_CONST(KV_ABI_VERSION),
-    KV_ABI_CONST(KV_ABI_VOID), KV_ABI_CONST(KV_ABI_BOOL), KV_ABI_CONST(KV_ABI_CHAR),
-    KV_ABI_CONST(KV_ABI_I8), KV_ABI_CONST(KV_ABI_I16), KV_ABI_CONST(KV_ABI_I32), KV_ABI_CONST(KV_ABI_I64),
-    KV_ABI_CONST(KV_ABI_U8), KV_ABI_CONST(KV_ABI_U16), KV_ABI_CONST(KV_ABI_U32), KV_ABI_CONST(KV_ABI_U64),
-    KV_ABI_CONST(KV_ABI_F32), KV_ABI_CONST(KV_ABI_F64), KV_ABI_CONST(KV_ABI_POINTER), KV_ABI_CONST(KV_ABI_ARRAY),
-    KV_ABI_CONST(KV_ABI_RECORD), KV_ABI_CONST(KV_ABI_OPAQUE), KV_ABI_CONST(KV_ABI_FUNCTION),
+    KV_ABI_ENUM(KV_ABI, KV_ABI_VOID, KV_ABI_BOOL, KV_ABI_CHAR, KV_ABI_I8, KV_ABI_I16, KV_ABI_I32, KV_ABI_I64,
+                KV_ABI_U8, KV_ABI_U16, KV_ABI_U32, KV_ABI_U64, KV_ABI_F32, KV_ABI_F64,
+                KV_ABI_POINTER, KV_ABI_ARRAY, KV_ABI_RECORD, KV_ABI_OPAQUE, KV_ABI_FUNCTION),
+    KV_ABI_ENUM(KV_ABI_DIR, KV_ABI_DIR_IN, KV_ABI_DIR_OUT, KV_ABI_DIR_INOUT),
+    KV_ABI_ENUM(KV_ABI_FLAG, KV_ABI_FLAG_NULLABLE, KV_ABI_FLAG_KEPT, KV_ABI_FLAG_BITS, KV_ABI_FLAG_BYTES, KV_ABI_FLAG_TOTAL, KV_ABI_FLAG_INIT),
     KV_ABI_CONST(KV_HANDLE_KIND_BITS), KV_ABI_CONST(KV_HANDLE_GEN_BITS), KV_ABI_CONST(KV_HANDLE_INDEX_BITS),
-    KV_ABI_CONST(KV_LOG_TRACE), KV_ABI_CONST(KV_LOG_DEBUG), KV_ABI_CONST(KV_LOG_INFO), KV_ABI_CONST(KV_LOG_WARN), KV_ABI_CONST(KV_LOG_ERROR), KV_ABI_CONST(KV_LOG_OFF),
-    KV_ABI_CONST(KV_FIELD_BOOL), KV_ABI_CONST(KV_FIELD_U8), KV_ABI_CONST(KV_FIELD_U16), KV_ABI_CONST(KV_FIELD_U32), KV_ABI_CONST(KV_FIELD_U64),
-    KV_ABI_CONST(KV_FIELD_I8), KV_ABI_CONST(KV_FIELD_I16), KV_ABI_CONST(KV_FIELD_I32), KV_ABI_CONST(KV_FIELD_I64),
-    KV_ABI_CONST(KV_FIELD_F32), KV_ABI_CONST(KV_FIELD_F64), KV_ABI_CONST(KV_FIELD_HANDLE), KV_ABI_CONST(KV_FIELD_CHAR),
-    KV_ABI_CONST(KV_COMP_COSMETIC), KV_ABI_CONST(KV_COMP_PREV), KV_ABI_CONST(KV_EVENT_NEXT_TICK), KV_ABI_CONST(KV_EVENT_STALE_OK),
-    KV_ABI_CONST(KV_PHASE_INPUT), KV_ABI_CONST(KV_PHASE_PRE_SIM), KV_ABI_CONST(KV_PHASE_SIM), KV_ABI_CONST(KV_PHASE_POST_SIM),
-    KV_ABI_CONST(KV_PHASE_FRAME), KV_ABI_CONST(KV_PHASE_WORK),
-    KV_ABI_CONST(KV_STATE_WRITE), KV_ABI_CONST(KV_STATE_READ), KV_ABI_CONST(KV_STATE_NONE),
-    KV_ABI_CONST(KV_RUN_UNPAUSED), KV_ABI_CONST(KV_RUN_ALWAYS),
-    KV_ABI_CONST(KV_EARLY_READS_ORDER), KV_ABI_CONST(KV_EARLY_READS_SNAPSHOT),
+    KV_ABI_ENUM(KV_LOG, KV_LOG_TRACE, KV_LOG_DEBUG, KV_LOG_INFO, KV_LOG_WARN, KV_LOG_ERROR, KV_LOG_OFF),
+    KV_ABI_ENUM(KV_FIELD, KV_FIELD_BOOL, KV_FIELD_U8, KV_FIELD_U16, KV_FIELD_U32, KV_FIELD_U64,
+                KV_FIELD_I8, KV_FIELD_I16, KV_FIELD_I32, KV_FIELD_I64, KV_FIELD_F32, KV_FIELD_F64, KV_FIELD_HANDLE, KV_FIELD_CHAR),
+    KV_ABI_ENUM(KV_COMP, KV_COMP_COSMETIC, KV_COMP_PREV),
+    KV_ABI_ENUM(KV_EVENT, KV_EVENT_NEXT_TICK, KV_EVENT_STALE_OK),
+    KV_ABI_ENUM(KV_PHASE, KV_PHASE_INPUT, KV_PHASE_PRE_SIM, KV_PHASE_SIM, KV_PHASE_POST_SIM, KV_PHASE_FRAME, KV_PHASE_WORK),
+    KV_ABI_ENUM(KV_STATE, KV_STATE_WRITE, KV_STATE_READ, KV_STATE_NONE),
+    KV_ABI_ENUM(KV_RUN, KV_RUN_UNPAUSED, KV_RUN_ALWAYS),
+    KV_ABI_ENUM(KV_EARLY_READS, KV_EARLY_READS_ORDER, KV_EARLY_READS_SNAPSHOT),
 };
+
+#undef KV_OUT_
+#undef KV_NULL_
+#undef KV_KEPT_
+#undef KV_BYTES_
+#undef KV_BITS_
 
 constinit const kv_abi_table k_ce_table = {
     "core", KV_ABI_VERSION,

@@ -4,8 +4,20 @@ Nothing below names an engine function's signature or a struct's layout. The lib
 lists its tables (kv_abi_list: every exported function, every record with its fields and
 offsets, every named constant), and importing this module turns them into ctypes
 bindings: `c.kv_sprite_init`, `c.kv_sprite`, `c.KV_PHASE_SIM`. The only layouts written
-out here are the seven records the tables themselves are made of, which have to be read
+out here are the eight records the tables themselves are made of, which have to be read
 before anything can be (docs/design/c-abi.md).
+
+The tables also say what C's types do not (kv_abi_param), and a function is bound by it:
+its parameters have their names, a list goes where C takes a pointer and a count, what C
+writes through a pointer comes back as the result, and an enumerator can be named by the
+end of its name. Each function's __doc__ is how it is called here and in C:
+
+    c.kv_ctx_alive(ctx, ktable_id)            # C: (ctx, ktable_id, out, cap) -> uint32
+    c.kv_action_axis(actions, id)             # a kv_vec2
+    c.kv_input_actions(engine, [move, pulse]) # the count is the list's
+    c.kv_log("info", "tag", "text")           # or c.KV_LOG_INFO
+
+Every argument given, in C's order, is the C call as it stands.
 
 On top of the raw bindings is the part a game is written with: a Module that collects
 events, ktables, systems and handlers from decorators and builds the engine's record of
@@ -70,7 +82,7 @@ _lib = ctypes.CDLL(_library_path())
 
 
 # ---- the tables, read ------------------------------------------------------------------------
-# The seven records of korvid_abi/core/kv_api.h. Everything else comes from them.
+# The eight records of korvid_abi/core/kv_api.h. Everything else comes from them.
 
 class _Type(ctypes.Structure):
     pass
@@ -84,12 +96,19 @@ _Type._fields_ = [("kind", ctypes.c_uint8), ("count", ctypes.c_uint32), ("name",
                   ("pointee", ctypes.POINTER(_Type)), ("sig", ctypes.POINTER(_Sig))]
 
 
+class _Param(ctypes.Structure):
+    _fields_ = [("name", ctypes.c_char_p), ("dir", ctypes.c_uint8), ("flags", ctypes.c_uint8),
+                ("len", ctypes.c_char_p), ("of", ctypes.c_char_p)]
+
+
 class _Fn(ctypes.Structure):
-    _fields_ = [("name", ctypes.c_char_p), ("sig", ctypes.POINTER(_Sig))]
+    _fields_ = [("name", ctypes.c_char_p), ("sig", ctypes.POINTER(_Sig)),
+                ("params", ctypes.POINTER(_Param)), ("ret", ctypes.POINTER(_Param))]
 
 
 class _Field(ctypes.Structure):
-    _fields_ = [("name", ctypes.c_char_p), ("type", ctypes.POINTER(_Type)), ("offset", ctypes.c_uint32)]
+    _fields_ = [("name", ctypes.c_char_p), ("type", ctypes.POINTER(_Type)), ("offset", ctypes.c_uint32),
+                ("flags", ctypes.c_uint8), ("len", ctypes.c_char_p), ("of", ctypes.c_char_p)]
 
 
 class _Record(ctypes.Structure):
@@ -98,7 +117,7 @@ class _Record(ctypes.Structure):
 
 
 class _Const(ctypes.Structure):
-    _fields_ = [("name", ctypes.c_char_p), ("value", ctypes.c_int64)]
+    _fields_ = [("name", ctypes.c_char_p), ("value", ctypes.c_int64), ("group", ctypes.c_char_p)]
 
 
 class _Table(ctypes.Structure):
@@ -108,7 +127,7 @@ class _Table(ctypes.Structure):
                 ("consts", ctypes.POINTER(_Const)), ("const_count", ctypes.c_uint32)]
 
 
-# KV_ABI_*: the order of the enum in kv_api.h. This list and the seven records above are
+# KV_ABI_*: the order of the enum in kv_api.h. This list and the eight records above are
 # what is said twice, since a table cannot be read with what it describes; once the tables
 # are read, _check holds both to what the library says of itself.
 (_VOID, _BOOL, _CHAR, _I8, _I16, _I32, _I64, _U8, _U16, _U32, _U64, _F32, _F64,
@@ -132,6 +151,8 @@ modules = []                  # the modules whose tables were read, in dependenc
 _records = {}                 # name -> (class, _Record)
 _engine_types = {}            # a component's or an event type's name -> its record's class
 _callbacks = {}               # address of a kv_abi_sig -> CFUNCTYPE
+_groups = {}                  # an enumeration ("KV_PHASE") -> {"sim": 2, ...}
+_inits = {}                   # a record's name -> the function that gives it its defaults
 
 
 def _layout(members, size):
@@ -200,33 +221,172 @@ def _is_string(t):
     return t.kind == _POINTER and t.pointee.contents.kind == _CHAR
 
 
+def _pointee(t):
+    """What a pointer points at, as a ctypes type, when it is something C can lay out."""
+    if t.kind != _POINTER or _is_string(t) or t.pointee.contents.kind in (_VOID, _OPAQUE):
+        return None
+    return _ctype(t.pointee.contents)
+
+
+def _text(s):
+    return s.encode() if isinstance(s, str) else s
+
+
+def _enum(group, value, bits=False):
+    """"sim" as KV_PHASE_SIM: an enumerator by what follows its group's name. With `bits`,
+    several: "cosmetic|prev", or a list of them."""
+    if isinstance(value, int):
+        return value
+    names = _groups.get(group)
+    if names is None:
+        raise ImportError("korvid: the library names an enumeration %s and lists no constant of it" % group)
+    if bits:
+        parts = [p.strip() for p in value.split("|")] if isinstance(value, str) else list(value)
+        n = 0
+        for part in parts:
+            n |= _enum(group, part)
+        return n
+    try:
+        return names[value.lower()]
+    except KeyError:
+        raise ValueError("korvid: %s has no '%s' (it has %s)" % (group, value, ", ".join(names))) from None
+
+
+def _array(elem, items):
+    """A list as the C array a pointer and a count take. An array of pointers has a null
+    after its last, as argv does."""
+    items = [_text(i) if elem is ctypes.c_char_p else getattr(i, "_as_parameter_", i) for i in items]
+    return (elem * (len(items) + (1 if elem in (ctypes.c_char_p, ctypes.c_void_p) else 0)))(*items)
+
+
+def _counted(value, elem):
+    """What goes where C takes a pointer to several, how many there are, and what to keep."""
+    if value is None:
+        return None, 0
+    if isinstance(value, ctypes.Array):
+        return value, len(value)
+    if isinstance(value, (list, tuple)):
+        arr = _array(elem, value) if value else None
+        return arr, len(value)
+    raise TypeError("korvid: a list or a ctypes array goes here, not %s" % type(value).__name__)
+
+
+def _sized(value):
+    """What goes where C takes a pointer to one thing and its size in bytes."""
+    if value is None:
+        return None, 0
+    if isinstance(value, (bytes, bytearray)):
+        return bytes(value), len(value)
+    return ctypes.byref(value), ctypes.sizeof(value)
+
+
+class _Arg:
+    """One parameter as its type and its notes describe it."""
+
+    def __init__(self, t, note):
+        self.name = note.name.decode() if note.name else None
+        self.out = note.dir == c.KV_ABI_DIR_OUT
+        self.flags = note.flags
+        self.len = note.len.decode() if note.len else None
+        self.of = note.of.decode() if note.of else None
+        self.string = _is_string(t)
+        self.pointee = _pointee(t)
+
+    def has(self, flag):
+        return bool(self.flags & flag)
+
+    def given(self, v):
+        """A value on its way in: text as bytes, an enumerator by name."""
+        if self.string:
+            return _text(v)
+        if self.of and not isinstance(v, int):
+            return _enum(self.of, v, self.has(c.KV_ABI_FLAG_BITS))
+        return v
+
+
 def _bind(fn):
-    """One exported function: its symbol with its types, and str where C has char*."""
+    """One exported function, called as its notes allow: the arguments C needs and Python
+    can work out for itself are left out, and what C writes through a pointer comes back."""
     sig = fn.sig.contents
     name = fn.name.decode()
     raw = getattr(_lib, name)
     raw.restype = _ctype(sig.ret.contents)
     raw.argtypes = [_ctype(sig.args[i].contents) for i in range(sig.argc)]
-    takes = [i for i in range(sig.argc) if _is_string(sig.args[i].contents)]
-    gives = _is_string(sig.ret.contents)
-    if not takes and not gives:
-        return raw
+    args = [_Arg(sig.args[i].contents, fn.params[i]) for i in range(sig.argc)]
+    ret = _Arg(sig.ret.contents, fn.ret.contents)
+    at = {a.name: i for i, a in enumerate(args)}
 
-    def call(*args):
-        if takes:
-            args = list(args)
-            for i in takes:
-                if i < len(args) and isinstance(args[i], str):
-                    args[i] = args[i].encode()
-        r = raw(*args)
-        return r.decode() if gives and r is not None else r
+    # What the caller leaves out: a count the list it counts has, a size the thing it
+    # measures has, and what the function only writes.
+    counts, made, total = {}, [], None
+    for i, a in enumerate(args):
+        if a.out and a.has(c.KV_ABI_FLAG_TOTAL):
+            total = i
+            counts[at[a.len]] = i
+            made.append(i)
+        elif a.out and not a.len:
+            made.append(i)
+            if a.has(c.KV_ABI_FLAG_INIT):
+                _inits.setdefault(sig.args[i].contents.pointee.contents.name.decode(), name)
+        elif a.len and not a.out:
+            counts[at[a.len]] = i
+    asked = [i for i in range(len(args)) if i not in counts and i not in made]
+    drops = total is not None or (made and raw.restype is ctypes.c_bool)   # the count that filled the array; whether there is anything to hand back
+    c_form = "%s(%s)" % (name, ", ".join(a.name for a in args))
+    py_form = "%s(%s)" % (name, ", ".join(args[i].name for i in asked))
+
+    def whole(given):
+        r = raw(*[a.given(v) for a, v in zip(args, given)])
+        return r.decode() if ret.string and r is not None else r
+
+    def call(*given, **named):
+        if len(given) == len(args) and not named:
+            return whole(given)
+        if len(given) > len(asked):
+            raise TypeError("korvid: %s, or as C has it %s" % (py_form, c_form))
+        full, keep = [None] * len(args), []
+        for i, v in zip(asked, given):
+            full[i] = v
+        for k, v in named.items():
+            if k not in at or at[k] not in asked[len(given):]:
+                raise TypeError("korvid: %s takes no '%s' here: %s" % (name, k, py_form))
+            full[at[k]] = v
+        missing = [args[i].name for i in asked[len(given):] if args[i].name not in named]
+        if missing:
+            raise TypeError("korvid: %s lacks %s: %s" % (name, ", ".join(missing), py_form))
+        for i in asked:
+            full[i] = args[i].given(full[i])
+        for n, i in counts.items():
+            if i == total:
+                continue
+            full[i], full[n] = _sized(full[i]) if args[i].has(c.KV_ABI_FLAG_BYTES) else _counted(full[i], args[i].pointee)
+            keep.append(full[i])
+        outs = []
+        for i in made:
+            if i == total:
+                cap = at[args[i].len]
+                full[i], full[cap] = None, 0
+                n = raw(*full)                       # asked how many
+                outs.append((args[i].pointee * n)())
+                full[i], full[cap] = outs[-1], n
+            else:
+                outs.append(args[i].pointee())
+                full[i] = ctypes.byref(outs[-1])
+        r = raw(*full)
+        if drops and total is None and not r:
+            return None
+        results = [] if drops or raw.restype is None else [r.decode() if ret.string and r is not None else r]
+        results += [o.value if isinstance(o, ctypes._SimpleCData) else o for o in outs]
+        return results[0] if len(results) == 1 else tuple(results) if results else None
+
     call.__name__ = name
+    call.__doc__ = py_form if py_form == c_form else "%s    C: %s" % (py_form, c_form)
     return call
 
 
 def _check():
     """What this file assumed to read the tables, against the tables."""
-    for mine, name in ((_Type, "kv_abi_type"), (_Sig, "kv_abi_sig"), (_Fn, "kv_abi_fn"), (_Field, "kv_abi_field"),
+    for mine, name in ((_Type, "kv_abi_type"), (_Sig, "kv_abi_sig"), (_Param, "kv_abi_param"), (_Fn, "kv_abi_fn"), (_Field, "kv_abi_field"),
                        (_Record, "kv_abi_record"), (_Const, "kv_abi_const"), (_Table, "kv_abi_table")):
         theirs = _records[name][0]
         same = ctypes.sizeof(mine) == ctypes.sizeof(theirs) and all(
@@ -237,17 +397,37 @@ def _check():
              "POINTER", "ARRAY", "RECORD", "OPAQUE", "FUNCTION")
     if any(getattr(c, "KV_ABI_" + k) != i for i, k in enumerate(kinds)):
         raise ImportError("korvid: the library numbers KV_ABI_* otherwise than this korvid.py does")
+    # Every enumeration a note names has constants.
+    for cls, rec in _records.values():
+        for group in (n[2] for n in cls._kv_notes_.values() if n[2]):
+            if group not in _groups:
+                raise ImportError("korvid: %s names an enumeration %s that no table lists" % (rec.name.decode(), group))
 
 
-def _make(cls, init):
-    """Record.make(...): the record as its _init function leaves it, then the fields named.
-    A record whose defaults are not zeros has one (kv_sprite_init)."""
+def _make(cls):
+    """Record.make(...): the record as its defaults leave it, then the fields named. A
+    record whose defaults are not zeros has a function that sets them (kv_sprite_init: the
+    table says which), and make's positional arguments are that function's. A field takes
+    what its notes allow: text for a const char*, "sim" for an enumerator, a list for a
+    pointer that another field counts, and for a pointer another field sizes, the thing."""
     def make(*args, **fields):
-        r = cls()
-        if init:
-            init(r, *args)
+        init = _inits.get(cls.__name__)
+        r = getattr(c, init)(*args) if init else cls(*args)
+        r._kv_keep = keep = []   # what the record points at, alive as long as this object is
         for k, v in fields.items():
-            setattr(r, k, v.encode() if isinstance(v, str) else v)   # a const char* member takes bytes
+            flags, counter, group, pointee = cls._kv_notes_.get(k, (0, None, None, None))
+            if counter:
+                v, n = _sized(v) if flags & c.KV_ABI_FLAG_BYTES else _counted(v, pointee)
+                setattr(r, counter, n)
+                keep.append(v)
+                if flags & c.KV_ABI_FLAG_BYTES and v is not None:
+                    v = ctypes.cast(v, ctypes.c_void_p)
+            elif group:
+                v = _enum(group, v, bool(flags & c.KV_ABI_FLAG_BITS))
+            else:
+                v = _text(v)
+            keep.append(v)
+            setattr(r, k, v)
         return r
     return staticmethod(make)
 
@@ -259,17 +439,25 @@ def _load():
         for i in range(t.record_count):
             r = t.records[i]
             _records[r.name.decode()] = (type(r.name.decode(), (ctypes.Structure,), {}), r)
+        for i in range(t.const_count):
+            k = t.consts[i]
+            setattr(c, k.name.decode(), k.value)
+            if k.group:
+                _groups.setdefault(k.group.decode(), {})[k.name.decode()[len(k.group) + 1:].lower()] = k.value
     for name, (cls, rec) in _records.items():
         setattr(c, name, _finish(name))
         if rec.of:
             _engine_types[rec.of.decode()] = cls
+        cls._kv_notes_ = {}
+        for f in (rec.fields[i] for i in range(rec.field_count)):
+            t = f.type.contents
+            pointee = _pointee(t)
+            cls._kv_notes_[f.name.decode()] = (f.flags, f.len.decode() if f.len else None, f.of.decode() if f.of else None, pointee)
     for t in tables:
-        for i in range(t.const_count):
-            setattr(c, t.consts[i].name.decode(), t.consts[i].value)
         for i in range(t.fn_count):
             setattr(c, t.fns[i].name.decode(), _bind(t.fns[i]))
     for name, (cls, _) in _records.items():
-        cls.make = _make(cls, getattr(c, name + "_init", None))
+        cls.make = _make(cls)
     _check()
 
 
@@ -279,7 +467,7 @@ _load()
 # ---- small things ------------------------------------------------------------------------------
 
 def log(text, tag="python", level="info"):
-    c.kv_log(getattr(c, "KV_LOG_" + level.upper()), tag, str(text))
+    c.kv_log(level, tag, str(text))
 
 
 def handle_index(h):
@@ -287,17 +475,8 @@ def handle_index(h):
     return c.kv_handle_index_of(h)
 
 
-def _const(prefix, value):
-    """"sim" as KV_PHASE_SIM: an enumerator by the end of its name."""
-    return getattr(c, prefix + value.upper()) if isinstance(value, str) else value
-
-
 def _snake(name):
     return re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", name).lower()
-
-
-def _text(s):
-    return s.encode() if isinstance(s, str) else s
 
 
 # A field of an event or a component declared here: (KV_FIELD_*, the ctypes type).
@@ -364,9 +543,7 @@ class Engine:
     def _type(self, kind, name):
         key = (kind, name)
         if key not in self._types:
-            info = c.kv_type_info()
-            getattr(c, "kv_engine_%s_info" % kind)(self, self._id(kind, name), info)
-            self._types[key] = _struct_of(info)
+            self._types[key] = _struct_of(getattr(c, "kv_engine_%s_info" % kind)(self, self._id(kind, name)))
         return self._types[key]
 
     def _component_of(self, value):
@@ -374,19 +551,15 @@ class Engine:
         if self._names is None:
             self._names = {}
             for i in range(1, c.kv_engine_component_count(self) + 1):
-                info = c.kv_type_info()
-                if c.kv_engine_component_info(self, i, info):
+                info = c.kv_engine_component_info(self, i)
+                if info:
                     self._names[_struct_of(info)] = i
         return self._names[type(value)]
 
     def spawn(self, ktable, *values):
         """A new entity of a ktable ("hello.blob"), each value one of its components."""
-        vals = (c.kv_component_value * len(values))()
-        for v, slot in zip(values, vals):
-            slot.component = self._component_of(v)
-            slot.data = ctypes.addressof(v)
-            slot.size = ctypes.sizeof(v)
-        return c.kv_entity_spawn(self, self._id("ktable", ktable), vals, len(values))
+        return c.kv_entity_spawn(self, self._id("ktable", ktable),
+                                 [c.kv_component_value.make(component=self._component_of(v), data=v) for v in values])
 
     def quit(self):
         c.kv_engine_request_quit(self)
@@ -415,8 +588,8 @@ class Context:
         """One component's rows in one ktable, in place: column(".blob", "Transform2", write=True)[row]
         is the engine's memory, as the component's class. Dead rows are in it: see rows()."""
         cls = self.engine.component(component)
-        rows = c.kv_rows()
-        if not c.kv_ctx_column(self, self._ktable(ktable), self.engine._id("component", component), ctypes.sizeof(cls), write, rows):
+        rows = c.kv_ctx_column(self, self._ktable(ktable), self.engine._id("component", component), ctypes.sizeof(cls), write)
+        if rows is None:
             raise LookupError("korvid: %s.%s is not this unit's to %s" % (ktable, component, "write" if write else "read"))
         if rows.stride != ctypes.sizeof(cls):
             raise LookupError("korvid: %s.%s has rows %d bytes apart" % (ktable, component, rows.stride))
@@ -424,26 +597,18 @@ class Context:
 
     def rows(self, ktable):
         """The rows of a ktable that hold a living entity."""
-        kt = self._ktable(ktable)
-        n = c.kv_ctx_rows(self, kt)
-        alive = (ctypes.c_uint8 * n)()
-        c.kv_ctx_alive(self, kt, alive, n)
-        return [i for i in range(n) if alive[i]]
+        return [i for i, alive in enumerate(c.kv_ctx_alive(self, self._ktable(ktable))) if alive]
 
     def handles(self, ktable):
         """Each row's handle; 0 where nothing lives."""
-        kt = self._ktable(ktable)
-        n = c.kv_ctx_rows(self, kt)
-        out = (ctypes.c_uint64 * n)()
-        c.kv_ctx_handles(self, kt, out, n)
-        return out
+        return c.kv_ctx_handles(self, self._ktable(ktable))
 
     def emit(self, event):
-        return c.kv_ctx_emit(self, self._event_id(event), ctypes.addressof(event), ctypes.sizeof(event))
+        return c.kv_ctx_emit(self, self._event_id(event), event)
 
     def schedule_in(self, event, ticks):
         """The event, delivered `ticks` from now. Returns a ticket for cancel."""
-        return c.kv_ctx_schedule_in(self, self._event_id(event), ctypes.addressof(event), ctypes.sizeof(event), ticks)
+        return c.kv_ctx_schedule_in(self, self._event_id(event), event, ticks)
 
     def cancel(self, ticket):
         return c.kv_ctx_cancel(self, ticket)
@@ -462,7 +627,8 @@ class Module:
         self.arena_reserve = arena_reserve
         self._events, self._ktables, self._systems, self._handlers = [], [], [], []
         self._startup = self._shutdown = None
-        self._keep = []       # the callbacks, which the engine calls for as long as it runs (kv_module_build copies the rest)
+        self._keep = []       # the callbacks, which the engine calls for as long as it runs: the members the
+                              # tables mark KV_ABI_FLAG_KEPT (kv_module_build copies the rest)
         self.error = None     # the first exception a callback raised
         self._event_types = {}
 
@@ -470,24 +636,19 @@ class Module:
     def event(self, name, **fields):
         """An event type: game.event("Pulsed", blob=kv.Handle). Returns its class."""
         cls = type(name, (ctypes.Structure,), {"_fields_": [(n, t[1]) for n, t in fields.items()], "_kv_event_": name})
-        table = (c.kv_field_desc * max(len(fields), 1))()
-        for slot, (n, t) in zip(table, fields.items()):
-            slot.name, slot.type, slot.count, slot.offset = n.encode(), getattr(c, "KV_FIELD_" + t[0]), 1, getattr(cls, n).offset
-        self._keep.append(table)
-        self._events.append(c.kv_event_desc(name=name.encode(), size=ctypes.sizeof(cls), align=ctypes.alignment(cls),
-                                            fields=table if fields else None, field_count=len(fields)))
+        table = [c.kv_field_desc.make(name=n, type=t[0], count=1, offset=getattr(cls, n).offset) for n, t in fields.items()]
+        self._events.append(c.kv_event_desc.make(name=name, size=ctypes.sizeof(cls), align=ctypes.alignment(cls), fields=table))
         self._event_types[name] = cls
         return cls
 
     def ktable(self, name, components, capacity, **more):
-        self._ktables.append(c.kv_ktable_desc(name=name.encode(), components=components.encode(), capacity=capacity, **more))
+        self._ktables.append(c.kv_ktable_desc.make(name=name, components=components, capacity=capacity, **more))
 
     def system(self, name, phase, **sets):
         """A system: reads, writes, appends, emits, after and before are the engine's sets,
         as strings. It runs on the main thread, where the interpreter is."""
         def add(fn):
-            d = c.kv_system_desc(name=name.encode(), phase=_const("KV_PHASE_", phase), state=c.KV_STATE_NONE, main_thread=True,
-                                 **{k: _text(v) for k, v in sets.items()})
+            d = c.kv_system_desc.make(name=name, phase=phase, state="none", main_thread=True, **sets)
             d.fn = self._callback(type(d.fn), lambda ctx, user: fn(Context(ctx, self)), ctx_at=0)
             self._systems.append(d)
             return fn
@@ -499,8 +660,7 @@ class Module:
         ev = event if isinstance(event, str) else event._kv_event_
 
         def add(fn):
-            d = c.kv_handler_desc(name=(name or ".on_" + _snake(ev)).encode(), event=ev.encode(), phase=_const("KV_PHASE_", phase),
-                                  **{k: _text(v) for k, v in sets.items()})
+            d = c.kv_handler_desc.make(name=name or ".on_" + _snake(ev), event=ev, phase=phase, **sets)
 
             def call(ctx, events, count, user):
                 cx = Context(ctx, self)
@@ -539,19 +699,11 @@ class Module:
         self._keep.append(cb)
         return cb
 
-    def _array(self, cls, items):
-        arr = (cls * max(len(items), 1))(*items)
-        self._keep.append(arr)
-        return arr, len(items)
-
     def build(self):
         """The engine's record of the module (a kv_module*), for kv_frameloop_main or
         kv_engine_create."""
-        d = c.kv_module_desc(struct_size=ctypes.sizeof(c.kv_module_desc), name=self.name.encode(), arena_reserve=self.arena_reserve)
-        d.events, d.event_count = self._array(c.kv_event_desc, self._events)
-        d.ktables, d.ktable_count = self._array(c.kv_ktable_desc, self._ktables)
-        d.systems, d.system_count = self._array(c.kv_system_desc, self._systems)
-        d.handlers, d.handler_count = self._array(c.kv_handler_desc, self._handlers)
+        d = c.kv_module_desc.make(struct_size=ctypes.sizeof(c.kv_module_desc), name=self.name, arena_reserve=self.arena_reserve,
+                                  events=self._events, ktables=self._ktables, systems=self._systems, handlers=self._handlers)
         def started(e, me, user):
             # A new engine, perhaps where an old one was: what was remembered of that one goes.
             Engine._by_address.pop(e, None)
@@ -567,13 +719,10 @@ def run(*game, argv=None, **config):
     """The window and the loop over the library's modules and then these: kv_frameloop_main.
     `config` is kv_frameloop_config's fields (title, width, height, ...). Returns the exit
     code; an exception one of the game's functions raised is raised again here."""
-    cfg = c.kv_frameloop_config.make(**{k: _text(v) for k, v in config.items()})
-    args = [a.encode() for a in (sys.argv if argv is None else argv)]
-    cargs = (ctypes.c_char_p * (len(args) + 1))(*args)
-    built = (ctypes.c_void_p * len(game))(*[m.build() for m in game])
+    built = [m.build() for m in game]
     if not all(built):
         raise RuntimeError("korvid: a module could not be built (the log says which)")
-    code = c.kv_frameloop_main(len(args), cargs, cfg, built, len(game))
+    code = c.kv_frameloop_main(sys.argv if argv is None else argv, c.kv_frameloop_config.make(**config), built)
     for m in game:
         if m.error is not None:
             raise m.error

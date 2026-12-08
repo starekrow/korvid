@@ -92,14 +92,30 @@ KV_API bool kv_sprite_ctx_layer_set(kv_tick_context* ctx, int32_t layer, float x
 
 namespace {
 
-constinit const kv_abi_field k_cs_transform2[] = {KV_ABI_FIELDS(kv_transform2, position, rotation, scale)};
-constinit const kv_abi_field k_cs_sprite[]     = {KV_ABI_FIELDS(kv_sprite, material, uv, size, tint, layer, space, anchor, sort, order)};
-constinit const kv_abi_field k_cs_camera2[]    = {KV_ABI_FIELDS(kv_camera2, center, zoom, rotation, follow, offset, bounds, pixel_snap)};
+constexpr kv_abi_field k_cs_transform2[] = {KV_ABI_FIELDS(kv_transform2, position, rotation, scale)};
+constexpr kv_abi_field k_cs_sprite[]     = {KV_ABI_FIELDS(kv_sprite, material, uv, size, tint, layer, (space, .of = "KV_SPRITE_SPACE"),
+                                                                (anchor, .of = "KV_SCREEN_ANCHOR"), (sort, .of = "KV_SPRITE_SORT"), order)};
+constexpr kv_abi_field k_cs_camera2[]    = {KV_ABI_FIELDS(kv_camera2, center, zoom, rotation, follow, offset, bounds, pixel_snap)};
 
 constinit const kv_abi_record k_cs_records[] = {
     KV_ABI_RECORD_OF(kv_transform2, k_cs_transform2, Transform2), KV_ABI_RECORD_OF(kv_sprite, k_cs_sprite, Sprite),
     KV_ABI_RECORD(kv_camera2, k_cs_camera2),
 };
+
+// A pointer these return is null for a stale handle or a module that is not started.
+KV_ABI_PARAMS(kv_transform2_init, (out, .dir = KV_ABI_DIR_OUT, .flags = KV_ABI_FLAG_INIT), x, y);
+KV_ABI_PARAMS(kv_sprite_init, (out, .dir = KV_ABI_DIR_OUT, .flags = KV_ABI_FLAG_INIT));
+KV_ABI_PARAMS(kv_sprite_create, engine, transform, sprite);
+KV_ABI_PARAMS(kv_sprite_destroy, engine, entity);
+KV_ABI_PARAMS(kv_sprite_valid, engine, entity);
+KV_ABI_PARAMS(kv_sprite_live, engine);
+KV_ABI_PARAMS_RET(kv_sprite_transform, (.flags = KV_ABI_FLAG_NULLABLE), engine, entity);
+KV_ABI_PARAMS_RET(kv_sprite_prev_transform, (.flags = KV_ABI_FLAG_NULLABLE), engine, entity);
+KV_ABI_PARAMS_RET(kv_sprite_look, (.flags = KV_ABI_FLAG_NULLABLE), engine, entity);
+KV_ABI_PARAMS_RET(kv_sprite_camera, (.flags = KV_ABI_FLAG_NULLABLE), engine);
+KV_ABI_PARAMS_RET(kv_sprite_ctx_camera, (.flags = KV_ABI_FLAG_NULLABLE), ctx, write);
+KV_ABI_PARAMS(kv_sprite_ctx_layer_set, ctx, layer, x, y, snap);
+KV_ABI_PARAMS(kv_abi_sprite);
 
 constinit const kv_abi_fn k_cs_fns[] = {
     KV_ABI_FN(kv_transform2_init), KV_ABI_FN(kv_sprite_init),
@@ -109,11 +125,11 @@ constinit const kv_abi_fn k_cs_fns[] = {
 };
 
 constinit const kv_abi_const k_cs_consts[] = {
-    KV_ABI_CONST(KV_SPRITE_SPACE_WORLD), KV_ABI_CONST(KV_SPRITE_SPACE_SCREEN),
-    KV_ABI_CONST(KV_SCREEN_ANCHOR_CENTER), KV_ABI_CONST(KV_SCREEN_ANCHOR_TOP_LEFT), KV_ABI_CONST(KV_SCREEN_ANCHOR_TOP),
-    KV_ABI_CONST(KV_SCREEN_ANCHOR_TOP_RIGHT), KV_ABI_CONST(KV_SCREEN_ANCHOR_LEFT), KV_ABI_CONST(KV_SCREEN_ANCHOR_RIGHT),
-    KV_ABI_CONST(KV_SCREEN_ANCHOR_BOTTOM_LEFT), KV_ABI_CONST(KV_SCREEN_ANCHOR_BOTTOM), KV_ABI_CONST(KV_SCREEN_ANCHOR_BOTTOM_RIGHT),
-    KV_ABI_CONST(KV_SPRITE_SORT_ROW), KV_ABI_CONST(KV_SPRITE_SORT_KEY), KV_ABI_CONST(KV_SPRITE_SORT_FEET),
+    KV_ABI_ENUM(KV_SPRITE_SPACE, KV_SPRITE_SPACE_WORLD, KV_SPRITE_SPACE_SCREEN),
+    KV_ABI_ENUM(KV_SCREEN_ANCHOR, KV_SCREEN_ANCHOR_CENTER, KV_SCREEN_ANCHOR_TOP_LEFT, KV_SCREEN_ANCHOR_TOP,
+                KV_SCREEN_ANCHOR_TOP_RIGHT, KV_SCREEN_ANCHOR_LEFT, KV_SCREEN_ANCHOR_RIGHT,
+                KV_SCREEN_ANCHOR_BOTTOM_LEFT, KV_SCREEN_ANCHOR_BOTTOM, KV_SCREEN_ANCHOR_BOTTOM_RIGHT),
+    KV_ABI_ENUM(KV_SPRITE_SORT, KV_SPRITE_SORT_ROW, KV_SPRITE_SORT_KEY, KV_SPRITE_SORT_FEET),
     KV_ABI_CONST(KV_SPRITE_LAYER_MIN), KV_ABI_CONST(KV_SPRITE_LAYER_MAX),
 };
 

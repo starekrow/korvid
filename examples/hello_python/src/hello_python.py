@@ -7,7 +7,9 @@ down is logged.
 Beside examples/hello_c/src/main.c: the tables are the same tables, said with decorators.
 There is no state record and no id looked up, since names are resolved as they are used
 and what the game remembers is Python's. Calls with no wrapper of their own (the action
-map, the material) are the C functions, as kv.c.<name>.
+map, the material) are the C functions, as kv.c.<name>, taking what the library's notes on
+them allow: a list for a pointer and its count, "axis2" for KV_ACTION_AXIS2, and what C
+writes through a pointer as the result.
 """
 import sys
 
@@ -43,8 +45,7 @@ def clamp(v, lo, hi):
 def steer(ctx):
     """Phase Sim: the blob goes where "move" points, and stays in the field. Space emits Pulsed."""
     held = c.kv_input_ctx_actions(ctx)
-    direction = c.kv_vec2()
-    c.kv_action_axis(held, actions["move"], direction)
+    direction = c.kv_action_axis(held, actions["move"])
     transforms = ctx.column(".blob", "Transform2", write=True)
     handles = ctx.handles(".blob")
     for row in ctx.rows(".blob"):
@@ -101,10 +102,9 @@ def on_exit(ctx, exits):
 
 @game.startup
 def startup(engine):
-    declared = (c.kv_action_desc * 2)(
-        c.kv_action_desc.make(name="move", kind=c.KV_ACTION_AXIS2, bindings="keys Up Down Left Right, keys W S A D, stick left, dpad"),
-        c.kv_action_desc.make(name="pulse", kind=c.KV_ACTION_BUTTON, bindings="key Space, pad South"))
-    if not c.kv_input_actions(engine, declared, 2):
+    if not c.kv_input_actions(engine, [
+            c.kv_action_desc.make(name="move", kind="axis2", bindings="keys Up Down Left Right, keys W S A D, stick left, dpad"),
+            c.kv_action_desc.make(name="pulse", kind="button", bindings="key Space, pad South")]):
         return False
     for name in ("move", "pulse"):
         actions[name] = c.kv_action_find(c.kv_input_actions_get(engine), name)

@@ -233,10 +233,95 @@ Alternatives, and why not:
   the goal rules out: one wrapper per function, per language.
 
 What the tables cost: read-only data (a row per function, record and constant; its size
-was not measured), and one `KV_ABI_FN` per function. What they don't give: argument names (a row could carry them,
-at the price of saying them twice) and the comments, so a Python stub file for an
+was not measured), and one `KV_ABI_FN` per function. What they didn't give at first: argument names and
+anything else a C type leaves unsaid; [the notes](#the-notes) are those, at the price of
+saying the names twice. They still don't give the comments, so a Python stub file for an
 editor's completion still wants a tool that reads the headers. That tool is optional and
 runs on the developer's machine, not in the path of running a game.
+
+## The notes
+
+Dec 7, 2026. A signature says `uint8_t*` and `uint32_t`. It does not say that the first
+is a buffer the function fills, that the second is its capacity, or that the count comes
+back as the return value. A binding that knows only types hands each function to the
+game as C has it, and `hello_python.py` showed where that reads badly: a `kv_vec2` made
+to be written into, an array type spelled out beside a literal `2`, `kind=c.KV_ACTION_AXIS2`.
+GObject Introspection found the same and answered with annotations; these are that, in
+the tables.
+
+**What a note says** (`kv_abi_param`: one per parameter, one for the return value, and
+the same members on `kv_abi_field`):
+
+| member | says |
+|---|---|
+| `name` | the parameter's name, as the header spells it |
+| `dir` | for a pointer: In, Out (written, and nothing there is read) or InOut |
+| `len` | the sibling that counts what a pointer points at; with `BYTES`, that holds its size |
+| `of` | the enumeration an integer holds one of (`"KV_PHASE"`); with `BITS`, any of them or'd |
+| `NULLABLE` | null is taken, or may come back. Said of parameters and returns, not members |
+| `KEPT` | the engine goes on using the pointer after the call: the caller keeps it alive |
+| `TOTAL` | an Out array whose function returns how many there are, and takes null to be asked |
+| `INIT` | an Out record: this function is how the record gets its defaults |
+
+A constant has its `group`, so an enumeration is a set of rows and not a spelling:
+`KV_ABI_ENUM(KV_PHASE, KV_PHASE_INPUT, ...)`, with each name held to start with the
+group's.
+
+**How they are written** (`korvid/core/abi_table.h`). A member or a parameter is its name,
+or the name with its notes in parentheses:
+
+```cpp
+constexpr kv_abi_field k_ce_system_desc[] = {KV_ABI_FIELDS(kv_system_desc, name, (phase, .of = "KV_PHASE"),
+                                                            (fn, .flags = KV_ABI_FLAG_KEPT), ...)};
+KV_ABI_PARAMS(kv_ctx_alive, ctx, ktable_id, (out, .dir = KV_ABI_DIR_OUT, .flags = KV_ABI_FLAG_TOTAL, .len = "cap"), cap);
+KV_ABI_PARAMS_RET(kv_ctx_received, (.flags = KV_ABI_FLAG_NULLABLE, .len = "count"), ctx, event_id, (count, .dir = KV_ABI_DIR_OUT));
+```
+
+`KV_ABI_FN(fn)` takes the notes by the function's name, so a function without a
+`KV_ABI_PARAMS` does not compile. The compiler holds each note to the type it is on: one
+name per parameter, `dir` on a pointer, `len` naming a sibling that is an integer, `of`
+on an integer, `TOTAL` on an Out array of a function that returns one. A note that
+cannot be true fails with the rule in the error, as the name of a function that is not
+`constexpr` (`abi_error_len_is_for_a_pointer_and_names_a_sibling_that_is_an_integer`).
+What no compiler can check is the names themselves against the header, and whether a
+note that could be true is: a wrong `KEPT` compiles. The names are the one thing said
+twice (principle 10); a tool that reads headers could compare them, as
+`tools/doccheck.sh` compares quick references.
+
+All 81 functions, the 32 records and every constant of the six modules have theirs.
+`KEPT` turned out to mark exactly what `kv_module_build` does not copy (a system's `fn`
+and `user`, the module's `startup`, `shutdown` and `user`) and two parameters
+(`kv_module_set_state`'s state, `kv_module_publish`'s data), which is the answer to "a
+call that keeps a caller's string would have to say so, and no table can" below: now one
+can. `KV_ABI_VERSION` is 2: three records grew and one is new.
+
+**What Python does with them** (`korvid.py`, `_bind` and `Record.make`, generically):
+
+```python
+c.kv_ctx_alive(ctx, ktable_id)             # C: (ctx, ktable_id, out, cap): asks, makes the array, returns it
+c.kv_action_axis(actions, id)              # the kv_vec2 C writes into
+c.kv_ctx_column(ctx, kt, comp, size, True) # the kv_rows, or None where C returns false
+c.kv_ctx_emit(ctx, event_id, event)        # the size is the event's
+c.kv_input_actions(engine, [move, pulse])  # the count is the list's
+c.kv_action_desc.make(name="move", kind="axis2", bindings="...")
+c.kv_module_desc.make(name="hello", systems=[...], handlers=[...])   # each count set from its list
+```
+
+A count or a size is left out where a list or a thing supplies it, an Out parameter is
+made and returned, a bool beside an Out result becomes "the result, or None", an
+enumerator is named by what follows its group, and `make` runs the record's `INIT`
+function, found by the note and not by its spelling. Every argument given in C's order is
+still the C call. A function's `__doc__` is both forms, and a wrong call says the form it
+wanted. The hand-written layer lost its enumerator lookup, its array builder and every
+`ctypes.addressof`; `hello_python.py` lost the two lines the notes were for.
+
+**Not done.** A callback's parameters have no names or notes (a handler's `events` is
+counted by its `count`): `kv_abi_sig` would need them. `kv_type_info.flags` is one of
+two groups by which call filled it, and names neither. Nothing reads `NULLABLE` or `KEPT`
+in `korvid.py` yet: the first would check an argument before C sees it, the second is
+what `Module._keep` does by hand. cl has not compiled the new macros; they add one
+preprocessor trick to what it already takes (an item in parentheses is told from a bare
+name) and call `constexpr` functions in template arguments.
 
 ## The Python package (*proposed*, before it was tried)
 
@@ -437,7 +522,7 @@ exception raised in a system. That script is not in the tree.
 - *The bindings* are made at import from `kv_abi_list()`: 81 functions, 31 records and
   the constants of six modules, with nothing in `korvid.py` naming any of them. A new C
   header in the engine reaches Python with no change to the wrapper. What is written out
-  is the seven records the tables are made of and the order of `KV_ABI_*`, since a table
+  is the seven records (eight, with [the notes](#the-notes)) the tables are made of and the order of `KV_ABI_*`, since a table
   cannot be read with what it describes. `c.kv_sprite_init`, `c.kv_sprite`,
   `c.KV_PHASE_SIM` are the C names, unchanged, so the C headers are the reference.
 - *The game's side* is about 250 lines: `Module` with decorators, `Engine`, `Context`,
@@ -594,7 +679,8 @@ from there. Nothing changed in kormake: a module's whole `include/` is on the pa
 ## Open
 
 - **The table's templates on other compilers.** Only gcc has compiled `abi_table.h`.
-- **Where the tables stop.** Argument names and doc comments are not in them.
+- **Where the tables stop.** Doc comments are not in them, nor a callback's parameter
+  names ([the notes](#the-notes) have the rest).
 - **Stability.** `KV_ABI_VERSION` is one number for everything. Whether the ABI is
   promised across engine versions, or only within one build of engine and package, is a
   decision. The sketch assumes one build: the package ships its library.
@@ -613,8 +699,8 @@ from there. Nothing changed in kormake: a module's whole `include/` is on the pa
 
 1. Read `examples/hello_c/src/main.c` beside `examples/hello`: what is awkward there is
    what the ABI should fix before it grows.
-2. `KV_ABI_VERSION` is still 1 though `kv_abi_record` grew: decide what the number
-   promises before anything outside this tree reads a table.
+2. `KV_ABI_VERSION` is 2 since the notes, and was 1 through `kv_abi_record` growing:
+   decide what the number promises before anything outside this tree reads a table.
 3. Decide where thread capability is declared, with the C header for `platform`.
 4. Python beyond hello: a component declared in Python, a stepped loop for a notebook or
    a test, numpy over a column, and a stress run with real rows.

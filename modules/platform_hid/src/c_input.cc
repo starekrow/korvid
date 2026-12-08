@@ -51,18 +51,28 @@ KV_API const char* kv_key_name(uint16_t key) { return key_name((Key)key); }
 
 namespace {
 
-constinit const kv_abi_field k_ci_action_desc[] = {KV_ABI_FIELDS(kv_action_desc, name, kind, bindings)};
-constinit const kv_abi_field k_ci_key_down[]    = {KV_ABI_FIELDS(kv_key_down, key, device, repeat)};
-constinit const kv_abi_field k_ci_key_up[]      = {KV_ABI_FIELDS(kv_key_up, key, device)};
+constexpr kv_abi_field k_ci_action_desc[] = {KV_ABI_FIELDS(kv_action_desc, name, (kind, .of = "KV_ACTION"), bindings)};
+constexpr kv_abi_field k_ci_key_down[]    = {KV_ABI_FIELDS(kv_key_down, key, device, repeat)};
+constexpr kv_abi_field k_ci_key_up[]      = {KV_ABI_FIELDS(kv_key_up, key, device)};
 constinit const kv_abi_record k_ci_records[] = {
     KV_ABI_RECORD(kv_action_desc, k_ci_action_desc), KV_ABI_RECORD_OF(kv_key_down, k_ci_key_down, KeyDown), KV_ABI_RECORD_OF(kv_key_up, k_ci_key_up, KeyUp),
 };
+KV_ABI_PARAMS(kv_input_actions, engine, (actions, .len = "count"), count);
+KV_ABI_PARAMS_RET(kv_input_actions_get, (.flags = KV_ABI_FLAG_NULLABLE), engine);
+KV_ABI_PARAMS_RET(kv_input_ctx_actions, (.flags = KV_ABI_FLAG_NULLABLE), ctx);
+KV_ABI_PARAMS(kv_action_find, actions, name);
+KV_ABI_PARAMS(kv_action_down, actions, id);
+KV_ABI_PARAMS(kv_action_pressed, actions, id);
+KV_ABI_PARAMS(kv_action_released, actions, id);
+KV_ABI_PARAMS(kv_action_axis, actions, id, (out, .dir = KV_ABI_DIR_OUT));
+KV_ABI_PARAMS(kv_key_name, key);
+KV_ABI_PARAMS(kv_abi_platform_hid);
 constinit const kv_abi_fn k_ci_fns[] = {
     KV_ABI_FN(kv_input_actions), KV_ABI_FN(kv_input_actions_get), KV_ABI_FN(kv_input_ctx_actions), KV_ABI_FN(kv_action_find),
     KV_ABI_FN(kv_action_down), KV_ABI_FN(kv_action_pressed), KV_ABI_FN(kv_action_released), KV_ABI_FN(kv_action_axis),
     KV_ABI_FN(kv_key_name), KV_ABI_FN(kv_abi_platform_hid),
 };
-constinit const kv_abi_const k_ci_consts[] = {KV_ABI_CONST(KV_ACTION_BUTTON), KV_ABI_CONST(KV_ACTION_AXIS2), KV_ABI_CONST(KV_NO_ACTION)};
+constinit const kv_abi_const k_ci_consts[] = {KV_ABI_ENUM(KV_ACTION, KV_ACTION_BUTTON, KV_ACTION_AXIS2), KV_ABI_CONST(KV_NO_ACTION)};
 constinit const kv_abi_table k_ci_table = {
     "platform_hid", KV_ABI_VERSION,
     k_ci_fns, KV_COUNTOF(k_ci_fns), k_ci_records, KV_COUNTOF(k_ci_records), k_ci_consts, KV_COUNTOF(k_ci_consts),

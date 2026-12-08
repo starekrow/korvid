@@ -70,12 +70,15 @@ KV_API int32_t kv_frameloop_main(int32_t argc, char** argv, const kv_frameloop_c
 
 namespace {
 
-constinit const kv_abi_field k_cf_config[] = {KV_ABI_FIELDS(kv_frameloop_config, struct_size, title, width, height, vsync, borderless, exit_on_close,
+constexpr kv_abi_field k_cf_config[] = {KV_ABI_FIELDS(kv_frameloop_config, struct_size, title, width, height, vsync, borderless, exit_on_close,
                                                             exit_on_escape, run_seconds, run_ticks, clear_color, sprite_rows)};
-constinit const kv_abi_field k_cf_exit[]   = {KV_ABI_FIELDS(kv_exit_requested, reason)};
+constexpr kv_abi_field k_cf_exit[]   = {KV_ABI_FIELDS(kv_exit_requested, (reason, .of = "KV_EXIT"))};
 constinit const kv_abi_record k_cf_records[] = {KV_ABI_RECORD(kv_frameloop_config, k_cf_config), KV_ABI_RECORD_OF(kv_exit_requested, k_cf_exit, ExitRequested)};
+KV_ABI_PARAMS(kv_frameloop_config_init, (out, .dir = KV_ABI_DIR_OUT, .flags = KV_ABI_FLAG_INIT));
+KV_ABI_PARAMS(kv_frameloop_main, argc, (argv, .len = "argc"), (config, .flags = KV_ABI_FLAG_NULLABLE), (modules, .flags = KV_ABI_FLAG_NULLABLE, .len = "count"), count);
+KV_ABI_PARAMS(kv_abi_frameloop);
 constinit const kv_abi_fn k_cf_fns[] = {KV_ABI_FN(kv_frameloop_config_init), KV_ABI_FN(kv_frameloop_main), KV_ABI_FN(kv_abi_frameloop)};
-constinit const kv_abi_const k_cf_consts[] = {KV_ABI_CONST(KV_EXIT_WINDOW_CLOSED), KV_ABI_CONST(KV_EXIT_ESCAPE), KV_ABI_CONST(KV_EXIT_TIMER)};
+constinit const kv_abi_const k_cf_consts[] = {KV_ABI_ENUM(KV_EXIT, KV_EXIT_WINDOW_CLOSED, KV_EXIT_ESCAPE, KV_EXIT_TIMER)};
 constinit const kv_abi_table k_cf_table = {
     "frameloop", KV_ABI_VERSION,
     k_cf_fns, KV_COUNTOF(k_cf_fns), k_cf_records, KV_COUNTOF(k_cf_records), k_cf_consts, KV_COUNTOF(k_cf_consts),
