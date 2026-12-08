@@ -323,6 +323,29 @@ what `Module._keep` does by hand. cl has not compiled the new macros; they add o
 preprocessor trick to what it already takes (an item in parentheses is told from a bare
 name) and call `constexpr` functions in template arguments.
 
+## The dump
+
+Dec 7, 2026. The tables serve a language that loads the library and reads them. Zig and
+Rust want their types when they compile, before any library is loaded, so they need a
+generator, and a generator needs the tables as a file. `kv_abi_dump(tables, count, out,
+cap)` (core, `src/c_abi_dump.cc`) writes them as JSON text into the caller's buffer and
+returns the size the whole text takes: no file, no memory of the engine's, and the
+82nd function in the tables it dumps. It is not the default way in, and reading the tables
+stays that: the dump is what the tables say, with names where they have numbers (`"kind":
+"pointer"`, `"dir": "out"`, `"flags": ["total"]`) and whatever is null, zero or "in" left
+out. `kv_api.h` has the shape.
+
+    python3 build/linux-debug/pic/bin/korvid.py --abi-json abi.json
+
+is how one is made today (`kv.abi_json()`; the library beside the script, or
+`KORVID_LIB`): 47 KB for hello_python's six modules. A C program would call
+`kv_abi_dump` over `kv_abi_list` the same way.
+
+Not built: a kormake rule that writes the file beside a shared library as it is linked
+(the rule input `"c_abi"` proposed below wants exactly this), a host tool that needs no
+Python, and any generator. The format has no schema or version of its own beyond
+`"abi"`, which is `KV_ABI_VERSION`.
+
 ## The Python package (*proposed*, before it was tried)
 
 What was then written, and what it changed in this plan, is in

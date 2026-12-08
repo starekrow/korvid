@@ -168,6 +168,28 @@ typedef struct kv_abi_table {
  * list the ones a library links, as it lists modules (docs/design/c-abi.md). */
 KV_API const kv_abi_table* kv_abi_core(void);
 
+/* The tables as JSON text, for a tool that cannot load the library to read them: a
+ * generator of bindings for a language that wants its types when it compiles (Zig, Rust).
+ * Everything the tables hold and nothing else, with names where they have numbers: a
+ * type's kind is "u32" or "pointer", a direction "out", the flags a list of "nullable",
+ * "kept", "bits", "bytes", "total", "init".
+ *
+ *   {"abi": 2, "modules": [{"module": "core",
+ *     "consts":  [{"name": "KV_PHASE_SIM", "value": 2, "group": "KV_PHASE"}],
+ *     "records": [{"name": "kv_rows", "size": 24, "align": 8,
+ *                  "fields": [{"name": "data", "type": {"kind": "pointer", "to": {"kind": "void"}}, "offset": 0}]}],
+ *     "fns":     [{"name": "kv_ctx_alive", "ret": {"type": {"kind": "u32"}},
+ *                  "params": [{"name": "out", "type": {"kind": "pointer", "to": {"kind": "u8"}},
+ *                              "dir": "out", "flags": ["total"], "len": "cap"}]}]}]}
+ *
+ * A member that would be null, zero, "in" or an empty list is left out. A record has "of"
+ * when it is a component or an event type; a type is {"kind", then "to" (pointer),
+ * "count" and "to" (array), "name" (record, opaque) or "ret" and "args" (function)}.
+ *
+ * Writes at most `cap` bytes into `out`, the last a NUL, and returns how many the whole
+ * text takes, its NUL included: ask with null and 0, then call again. Any thread. */
+KV_API uint32_t kv_abi_dump(const kv_abi_table* const* tables, uint32_t count, char* out, uint32_t cap);
+
 /* ---- the log ------------------------------------------------------------------------- */
 
 enum { KV_LOG_TRACE, KV_LOG_DEBUG, KV_LOG_INFO, KV_LOG_WARN, KV_LOG_ERROR, KV_LOG_OFF };

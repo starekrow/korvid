@@ -250,4 +250,21 @@ void test_c_abi(kv::TestCtx& c) {
     }
     KV_CHECK(c, sim && sim->value == KV_PHASE_SIM && !strcmp(sim->group, "KV_PHASE"));
     KV_CHECK(c, version && version->value == KV_ABI_VERSION && !version->group); // a constant that stands alone
+
+    // The dump: the same table as JSON text, asked for and then filled, and whole when cut.
+    uint32_t need = kv_abi_dump(&t, 1, nullptr, 0);
+    KV_CHECK(c, need > 1000);
+    static char text[256 * 1024];
+    KV_CHECK(c, need <= sizeof text);
+    if (need <= sizeof text) {
+        KV_CHECK(c, kv_abi_dump(&t, 1, text, need) == need && strlen(text) == need - 1 && text[0] == '{' && text[need - 2] == '\n');
+        KV_CHECK(c, strstr(text, "{\"abi\": 2, \"modules\": [") == text && strstr(text, "{\"module\": \"core\", \"consts\": ["));
+        KV_CHECK(c, strstr(text, "{\"name\": \"KV_PHASE_SIM\", \"value\": 2, \"group\": \"KV_PHASE\"}"));
+        KV_CHECK(c, strstr(text, "{\"name\": \"out\", \"type\": {\"kind\": \"pointer\", \"to\": {\"kind\": \"u8\"}}, "
+                                 "\"dir\": \"out\", \"flags\": [\"total\"], \"len\": \"cap\"}"));
+        KV_CHECK(c, strstr(text, "{\"name\": \"phase\", \"type\": {\"kind\": \"u8\"}, \"offset\": 8, \"of\": \"KV_PHASE\"}"));
+        char cut[64];
+        memset(cut, 'x', sizeof cut);
+        KV_CHECK(c, kv_abi_dump(&t, 1, cut, 32) == need && strlen(cut) == 31 && !memcmp(cut, text, 31) && cut[32] == 'x');
+    }
 }

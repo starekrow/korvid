@@ -44,7 +44,7 @@ import sys
 import traceback
 import types
 
-__all__ = ["c", "Module", "Engine", "Context", "run", "log", "handle_index",
+__all__ = ["c", "Module", "Engine", "Context", "run", "log", "handle_index", "abi_json",
            "Handle", "Bool", "U8", "U16", "U32", "U64", "I8", "I16", "I32", "I64", "F32", "F64"]
 
 
@@ -289,8 +289,8 @@ class _Arg:
         self.flags = note.flags
         self.len = note.len.decode() if note.len else None
         self.of = note.of.decode() if note.of else None
-        self.string = _is_string(t)
-        self.pointee = _pointee(t)
+        self.string = _is_string(t) and not self.out   # a char* the function fills is a buffer of bytes
+        self.pointee = ctypes.c_char if _is_string(t) and self.out else _pointee(t)
 
     def has(self, flag):
         return bool(self.flags & flag)
@@ -376,7 +376,8 @@ def _bind(fn):
         if drops and total is None and not r:
             return None
         results = [] if drops or raw.restype is None else [r.decode() if ret.string and r is not None else r]
-        results += [o.value if isinstance(o, ctypes._SimpleCData) else o for o in outs]
+        results += [o.value.decode() if getattr(o, "_type_", None) is ctypes.c_char else
+                    o.value if isinstance(o, ctypes._SimpleCData) else o for o in outs]
         return results[0] if len(results) == 1 else tuple(results) if results else None
 
     call.__name__ = name
@@ -468,6 +469,15 @@ _load()
 
 def log(text, tag="python", level="info"):
     c.kv_log(level, tag, str(text))
+
+
+def abi_json():
+    """The library's tables as JSON text (kv_abi_dump): what a generator of bindings for a
+    language that cannot load the library reads. From a shell, with the library beside
+    this file or named by KORVID_LIB:  python3 korvid.py --abi-json [FILE]"""
+    listed = _tables()
+    return c.kv_abi_dump((ctypes.POINTER(c.kv_abi_table) * len(listed))(
+        *[ctypes.cast(ctypes.pointer(t), ctypes.POINTER(c.kv_abi_table)) for t in listed]))
 
 
 def handle_index(h):
@@ -727,3 +737,14 @@ def run(*game, argv=None, **config):
         if m.error is not None:
             raise m.error
     return code
+
+
+if __name__ == "__main__":
+    if len(sys.argv) in (2, 3) and sys.argv[1] == "--abi-json":
+        if len(sys.argv) == 3:
+            with open(sys.argv[2], "w", encoding="utf-8", newline="\n") as f:
+                f.write(abi_json())
+        else:
+            sys.stdout.write(abi_json())
+    else:
+        sys.exit("usage: python3 korvid.py --abi-json [FILE]")

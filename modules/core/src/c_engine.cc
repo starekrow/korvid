@@ -321,6 +321,7 @@ constinit const kv_abi_record k_ce_records[] = {
 // Every function's parameters by name, and what their types leave unsaid.
 KV_ABI_PARAMS(kv_abi_version);
 KV_ABI_PARAMS(kv_abi_core);
+KV_ABI_PARAMS(kv_abi_dump, (tables, .len = "count"), count, (out, KV_OUT_, .flags = KV_ABI_FLAG_TOTAL, .len = "cap"), cap);
 KV_ABI_PARAMS(kv_log, (level, .of = "KV_LOG"), tag, text);
 KV_ABI_PARAMS_RET(kv_module_build, (KV_NULL_), desc);
 KV_ABI_PARAMS(kv_module_free, module);
@@ -372,7 +373,7 @@ KV_ABI_PARAMS(kv_ctx_spawn_later, ctx, ktable_id, (values, .len = "count"), coun
 KV_ABI_PARAMS(kv_ctx_destroy, ctx, entity);
 
 constinit const kv_abi_fn k_ce_fns[] = {
-    KV_ABI_FN(kv_abi_version), KV_ABI_FN(kv_abi_core), KV_ABI_FN(kv_log),
+    KV_ABI_FN(kv_abi_version), KV_ABI_FN(kv_abi_core), KV_ABI_FN(kv_abi_dump), KV_ABI_FN(kv_log),
     KV_ABI_FN(kv_module_build), KV_ABI_FN(kv_module_free), KV_ABI_FN(kv_module_name),
     KV_ABI_FN(kv_module_set_state), KV_ABI_FN(kv_module_state), KV_ABI_FN(kv_module_arena_alloc), KV_ABI_FN(kv_module_publish),
     KV_ABI_FN(kv_engine_create), KV_ABI_FN(kv_engine_destroy), KV_ABI_FN(kv_engine_frame),
